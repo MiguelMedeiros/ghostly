@@ -70,7 +70,7 @@ async function tradedGroupRows(keys: Record<"buyer" | "seller" | "arbitrator" | 
         getMessages: async (scope: string) => [...(messages.get(scope) ?? [])],
         getMessage: async (scope: string, id: string) => (messages.get(scope) ?? []).find((m) => m.id === id),
       },
-      emitState: () => {},
+      metaChanged: () => {},
       sendMessage: async () => ({ error: "no 1:1 chats here", messageId: undefined }),
       sendGroupMessage: async (params: { groupId: string; text: string; card?: unknown }) => {
         const id = `${keys[role]}:${++seq}`;
@@ -140,7 +140,7 @@ function watcher(storage: Partial<StoragePort>, keys: Record<string, string>, ch
     options: { lnurlFetch: noFetch }, settings: settingsFor("watcher"), networkOn: true, links, bitcoins: { testnet: { sources: { active: undefined } } },
     groups: { view: (id: string) => (id === GROUP_ID ? groupViewFor(keys, "watcher") : undefined), views: () => [groupViewFor(keys, "watcher")] },
     storage,
-    emitState: () => {},
+    metaChanged: () => {},
     sendMessage: async () => ({ error: "read only", messageId: undefined }),
     sendGroupMessage: async () => ({ error: "read only", messageId: undefined }),
     editMessage: async () => ({ error: "read only", messageId: undefined }),

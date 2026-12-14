@@ -47,7 +47,7 @@ const asked: { quote: string; at: number }[] = [];
 const fetcher = vi.fn((input: string | URL | Request, init?: RequestInit) => {
   const url = String(input);
   asked.push({ quote: url.split("/").pop()!, at: Date.now() - t0 });
-  if (url.startsWith(LIVE)) return Promise.resolve(new Response("unavailable", { status: 503 }));
+  if (new URL(url).origin === LIVE) return Promise.resolve(new Response("unavailable", { status: 503 }));
   return new Promise<Response>((_resolve, reject) => {
     init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
   });

@@ -81,8 +81,11 @@ async function deckCardProblems(page: Page, root: string): Promise<string[]> {
     const overlap = (a: DOMRect, b: DOMRect) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 2 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 2;
     for (const face of document.querySelectorAll(`${selector} .deck-card[data-active=true] [data-deck=face]`)) {
       const card = face.getBoundingClientRect(), name = (face.closest("[data-testid]")?.getAttribute("data-testid") ?? "card") + ` ${Math.round(card.width)}px`;
+      // Hidden by a box around it: a narrow card keeps some lines for screen readers only (1 px, clipped), and the
+      // <bdi> holding such a line's text still measures its whole text.
+      const inHidden = (el: Element) => { for (let up = el.parentElement; up && up !== face; up = up.parentElement) if (!shown(up)) return true; return false; };
       // The elements that hold a line of text themselves, as shown.
-      const lines = [...face.querySelectorAll<HTMLElement>("*")].filter(el => shown(el) && [...el.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.textContent!.trim()) && !el.closest("[aria-hidden=true]"));
+      const lines = [...face.querySelectorAll<HTMLElement>("*")].filter(el => shown(el) && [...el.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.textContent!.trim()) && !el.closest("[aria-hidden=true]") && !inHidden(el));
       // Where the text itself is drawn (its box may be padded clear of the seal).
       const ink = (el: Element) => { const range = document.createRange(); range.selectNodeContents(el); const r = range.getBoundingClientRect(); const right = el.getBoundingClientRect().right - parseFloat(getComputedStyle(el).paddingRight); return new DOMRect(r.left, r.top, Math.min(r.right, right) - r.left, r.height); };
       for (const el of lines) {

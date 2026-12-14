@@ -62,6 +62,27 @@ const DESCRIPTORS = "/node_modules/@bitcoinerlab/";
 const FROM_ROOT = viteId(resolve(repositoryRoot, "package.json"));
 
 /**
+ * The USDT wallet's libraries (`@tetherto/wdk-wallet`, `wdk-wallet-evm`) import `bip39`, whose `_wordlists.js` requires
+ * its ten BIP39 word lists, each in a try/catch ("Bundles may remove wordlists they don't need"): the nine besides
+ * English were a third of the USDT chunk (195 KB, 66 KB gzip). The app never hands WDK a phrase: it derives the seed
+ * with `@scure/bip39` and passes the bytes (paymentAdapters/usdt.ts), and WDK reads a list only for a phrase. A build
+ * gives each of the nine a module of its own that throws, as a missing file would: the require's catch skips it, so
+ * `bip39.wordlists` lacks it rather than holding a value its `getDefaultWordlist()` would trip on (one shared module
+ * would throw once, then hand the later requires an empty `exports`). English stays, and stays bip39's default.
+ */
+const BIP39_WORDLISTS = "/node_modules/bip39/src/_wordlists.js";
+const BIP39_WORDLIST = /^\.\/wordlists\/(\w+)\.json$/;
+const BIP39_KEPT_WORDLIST = "english";
+const LEFT_OUT_WORDLIST = "\0ghostly-left-out-bip39-wordlist:";
+
+/** Which of bip39's word lists a build leaves out, by the `require()` in its `_wordlists.js`: null for one it keeps. */
+export function leftOutBip39Wordlist(source: string, importer: string): string | null {
+  if (!viteId(importer).endsWith(BIP39_WORDLISTS)) return null;
+  const language = BIP39_WORDLIST.exec(source)?.[1];
+  return language && language !== BIP39_KEPT_WORDLIST ? language : null;
+}
+
+/**
  * `@synonymdev/pubky`'s browser entry carries its wasm (2.5 MB) as base64 and compiles it at once: its chunk was 1.1 MB
  * gzip, 0.34 MB more than the wasm file it ships beside it. A build swaps the inline copy for that file, fetched and
  * compiled as it arrives, the way the wallets load theirs (bdkSdk.ts), when `pubkyWasmReady()` is first called: the
@@ -107,6 +128,8 @@ export function ghostlyPlatformModules(): Plugin {
       const sdkModule = SDK_MODULES.get(source) ?? BROWSER_PACKAGES.get(source);
       if (sdkModule) return sdkModule;
       if (!importer || viteId(importer).startsWith(platform(""))) return null;
+      const leftOut = leftOutBip39Wordlist(source, importer);
+      if (leftOut) return LEFT_OUT_WORDLIST + leftOut;
       if (NOBLE_SECP256K1.test(source) && viteId(importer).includes(DESCRIPTORS)) return platform("nobleSecp256k1.ts");
       if (PINNED_CRYPTO.test(source) && viteId(importer).includes(NOSTR_TOOLS)) return this.resolve(source, FROM_ROOT, { ...options, skipSelf: true });
       if (!bundledPluginModules().length) return null;
@@ -115,6 +138,11 @@ export function ghostlyPlatformModules(): Plugin {
       return null;
     },
     load(id) {
+      if (id.startsWith(LEFT_OUT_WORDLIST)) {
+        // CommonJS, so the module runs only when `_wordlists.js` requires it, inside that require's try.
+        const message = `bip39's ${id.slice(LEFT_OUT_WORDLIST.length)} word list is left out of this build (packages/browser/vite-plugin.ts)`;
+        return `module.exports = (() => { throw new Error(${JSON.stringify(message)}); })();\n`;
+      }
       if (id !== VIRTUAL_BUNDLED) return null;
       const modules = bundledPluginModules();
       return [

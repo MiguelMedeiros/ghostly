@@ -126,6 +126,42 @@ describe("A chat opened while not live", () => {
     expect(dials()).toBe(2);
   });
 
+  it("is dialled again after the same wait when the clock is set back after a dial", async () => {
+    fakeEngine.setState({ links: [notLive()] });
+    renderHook(() => useChatRedial("link-1"));
+    await later(0);
+    expect(dials()).toBe(1);
+    // The device's clock goes back an hour (a time sync, a person fixing it): the wait is not an hour longer.
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    await later(REDIAL_FIRST_MS);
+    expect(dials()).toBe(2);
+    // And the waits after it run as before.
+    await later(2 * REDIAL_FIRST_MS);
+    expect(dials()).toBe(3);
+  });
+
+  it("is dialled at once when the page shows again after the clock was set back", async () => {
+    fakeEngine.setState({ links: [notLive()] });
+    renderHook(() => useChatRedial("link-1"));
+    await later(0);
+    await later(10_000);
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    setVisibility("hidden");
+    setVisibility("visible");
+    await later(0);
+    expect(dials()).toBe(2);
+  });
+
+  it("is dialled after a drop when the clock is set back after it", async () => {
+    fakeEngine.setState({ links: [live()] });
+    renderHook(() => useChatRedial("link-1"));
+    await later(0);
+    act(() => fakeEngine.setState({ links: [notLive({ transportHistory: [{ at: Date.now(), kind: "down" }] })] }));
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    await later(REDIAL_AFTER_DROP_MS);
+    expect(dials()).toBe(1);
+  });
+
   it("stops once the chat is closed", async () => {
     fakeEngine.setState({ links: [notLive()] });
     const { rerender, unmount } = renderHook(({ id }) => useChatRedial(id), { initialProps: { id: "link-1" as string | null } });

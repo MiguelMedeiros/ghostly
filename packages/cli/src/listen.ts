@@ -31,7 +31,7 @@ export interface ListenOptions {
   turns?: boolean;
   /** `--translate`: the event with its received message's `translation` (translate.ts), before a turn is made of it. */
   translate?: (event: GhostlyEvent) => Promise<GhostlyEvent>;
-  /** The first wait before a webhook is tried again (500 ms), doubled each time up to a minute. */
+  /** The first wait before a webhook, or a `--from` lookup that failed, is tried again (500 ms), doubled each time up to a minute. */
   retryMs?: number;
   /**
    * The cursor could not be written (a full disk): the listener stops. Run on, each event was said on stderr and the
@@ -66,7 +66,11 @@ export class Allowlist {
   /** Lookups not answered yet, one per chat. */
   private readonly asking = new Map<string, Promise<string | undefined>>();
 
-  /** `peerOf`: a chat's contact key (null when it has none yet, or the chat is gone). */
+  /**
+   * `peerOf`: a chat's contact key (null when it has none yet, or the chat is gone: a `not_found` says so too). Any
+   * other throw is a lookup that failed (the daemon restarting, a timeout), not "no key": `allows` throws it, and
+   * `listen` holds the event until a lookup answers.
+   */
   constructor(private readonly chats: ReadonlySet<string>, private readonly keys: ReadonlySet<string>, private readonly groups: ReadonlySet<string>, private readonly peerOf: (chat: string) => Promise<string | null>) {}
 
   async allows(event: GhostlyEvent): Promise<boolean> {
@@ -82,16 +86,22 @@ export class Allowlist {
    */
   decide(event: GhostlyEvent): boolean | undefined {
     const known = this.decided(event);
-    if (known === undefined) void this.keyOf(event.chat as string);
+    // A failed lookup is asked again by `allows`, in the chain.
+    if (known === undefined) void this.keyOf(event.chat as string).catch(() => {});
     return known;
   }
 
-  /** Kept once known: a chat's contact key does not change. One not paired yet is asked again next time. */
+  /**
+   * Kept once known: a chat's contact key does not change. One not paired yet is asked again next time, and so is one
+   * whose lookup failed: it rejects, never read as "no key". Before, it was, and an allowed contact's event was dropped.
+   */
   private keyOf(chat: string): Promise<string | undefined> {
     let asked = this.asking.get(chat);
     if (!asked) {
-      asked = this.peerOf(chat).catch(() => null).then((key) => {
-        this.asking.delete(chat);
+      asked = this.peerOf(chat).catch((error: unknown) => {
+        if (error instanceof CliError && error.code === "not_found") return null;
+        throw error;
+      }).finally(() => this.asking.delete(chat)).then((key) => {
         if (key) this.peers.set(chat, key);
         return key || undefined;
       });
@@ -389,6 +399,21 @@ function writeCursor(path: string, seq: number): void {
 }
 
 /**
+ * `<cursor>.exec`: the event whose --exec ran while the webhook still held it when the listen stopped, the cursor before
+ * it. The next start hands it again for the webhook, and does not run --exec on it a second time. Read only while it is
+ * past the cursor's number (an old one is removed); a file that holds no number is taken as none. The cursor file
+ * itself is unchanged: an older ghostly reads it as before, and only runs that one hook again.
+ */
+function readExecMark(cursor: string): number | undefined {
+  const path = cursor + ".exec";
+  let mark: number | undefined, kept: number | undefined;
+  try { mark = readCursor(path); kept = readCursor(cursor); } catch { return undefined; }
+  if (mark === undefined || mark > (kept ?? -1)) return mark;
+  try { rmSync(path, { force: true }); } catch { /* past the cursor: never read again */ }
+  return undefined;
+}
+
+/**
  * `--type`: one type (`message.received`, exactly: `group.message` is not its `group.message.edited`), or a family, a
  * word with no "." (`message`, `chat`) or one ending in "." or "*" (`group.typing.`). Before, a family needed its "." and
  * `--type chat` let nothing through. A family is whole words: `message` is not `messages.x`.
@@ -558,6 +583,25 @@ async function post(url: URL, event: GhostlyEvent, retryMs: number): Promise<tru
   }
 }
 
+/**
+ * `allows`, asked again while a contact lookup fails, waiting as a webhook not answering is waited for (doubled up to a
+ * minute), with the cursor before the event and the events after it waiting behind it; said once on stderr. Undefined
+ * once `stopped`: the event is handed again at the next start. Before, a failed lookup read as "not on --from", and the
+ * cursor moved past an allowed contact's event with nothing said.
+ */
+async function allowedOrHeld(allow: Allowlist, event: GhostlyEvent, retryMs: number, stopped: () => boolean): Promise<boolean | undefined> {
+  let wait = retryMs;
+  for (let attempt = 0; ; attempt++) {
+    try { return await allow.allows(event); } catch (error) {
+      if (attempt === 0) process.stderr.write(`ghostly: could not look up the contact of chat ${String(event.chat)} for --from (${error instanceof Error ? error.message : String(error)}): holding event ${event.seq} (${event.type}) until it answers\n`);
+    }
+    if (stopped()) return undefined;
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    if (stopped()) return undefined;
+    wait = Math.min(wait * 2, RETRY_MAX_MS);
+  }
+}
+
 /** Events given to a handler and not handled yet: what `listen` holds in memory. */
 export interface EventHandler {
   (event: GhostlyEvent): void;
@@ -575,8 +619,9 @@ export interface EventHandler {
 }
 
 /**
- * A handler that takes events in order, one at a time. A step that throws (the output closed, the allowlist's lookup,
- * the cursor's disk) is said on stderr and passed: the cursor moves on and the next event is handled.
+ * A handler that takes events in order, one at a time. A step that throws (the output closed, the cursor's disk) is
+ * said on stderr and passed: the cursor moves on and the next event is handled. A failed `--from` lookup is not: its
+ * event is held until one answers (`allowedOrHeld`).
  */
 export function eventHandler(options: ListenOptions): EventHandler {
   const webhook = options.webhook ? checkWebhook(options.webhook) : null;
@@ -590,12 +635,18 @@ export function eventHandler(options: ListenOptions): EventHandler {
   let kept = -1, dropped = -1;
   /** When the cursor was last written, and the write past dropped events that waits for `CURSOR_WRITE_MS`. */
   let wroteAt = 0, later: ReturnType<typeof setTimeout> | undefined;
+  /** The event `<cursor>.exec` names (`readExecMark`), whose --exec is not run again; the event the webhook holds after its --exec ran. */
+  let ran = options.cursor ? readExecMark(options.cursor) : undefined, unposted: GhostlyEvent | null = null;
   const keep = (seq: number) => {
     // Typing and app frames carry the last journaled event's number: each one wrote that same number again.
     if (!options.cursor || seq === kept) return;
     try { writeCursor(options.cursor, seq); } catch (error) { throw new CursorError(error); }
     kept = Math.max(kept, seq);
     wroteAt = Date.now();
+    if (ran !== undefined && seq >= ran) {
+      ran = undefined;
+      try { rmSync(options.cursor + ".exec", { force: true }); } catch { /* behind the cursor now: never read again */ }
+    }
   };
   /**
    * The cursor past events dropped meanwhile, once nothing before them is left to handle; at most once per
@@ -637,14 +688,18 @@ export function eventHandler(options: ListenOptions): EventHandler {
     chain = chain.then(async () => {
       if (stopped) return;
       const skip = () => keep(event.seq);
-      if (options.allow && !(await options.allow.allows(event))) return skip();
+      const allowed = options.allow ? await allowedOrHeld(options.allow, event, options.retryMs ?? 500, () => stopped) : true;
+      if (allowed === undefined) return;
+      if (!allowed) return skip();
       // What --turns drops is dropped before the translation: a contact's edits and a group's messages that name nobody
       // went through the model one by one, 16 KiB each, every turn behind them waiting, to be thrown away.
       if (options.turns && !gap && !turnOf(event)) return skip();
       if (options.translate) event = await options.translate(event);
       if (options.turns && !gap) event = turnOf(event)!;
       const full = options.print && options.write(jsonOut(event)) === false;
-      if (options.exec) {
+      // Its hook ran before a stop that found the webhook holding it: the webhook only.
+      if (options.exec && event.seq === ran) process.stderr.write(`ghostly: --exec ran on event ${event.seq} (${event.type}) before listen stopped: not run again\n`);
+      else if (options.exec) {
         const hook = running = runExec(options.exec, event, options.print, options.profile);
         // Once, as the webhook's "not answering": a hook that never ends held every later event without a word.
         const slow = setTimeout(() => process.stderr.write(`ghostly: --exec still runs on event ${hook.event.seq} (${hook.event.type}) after ${Math.round(slowMs / 1000)} s: the events after it wait for it\n`), slowMs);
@@ -657,7 +712,9 @@ export function eventHandler(options: ListenOptions): EventHandler {
       }
       // A refusal passes the event for good: said with what the bridge answered, so a wrong path (404) or a missing
       // token (401) is seen in the log, not only as messages that never came.
+      if (options.exec && webhook) unposted = event;
       const answered = webhook ? await post(webhook, event, options.retryMs ?? 500) : true;
+      unposted = null;
       if (webhook && answered !== true) process.stderr.write(`ghostly: the webhook at ${webhook.origin} answered ${answered}: event ${event.seq} (${event.type}) passed, not taken (a 4xx or a redirect is not tried again)\n`);
       // An output whose reader stopped holds the next event here, not one more line in its buffer per event.
       if (full) await options.drained?.();
@@ -678,15 +735,31 @@ export function eventHandler(options: ListenOptions): EventHandler {
     }).finally(() => { behind--; keepDropped(); });
   };
   const within = (promise: Promise<unknown>, ms: number) => Promise.race([promise.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), ms).unref())]);
+  /**
+   * A stop while the webhook holds an event whose --exec ran: the cursor stays before it, and `<cursor>.exec` says its
+   * hook ran, so the next start posts it and does not run --exec on it again. Before, nothing was said, and each
+   * restart ran the hook on that event once more while the webhook was down.
+   */
+  const held = () => {
+    const event = unposted;
+    if (!event || !webhook) return;
+    const { seq, type } = event;
+    let marked = false;
+    if (options.cursor) try { writeCursor(options.cursor + ".exec", seq); ran = seq; marked = true; } catch { /* said below */ }
+    process.stderr.write(`ghostly: stopped while the webhook at ${webhook.origin} held event ${seq} (${type}) after --exec ran on it: `
+      + (marked ? "the next start posts it, and does not run --exec on it again\n"
+        : options.cursor ? `the next start posts it, and runs --exec on it again (${options.cursor}.exec could not be written)\n`
+          : `with no --cursor it is not handed again (start with --since ${seq - 1} to post it, which runs --exec on it again)\n`));
+  };
   const stop = async () => {
     keepDropped(true);
     stopped = true;
     const hook = running;
-    if (!hook) return;
+    if (!hook) return held();
     if (await within(hook.ended, stopMs)) {
       // It ended on its own: its event's cursor is written in a moment (not waited for past the bound: a webhook down).
       await within(chain, stopMs);
-      return;
+      return held();
     }
     hook.stopped = true;
     // Only a cursor keeps where it stopped: without one the next start begins at the journal's end, and the event is

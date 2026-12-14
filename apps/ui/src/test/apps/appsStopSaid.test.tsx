@@ -1,5 +1,6 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_STORE_KEY } from "@ghostly/browser/engine/appDefaults";
 import type { InstalledAppView } from "@ghostly/browser/engine/apps";
 import { Apps } from "../../pages/Apps";
 import { InstalledAppDialog } from "../../components/apps/AppInstallDialog";
@@ -26,7 +27,7 @@ vi.mock("../../lib/apps/runnerCheck", () => ({ runnerAvailable: vi.fn(async () =
 const KEY = "yz7moxucbd4u8aqtk5ir8khn4emft7zskr7qo7x876ntwxfiegoo";
 const REASON = "It sent the board to a server";
 const REVOKED: InstalledAppView["run"] = { status: "revoked", reason: REASON };
-const REMOVED: InstalledAppView["run"] = { status: "removed", by: [{ store: "k", name: "Ghostly", reason: "Malware", at: 1 }] };
+const REMOVED: InstalledAppView["run"] = { status: "removed", by: [{ store: DEFAULT_STORE_KEY, name: "Ghostly", reason: "Malware", at: 1 }] };
 const SAID_REVOKED = `\u2068Chess\u2069 stopped. Its publisher revoked this version: \u2068${REASON}\u2069`;
 const SAID_REMOVED = "\u2068Chess\u2069 stopped. Removed by \u2068Ghostly\u2069: \u2068Malware\u2069";
 

@@ -11,6 +11,7 @@
  * as the person chooses; a `full` app covers the whole chat, with Back to it, and never sits beside it.
  */
 import { useSyncExternalStore } from "react";
+import { appFingerprint, appRefPublisher } from "@ghostly/core";
 import type { RunningApp } from "./broker";
 import type { AppTakedown } from "./open";
 import type { Translate } from "../../locales/translate";
@@ -29,12 +30,14 @@ export interface ChatApp {
   /** Where its manifest says it shows: `full` covers the whole chat, with Back to it, at every width. */
   view: "chat" | "full";
   running: RunningApp;
-  /** Opened with "Run anyway" (a version a store removed): Open again opens it the same way. */
+  /** Opened with "Run anyway" (a version a store removed): this run's alone, Open again asks without it. */
   runAnyway?: boolean;
   /** Stopped by the client, for this reason: the panel says why until the person closes it (WISP 1200 § Takedowns). */
   stopped?: AppTakedown;
   /** It lets the contact's app read a file now (WISP 1200 § A read lane to the contact): the header says so. */
   serving?: boolean;
+  /** Called once it leaves the chat (closed, or another app or Open again in its place): a stopped one's opener lets it go. */
+  release?: () => void;
 }
 
 /** The chat's contact as its header shows them. */
@@ -93,8 +96,10 @@ export function chatApp(linkId: string): ChatApp | undefined {
 }
 
 export function setChatApp(linkId: string, app: ChatApp | null): void {
+  const was = apps.get(linkId);
   if (app) apps.set(linkId, app);
   else if (!apps.delete(linkId)) return;
+  if (was?.release && was.release !== app?.release) was.release();
   changed();
 }
 
@@ -221,10 +226,12 @@ export function takeOpenRequest(linkId: string): OpenRequest | undefined {
 
 /**
  * "Chess with Ana": a panel's name, and a Desktop app window's title; "Chess · sharing a file with Ana" while it serves
- * the contact a file (`serving`). Only the title when opened alone. Each name keeps its own direction (an Arabic name in
+ * the contact a file (`serving`). Opened alone, given its `ref`: "Chess · app by <fingerprint>", as the web's bar says
+ * it, since its title is any words its publisher chose ("Ghostly"). Each name keeps its own direction (an Arabic name in
  * an English title, "Hunt!" in an Arabic one).
  */
-export function appWithContact(title: string, linkId: string | null, t: Translate, serving = false): string {
+export function appWithContact(title: string, linkId: string | null, t: Translate, serving = false, ref?: string): string {
   const contact = linkId ? appContact(linkId) : undefined;
-  return contact ? t(serving ? "apps.view.withSharing" : "apps.view.with", { title: isolate(title), name: isolate(contact.name) }) : title;
+  if (contact) return t(serving ? "apps.view.withSharing" : "apps.view.with", { title: isolate(title), name: isolate(contact.name) });
+  return ref ? t("apps.view.aloneTitle", { title: isolate(title), fingerprint: appFingerprint(appRefPublisher(ref)) }) : title;
 }

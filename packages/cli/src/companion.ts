@@ -29,6 +29,7 @@ import {
   isZ32Key,
   newDeviceSetSecret,
   randomBytes,
+  readForwarded,
   seedSigner,
   toBase64Url,
   utf8Encode,
@@ -270,6 +271,8 @@ export class CompanionManager {
   private readonly syncWaiters = new Set<() => void>();
   private readonly unsubscribes: (() => void)[] = [];
   private contactShapes = new Map<string, string>();
+  /** Each chat view's shape as `captureStateDeltas` last walked it. */
+  private readonly linkShapes = new WeakMap<LinkView, string>();
   private groupShapes = new Map<string, string>();
   private groupPinShapes = new Map<string, string>();
   private chatPinShapes = new Map<string, string>();
@@ -781,6 +784,9 @@ export class CompanionManager {
       })),
     ];
 
+    const currentSecret = roster.deviceSetSecret;
+    const secretChanged = nextSecret !== undefined && !bytesEqual(nextSecret, currentSecret);
+    currentSecret.fill(0);
     const secretToUse = nextSecret ?? roster.deviceSetSecret;
     const roleChanged = nextRole !== this.role;
     this.role = nextRole;
@@ -790,17 +796,7 @@ export class CompanionManager {
     secretToUse.fill(0);
     for (const revId of this.revokedIds) roster.revokeDevice(revId);
 
-    if (roleChanged) {
-      const snap = this.engine!.exportSnapshot();
-      this.engine = new CompanionSyncEngine({
-        deviceKey: signer.publicKey,
-        role: nextRole,
-        roster,
-        defaultMaxBatchBytes: LINK_MAX_BATCH_BYTES,
-        defaultMaxBatchItems: LINK_MAX_BATCH_ITEMS,
-      });
-      this.engine.restoreSnapshot(snap);
-    }
+    if (roleChanged) this.engine!.setRole(nextRole);
 
     for (const revId of newlyRevoked) {
       await this.closePeerLink(revId, false);
@@ -810,6 +806,8 @@ export class CompanionManager {
         peerDeviceId: revId,
       });
     }
+    // An open link keeps the pairing it was built from: on a new secret, every link reopens on it.
+    if (secretChanged) await this.closeAllPeerLinks(false);
 
     const wasEnabled = this.enabled;
     this.enabled = true;
@@ -1940,6 +1938,7 @@ export class CompanionManager {
       ...(typeof msg.sentAt === "number" ? { sentAt: Math.floor(msg.sentAt) } : {}),
       ...(msg.nick ? { nick: msg.nick } : {}),
       ...(msg.replyTo?.messageId ? { replyToId: msg.replyTo.messageId } : {}),
+      ...(readForwarded(msg.forwarded) ? { forwarded: msg.forwarded! } : {}),
       ...(msg.file ? { file: { id: msg.file.id, name: msg.file.name, size: msg.file.size, mime: msg.file.mime } } : {}),
     };
   }
@@ -1953,6 +1952,7 @@ export class CompanionManager {
       ...(msg.edit ? { edits: msg.edit.seq } : {}),
       ...(msg.member ? { member: msg.member } : {}),
       ...(msg.nick ? { nick: msg.nick } : {}),
+      ...(readForwarded(msg.forwarded) ? { forwarded: msg.forwarded! } : {}),
       ...(msg.mentioned
         ? { mentioned: true, ...(msg.mentionedByEdit ? { mentionedByEdit: true } : {}) }
         : msg.edit
@@ -2103,12 +2103,17 @@ export class CompanionManager {
   private captureStateDeltas(state: EngineState, persistEach: boolean): boolean {
     let changed = false;
     for (const link of state.links) {
+      // The engine keeps an unchanged chat's view: the same object, still held as its shape here, walks to no change
+      // (dropped, it is left; not dropped, its shape is the same), so it is not walked on every state.
+      const seen = this.linkShapes.get(link);
+      if (seen !== undefined && seen === this.contactShapes.get(link.id)) continue;
       const itemId = safeItemId(`contact:${link.id}`);
       const chatScope = `chat:${link.id}`;
       const wasDropped =
         Boolean(isCompanionScope(chatScope) && this.engine?.isScopeDropped(chatScope)) ||
         Boolean(this.engine?.hasTombstone("contacts", itemId));
       const shape = this.contactShapeOf(link);
+      this.linkShapes.set(link, shape);
       const prev = this.contactShapes.get(link.id);
       if (wasDropped && prev !== undefined) continue;
       if (isCompanionScope(chatScope)) this.engine?.undropScope(chatScope);
@@ -2389,6 +2394,7 @@ export class CompanionManager {
           : typeof existing?.payload.replyToId === "string"
             ? existing.payload.replyToId
             : undefined;
+      const forwarded = readForwarded(msg?.forwarded) ?? readForwarded(existing?.payload.forwarded);
       const fileObj = msg?.file && typeof msg.file === "object" ? (msg.file as Record<string, unknown>) : undefined;
       const existingFile =
         existing?.payload.file && typeof existing.payload.file === "object" && !Array.isArray(existing.payload.file)
@@ -2409,6 +2415,7 @@ export class CompanionManager {
           ...(sentAt !== undefined ? { sentAt } : {}),
           ...(nick ? { nick } : {}),
           ...(replyToId ? { replyToId } : {}),
+          ...(forwarded ? { forwarded } : {}),
           ...(fileObj && typeof fileObj.id === "string"
             ? {
                 file: {
@@ -2449,6 +2456,7 @@ export class CompanionManager {
             : undefined;
       const member = typeof msg?.member === "string" ? msg.member : typeof existing?.payload.member === "string" ? existing.payload.member : undefined;
       const nick = typeof msg?.nick === "string" ? msg.nick : typeof existing?.payload.nick === "string" ? existing.payload.nick : undefined;
+      const forwarded = readForwarded(msg?.forwarded) ?? readForwarded(existing?.payload.forwarded);
       const wasInitiallyMentioned = existing?.payload.mentioned === true && existing.payload.mentionedByEdit !== true;
       const mentionedByEdit =
         mentioned === true && (msg?.mentionedByEdit === true || (existing !== undefined && !wasInitiallyMentioned));
@@ -2466,6 +2474,7 @@ export class CompanionManager {
           timestamp: typeof msg?.timestamp === "number" ? Math.max(0, Math.floor(msg.timestamp)) : (typeof existing?.payload.timestamp === "number" ? existing.payload.timestamp : now),
           ...(member ? { member } : {}),
           ...(nick ? { nick } : {}),
+          ...(forwarded ? { forwarded } : {}),
           mentioned,
           ...(mentionedByEdit ? { mentionedByEdit: true } : {}),
         },
@@ -2664,6 +2673,7 @@ export class CompanionManager {
           ...(typeof msg.sentAt === "number" ? { sentAt: Math.floor(msg.sentAt) } : {}),
           ...(typeof msg.nick === "string" ? { nick: msg.nick } : {}),
           ...(typeof replyTo?.id === "string" ? { replyToId: replyTo.id } : {}),
+          ...(readForwarded(msg.forwarded) ? { forwarded: msg.forwarded as number } : {}),
           ...(file && typeof file.id === "string"
             ? {
                 file: {
@@ -2700,6 +2710,7 @@ export class CompanionManager {
           timestamp,
           ...(typeof msg.member === "string" ? { member: msg.member } : {}),
           ...(typeof msg.nick === "string" ? { nick: msg.nick } : {}),
+          ...(readForwarded(msg.forwarded) ? { forwarded: msg.forwarded as number } : {}),
           ...(msg.mentioned === true ? { mentioned: true } : {}),
         },
       });

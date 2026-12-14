@@ -12,7 +12,7 @@ import type { SparkNetwork, WalletNetwork } from "@ghostly/core";
 import type { ProfileChoice } from '../profiles/public';
 import type { ProofChallenge, ProofEvidence, ProofAdapter } from "@ghostly/core";
 import type { LinkParams, LinkPreview, PairedTransport, DeliveryMode } from "@ghostly/core";
-import type { CardIndexRow, CashuInspection, CashuOnchainQuoteRequest, CashuOnchainQuoteView, CashuOnchainSwapView, CashuOnchainWithdrawRequest, CompanionPairParams, CompanionStatusView, CompanionSyncResultView, EngineState, MessageDetailsView, MessageFile, MessagePage, PendingOnchainSwapView, PublicGraphView, PublicPostImageView, PublicPostsView, SavedMessage, SettingsPatch, StoredMessage, WalletCreate, WalletInstanceView, WalletRemove, WalletTestCoins, WalletType, TestCoinsResult, WakeSubscription } from "./types";
+import type { CardIndexRow, CashuInspection, CashuOnchainQuoteRequest, CashuOnchainQuoteView, CashuOnchainSwapView, CashuOnchainWithdrawRequest, CompanionPairParams, CompanionStatusView, CompanionSyncResultView, EngineState, GroupP2PCallPresence, GroupP2PCallSignal, GroupP2PCallSignalIn, MessageDetailsView, MessageFile, MessagePage, PendingOnchainSwapView, PublicGraphView, PublicPostImageView, PublicPostsView, SavedMessage, SettingsPatch, StoredMessage, WalletCreate, WalletInstanceView, WalletRemove, WalletTestCoins, WalletType, TestCoinsResult, WakeSubscription } from "./types";
 import type { NostrDraft, NostrDraftRequest, NostrLookupRequest, NostrLookupResult, NostrNoteView, NostrPublishResult } from "../nostr/types";
 import type { MessageChanges } from "./messageChanges";
 import type { GroupCallModerationAct, GroupCallSource, PlsMarketListingFrame, PlsMarketListingType } from "@ghostly/core";
@@ -387,6 +387,18 @@ export interface EngineApi {
    */
   setGroupTyping(params: { groupId: string; typing: boolean; kind?: TypingKind; status?: string }): void;
   /**
+   * This side came into a group's call without a call node, is still there (every 10 s, and whenever what it
+   * sends changes), or left it (WISP 603): said sealed on the group's open edges, never stored. False when a join finds
+   * the call full, or the group cannot carry it (a community, not active).
+   */
+  sendGroupP2PCallPresence(params: { groupId: string; presence: GroupP2PCallPresence }): boolean;
+  /**
+   * A WebRTC signal for one member in that call, on the edge to it alone; its SDP and candidates checked first (relay
+   * candidates alone with Hide my IP). False when it did not go. The members' signals for this side come as
+   * `group-call-p2p-signal` events.
+   */
+  sendGroupP2PCallSignal(params: { groupId: string; signal: GroupP2PCallSignal }): boolean;
+  /**
    * The person is using the app (`active`, on input: a key, a click, a touch), or a page knows they left (`idle`). The
    * engine says `idle` by itself 10 minutes after the last `active` (WISP 401 § Presence and status). Nothing is said
    * before a page's first word, nor while Settings `sharePresence` is off. `null` takes it back: frames say no
@@ -601,9 +613,11 @@ export interface EngineApi {
   /**
    * "My other device is lost or broken" (and "It wasn't me"), with the lock password and the name of the device that
    * stops. Errors start with `takeover-<reason>:`; nothing is written to the turn on one. `kind` is `start` when this
-   * device is the active one now (the pages start again into the gate).
+   * device is the active one now (the pages start again into the gate). Otherwise `screen` is a standby's screen
+   * (`cannot-check`: the turn read got no good answer, nothing was written), `result` the read's result, `state` the
+   * device's state after a `gated`, and `exhausted` marks an address that takes no further record.
    */
-  deviceTakeover(params: { password: string; name: string; lost?: boolean }): { kind: string; result?: string; state?: string };
+  deviceTakeover(params: { password: string; name: string; lost?: boolean }): { kind: string; screen?: string; result?: string; state?: string; exhausted?: true };
   /**
    * Reads the turn at the address of a device-set secret, as a device that holds no record of it (WISP 06 § A backup
    * restored where a device set exists): what a restore asks before it registers a bundle's profile. `d` is base64url.
@@ -643,9 +657,10 @@ export interface EngineApi {
   deviceSecretOfferDismiss(): void;
   /**
    * A device that is not the active one reads the turn now (its screen came back to the front) and the pages follow what
-   * it found. What a page may know of it: the kind of outcome and what to show, never a packet or a key.
+   * it found. What a page may know of it: the kind of outcome and what to show, never a packet or a key. `again`: Try
+   * again on a forced takeover that could not check which device is active (`DeviceGateView.unsettled`).
    */
-  deviceTurnCheck(): { kind: string; screen?: string; device?: string; state?: string; result?: string } | null;
+  deviceTurnCheck(params?: { again?: boolean }): { kind: string; screen?: string; device?: string; state?: string; result?: string } | null;
   /** "Your devices are now: ..." answered on a device that took a new secret: OK, or "This is wrong" (`wrong`), which keeps it out. */
   deviceSetNoticeSeen(params: { wrong?: boolean }): void;
   /** Companion peer sync (`companion-sync/1`, WISP 07): enrolled companion peers, cursors, and connection status. */
@@ -708,6 +723,8 @@ export interface EngineApi {
   appFetchFiles(params: { ref: string }): import("../engine/apps").AppRunStatus;
   /** The runner's entry, from the bundle checked again; refused when revoked, and when removed unless `runAnyway`. */
   appEntry(params: { ref: string; runAnyway?: boolean }): import("../engine/apps").AppRunEntry;
+  /** Refused with `stopped` once the version a frame runs (`digest`) is revoked, or removed unless run anyway: as its storage is. */
+  appRunnable(params: { ref: string; digest?: string }): void;
   /** One file of an installed app (`ghostly.file(path)`). */
   appFile(params: { ref: string; path: string; digest?: string }): Uint8Array;
   /** Where that file lies in this device's file storage, for a client that hands its bytes over itself; null where it cannot. */
@@ -826,14 +843,19 @@ export type EngineEvent =
   /** What changed in a history the client was sent whole already (`applyMessageChanges`): only those rows. */
   | ({ kind: "message-changes"; linkId: string } & MessageChanges)
   | { kind: "call-signal"; linkId: string; signal: string }
+  /** A member's WebRTC signal for this side's session in a group's call without a call node (WISP 603), checked; never stored. */
+  | { kind: "group-call-p2p-signal"; groupId: string; signal: GroupP2PCallSignalIn }
   /** Another page on this engine answered or declined the contact's call ringing in that chat: it rings here no more. */
   | { kind: "call-handled"; linkId: string }
   /** A contact's mini-app frame in a 1:1 chat (`apps/1`, WISP 1200 § In a chat), already checked; never stored. */
   | { kind: "app-frame"; linkId: string; event: import("@ghostly/core").AppFrameEvent }
   /** The contact's app asks for a range of a file this side's app serves (`appServe`): the page that served it answers. */
   | { kind: "app-range"; linkId: string; range: AppRangeAsk }
-  /** An update check of the installed mini-apps ran (WISP 1200 § Updates, § Takedowns): read them again. */
-  | { kind: "apps-checked" }
+  /**
+   * An update check of the installed mini-apps ran (WISP 1200 § Updates, § Takedowns), or one changed: read them again.
+   * `stores`: whether the stores changed too (read them again then). Absent, from an engine before it: they may have.
+   */
+  | { kind: "apps-checked"; stores?: boolean }
   /**
    * To a client that attached for marks: every history change up to `mark` was sent to it, after its attach and as
    * changes settle. `skipped`, once after its attach: the chats it was sent nothing of, as unchanged since its `since`; each
@@ -882,8 +904,9 @@ export interface KeptPayments { gone: string[] }
 /**
  * A state as a client across a copying boundary gets it (`copyingSink`, the extension's port): `payments` and `wallet`
  * are left out when they are the ones that client was sent last, and so is each payment that is (`keptPayments`), each
- * picture (`keptPictures`) and each chat's, group edge's and group's view (`keptViews`); the page keeps those.
+ * picture (`keptPictures`) and each chat's, group edge's and group's view (`keptViews`); the page keeps those. So are
+ * the escrows when they are the ones that client was sent last (`keptEscrows`: an absent `escrows` alone means none).
  */
-export type PostedState = Omit<EngineState, "payments" | "wallet"> & Partial<Pick<EngineState, "payments" | "wallet">> & { keptPictures?: KeptPictures; keptViews?: KeptViews; keptPayments?: KeptPayments };
+export type PostedState = Omit<EngineState, "payments" | "wallet"> & Partial<Pick<EngineState, "payments" | "wallet">> & { keptPictures?: KeptPictures; keptViews?: KeptViews; keptPayments?: KeptPayments; keptEscrows?: true };
 /** What a page hears from the peer: an event, a state that may leave out what it already has, or an answer. */
 export type PostedEvent = Exclude<EngineEvent, { kind: "state" }> | { kind: "state"; state: PostedState } | RpcResponse;

@@ -44,7 +44,7 @@ export function batchResponseMaxBytes(keyCount: number): number {
 
 /** Whether `status` on `POST <relay>/batch` means the relay only supports single `GET /<key>`. */
 export function isBatchUnsupportedStatus(status: number): boolean {
-  return status === 404 || status === 405 || status === 501;
+  return (BATCH_UNSUPPORTED_STATUSES as readonly number[]).includes(status);
 }
 
 /**
@@ -124,9 +124,26 @@ export function parseBatchMaxKeysError(body: Uint8Array | undefined): number | n
   return null;
 }
 
+/**
+ * Whether a `400` `POST /batch` body says one of the batch's keys is not a valid public key (`{"error":"Invalid public
+ * key"}`, as the self-hosted relay answers a well-formed key off the Ed25519 curve): an answer about that key, not about
+ * the relay's batch or its cap.
+ */
+export function isBatchKeyRefusal(body: Uint8Array | undefined): boolean {
+  if (!body || body.byteLength === 0) return false;
+  try {
+    const parsed: unknown = JSON.parse(utf8Decode(body));
+    return isPlainObject(parsed) && typeof parsed.error === "string" && /^invalid public key$/i.test(parsed.error.trim());
+  } catch {
+    return false;
+  }
+}
+
 interface CapabilityEntry {
   supported: boolean;
   maxKeys?: number;
+  /** When the learned cap lapses: a later successful batch keeps the cap but not past the TTL it was learned with. */
+  maxKeysUntil?: number;
   recordedAt: number;
   expiresAt: number;
 }
@@ -160,17 +177,22 @@ export class BatchCapabilityCache {
       this.entries.delete(relay);
       return undefined;
     }
-    return entry.supported ? entry.maxKeys : undefined;
+    if (!entry.supported || entry.maxKeysUntil === undefined || now >= entry.maxKeysUntil) return undefined;
+    return entry.maxKeys;
   }
 
   mark(relay: string, supported: boolean, now = Date.now(), maxKeys?: number): void {
     if (this.ttlMs === 0) return;
     const prev = this.entries.get(relay);
     const prevValid = !!prev && now >= prev.recordedAt && now < prev.expiresAt;
-    const keptMax = supported ? (maxKeys ?? (prevValid ? prev.maxKeys : undefined)) : undefined;
+    const kept = !supported ? undefined
+      : maxKeys !== undefined ? { maxKeys, maxKeysUntil: now + this.ttlMs }
+      : prevValid && prev.maxKeys !== undefined && prev.maxKeysUntil !== undefined && now < prev.maxKeysUntil
+        ? { maxKeys: prev.maxKeys, maxKeysUntil: prev.maxKeysUntil }
+        : undefined;
     this.entries.set(relay, {
       supported,
-      ...(keptMax !== undefined ? { maxKeys: keptMax } : {}),
+      ...kept,
       recordedAt: now,
       expiresAt: now + this.ttlMs,
     });
