@@ -291,6 +291,35 @@ describe("a card whose text reaches the floor once the session is open", () => {
   }, 30_000);
 });
 
+describe("an update of the card while it goes again", () => {
+  it("takes the next number: the restore that took its number meanwhile does not swallow it", async () => {
+    cardRestoreTiming.everyMs = 2_000;
+    cleanup.push(async () => { cardRestoreTiming.everyMs = CARD_RESTORE_EVERY_MS; });
+    const running = readStatusCard({ ...TASK, status: "running", progress: 25 })!;
+    const t = await setup();
+    await vi.waitFor(() => expect(t.view().sessionOffers?.peer).toContain(STATUS_CARD_CAPABILITY));
+    const bare = { ...floored("U", running, { cardRestore: undefined, timestamp: Date.now() - 5_000 }), linkId: t.id };
+    await db.putMessage(bare);
+    // The bot's update reads the row; the floor says the card went bare, and its restore takes edit 1 before the update
+    // is written. The contact takes the restore as edit 1, and would drop (and confirm) an update under the same number.
+    const read = db.getMessage.bind(db);
+    let raced = false;
+    const spy = vi.spyOn(db, "getMessage").mockImplementation(async (chat: string, id: string) => {
+      const row = await read(chat, id);
+      if (!raced && id === bare.id) {
+        raced = true;
+        await t.node.cardWentBare(t.id, bare);
+        await vi.waitFor(async () => expect((await db.getMessages(t.id)).find(m => m.id === bare.id)?.edit).toMatchObject({ seq: 1, restore: true }), { timeout: 10_000, interval: 100 });
+      }
+      return row;
+    });
+    cleanup.push(async () => spy.mockRestore());
+    expect((await t.node.editMessage({ linkId: t.id, messageId: bare.id, text: statusCardText(taskCard), card: taskCard })).error).toBeNull();
+    await vi.waitFor(() => expect(t.contactEdits.map(e => [e.e, (e.sc as { status?: string } | undefined)?.status])).toEqual([[1, "running"], [2, "done"]]), { timeout: 15_000, interval: 250 });
+    await vi.waitFor(async () => expect((await db.getMessages(t.id)).find(m => m.id === bare.id)).toMatchObject({ card: taskCard, edit: { seq: 2 } }));
+  }, 40_000);
+});
+
 describe("a contact that says edit/1 again and again", () => {
   it("costs one look through the history, not one per time: the flips coalesce, and a card due since still goes after the gap", async () => {
     // The gap is 30 s, most of this file's run: a shorter one still holds the flips and the 2 s wait below.

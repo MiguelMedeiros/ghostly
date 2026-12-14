@@ -154,6 +154,33 @@ describe("asking the node", () => {
     for (const url of ["wss://sfu.ghostly.test", "ws://127.0.0.1:47120", "ws://localhost:7880", "ws://[::1]:7880"])
       await expect(askWith(url, true), url).resolves.toMatchObject({ url });
   });
+
+  it("a wss:// address is an origin on the public internet: no local or private host, path, query or credentials", async () => {
+    const reply = (url: string) => vi.fn(async () => Response.json({ url, token: "t", room: `g_${g}`, identity: me.pubKeyZ32, expiresIn: 600 })) as unknown as typeof fetch;
+    const failed = "call.ghostly.test could not start the group's call. Try again later.";
+    for (const url of ["wss://127.0.0.1:9222/devtools/browser/x", "wss://127.0.0.1:7880", "wss://localhost:8443", "wss://sfu.localhost", "wss://[::1]:8443",
+      "wss://[::]:7880", "wss://[fe80::1]:7880", "wss://[fd00::1]:7880", "wss://0.0.0.0:7880", "wss://10.0.0.5", "wss://172.16.3.4", "wss://192.168.1.20:7880",
+      "wss://169.254.169.254", "wss://sfu", "wss://sfu.lan", "wss://user:pass@sfu.ghostly.test", "wss://sfu.ghostly.test/custom/path", "wss://sfu.ghostly.test/?x=1",
+      "wss://sfu.ghostly.test/#x"])
+      await expect(ask(reply(url)), url).rejects.toThrow(failed);
+    for (const url of ["wss://sfu.ghostly.test", "wss://sfu.ghostly.test:7880", "wss://sfu.ghostly.test/", "wss://203.0.113.7"])
+      await expect(ask(reply(url)), url).resolves.toMatchObject({ url });
+  });
+
+  it("a pass's ICE servers are STUN and TURN ones only, each TURN one with its username and credential: a bad entry is left out, not handed to the browser", async () => {
+    const iceServers = [
+      { urls: "" }, { urls: "http://turn.ghostly.test" }, { urls: ["", "stun:stun.ghostly.test:3478", 7] },
+      { urls: "turn:turn.ghostly.test:3478" }, { urls: "turns:turn.ghostly.test:5349", username: "u" }, { urls: "turn:turn.ghostly.test:3478", username: " ", credential: "c" },
+      { urls: ["turn:turn.ghostly.test:3478?transport=tcp", "turns:turn.ghostly.test:5349"], username: "u", credential: "c" },
+    ];
+    const pass = await ask(vi.fn(async () => Response.json({ url: "wss://sfu.ghostly.test", token: "t", room: `g_${g}`, identity: me.pubKeyZ32, expiresIn: 600, iceServers })) as unknown as typeof fetch);
+    expect(pass.iceServers).toEqual([
+      { urls: ["stun:stun.ghostly.test:3478"] },
+      { urls: ["turn:turn.ghostly.test:3478?transport=tcp", "turns:turn.ghostly.test:5349"], username: "u", credential: "c" },
+    ]);
+    const none = await ask(vi.fn(async () => Response.json({ url: "wss://sfu.ghostly.test", token: "t", room: `g_${g}`, identity: me.pubKeyZ32, expiresIn: 600, iceServers: [{ urls: "turn:t.ghostly.test" }] })) as unknown as typeof fetch);
+    expect(none.iceServers).toBeUndefined();
+  });
 });
 
 interface Inner { groups: Groups & { sessions: Map<string, { state: { meta?: GroupMeta }; roster: Roster }> } }
