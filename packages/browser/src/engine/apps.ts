@@ -1248,22 +1248,31 @@ export class Apps {
   private async storeRecord(key: string): Promise<AddedAppStore | undefined> {
     return (await this.records()).get(key);
   }
-  /** A write of the stores' records: what is asked while it runs waits for it, as a read of IndexedDB would; one that fails leaves what was held. */
-  private async writeStores(write: (records: IDBObjectStore, held: Map<string, AddedAppStore>) => IDBRequest, apply: (held: Map<string, AddedAppStore>) => void): Promise<void> {
+  /**
+   * A write of the stores' records: what is asked while it runs waits for it, as a read of IndexedDB would; one that fails
+   * leaves what was held. With `unless`, it is not written when that holds of the records as the writes before it left them.
+   */
+  private async writeStores(write: (records: IDBObjectStore, held: Map<string, AddedAppStore>) => IDBRequest, apply: (held: Map<string, AddedAppStore>) => void,
+    unless?: (held: Map<string, AddedAppStore>) => boolean): Promise<boolean> {
     const before = this.records();
     const written = before.then(async (held) => {
+      if (unless?.(held)) return false;
       await committed(write((await this.writing(STORES.appStores)).objectStore(STORES.appStores), held));
       apply(held);
       this.views = null;
+      return true;
     });
     const after = written.then(() => before, () => before);
     this.heldStores = after;
     after.catch(() => { if (this.heldStores === after) this.heldStores = null; });
-    await written;
+    return written;
   }
-  private async putStore(record: AddedAppStore): Promise<void> {
-    await this.writeStores((records) => records.put(record), (held) => held.set(record.key, record));
+  /** Puts a store's record; with `was`, only over that record (one written meanwhile, a Remove, is not written over). */
+  private async putStore(record: AddedAppStore, was?: AddedAppStore): Promise<boolean> {
+    const put = await this.writeStores((records) => records.put(record), (held) => held.set(record.key, record),
+      was && ((held) => held.get(record.key) !== was));
     await this.keepStoreRevocations(record);
+    return put;
   }
   /**
    * Keeps on each installed app the revocations a store's index carries of its versions: a client keeps every
@@ -1961,9 +1970,18 @@ export class Apps {
       // Nothing to keep but when it was read: held here, not written (the whole index would be written with it).
       const unchanged = now === s && next.index === s.index && next.digest === s.digest && next.problem === s.problem && next.equivocation === s.equivocation
         && next.problemStatus === s.problemStatus && next.copyUrl === s.copyUrl;
-      if (unchanged) (await this.records()).set(s.key, next);
-      else await this.putStore(next);
-      out.push(this.summary(next));
+      // Only over the record judged: one written since (a Remove, an Add) is not written over with what was read before it.
+      let kept: boolean;
+      if (unchanged) {
+        const held = await this.records();
+        kept = held.get(s.key) === now;
+        if (kept) held.set(s.key, next);
+      } else kept = await this.putStore(next, now);
+      if (kept) out.push(this.summary(next));
+      else {
+        const since = await this.storeRecord(s.key);
+        if (since && !since.removed) out.push(this.summary(since));
+      }
     }
     return out;
   }
