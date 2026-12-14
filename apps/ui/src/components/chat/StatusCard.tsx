@@ -5,7 +5,7 @@ import { useMinuteClock } from "../../hooks/useMinuteClock";
 import { externalLinkProps } from "../../lib/externalLink";
 import { agoIn } from "../../lib/relativeTime";
 import { clockTime } from "../../lib/time";
-import { STATUS_TONE, durationIn, isFinished, taskElapsed, type ShownCard } from "../../lib/statusCards";
+import { STATUS_TONE, cardLinkText, durationIn, isFinished, taskElapsed, type ShownCard } from "../../lib/statusCards";
 import { RoutineView } from "./RoutineCard";
 import { UsageView } from "./UsageMeter";
 
@@ -111,7 +111,7 @@ function TaskView({ card, time, marks, end }: { card: TaskCard; time?: ReactNode
               {links.map((link, i) => (
                 <li key={i} className="min-w-0 [overflow-wrap:anywhere]">
                   <a data-testid="status-card-link" {...externalLinkProps(link.url)} className="text-link underline decoration-dotted" dir="ltr">
-                    <bdi>{link.label ?? cardLinkHost(link.url)}</bdi>
+                    <bdi>{cardLinkText(link)}</bdi>
                   </a>
                   <span className="text-text-primary/80"> {cardLinkHost(link.url)}</span>
                 </li>
