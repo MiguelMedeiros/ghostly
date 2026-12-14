@@ -7,7 +7,7 @@ import {
   type EscrowRole,
   type PlsMarketListingType,
 } from "@ghostly/core";
-import { CliError, shownValue } from "./errors";
+import { CliError, secretValue, shownValue } from "./errors";
 import { PROPOSE_LIMITS } from "./escrowLimits";
 import { guardText } from "./secretGuard";
 import { shellWord } from "./shellWord";
@@ -58,8 +58,10 @@ function toEscrowCliError(error: unknown): never {
       { reason: error.code },
     );
   }
-  if (error instanceof Error && /^Escrow .+ not found$/u.test(error.message)) {
-    throw new CliError("not_found", `${error.message} (ghostly escrow list)`);
+  // The engine's words carry the id whole: a secret-shaped or long one is described, as `shownValue` does.
+  const notFound = error instanceof Error ? /^Escrow ([\s\S]+) not found$/u.exec(error.message) : null;
+  if (notFound) {
+    throw new CliError("not_found", `Escrow ${secretValue(notFound[1]) ?? notFound[1]} not found (ghostly escrow list)`);
   }
   // An explorer that did not answer, or answered an error (the engine's `EscrowExplorerError`, read by its name): try
   // again later, with the explorer named. Before, a refused connection was `engine` "fetch failed".

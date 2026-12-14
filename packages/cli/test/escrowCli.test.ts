@@ -501,6 +501,38 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
       expect(listed.escrows.filter((e) => !["testnet", "signet", "mutinynet"].includes(e.network))).toEqual([]);
     });
 
+    it("answers an unknown <escrow> not_found describing a secret-shaped or long word, as other refusals do, and quotes a short id", { timeout: 120_000 }, async () => {
+      // The engine's `Escrow <id> not found` was passed on, the word whole (docs/CLI.md "Secrets stay hidden").
+      const address = "tb1p0nhum0qksu4ryzq7z03vgvf3hth0j4r8yhtgpcmma8ms704f97wq74qx9k";
+      const commands: [string, string[]][] = [
+        ["status", []],
+        ["cancel", []],
+        ["fund", []],
+        ["dispute", ["--reason", "Never delivered"]],
+        ["release", []],
+        ["refund", []],
+        ["arbitrate", ["--award", "seller"]],
+        ["sweep", [address]],
+        ["join", ["--chat", groupRef, "--role", "buyer"]],
+      ];
+      const words: [string, string][] = [
+        [`nsec1${"q".repeat(58)}`, "(a private key)"],
+        [`cashuB${"o2F0gaNhaUgA".repeat(6)}`, "(a Cashu token)"],
+        [`nostr+walletconnect://${"a".repeat(64)}?relay=wss://r.example&secret=${"b".repeat(64)}`, "(a wallet connection link)"],
+        [Array.from({ length: 12 }, () => "abandon").join(" "), "(a 95-character word)"],
+        ["e".repeat(41), "(a 41-character word)"],
+      ];
+      for (const [command, extra] of commands) {
+        for (const [word, said] of words) {
+          const refused = error(await ghostly(["--home", dir, "escrow", command, word, ...extra]), "not_found", 3);
+          expect(refused.message, `${command} ${said}`).toBe(`Escrow ${said} not found (ghostly escrow list)`);
+          expect(JSON.stringify(refused)).not.toContain(word);
+        }
+        const short = error(await ghostly(["--home", dir, "escrow", command, "esc_nothere1", ...extra]), "not_found", 3);
+        expect(short.message, command).toBe("Escrow esc_nothere1 not found (ghostly escrow list)");
+      }
+    });
+
     it("reads the test networks the same way: any case, spaces at the ends, named as the engine names them", { timeout: 60_000 }, async () => {
       for (const [spelling, network] of [["Testnet", "testnet"], [" signet ", "signet"], ["MUTINYNET", "mutinynet"]] as const) {
         const taken = ok(await propose(`Network ${spelling}`, "--network", spelling)) as { escrow: { network: string } };
