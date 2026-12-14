@@ -26,6 +26,7 @@ import {
   isZ32Key,
   newDeviceSetSecret,
   randomBytes,
+  sanitizeDisplayText,
   seedSigner,
   toBase64Url,
   utf8Decode,
@@ -270,6 +271,12 @@ export function encodeCompanionPairingCode(params: {
   const base = `${PAIRING_URI_PREFIX}${params.deviceSetSecret}:${params.deviceKey}:${params.role}`;
   if (!params.name?.trim()) return base;
   return `${base}:${toBase64Url(utf8Encode(params.name.trim().slice(0, 64)))}`;
+}
+
+/** The name a paired device shows: the one typed, else the code's, without direction or invisible characters. */
+function pairedName(typed: string | undefined, fromCode: string | undefined): { name?: string } {
+  const name = sanitizeDisplayText(typed?.trim() || fromCode || "", 64);
+  return name ? { name } : {};
 }
 
 /**
@@ -853,7 +860,7 @@ export class CompanionPeerManager {
         deviceId,
         key: peer.key,
         role: peer.role,
-        name: peer.name ?? null,
+        name: (peer.name && sanitizeDisplayText(peer.name, 64)) || null,
         connected,
         ...(this.rePairDeviceIds.has(deviceId) ? { needsRePair: true as const } : {}),
         peerCursors: this.engine!.getPeerCursors(deviceId),
@@ -975,7 +982,7 @@ export class CompanionPeerManager {
       parsedPeer = {
         key: fromCode.key,
         role: params.peerRole ?? fromCode.role,
-        ...(params.name?.trim() ? { name: params.name.trim().slice(0, 64) } : fromCode.name ? { name: fromCode.name } : {}),
+        ...pairedName(params.name, fromCode.name),
       };
       codeSecret = fromCode.deviceSetSecret;
     } else if (params.peerKey !== undefined && params.peerKey.trim()) {
@@ -983,7 +990,7 @@ export class CompanionPeerManager {
       parsedPeer = {
         key: spec.key,
         role: params.peerRole ?? spec.role,
-        ...(params.name?.trim() ? { name: params.name.trim().slice(0, 64) } : spec.name ? { name: spec.name } : {}),
+        ...pairedName(params.name, spec.name),
       };
     }
 
@@ -998,15 +1005,19 @@ export class CompanionPeerManager {
 
     const peerById = new Map<string, PersistedPeerDevice>();
     for (const p of this.peers) peerById.set(deviceKeyZ32(fromBase64Url(p.key)), { ...p });
+    const pairedPeerId = parsedPeer ? deviceKeyZ32(parsedPeer.key) : null;
 
-    if (parsedPeer) {
+    if (parsedPeer && pairedPeerId) {
       if (bytesEqual(parsedPeer.key, signer.publicKey)) {
         explicitSecret?.fill(0);
         throw new Error("companion-self-key: Cannot pair this device with its own companion key.");
       }
-      const peerId = deviceKeyZ32(parsedPeer.key);
-      this.revokedIds.delete(peerId);
-      peerById.set(peerId, {
+      // A device revoked here comes back only when the caller says so: an old code of a lost device is not enough.
+      if (this.revokedIds.has(pairedPeerId) && params.readmitRevoked !== true) {
+        explicitSecret?.fill(0);
+        throw new Error("companion-revoked-device: This device was revoked here. Pair it again only if it is yours.");
+      }
+      peerById.set(pairedPeerId, {
         key: toBase64Url(parsedPeer.key),
         role: parsedPeer.role,
         ...(parsedPeer.name ? { name: parsedPeer.name } : {}),
@@ -1032,6 +1043,13 @@ export class CompanionPeerManager {
 
     const currentSecret = roster.deviceSetSecret;
     const secretChanged = explicitSecret !== undefined && !bytesEqual(explicitSecret, currentSecret);
+    // A code's secret replaces this device set's: every other companion drops out until re-paired. Only when asked to.
+    if (secretChanged && params.replaceSecret !== true && updatedPeers.some((p) => deviceKeyZ32(fromBase64Url(p.key)) !== pairedPeerId)) {
+      explicitSecret.fill(0);
+      currentSecret.fill(0);
+      throw new Error("companion-replaces-secret: This code replaces the shared secret. Your other companions would need to pair again.");
+    }
+    if (pairedPeerId) this.revokedIds.delete(pairedPeerId);
     const secretToUse = explicitSecret ? Uint8Array.from(explicitSecret) : currentSecret;
     if (explicitSecret) {
       explicitSecret.fill(0);
@@ -1068,7 +1086,6 @@ export class CompanionPeerManager {
     secretToUse.fill(0);
     for (const revId of this.revokedIds) roster.revokeDevice(revId);
 
-    const pairedPeerId = parsedPeer ? deviceKeyZ32(parsedPeer.key) : null;
     if (pairedPeerId) this.rePairDeviceIds.delete(pairedPeerId);
     if (secretChanged) {
       for (const p of updatedPeers) {
