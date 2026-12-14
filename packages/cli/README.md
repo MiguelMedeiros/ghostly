@@ -500,7 +500,9 @@ commands' (see `src/api.ts`). Errors: `{"id":…,"error":{"code","message","deta
 The methods that move money, or choose where it comes from (`pay`, `chat.pay|payRequest|accept`, `payment.reclaim`,
 `wallet.receive|faucet|remove|redeem`, `escrow.propose|join|fund|release|refund|arbitrate|cancel|sweep`), take only the
 keys their command sends: any other is refused before anything moves (`bad_request`, naming it, with `details.unknown`
-and `details.takes`), so a misspelt `maxFee` never pays without a fee cap.
+and `details.takes`), so a misspelt `maxFee` never pays without a fee cap. So do the methods that ask for money, split
+a disputed escrow, price a listing, or say where money is received or kept (`chat.request`, `escrow.dispute`,
+`escrow.market.post`, `wallet.mint.add`, `lightning.default`): a misspelt `network` never asks a contact for test coins.
 
 The daemon's first line on every connection is `{"greeting":{"pid":…,"at":…,"proof":"<hex>"}}`, which a program
 that does not check it can skip. Before it writes anything, a program can check that the socket is the profile's
