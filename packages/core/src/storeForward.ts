@@ -7,6 +7,7 @@ import { encrypt, tryDecrypt } from "./crypto";
 import { isPublicAddress } from "./domainProofs";
 import { identityFromSeed, identityFromSeedB64, publicKeyFromZ32, sign, verify, type Identity } from "./identity";
 import type { LinkParams } from "./invite";
+import { underLocalSuffix } from "./localNames";
 import { measureRecords, MAX_DNS_PACKET_BYTES, type GhostRecord, type SignedPacket } from "./pkarr";
 
 /**
@@ -45,6 +46,15 @@ export const HOLD_LIMITS = {
  * fetched. Dated back, a sender up to about eleven minutes ahead is read by them.
  */
 export const HOLD_DATED_BACK_MS = 10 * 60_000;
+
+/**
+ * What a file takes of one bundle: its bytes and a video's poster, which rides in the header's meta (up to 12 KiB,
+ * ~16 KiB as base64url). The 4 KiB a sender keeps below `maxBundleBytes` covers the header's other fields, a name and a
+ * reply, not that: a video just under the limit was held, sealed past one bundle and failed.
+ */
+export function heldFileBytes(file: { size: number; video?: { poster?: string } }): number {
+  return file.size + (file.video?.poster?.length ?? 0);
+}
 
 export type HoldKind = "text" | "file" | "pay-req" | "manifest";
 const KINDS: readonly string[] = ["text", "file", "pay-req", "manifest"];
@@ -268,9 +278,6 @@ export class HoldKeys {
   }
 }
 
-/** Names only a local network answers (RFC 6762, RFC 8375, ICANN's .internal, and the usual router ones). */
-const LOCAL_SUFFIXES = ["localhost", "local", "internal", "lan", "home", "home.arpa", "localdomain", "intranet", "corp"];
-
 /**
  * A URL a bundle or manifest may be fetched from. The contact chose it and this device fetches it on its own, so it
  * is HTTPS, without a user or password, at a public name or a public IPv4 address: never this machine or its network.
@@ -286,7 +293,7 @@ export function isHoldUrl(value: unknown, loopback = false): value is string {
   if (url.username || url.password) return false;
   const host = url.hostname.toLowerCase().replace(/\.+$/, "");
   if (loopback && url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(host)) return true;
-  if (url.protocol !== "https:" || !host.includes(".") || host.startsWith("[") || LOCAL_SUFFIXES.some(s => host === s || host.endsWith(`.${s}`))) return false;
+  if (url.protocol !== "https:" || !host.includes(".") || host.startsWith("[") || underLocalSuffix(host)) return false;
   // A URL's IPv4 host is always written as four decimal numbers, whatever form it was given in.
   return !/^\d+\.\d+\.\d+\.\d+$/.test(host) || isPublicAddress(Uint8Array.from(host.split("."), Number));
 }

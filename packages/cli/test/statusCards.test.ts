@@ -388,6 +388,16 @@ describe("a task's pull request state, checks, tags and parent", () => {
     await expect(callApi(ctx, "task.send", { chat: "Sala de Máquinas", card: { title: "Codec", parent: "epic-1" } })).resolves.toMatchObject({ group: "g1" });
   });
 
+  it("describe a secret given as the task or its parent, not say it back", async () => {
+    const { ctx } = fake();
+    const nsec = `nsec1${"q".repeat(58)}`;
+    await expect(callApi(ctx, "task.update", { chat: "Coordinator", task: nsec, card: { progress: 10 } })).rejects.toMatchObject({ code: "not_found",
+      message: "No task (a private key) of yours in this chat: send it first with ghostly task send" });
+    // Past the card's own secret check (--force): the parent's refusal still does not say it.
+    await expect(callApi(ctx, "task.send", { chat: "Coordinator", card: { title: "Codec", parent: nsec }, force: true })).rejects.toMatchObject({ code: "not_found",
+      message: "--parent: no task (a private key) of yours in this chat: send the parent first" });
+  });
+
   it("an update sets them, merges the pull request field by field, and replaces the tags", async () => {
     const { ctx, rows } = fake();
     await callApi(ctx, "task.send", { chat: "Coordinator", card: { id: "codec", title: "Codec", pr: { url: "https://github.com/o/r/pull/612", number: 612, state: "draft" }, tags: ["core"] } });
@@ -631,6 +641,8 @@ describe("routines", () => {
     // Unix seconds are refused with the milliseconds they mean: they were a card dated January 1970.
     expect(() => params("routine send", ["g1", "--name", "Backup", "--schedule", "every hour", "--next", "1791849403"])).toThrow(expect.objectContaining({ code: "usage", message: "--next takes milliseconds, not seconds: 1791849403000" }));
     expect(params("routine update", ["g1", "nightly", "--next", "1791849403000"])).toMatchObject({ card: { nextRunAt: 1791849403000 } });
+    // So were a year alone and a date without its dashes.
+    for (const next of ["2027", "20261225"]) expect(() => params("routine update", ["g1", "nightly", "--next", next])).toThrow(expect.objectContaining({ code: "usage", message: expect.stringMatching(new RegExp(`^--next takes a time in milliseconds or a date: .*, not "${next}"$`)) }));
     expect(() => params("routine send", ["g1"])).toThrow(expect.objectContaining({ code: "usage", message: expect.stringMatching(/^--name and --schedule are needed/) }));
     expect(() => params("routine send", ["g1", "--name", "Nightly"])).toThrow(expect.objectContaining({ code: "usage", message: expect.stringMatching(/^--schedule is needed/) }));
   });
@@ -736,6 +748,36 @@ describe("routines", () => {
       expect((send("2001-01-01").card as { nextRunAt: number }).nextRunAt).toBe(Date.UTC(2001, 0, 1));
       expect((params("routine send", ["g1", "--json", `{"name":"r","schedule":"d","nextRunAt":${Date.UTC(2028, 0, 1)}}`]).card as { nextRunAt: number }).nextRunAt).toBe(Date.UTC(2028, 0, 1));
     } finally {
+      if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone;
+    }
+  });
+
+  it("refuse a date with no year, a negative number and milliseconds before 2000 as a usage error (exit 2) that names the flag and the date forms", () => {
+    const zone = process.env.TZ;
+    try {
+      process.env.TZ = "America/Sao_Paulo";
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 10, 7, 12) });
+      const next = (value: string) => (params("routine send", ["g1", "--name", "r", "--schedule", "every day", "--next", value]).card as { nextRunAt: number }).nextRunAt;
+      const refused = (value: string) => expect(() => next(value), value).toThrow(expect.objectContaining({ code: "usage", message: `--next takes a date with its year, or milliseconds from 2000: 2026-09-30 or 2026-09-30 01:00 (no zone: local time; a date alone is its midnight), 2026-09-30T01:00:00Z or 2026-09-30T01:00+02:00, not ${JSON.stringify(value)}` }));
+      // Before, the year left out was 2001 (Nov 31 was 2001-12-01), 99 was 1999, and the digits were milliseconds since 1970.
+      for (const value of ["Dec 25 10:00", "Nov 8", "Nov 31", "20 Nov", "11/20", "1 2", "1/2", "Dec 25 10:00 GMT+0200", "Dec 25 10:00-03:00", "Dec 25 10:00 GMT+2", "Dec 25 10:00 +2", "Dec 25 UTC+3", "Dec 25 (UTC-3)", "Dec 25 GMT+0300", "Dec 25 10:00 (UTC-3)", "Dec 25, 10:00 PM -3", "Dec 25 10:00 AM +0200", "Dec 25 10:00 pm +2", "Dec 25 1:2", "Dec 25 10:00:00:00", "Dec 25 1:00:00:00 PM", "Dec 25, 10:00 +0200 +0300", "Dec 25 10:00 +02 +03", "Dec 25 10:00 EST +2", "-5", "Nov 8 99", "Dec 25 1000", "1999-12-31", "1969-12-31", "100000000000", String(Date.UTC(2000, 0, 1) - 1)]) refused(value);
+      // A year written in full or in two digits, and a time past from 2000, stay taken.
+      expect(next("Nov 8 26")).toBe(new Date(2026, 10, 8).getTime());
+      expect(next("30 Sep 26 10:00")).toBe(new Date(2026, 8, 30, 10).getTime());
+      expect(next("Wed, 30 Sep 2026 01:00:00 GMT")).toBe(Date.UTC(2026, 8, 30, 1));
+      expect(next("Dec 25 10:00 2026")).toBe(new Date(2026, 11, 25, 10).getTime());
+      expect(next("10:00 Dec-25 2026")).toBe(new Date(2026, 11, 25, 10).getTime());
+      // A zone, a one-digit offset or a comment in parentheses is no year, and does not hide one.
+      expect(next("Dec 25 2026 10:00 GMT+2")).toBe(Date.UTC(2026, 11, 25, 8));
+      expect(next("Dec 25 2026 UTC+3")).toBe(Date.UTC(2026, 11, 24, 21));
+      expect(next("Dec 25 2026 (UTC-3)")).toBe(new Date(2026, 11, 25).getTime());
+      expect(next("Dec 25 2026 10:00 PM -3")).toBe(Date.UTC(2026, 11, 26, 1));
+      expect(next("12/25/2026 10:00 PM")).toBe(new Date(2026, 11, 25, 22).getTime());
+      expect(next("2026-11-20T10:00-03:00")).toBe(Date.UTC(2026, 10, 20, 13));
+      expect(next("2000-01-01")).toBe(new Date(2000, 0, 1).getTime());
+      expect(next(String(Date.UTC(2000, 0, 1)))).toBe(Date.UTC(2000, 0, 1));
+    } finally {
+      vi.useRealTimers();
       if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone;
     }
   });

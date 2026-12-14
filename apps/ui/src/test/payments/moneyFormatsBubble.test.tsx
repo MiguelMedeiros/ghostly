@@ -169,6 +169,22 @@ describe("a BOLT 12 offer", () => {
     bubble(bolt12Offer({ description: "tips" }));
     expect(screen.getByTestId("money-network")).toHaveTextContent("Real money");
   });
+
+  // An amount not a whole number of sats is said in millisats: grouped as every other amount, "1 millisat" for one.
+  it.each([
+    ["en", "1 millisat", "1,001 millisats", "18,446,744,073,709,551,615 millisats"],
+    ["pt", "1 millisat", "1.001 millisats", "18.446.744.073.709.551.615 millisats"],
+    ["fr", "1 millisat", "1\u202f001 millisats", "18\u202f446\u202f744\u202f073\u202f709\u202f551\u202f615 millisats"],
+    ["ar", "1 millisat", "1,001 millisats", "18,446,744,073,709,551,615 millisats"],
+  ] as const)("%s: 1 millisat in the singular, 1,001 and the largest amount grouped, every digit kept", (language, one, thousandAndOne, largest) => {
+    const said = (amountMsat: bigint) => {
+      const { unmount } = renderApp(<MessageBubble message={message(bolt12Offer({ amountMsat }))} peerPubKey="peer" />, { language });
+      const text = within(screen.getByTestId("bolt12-bubble")).getByText(/millisat/).textContent;
+      unmount();
+      return text;
+    };
+    expect([said(1n), said(1001n), said(2n ** 64n - 1n)]).toEqual([one, thousandAndOne, largest]);
+  });
 });
 
 describe("an Ark address", () => {

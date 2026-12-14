@@ -36,6 +36,17 @@ function written({ format, loose }: Held, at: number): string {
 }
 
 const clocks = new Map<string, Held>();
+const formats = new Map<string, Held>();
+
+/**
+ * Drops the formatters kept by `clockTime` and `formatAt`: each writes in the time zone it was built in, so after a change
+ * of the device's zone (a trip) a kept one would name a day found in the new zone by the old zone's date. Called where
+ * the zone change is seen (`rowDaysReader`, `useZone`); the next call builds them again in the new zone.
+ */
+export function forgetFormats(): void {
+  clocks.clear();
+  formats.clear();
+}
 
 /**
  * A time of day ("14:05", "2:05 PM", "٢:٠٥ م") in the app's language when one is given, else as this device writes it,
@@ -51,8 +62,6 @@ export function clockTime(at: number, language?: Language): string {
   return written(clock, at);
 }
 
-const formats = new Map<string, Held>();
-
 /**
  * A date or time written with `options` in the app's language when one is given, else as this device writes it (the
  * chat's Tech Info, its connection panel and history), with one formatter per language and options.
@@ -64,4 +73,12 @@ export function formatAt(at: number, options: Intl.DateTimeFormatOptions, langua
   let format = formats.get(key);
   if (!format) { format = hold(new Intl.DateTimeFormat(locale, options)); formats.set(key, format); }
   return written(format, at);
+}
+
+/**
+ * `formatAt`, with the year when `at` falls in another calendar year than `now` on this device's clock (its own year,
+ * not UTC's): "Dec 3, 14:05" alone reads as this December. Two formatters per language and options at most.
+ */
+export function formatAtWithYear(at: number, options: Intl.DateTimeFormatOptions, language?: Language, now = Date.now()): string {
+  return formatAt(at, new Date(at).getFullYear() === new Date(now).getFullYear() ? options : { ...options, year: "numeric" }, language);
 }

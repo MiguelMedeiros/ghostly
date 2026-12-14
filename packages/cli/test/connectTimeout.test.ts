@@ -13,10 +13,11 @@ const link = { id: "chat-one", label: "bia", peerPubKeyZ32: "pchat-one", created
 /** An attempt to go live that ended without it: the contact was dialled and did not answer. */
 const ended = { liveAttempt: { at: 1, side: "dialled", failed: [{ transport: "hyperdht/1", error: "PEER_NOT_FOUND: Peer not found" }] } } as unknown as Partial<LinkView>;
 
-function fake(mode: "one-shot" | "daemon", connect: () => Promise<void>, fields: Partial<LinkView> = {}) {
+function fake(mode: "one-shot" | "daemon", connect: () => Promise<void>, fields: Partial<LinkView> = {}, wasLive = false) {
   const chat = { ...link, ...fields } as LinkView;
   const node = { chatView: chatViewOf, getState: () => ({ links: [chat], groups: [], settings: {}, transport: {} }) as unknown as EngineState, connect: vi.fn(connect) };
-  const ctx = { runtime: { server: { node }, paths: { name: "default", dir: "/nonexistent" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, emit: () => {}, lastSeq: 0, replay: () => [] }, mode, version: "test" } as unknown as ApiContext;
+  const hub = { onEvent: () => () => {}, onState: () => () => {}, emit: () => {}, lastSeq: 0, replay: () => [], wasLive: () => wasLive };
+  const ctx = { runtime: { server: { node }, paths: { name: "default", dir: "/nonexistent" } }, hub, mode, version: "test" } as unknown as ApiContext;
   return { ctx, node };
 }
 const never = () => new Promise<void>(() => {});
@@ -72,6 +73,21 @@ describe("chat connect", () => {
     expect(await again).toMatchObject({ code: "timeout", message: expect.stringMatching(/^Timed out after 2 s: the contact did not answer\. It reconnects by itself/) });
   });
 
+  it("right after the daemon's start, a contact read offline did not answer, and a chat live earlier in this run is not resuming", async () => {
+    // B's daemon stopped, A's restarted: A read B's record offline, and still said the chat was resuming for 5 minutes.
+    vi.spyOn(process, "uptime").mockReturnValue(70);
+    vi.useFakeTimers();
+    const offline = callApi(fake("daemon", never, { peerOnline: false, peerLastSeenAt: 1_794_966_364_215 }).ctx, "chat.connect", { chat: "bia", timeout: 5 }).catch((error: unknown) => error);
+    // Live since the start, then held by the contact: nothing is resuming here.
+    const wasLive = callApi(fake("daemon", never, { peerOnline: true }, true).ctx, "chat.connect", { chat: "bia", timeout: 5 }).catch((error: unknown) => error);
+    // No record of the contact read yet: it may still come back.
+    const unread = callApi(fake("daemon", never, { peerOnline: false, peerLastSeenAt: 0 }).ctx, "chat.connect", { chat: "bia", timeout: 5 }).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await offline).toMatchObject({ code: "timeout", message: expect.stringMatching(/^Timed out after 5 s: the contact did not answer\. It reconnects by itself/) });
+    expect(await wasLive).toMatchObject({ code: "timeout", message: expect.stringMatching(/^Timed out after 5 s: your contact's app reads online, and no attempt to reach it has ended yet\. It reconnects by itself/) });
+    expect(await unread).toMatchObject({ code: "timeout", message: expect.stringMatching(/^Timed out after 5 s: the chat is still resuming after the daemon's start/) });
+  });
+
   it("later, a contact that reads online with no attempt ended yet is said so; one that does not, did not answer", async () => {
     vi.spyOn(process, "uptime").mockReturnValue(3_600);
     vi.useFakeTimers();
@@ -80,6 +96,31 @@ describe("chat connect", () => {
     await vi.advanceTimersByTimeAsync(2_000);
     expect(await online).toMatchObject({ code: "timeout", message: expect.stringMatching(/^Timed out after 2 s: your contact's app reads online, and no attempt to reach it has ended yet\. It reconnects by itself/) });
     expect(await away).toMatchObject({ code: "timeout", message: expect.stringMatching(/^Timed out after 2 s: the contact did not answer\. It reconnects by itself/) });
+  });
+
+  it("with no relay answering, it says so, not that the chat is resuming or the contact did not answer", async () => {
+    // Every Pkarr relay down: "the chat is still resuming" while `chat show` said "no relay answered".
+    vi.spyOn(process, "uptime").mockReturnValue(3);
+    vi.useFakeTimers();
+    const down = { pairing: { status: "error", error: "Could not publish connection details: Publish failed on every relay: Error: http://127.0.0.1:4611 did not answer a moment ago; retry shortly; Error: http://127.0.0.1:4612 timed out. Retrying in 5 s." } } as unknown as Partial<LinkView>;
+    const refused = { pairing: { status: "error", error: "Could not publish connection details: Publish failed on every relay: Error: http://127.0.0.1:4611 responded 503. Retrying." } } as unknown as Partial<LinkView>;
+    const resuming = callApi(fake("daemon", never, down).ctx, "chat.connect", { chat: "bia", timeout: 5 }).catch((error: unknown) => error);
+    const tried = callApi(fake("daemon", never, { ...down, ...ended }).ctx, "chat.connect", { chat: "bia", timeout: 5 }).catch((error: unknown) => error);
+    const oneShot = callApi(fake("one-shot", never, refused).ctx, "chat.connect", { chat: "bia", timeout: 5 }).catch((error: unknown) => error);
+    // Any other failure keeps the words it had.
+    const other = callApi(fake("daemon", never, { pairing: { status: "error", error: "Invite expired" } } as unknown as Partial<LinkView>).ctx, "chat.connect", { chat: "bia", timeout: 5 }).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await resuming).toMatchObject({
+      code: "timeout", details: { chat: "chat-one" },
+      message: "Timed out after 5 s: no Pkarr relay answered (127.0.0.1:4611, 127.0.0.1:4612), so this chat's connection details could not go out (ghostly status shows each relay under discovery.health). It reconnects by itself while this profile is online; ghostly chat wait bia --until live waits for it",
+    });
+    expect(await tried).toMatchObject({ code: "timeout", message: expect.stringMatching(/^Timed out after 5 s: no Pkarr relay answered \(127\.0\.0\.1:4611, 127\.0\.0\.1:4612\), so /) });
+    // A one-shot's `ghostly status` asks no relay and has no discovery.health: it pointed there all the same.
+    expect(await oneShot).toMatchObject({
+      code: "timeout",
+      message: "Timed out after 5 s: no Pkarr relay took it (127.0.0.1:4611), so this chat's connection details could not go out (with the daemon running, ghostly status shows each relay under discovery.health). Try again later, or keep this profile online with `ghostly daemon --detach`: it reconnects by itself",
+    });
+    expect(await other).toMatchObject({ code: "timeout", message: expect.stringMatching(/^Timed out after 5 s: the chat is still resuming after the daemon's start/) });
   });
 
   it("a contact whose app is not there is unavailable, with HyperDHT's words in details", async () => {

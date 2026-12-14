@@ -1,11 +1,12 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { appRef, type AppManifest } from "@ghostly/core";
+import { appRef, readAppBundle, type AppManifest } from "@ghostly/core";
 import type { EngineClientSink } from "@ghostly/browser/engine/server";
 import type { RpcResponse } from "@ghostly/browser/shared/rpc";
 import { callApi, type ApiContext } from "../src/api";
+import { publishApp } from "../src/apps";
 import { servedApps } from "../src/appServe";
 import { profilePaths } from "../src/profiles";
 import type { Runtime } from "../src/runtime/engine";
@@ -13,9 +14,10 @@ import { isolatedNetworkEnv } from "./support/network";
 // covers: headless.daemon
 
 /*
- * `app serve` (WISP 1200 § A bot on the other side): a profile serves an app from its signed bundle, each permission
- * the manifest asks answered by a `--grant`, and its engine then offers apps/1 with no store. The bundles are the
- * core's test vectors (packages/core/test/vectors/app-bundle.json).
+ * `app serve` (WISP 1200 § A bot on the other side): a profile serves an app from its signed bundle, chat and name
+ * answered by a `--grant` when the manifest asks them (internet and files never granted), and its engine then offers
+ * apps/1 with no store. The bundles are the core's test vectors (packages/core/test/vectors/app-bundle.json), and one
+ * published here that asks for chat and internet.
  */
 
 type Segment = { hex: string } | { fill: string; size: number };
@@ -83,6 +85,24 @@ describe("app serve", () => {
     expect(served.granted).toEqual(["chat"]);
   });
 
+  it("serves an app that asks for chat and internet with --grant chat alone: internet is never granted here", async () => {
+    const { dir, ctx } = profile();
+    const read = readAppBundle(bytesOf(plain.bytes));
+    if (!read.ok) throw new Error("the entry-only vector does not read");
+    const { publisher: _p, files: _f, ghostlyApp: _g, ...draft } = read.bundle.manifest;
+    const source = mkdtempSync(join(tmpdir(), "ghostly-serve-net-"));
+    const keys = mkdtempSync(join(tmpdir(), "ghostly-serve-key-"));
+    dirs.push(source, keys);
+    writeFileSync(join(source, "ghostly-app.json"), JSON.stringify({ ...draft, permissions: ["chat", "internet"] }));
+    for (const [path, bytes] of read.bundle.files) { mkdirSync(dirname(join(source, path)), { recursive: true }); writeFileSync(join(source, path), bytes); }
+    const out = join(keys, "net.ghostlyapp");
+    await publishApp(source, join(keys, "publisher.pem"), out, undefined, dir);
+    await expect(callApi(ctx, "app.serve", { bundle: out, grant: ["chat", "internet"] })).rejects.toMatchObject({ code: "refused", message: expect.stringContaining("internet cannot be granted") });
+    expect(servedApps(dir)).toEqual([]);
+    const { served } = await callApi(ctx, "app.serve", { bundle: out, grant: ["chat"] }) as { served: { permissions: string[]; granted: string[] } };
+    expect(served).toMatchObject({ permissions: ["chat", "internet"], granted: ["chat"] });
+  });
+
   it("refuses a card url with a query or fragment: a private file's read token would go to contacts", async () => {
     const { dir, ctx, file } = profile();
     const url = "https://raw.githubusercontent.com/ana/chess/main/app.ghostlyapp";
@@ -129,8 +149,16 @@ describe("app serve", () => {
     const { dir, ctx, file } = profile(true);
     const { served } = await callApi(ctx, "app.serve", { bundle: file("plain", plain.bytes), grant: ["chat"] }) as { served: { ref: string } };
     await expect(callApi(ctx, "app.unserve", { ref: "nothing" })).rejects.toMatchObject({ code: "not_found" });
-    expect(await callApi(ctx, "app.unserve", { ref: served.ref.split("/")[1] })).toEqual({ unserved: served.ref, apps: 0, offered: true });
+    // This engine started while the app was served: it offers apps/1 until the next start.
+    expect(await callApi(ctx, "app.unserve", { ref: served.ref.split("/")[1] })).toEqual({ unserved: served.ref, apps: 0, offered: true, restart: true });
     expect(servedApps(dir)).toEqual([]);
+    expect(await callApi(ctx, "app.served")).toEqual({ apps: [], offered: true, restart: true });
+  });
+
+  it("asks for no restart while the list and the engine agree", async () => {
+    const { ctx, file } = profile(true);
+    expect(await callApi(ctx, "app.serve", { bundle: file("plain", plain.bytes), grant: ["chat"] })).not.toHaveProperty("restart");
+    expect(await callApi(profile().ctx, "app.served")).toEqual({ apps: [], offered: false });
   });
 });
 
@@ -175,5 +203,40 @@ describe("the engine of a profile that serves an app", () => {
       expect(await errorOf("appOpen", { linkId: "none", ref, version: "1.0.0" })).toBe("No such chat");
       for (const method of ["appList", "appStoreList", "appCheckUpdates"]) expect(await errorOf(method, {}), method).toBe("Apps do not run on this client");
     } finally { server.detach(page); }
+  });
+});
+
+/*
+ * A one-shot runs only while the profile has no daemon (a command goes through the daemon whenever one answers), and
+ * offers nothing once it exits: whatever its own engine read of the list, apps/1 is offered to no contact, and there
+ * is no daemon to restart.
+ */
+describe("app serve with no daemon running", () => {
+  const plain = vector("the entry only");
+  const inMode = (mode: ApiContext["mode"], apps: boolean) => { const p = profile(apps); return { ...p, ctx: { ...p.ctx, mode } as ApiContext }; };
+
+  it("says apps/1 is not offered, and asks for no restart, on serve, served and unserve", async () => {
+    for (const apps of [false, true]) {
+      const { ctx, file } = inMode("one-shot", apps);
+      const answer = await callApi(ctx, "app.serve", { bundle: file("plain", plain.bytes), grant: ["chat"] }) as { served: { ref: string } };
+      expect(answer, `engine read apps: ${apps}`).toMatchObject({ offered: false });
+      expect(answer).not.toHaveProperty("restart");
+      const ref = answer.served.ref;
+      expect(await callApi(ctx, "app.served")).toEqual({ apps: [expect.objectContaining({ ref })], offered: false });
+      expect(await callApi(ctx, "app.unserve", { ref })).toEqual({ unserved: ref, apps: 0, offered: false });
+      expect(await callApi(ctx, "app.served")).toEqual({ apps: [], offered: false });
+    }
+  });
+
+  it("on a daemon, still says what its engine offers and when the list waits for a restart", async () => {
+    const before = inMode("daemon", false);
+    const first = await callApi(before.ctx, "app.serve", { bundle: before.file("plain", plain.bytes), grant: ["chat"] });
+    expect(first).toMatchObject({ offered: false, restart: true });
+    expect(await callApi(before.ctx, "app.served")).toMatchObject({ offered: false, restart: true });
+    const after = inMode("daemon", true);
+    const again = await callApi(after.ctx, "app.serve", { bundle: after.file("plain", plain.bytes), grant: ["chat"] });
+    expect(again).toMatchObject({ offered: true });
+    expect(again).not.toHaveProperty("restart");
+    expect(await callApi(inMode("daemon", true).ctx, "app.served")).toEqual({ apps: [], offered: true, restart: true });
   });
 });

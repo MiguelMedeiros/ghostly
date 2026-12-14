@@ -5,6 +5,8 @@
     "boarding": "Envie de qualquer carteira Bitcoin. Depois de confirmado, entra no Ark sozinho; para isso o Ghostly precisa estar aberto.",
     "boardingRegtest": "Num servidor regtest local, os depósitos entram no Ark manualmente.",
     "expired": "{{amount}} {{unit}} expiraram antes de serem renovados. Continuam sendo seus: recupere-os para usá-los de novo.",
+    "expired_one": "{{amount}} {{unit}} expirou antes de ser renovado. Continua sendo seu: recupere-o para usá-lo de novo.",
+    "expired_other": "{{amount}} {{unit}} expiraram antes de serem renovados. Continuam sendo seus: recupere-os para usá-los de novo.",
     "explorer": "API do explorador Bitcoin",
     "incoming": "{{amount}} {{unit}} a caminho, de um depósito on-chain",
     "networkLabel": "Rede Ark",
@@ -16,8 +18,12 @@
     "renewalRegtest": "Desligada no regtest",
     "small": "{{amount}} {{unit}} expiraram, poucos demais para recuperar sozinhos. Eles serão recuperados com as próximas moedas que expirarem.",
     "smallInfo": "Uma recuperação cria uma moeda, e o servidor Ark não cria moedas abaixo do tamanho mínimo. Estes sats continuam sendo seus.",
+    "small_one": "{{amount}} {{unit}} expirou, pouco demais para recuperar sozinho. Ele será recuperado com as próximas moedas que expirarem.",
+    "small_other": "{{amount}} {{unit}} expiraram, poucos demais para recuperar sozinhos. Eles serão recuperados com as próximas moedas que expirarem.",
     "sweeping": "{{amount}} {{unit}} expiraram. Você poderá recuperá-los quando o servidor Ark tiver varrido o lote deles.",
     "sweepingInfo": "Moedas expiradas continuam sendo suas. Antes, o servidor Ark leva o lote de volta para a blockchain, muitas vezes mais de uma hora. Depois, Recuperar as move para um novo lote.",
+    "sweeping_one": "{{amount}} {{unit}} expirou. Você poderá recuperá-lo quando o servidor Ark tiver varrido o lote dele.",
+    "sweeping_other": "{{amount}} {{unit}} expiraram. Você poderá recuperá-los quando o servidor Ark tiver varrido o lote deles.",
     "useProvider": "Usar este provedor"
   },
   "away": {
@@ -87,7 +93,11 @@
     "networkReal": "Bitcoin real, no servidor da Second",
     "onchain": "{{amount}} {{unit}} on-chain, ainda fora do Ark. Movê-los é uma transação on-chain: a taxa é descontada.",
     "onchainNote": "Envie de qualquer carteira Bitcoin e depois mova para o Ark quando confirmar.",
+    "onchain_one": "{{amount}} {{unit}} on-chain, ainda fora do Ark. Movê-lo é uma transação on-chain: a taxa é descontada.",
+    "onchain_other": "{{amount}} {{unit}} on-chain, ainda fora do Ark. Movê-los é uma transação on-chain: a taxa é descontada.",
     "pending": "{{amount}} {{unit}} pendentes (uma rodada, um embarque ou um pagamento Lightning): seus, mas ainda não gastáveis",
+    "pending_one": "{{amount}} {{unit}} pendente (uma rodada, um embarque ou um pagamento Lightning): seu, mas ainda não gastável",
+    "pending_other": "{{amount}} {{unit}} pendentes (uma rodada, um embarque ou um pagamento Lightning): seus, mas ainda não gastáveis",
     "phraseNote": "A frase traz de volta o que o servidor da Second guarda para esta carteira; o histórico de pagamentos vem do arquivo de backup.",
     "read": "Ler",
     "renewalHint": "Renova moedas perto de expirar enquanto o Ghostly está aberto",
@@ -105,7 +115,7 @@
     "changeServer": "Trocar servidor",
     "confirmedAfter": "Confirmado após um bloco.",
     "connectingDefault": "Conectando à fonte Bitcoin…",
-    "connectingTo": "Conectando a {{label}}…",
+    "connectingTo": "Conectando com {{label}}…",
     "empty": "Nenhuma fonte Bitcoin configurada",
     "emptyNote": "Bitcoin on-chain passa por uma carteira ou um nó que você escolhe abaixo. Nada vem configurado por padrão.",
     "getAddress": "Obter um endereço",
@@ -114,7 +124,7 @@
     "maxFee": "O máximo que você aceita de taxa",
     "maxFeeInput": "Taxa máxima em {{unit}}",
     "newAddress": "Novo endereço",
-    "notConnected": "{{label}} não está conectado",
+    "notConnected": "Sem conexão com {{label}}",
     "notConnectedDefault": "A fonte Bitcoin não está conectada",
     "nothingYet": "Nada ainda",
     "refresh": "Atualizar",
@@ -127,7 +137,9 @@
       "confirmed": "{{sign}}{{amount}} · {{count}} conf.",
       "unconfirmed": "{{sign}}{{amount}} · não confirmado"
     },
-    "unconfirmed": "{{amount}} {{unit}} não confirmados"
+    "unconfirmed": "{{amount}} {{unit}} não confirmados",
+    "unconfirmed_one": "{{amount}} {{unit}} não confirmado",
+    "unconfirmed_other": "{{amount}} {{unit}} não confirmados"
   },
   "cards": {
     "amount": "{{amount}} {{unit}}",
@@ -198,7 +210,10 @@
       "noFee": "sem taxa",
       "none": "Nada ainda",
       "note": {
+        "notSent": "Um pagamento não foi enviado",
+        "paidRequest": "Pedido de um contato pago",
         "paymentFailed": "Um pagamento Lightning falhou",
+        "paymentFailedFor": "O pagamento falhou: {{note}}",
         "requestPaid": "Pedido pago via Lightning",
         "testCoins": "Moedas de teste do mint de teste"
       }
@@ -210,16 +225,72 @@
     "mints": "Mints",
     "mintsHint": "Os mints guardam seus sats. Deixe só um trocado.",
     "newAmount": "Novo valor",
+    "onchain": {
+      "bdkBadge": "Minha carteira Bitcoin",
+      "cashuSpent": "Provas Cashu gastas",
+      "changeTarget": "Alterar",
+      "confirmWhat": "{{amount}} {{unit}} para Bitcoin (taxas: {{fee}} {{feeUnit}})",
+      "copyTxid": "Copiar txid",
+      "destinationLabel": "Destino na Layer 1 do Bitcoin",
+      "errorNext": "Confira seu saldo e sua conexão de rede e tente novamente.",
+      "errorTitle": "Não foi possível preparar o saque em Bitcoin.",
+      "explorerLink": "Ver no explorador",
+      "feeAboveCap": "As taxas da rede ou do mint excedem o limite deste saque.",
+      "heading": "Saque para Bitcoin Layer 1",
+      "invalidAddress": "Não é um endereço Bitcoin on-chain válido.",
+      "minAmount": "Mínimo nesta rota: {{amount}} {{unit}}.",
+      "mintFeeReserve": "Reserva de taxa Lightning / melt do mint",
+      "mintNoOnchain": "Este mint não paga direto em Bitcoin.",
+      "mintNoOnchainNext": "Use um mint que pague on-chain, ou envie pela Lightning.",
+      "netArriving": "Líquido que chega na Layer 1",
+      "networkMismatchMainnet": "Este é um endereço Bitcoin de Testnet. Mude para sua carteira Cashu de Testnet para pagá-lo.",
+      "networkMismatchTestnet": "Este é um endereço Bitcoin da Mainnet. Mude para sua carteira Cashu da Mainnet para pagá-lo.",
+      "noBitcoinWallet": "Configure primeiro seu cartão de carteira Bitcoin ou cole um endereço Bitcoin.",
+      "notEnoughAtOneMint": "Não há sats suficientes em um só mint para este saque.",
+      "notEnoughAtOneMintMost": "Um saque é pago por um só mint, e o máximo que um mint capaz de pagá-lo tem é {{amount}} {{unit}}. Diminua o valor.",
+      "notEnoughAtOneMintNext": "Um saque é pago por um só mint. Diminua o valor.",
+      "quoteExpired": "Essa cotação expirou: taxas e câmbio mudam.",
+      "quoteExpiredNext": "Revise o saque de novo para obter outra.",
+      "quoting": "Consultando cotação…",
+      "recover": "Tentar novamente / Recuperar",
+      "recovering": "Recuperando…",
+      "reviewQuote": "Revisar saque",
+      "routeBoltz": "Swap Taproot sem custódia (Boltz v2)",
+      "routeNut05": "Melt direto no mint (NUT-05)",
+      "sendToMyBitcoin": "Enviar para minha carteira Bitcoin",
+      "settledDone": "Saque transmitido na Layer 1 do Bitcoin.",
+      "stateClaimed": "Resgatado na Layer 1",
+      "stateClaiming": "Transmitindo resgate na Layer 1…",
+      "stateFailed": "Swap interrompido",
+      "stateFailedRecoverable": "Pausado: pronto para tentar de novo ou recuperar",
+      "stateLockupSeen": "HTLC Taproot bloqueado on-chain…",
+      "stateMelting": "Convertendo ecash no mint…",
+      "stateQuoting": "Cotando rota…",
+      "stateRefunded": "Expirado e reembolsado",
+      "swapAndMinerFee": "Taxa de swap + minerador L1 ({{rate}} sat/vB)",
+      "swapsHeading": "Swaps na Layer 1",
+      "txidCopied": "Copiado!",
+      "txidLabel": "txid na Layer 1",
+      "withdrawButton": "Sacar {{amount}} {{unit}}",
+      "withdrawing": "Sacando…"
+    },
     "paid": "Pago.",
-    "pastePlaceholder": "Cole uma fatura Lightning, um endereço Lightning ou um token ecash",
+    "pastePlaceholder": "Cole uma fatura Lightning, endereço Bitcoin, endereço Lightning ou token ecash",
     "payAmount": "Pagar {{amount}} {{unit}}",
+    "payFailed": "O pagamento falhou: o destinatário não foi pago.",
+    "payFailedBack": "O que estava reservado para ele voltou ao seu saldo.",
+    "payFailedFee": "O que estava reservado para ele voltou ao seu saldo, menos {{amount}} {{unit}} que o mint ficou como taxa (no histórico).",
     "payLine": "Pagar {{amount}}{{fees}}",
     "pendingMint": "O pagamento ainda está pendente no mint.",
     "pendingMintNext": "Ele se resolve sozinho; nada é pago de novo. Até o mint responder, o valor aparece como reservado abaixo do saldo.",
     "primary": "Principal",
     "received": "⚡ {{amount}} {{unit}} recebidos",
+    "received_one": "⚡ {{amount}} {{unit}} recebido",
+    "received_other": "⚡ {{amount}} {{unit}} recebidos",
     "redeem": "Resgatar token ecash",
     "redeemed": "{{amount}} {{unit}} resgatados.",
+    "redeemed_one": "{{amount}} {{unit}} resgatado.",
+    "redeemed_other": "{{amount}} {{unit}} resgatados.",
     "remove": "Remover",
     "removeLastMint": "Este é o último mint da carteira: removê-lo remove a carteira {{label}} e o cartão Lightning dela.",
     "removeMint": "Remover {{name}}",
@@ -229,6 +300,8 @@
     "removeMintQuestion": "Remover {{name}}?",
     "setAside": "{{amount}} {{unit}} reservados",
     "setAsideInfo": "Reservados para um pagamento que o mint ainda não confirmou. Saem com o pagamento ou voltam ao seu saldo assim que o mint responder.",
+    "setAside_one": "{{amount}} {{unit}} reservado",
+    "setAside_other": "{{amount}} {{unit}} reservados",
     "settings": "Ajustes",
     "testBalance": "{{amount}} sats de teste (sem valor)",
     "testBalance_one": "{{amount}} sat de teste (sem valor)",
@@ -246,10 +319,13 @@
       "fee": "Taxa de um pagamento que falhou",
       "lightningIn": "Recebido via Lightning",
       "lightningOut": "Pago via Lightning",
+      "onchainOut": "Sacado para Bitcoin",
       "reclaimed": "Pagamento recuperado"
     },
     "unconfirmed": "{{amount}} {{unit}} não confirmados",
     "unconfirmedInfo": "O mint recebeu estes sats em uma troca e não consegue dizer o que deu por eles. A carteira continua perguntando. Eles podem não voltar.",
+    "unconfirmed_one": "{{amount}} {{unit}} não confirmado",
+    "unconfirmed_other": "{{amount}} {{unit}} não confirmados",
     "unreachable": "Fora do ar no momento",
     "working": "Processando…"
   },
@@ -311,6 +387,7 @@
     "kindChat": "{{kind}} · conversa",
     "leave": "Sair",
     "leaveHint": "Só quando não guardar nada e nenhum pagamento estiver em andamento",
+    "left": "Você saiu de {{name}}.",
     "line": "{{name}} · {{network}}",
     "lineTest": "{{name}} · {{network}} · moedas de teste, sem valor",
     "lnHint": "Fazer o cartão Lightning pagar e receber por esta federação",
@@ -329,9 +406,12 @@
     "phraseInput": "Frase de recuperação Fedimint",
     "redeem": "Resgatar",
     "redeemed": "{{amount}} {{unit}} resgatados.",
+    "redeemed_one": "{{amount}} {{unit}} resgatado.",
+    "redeemed_other": "{{amount}} {{unit}} resgatados.",
     "restore": "Restaurar",
     "restoreBackup": "Restaurar backup",
     "restoreFailed": "{{count}} restauradas; não foi possível restaurar: {{failed}}",
+    "restoreFailed_one": "{{count}} restaurada; não foi possível restaurar: {{failed}}",
     "restoreNote": "As federações devolvem o ecash a partir dos backups que guardam para esta frase. Pagamentos ainda em andamento voltam como desconhecidos.",
     "restorePhrase": "Restaurar da frase",
     "sendAbout": "Notas são ecash ao portador: quem tiver o texto pode resgatá-lo, uma vez. Se ninguém resgatar, pegue-as de volta (elas também voltam sozinhas depois de uma semana). Numa conversa, pague com o cartão Fedimint. Para pagar uma fatura, faça desta federação a fonte Lightning (Ajustes abaixo) e use o cartão Lightning.",
@@ -410,6 +490,8 @@
       "unknown": "resultado desconhecido"
     },
     "paidTo": "{{amount}} {{unit}} pagos a {{to}} ✓",
+    "paidTo_one": "{{amount}} {{unit}} pago a {{to}} ✓",
+    "paidTo_other": "{{amount}} {{unit}} pagos a {{to}} ✓",
     "pastePlaceholder": "Cole uma fatura Lightning ou um endereço Lightning",
     "pay": "Pagar",
     "payTo": "Pagar {{amount}} a {{to}}{{fees}}",
@@ -625,6 +707,7 @@
   },
   "source": {
     "available": "{{count}} disponíveis…",
+    "available_one": "{{count}} disponível…",
     "backToMints": "Voltar às mints Cashu",
     "bdk": {
       "label": "Carteira",
@@ -700,7 +783,8 @@
               "bip84": "SegWit nativo (BIP84, bc1q…)"
             }
           }
-        }
+        },
+        "label": "Carteira BDK"
       },
       "bitcoind": {
         "description": "Uma carteira no seu próprio nó Bitcoin Core, pelo RPC dele. Seu nó guarda as chaves e assina. Precisa do app para desktop.",
@@ -727,7 +811,8 @@
         "description": "Uma carteira Lightning autocustodial na Spark, pelo SDK da Breez. A frase de recuperação fica selada neste dispositivo; você guarda os sats."
       },
       "cashu-mint": {
-        "description": "As faturas são pagas para o seu saldo Cashu, e a partir dele. Os mints guardam os sats."
+        "description": "As faturas são pagas para o seu saldo Cashu, e a partir dele. Os mints guardam os sats.",
+        "label": "Mints Cashu"
       },
       "core-lightning": {
         "description": "Seu próprio nó Core Lightning, pelo Commando com uma rune. Seu nó guarda os sats. O app web só o alcança por wss://.",
@@ -764,7 +849,8 @@
             "help": "A porta REST do LND (restlisten, 8080 por padrão). Num navegador, o nó deve permitir este app com restcors e ter um certificado em que o navegador confie; o app para desktop não precisa de nenhum dos dois.",
             "label": "Endereço REST"
           }
-        }
+        },
+        "label": "Nó LND"
       },
       "nwc": {
         "description": "Uma carteira que você conecta pela URI NWC dela (Alby Hub, o serviço NWC de um nó, uma carteira hospedada). Essa carteira guarda os sats e define o próprio limite de taxa: ser custodial ou não depende da carteira.",
@@ -776,7 +862,8 @@
         }
       },
       "webln": {
-        "description": "Uma carteira Lightning neste navegador (Alby e outras). Essa carteira guarda os sats e pergunta a você antes de pagar."
+        "description": "Uma carteira Lightning neste navegador (Alby e outras). Essa carteira guarda os sats e pergunta a você antes de pagar.",
+        "label": "Carteira do navegador (WebLN)"
       }
     },
     "reconfigured": "{{name}} agora usa esse servidor.",
@@ -893,7 +980,9 @@
     "uncounted": "{{count}} cartões fora do total",
     "uncounted_one": "{{count}} cartão fora do total",
     "unknown": "Não deu para ler agora, fora do total",
-    "waiting": "{{amount}} {{unit}} ainda não disponíveis"
+    "waiting": "{{amount}} {{unit}} ainda não disponíveis",
+    "waiting_one": "{{amount}} {{unit}} ainda não disponível",
+    "waiting_other": "{{amount}} {{unit}} ainda não disponíveis"
   },
   "ui": {
     "amountIn": "Valor em {{unit}}",
