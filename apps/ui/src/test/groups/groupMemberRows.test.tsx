@@ -69,6 +69,20 @@ describe("GroupMembersDialog: a large roster", () => {
   });
 });
 
+describe("the list opened for one member", () => {
+  it("marks that member's row current for a screen reader, and no other row", () => {
+    fakeEngine.update({ groups: [group()] });
+    renderApp(<GroupMembersDialog group={group()} focusKey={keyOf(5)} onClose={() => {}} />);
+    expect(rowOf(keyOf(5))).toHaveAttribute("aria-current", "true");
+    expect(screen.getAllByTestId("group-member").filter(row => row.hasAttribute("aria-current"))).toEqual([rowOf(keyOf(5))]);
+  });
+
+  it("opened from the group's header, for no one: no row is marked", () => {
+    openMembers();
+    expect(screen.getAllByTestId("group-member").filter(row => row.hasAttribute("aria-current"))).toEqual([]);
+  });
+});
+
 // agents#1613: one missing message read plural in French, Spanish and Italian ("1 manquants", "1 faltan", "1 mancanti").
 describe("a member's missing-messages chip", () => {
   it("is singular for one missing message in every language, and the count's own form for more", () => {

@@ -11,10 +11,10 @@ import {
 import { APP_FETCH_HOSTS, APP_FETCH_LIMITS, isAppFetchUrl } from "@ghostly/browser/engine/appFetch";
 import { templateManifest, templatePage, templateReadme } from "./appTemplate";
 import { CliError, localFileError, shownValue } from "./errors";
-import { jsonOut } from "./jsonOut";
 import { findSecret, guardText } from "./secretGuard";
+import { shellPath } from "./shellWord";
 import { nativeEd25519 } from "./nativeEd25519";
-import { userPath } from "./profiles";
+import { ghostlyHome, userPath } from "./profiles";
 
 /*
  * The publisher tools of WISP 1200 (Apps · Publishing): `app init` writes a folder to start from, `app publish` bundles
@@ -76,6 +76,8 @@ const openToOthers = (mode: number): boolean => process.platform !== "win32" && 
  */
 const PUBLIC_KEY = /^(?:(?:ssh|ecdsa-sha2|sk-ssh|sk-ecdsa-sha2)-[\w@.-]+ AAAA|-----BEGIN (?:RSA )?PUBLIC KEY-----|---- BEGIN SSH2 PUBLIC KEY ----)/m;
 const OPENSSH_KEY = /^-----BEGIN OPENSSH PRIVATE KEY-----/m;
+/** Any private key block, read or not (an encrypted PKCS #8, a PKCS #1 RSA or an EC key too): a file with one is no public key. */
+const ANY_PRIVATE_KEY = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
 
 /** Reads a key file: the PEM block, an Ed25519 key, and the kind its first line names (when it names one). */
 function readKey(path: string, kind: KeyKind): LoadedKey {
@@ -83,10 +85,11 @@ function readKey(path: string, kind: KeyKind): LoadedKey {
   const text = readFileSync(path, "utf8");
   const block = PEM.exec(text);
   const openSsh = OPENSSH_KEY.test(text);
-  // Before, an id_ed25519.pub was refused as a key others may read, and after the chmod as holding no private key.
-  // While others may read it, still the `refused` the mode check answered.
-  if (!block && !openSsh && PUBLIC_KEY.test(text)) {
-    throw new CliError(openToOthers(mode) ? "refused" : "bad_request", `${path} is a public key, not a private one: --key names a ${kind} key file (an Ed25519 key in a PEM "PRIVATE KEY" block). Name a new path and ghostly makes one`);
+  // Before, an id_ed25519.pub was refused as a key others may read, and after the chmod as holding no private key:
+  // `bad_request` whatever its mode, the wrong file given, as any other file that holds no private key. A file with a
+  // private key block of any kind next to the public one is no public key: readable by others, it is still refused.
+  if (!ANY_PRIVATE_KEY.test(text) && PUBLIC_KEY.test(text)) {
+    throw new CliError("bad_request", `${path} is a public key, not a private one: --key names a ${kind} key file (an Ed25519 key in a PEM "PRIVATE KEY" block). Name a new path and ghostly makes one`);
   }
   if (openToOthers(mode)) {
     throw new CliError("refused", `${path} may be read by others (mode ${(mode & 0o777).toString(8)}): run chmod 600 ${path}, and think whether the key was seen`);
@@ -327,19 +330,26 @@ export async function verifyApp(source: string): Promise<Record<string, unknown>
 }
 
 /**
- * The revocations of a `ghostly-revoke.json`, a URL or a file, as a client reads it. None there, one that does not
- * answer, or one a client would not read, revokes nothing. A revocation `checked` holds is not verified again: one
- * repeated in a file, or in the files beside the URL and its sources, is checked once.
+ * The revocations of a `ghostly-revoke.json`, a URL or a file. None there (a 404 or 410, no file) revokes nothing. One
+ * that does not answer, cannot be read or is not a valid list may hold a revocation of this version: the check stops
+ * there and says so, rather than pass a version it could not check. A revocation `checked` holds is not verified again:
+ * one repeated in a file, or in the files beside the URL and its sources, is checked once.
  */
 async function revocationsIn(file: string, isUrl: boolean, checked?: Set<string>): Promise<SignedAppRevocation[]> {
+  const said = isUrl ? saidUrl(file) : file;
   let bytes: Uint8Array;
   try {
     if (isUrl) bytes = await fetchBundle(file);
     else if (!existsSync(file)) return [];
-    else bytes = readBundleFile(file);
-  } catch { return []; }
+    else bytes = readFolderFile(file);
+  } catch (error) {
+    if (error instanceof CliError && error.code === "not_found") return [];
+    const why = error instanceof Error ? error.message : String(error);
+    throw new CliError(error instanceof CliError ? error.code : "unavailable", `Could not read ${said}, so whether its publisher revoked this version is unknown: ${why}`);
+  }
   const read = readAppRevocations(bytes, checked);
-  return read.ok ? read.revocations : [];
+  if (!read.ok) throw refused(`${said} is not a valid ghostly-revoke.json, so whether its publisher revoked this version is unknown`, read, { file });
+  return read.revocations;
 }
 
 /** The `ghostly-revoke.json` beside a bundle URL, its query and fragment left out; none for what is not a URL. */
@@ -390,12 +400,6 @@ export async function checkedBundle(source: string): Promise<{ bundle: AppBundle
 const nameFrom = (folder: string) => folder.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 /** An app's name as a title: `my-app` is `My app`. */
 const titleFrom = (name: string) => (name[0]!.toUpperCase() + name.slice(1)).replace(/-/g, " ");
-/**
- * A path as one word of a POSIX shell line: as typed when it is plain, else single-quoted (`My App` is `'My App'`).
- * None for a path the JSON answer would print other than it is (a `"`, a backslash, a control) or holding a `'`, whose
- * quoting takes a backslash: a line copied from the answer would be another command.
- */
-const shellWord = (word: string) => /^[\w@%+=:,./~-]+$/.test(word) ? word : word.includes("'") || jsonOut(word) !== `"${word}"` ? null : `'${word}'`;
 
 /**
  * `app init <dir> [--name <name>] [--title <title>] [--force]`: a small working app in `<dir>` (made when missing),
@@ -437,9 +441,10 @@ export async function initApp(dirArg: string, what: { name?: string; title?: str
   }
   mkdirSync(dir, { recursive: true });
   for (const [path, text] of files) writeWhole(join(dir, path), new TextEncoder().encode(text));
-  // A line to paste: a folder with a space or a `$` stays one word, the folder given; one the answer cannot print as it
-  // is (a quote, a backslash) is left to the person, named in `dir`.
-  const typed = shellWord(dirArg);
+  // A line to paste: a folder with a space or a `$` stays one word, the folder given (`./` before a leading `-`, a
+  // leading `=` or a `~` quoted: see `shellPath`); one the answer cannot print as it is (a quote, a backslash) is left
+  // to the person, named in `dir`.
+  const typed = shellPath(dirArg);
   return {
     dir, name, title, files: files.map(([path]) => path), ...(held.length ? { replaced: held } : {}),
     next: typed === null ? "ghostly app publish <the folder> --key <a key file outside it>" : `ghostly app publish ${typed} --key <a key file outside ${typed}>`,
@@ -453,16 +458,29 @@ function collectFiles(dir: string, leaveOut: Set<string>): { files: { path: stri
   const files: { path: string; full: string; size: number }[] = [];
   const skipped: string[] = [];
   let bytes = 0;
+  // A file left out may sit in a folder named through a symlink and the app's folder by its real path, or the other way
+  // round (as the key check, {@link isInside}): both are compared as written and with the folders' links followed. A
+  // left-out name that is itself a link keeps its name (the file it points at is no output). The walk follows no link,
+  // so a file's real path is the folder's with the same tail.
+  const realDir = realPath(dir);
+  const left = new Set([...leaveOut].flatMap((path) => [path, join(realPath(dirname(path)), basename(path))]));
+  // And by identity: on a volume that ignores letter case or Unicode form, `MyApp/v.ghostlyapp` is the folder's file.
+  const leftPlaces = new Set([...leaveOut].flatMap((path) => { try { const info = lstatSync(path); return [`${info.dev}:${info.ino}`]; } catch { return []; } }));
   const walk = (folder: string) => {
+    if (isGhostlyData(folder)) {
+      const path = relative(dir, folder).split(sep).join("/") || ".";
+      throw refused(`${path} in ${dir} is a Ghostly home, profile or store, which holds the profile's seed, and a bundle is public: move it out of the app's folder, or publish a folder without it`, { reason: "private-key", detail: path });
+    }
     // Read as bytes: a name that is not UTF-8 comes back from a string read with U+FFFD in it, a path no file has.
     const names = readdirSync(folder, { encoding: "buffer" }).map((raw) => ({ raw, name: raw.toString("utf8") }));
     for (const { raw, name } of names.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
       const full = join(folder, name);
       const path = relative(dir, full).split(sep).join("/");
-      if (leaveOut.has(full)) continue;
+      if (left.has(full) || left.has(join(realDir, relative(dir, full)))) continue;
       if (name.startsWith(".")) { skipped.push(path); continue; }
       if (!Buffer.from(name, "utf8").equals(raw)) throw refused(`${dir} holds a name that is not UTF-8, which no bundle path may be: rename it`, { reason: "bad-path", detail: path });
       const info = lstatSync(full);
+      if (leftPlaces.has(`${info.dev}:${info.ino}`)) continue;
       if (info.isSymbolicLink()) throw new CliError("bad_request", `${path} is a link: a bundle holds the folder's own files (copy it in, or remove it)`);
       if (info.isDirectory()) { walk(full); continue; }
       if (!info.isFile()) throw new CliError("bad_request", `${path} is not a file`);
@@ -546,6 +564,7 @@ function holdsPrivateKey(text: string, depth = 0): boolean {
  * Whether a text holds a secret that `send` asks about in a message (findSecret, ./secretGuard.ts): a BIP39 seed in
  * English, an `nsec1…`, an xprv or a WIF, a Cashu token that decodes, or 64 or 128 hex digits written as the value of a
  * key's name (`"privkey": "…"`, `SEED=…`); a hash under any other name (a lockfile's, an integrity field) is not one.
+ * A node's login (a macaroon, a rune, bitcoind's cookie or RPC password) and a remote signer's link with its secret too.
  * findSecret reads a message, at about 0.1 µs a character (2 s for a 16 MiB bundle), and takes any run of seed words
  * whose checksum holds, which one run in 16 does: a linear pass here finds each candidate, and findSecret reads that
  * alone, {@link CANDIDATES_READ} of each kind at most. More than {@link SEED_RUN_MOST} seed words in a row are a word
@@ -556,8 +575,9 @@ function holdsWalletSecret(text: string): boolean {
   // `\n` written in a JSON or JS string ends a word as the line break it stands for: \nabandon, \nnsec1…. One backslash
   // is read (`\\+` read a long run of them again from each of its backslashes).
   const written = text.replace(ESCAPED_BREAK, " ");
-  return [NSEC_CANDIDATE, XPRV_CANDIDATE, WIF_CANDIDATE, HEX_UNDER_KEY_NAME].some((pattern) => anySecret(matches(written, pattern)))
-    || anySecret(cashuTokens(written)) || anySecret(seedRuns(written));
+  return [NSEC_CANDIDATE, XPRV_CANDIDATE, WIF_CANDIDATE, HEX_UNDER_KEY_NAME, HEX_UNDER_NODE_NAME, MACAROON_HEX_CANDIDATE, MACAROON_BASE64_CANDIDATE, SIGNER_LINK_CANDIDATE]
+    .some((pattern) => anySecret(matches(written, pattern)))
+    || anySecret(cashuTokens(written)) || anySecret(seedRuns(written)) || anySecret(runeSpans(written));
 }
 const ESCAPED_BREAK = /\\[nrt]/g;
 /** findSecret's own shapes, without its open tails (a long run of base58 kept a backtrack frame a character). */
@@ -565,6 +585,19 @@ const NSEC_CANDIDATE = /\bnsec1[02-9ac-hj-np-z]{58}(?![02-9ac-hj-np-z])/gi;
 const XPRV_CANDIDATE = /\b[xtyzuvYZUV]prv[1-9A-HJ-NP-Za-km-z]{100}/g;
 const WIF_CANDIDATE = /\b[59KLc][1-9A-HJ-NP-Za-km-z]{50,51}\b/g;
 const HEX_UNDER_KEY_NAME = /(?:priv(?:ate)?[_-]?key|secret(?:[_-]?key)?|nsec|seed|mnemonic)["'`]?[ \t]{0,16}[:=][ \t]{0,16}["'`]?(?:0x)?[0-9a-fA-F]{64}(?:[0-9a-fA-F]{64})?(?![\w-])/gi;
+/** A node's login: bitcoind's cookie (`__cookie__:<hex>`) or `rpcpassword=<hex>`, a hex or base64 LND macaroon. */
+const HEX_UNDER_NODE_NAME = /(?:__cookie__|\bcookie|rpc[_-]?pass(?:word)?)["'`]?[ \t]{0,16}[:=][ \t]{0,16}["'`]?[0-9a-fA-F]{64}(?:[0-9a-fA-F]{64})?(?![\w-])/gi;
+const MACAROON_HEX_CANDIDATE = /\b0201[0-9a-fA-F]{96}[0-9a-fA-F]*/g;
+const MACAROON_BASE64_CANDIDATE = /(?<![\w+/-])AgE[\w+/-]{60}[\w+/-]*={0,2}/g;
+/**
+ * A remote signer's link, to the first character a link's secret never holds: code that builds one
+ * (`` `bunker://${pk}?secret=${secret}` ``) leaves its secret empty.
+ */
+const SIGNER_LINK_CANDIDATE = /\b(?:bunker|nostrconnect)(?::|%3A)(?:\/\/|%2F%2F)[^\s"'`<>\\${}()]{0,2048}/gi;
+/** A run a Core Lightning rune may be, with its padding. */
+const RUNE_CANDIDATE = /(?<![\w-])[\w-]{43}[\w-]*={0,2}/g;
+/** How far from a rune the word "rune" still says what it is (findSecret's reach). */
+const RUNE_CONTEXT = 48;
 /**
  * Candidates of one kind handed to findSecret, at most: a few µs each, up to 0.4 ms for 40 seed words (Electrum's
  * HMAC on each 12), and a file of 16 MiB of WIF-shaped words that are none took 3 s. A file with more (a list of
@@ -587,6 +620,26 @@ function anySecret(candidates: Iterable<string>): boolean {
 function* matches(text: string, pattern: RegExp): Generator<string> {
   for (const [match] of text.matchAll(pattern)) yield match;
 }
+
+/**
+ * Each run a rune may be ({@link RUNE_CANDIDATE}) but hex (a hash, never a rune), after the word "rune" when it is
+ * within {@link RUNE_CONTEXT} characters: the words around it alone, not a hash beside them, say what it is. A run
+ * with no such word is handed over only when it decodes as `createrune` prints one (its unique id, `=<digits>`, after
+ * the 32-byte authcode): a built app's inline font or picture is hundreds of runs between its `+` and `/`, which would
+ * use up {@link CANDIDATES_READ} before a rune after them.
+ */
+function* runeSpans(text: string): Generator<string> {
+  for (const match of text.matchAll(RUNE_CANDIDATE)) {
+    const run = match[0];
+    if (run.length > CASHU_MOST || HEX_RUN.test(run)) continue;
+    const around = text.slice(Math.max(0, match.index - RUNE_CONTEXT), match.index + run.length + RUNE_CONTEXT);
+    if (RUNE_WORD.test(around)) yield `rune ${run}`;
+    else if (RUNE_ID.test(Buffer.from(run.slice(0, 48), "base64url").subarray(32, 34).toString("latin1"))) yield run;
+  }
+}
+const RUNE_ID = /^=\d/;
+const HEX_RUN = /^[0-9a-fA-F]+=*$/;
+const RUNE_WORD = /\brunes?\b/i;
 
 const CASHU_START = /\bcashu[AB][A-Za-z0-9_+/-]{20}/g;
 /** A Cashu token's characters (base64 and base64url), by character code. */
@@ -679,7 +732,48 @@ function realPath(path: string): string {
   }
 }
 /** {@link isUnder} as written or through a symlink: another name for the folder (or for the file) is the same place. */
-const isInside = (dir: string, path: string) => isUnder(dir, path) || isUnder(realPath(dir), realPath(path));
+const isInside = (dir: string, path: string) => isUnder(dir, path) || isUnder(realPath(dir), realPath(path)) || isUnderSamePlace(dir, path);
+/** A file's or folder's identity on its volume, `undefined` when there is none. */
+function placeOf(path: string): string | undefined {
+  try { const info = statSync(path, { bigint: true }); return `${info.dev}:${info.ino}`; } catch { return undefined; }
+}
+/** How a case- and normalization-insensitive volume (macOS by default, Windows) compares two names. */
+const folded = (name: string) => name.normalize("NFC").toLowerCase();
+/**
+ * {@link isUnder} by the folders themselves: on a volume that ignores letter case or Unicode form, `MyApp` or an NFD
+ * `café` is the folder `myapp` or `café`, though no string comparison (nor `realpathSync`) says so. The nearest folder
+ * of `path` that exists is climbed until one is `dir`'s nearest that exists; the names not made yet are then compared
+ * as such a volume would.
+ */
+function isUnderSamePlace(dir: string, path: string): boolean {
+  const nearest = (from: string) => {
+    const tail: string[] = [];
+    let at = realPath(from);
+    while (placeOf(at) === undefined && dirname(at) !== at) { tail.unshift(basename(at)); at = dirname(at); }
+    return { at, tail };
+  };
+  const folder = nearest(dir), file = nearest(path);
+  const place = placeOf(folder.at);
+  if (place === undefined) return false;
+  const names = file.tail;
+  for (let at = file.at; ; at = dirname(at)) {
+    if (placeOf(at) === place) return folder.tail.length <= names.length && folder.tail.every((name, i) => folded(name) === folded(names[i]));
+    if (dirname(at) === at) return false;
+    names.unshift(basename(at));
+  }
+}
+
+const isFolder = (path: string) => { try { return lstatSync(path).isDirectory(); } catch { return false; } };
+/** The files of a profile's store (./runtime/storage.ts): two of them in one folder are a store, whatever it is called. */
+const STORE_FILES = ["snapshot.bin", "journal.bin", "rows.db", "messages.sqlite", "profile-key.json"];
+/**
+ * A Ghostly home (its `current` file beside `profiles/`), a profile's folder (`profiles/<name>/` with its store in
+ * `db/`), of any home, or a store's own folder under any name: the store is not encrypted at rest, and its snapshot
+ * and journal hold the profile's seed.
+ */
+const isGhostlyData = (folder: string) =>
+  (isFolder(join(folder, "profiles")) && existsSync(join(folder, "current"))) || (basename(dirname(folder)) === "profiles" && isFolder(join(folder, "db")))
+  || STORE_FILES.filter((name) => existsSync(join(folder, name))).length >= 2;
 
 /** Fields of `ghostly-app.json` the command writes itself. */
 const WRITTEN = ["publisher", "files"] as const;
@@ -721,7 +815,7 @@ export function writeWhole(path: string, bytes: Uint8Array): void {
  * the source's `sequence`, if higher, else 1). The
  * key file is made when it is missing and no earlier bundle is there to update.
  */
-export async function publishApp(dirArg: string, keyArg: string, outArg?: string, sequenceArg?: number): Promise<Record<string, unknown>> {
+export async function publishApp(dirArg: string, keyArg: string, outArg?: string, sequenceArg?: number, homeArg?: string): Promise<Record<string, unknown>> {
   if (sequenceArg !== undefined && !(Number.isSafeInteger(sequenceArg) && sequenceArg >= 1)) throw new CliError("usage", `--sequence takes a whole number from 1, not ${sequenceArg}`);
   const dir = userPath(dirArg);
   if (!statSync(dir).isDirectory()) throw new CliError("bad_request", `${dir} is not a folder`);
@@ -730,7 +824,16 @@ export async function publishApp(dirArg: string, keyArg: string, outArg?: string
   if (isInside(dir, keyPath)) {
     throw refused(`${keyPath} is inside ${dir}, which is published: keep the publisher key outside the app's folder (and its repository)`, { reason: "private-key" });
   }
+  // A bot's home kept beside its code (`GHOSTLY_HOME=./data`), before it has a profile too; another home is found by its shape.
+  const home = ghostlyHome(homeArg);
+  if (isInside(dir, home)) {
+    const path = relative(realPath(dir), realPath(home)).split(sep).join("/") || ".";
+    throw refused(`${home} is inside ${dir}, which is published: this Ghostly home holds its profiles' seeds; move it out of the app's folder, or publish a folder without it`, { reason: "private-key", detail: path });
+  }
   const out = userPath(outArg ?? join(dir, APP_BUNDLE_FILE));
+  // A first publish makes the key there and then wrote the bundle over it: the only key the app's updates take, gone.
+  const sameFile = () => new CliError("usage", `--out and --key both name ${keyPath}: the bundle would be written over the publisher key; name another --out`);
+  if (out === keyPath || realPath(out) === realPath(keyPath)) throw sameFile();
   const sourcePath = join(dir, APP_SOURCE);
   const { draft, bytes: sourceBytes } = readSource(sourcePath);
 
@@ -751,7 +854,8 @@ export async function publishApp(dirArg: string, keyArg: string, outArg?: string
   if (previous && previous.publisher !== key.key) {
     throw refused(`${out} is ${appRef(previous.publisher, previous.name)}, signed by another key (${appFingerprint(previous.publisher)}): a version of an app is signed by its own key`, { reason: "other-app" }, { publisher: previous.publisher });
   }
-  if (previous && previous.name !== draft.name) {
+  // A source without a name is not another app: the manifest check below says the name is missing (or not valid).
+  if (previous && typeof draft.name === "string" && previous.name !== draft.name) {
     throw refused(`${out} is the app ${shownValue(previous.name)}, not ${shownValue(draft.name)}: name another --out for another app`, { reason: "other-app" });
   }
 
@@ -801,7 +905,9 @@ export async function publishApp(dirArg: string, keyArg: string, outArg?: string
   const held = lists.flatMap((path) => {
     if (!existsSync(path)) return [];
     const revocations = readAppRevocations(readFolderFile(path));
-    return revocations.ok ? revocations.revocations.map((r) => ({ path, r })) : [];
+    // As `app revoke` refuses it: what a broken list revokes is unknown, so no version is published over it.
+    if (!revocations.ok) throw refused(`${path} is there and is not a valid ghostly-revoke.json: fix or move it first`, revocations);
+    return revocations.revocations.map((r) => ({ path, r }));
   });
   const stopping = held.find(({ r }) => appRevocationFor({ ref, sequence, digest: read.bundle.digest }, [r]));
   if (stopping) {
@@ -810,6 +916,9 @@ export async function publishApp(dirArg: string, keyArg: string, outArg?: string
   }
   saveKeyThen(keyPath, key, () => {
     mkdirSync(dirname(out), { recursive: true });
+    // By the file itself, once both are there: a link to the key's folder not made yet, or another letter case.
+    const made = statSync(keyPath), there = statSync(out, { throwIfNoEntry: false });
+    if (there && there.dev === made.dev && there.ino === made.ino) throw sameFile();
     writeWhole(out, bundle);
   });
   // Clients look for updates and ghostly-revoke.json only at the sources on the hosts they read from (isAppFetchUrl).

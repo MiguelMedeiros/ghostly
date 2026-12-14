@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useEngineValue } from "./engineState";
-import { getUnreadCount, listShownSessions, ownsKey } from "./storage";
+import { areSessionsHydrated } from "./sessionHydration";
+import { getUnreadCount, isSessionSyncActive, listShownSessions, ownsKey } from "./storage";
 import { groupReadAt, groupUnreadAt } from "./groups";
 import { MUTE_EVENT, groupChat, mutedFor } from "./chatMute";
 import type { ChatSession } from "./types";
@@ -123,6 +124,7 @@ const REFRESH_MS = 3000;
  */
 export function useAppBadge(): void {
   const locked = useIsLocked();
+  const ready = useEngineValue((state) => !isSessionSyncActive() || !!state?.groupsLoaded);
   // What the badge reads of each group, compared by content: the engine sends its groups as a new list in every state,
   // which drew the app's shell (and every chat it holds) and counted the badge again on each.
   const groups = useEngineValue((state) => state?.groups?.map(({ id, lastMessageAt, lastPeerMessageAt, lastMentionAt, invitation }): BadgeGroup =>
@@ -134,7 +136,10 @@ export function useAppBadge(): void {
       return;
     }
     // Through the page's one cache: a chat whose stored text changed is parsed once for every reader, and the badge never changes one.
-    const update = () => showAppBadge(badgeCount(listShownSessions(), groups ?? []));
+    const update = () => {
+      if (!areSessionsHydrated()) return;
+      showAppBadge(badgeCount(listShownSessions(), groups ?? []));
+    };
     // Only this profile's keys: another profile's tab writes its own a few times for each message it gets, and each
     // read every chat here again.
     const stored = (event: StorageEvent) => { if (event.key === null || ownsKey(event.key)) update(); };
@@ -149,5 +154,5 @@ export function useAppBadge(): void {
       window.removeEventListener(MUTE_EVENT, update);
       window.removeEventListener("storage", stored);
     };
-  }, [groups, locked]);
+  }, [groups, locked, ready]);
 }

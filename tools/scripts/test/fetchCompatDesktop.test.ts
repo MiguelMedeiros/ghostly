@@ -124,7 +124,8 @@ describe("a request of the Desktop compatibility fetch", () => {
 
   it("the fetch script ends with status 1 and that reason in one line, not a stack, when GitHub never answers", () => {
     // No waits between the attempts here: the backoff is the test above's.
-    const stub = `globalThis.fetch = async () => { throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("Connect Timeout Error"), { code: "UND_ERR_CONNECT_TIMEOUT" }) }); };
+    const stub = `Object.defineProperty(process, "platform", { value: "linux" }); Object.defineProperty(process, "arch", { value: "x64" });
+      globalThis.fetch = async () => { throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("Connect Timeout Error"), { code: "UND_ERR_CONNECT_TIMEOUT" }) }); };
       const setTimeout = globalThis.setTimeout; globalThis.setTimeout = (done, ms, ...rest) => setTimeout(done, ms >= 1000 ? 0 : ms, ...rest);`;
     const cache = mkdtempSync(join(tmpdir(), "compat-fetch-"));
     try {
@@ -141,6 +142,21 @@ describe("a request of the Desktop compatibility fetch", () => {
       rmSync(cache, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it("the fetch script refuses a host that is not Linux x64 in one line", () => {
+    const stub = `Object.defineProperty(process, "platform", { value: "darwin" }); Object.defineProperty(process, "arch", { value: "arm64" });`;
+    const cache = mkdtempSync(join(tmpdir(), "compat-fetch-"));
+    try {
+      const result = spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(stub)}`, resolve(import.meta.dirname, "../fetch-compat-desktop.mjs"), "--tag", "v9.9.9"], {
+        env: { ...process.env, E2E_COMPAT_CACHE: cache, GH_TOKEN: "", GITHUB_TOKEN: "", PATH: "" }, encoding: "utf8",
+      });
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr.trim()).toBe("fetch-compat-desktop.mjs: The release's Desktop package is for Linux x64, not darwin arm64");
+    } finally {
+      rmSync(cache, { recursive: true, force: true });
+    }
+  });
 
   it("takes the newest release it fetched last time, from the cache, when origin's tags cannot be read", () => {
     const stub = `globalThis.fetch = async () => { throw new Error("no network in this test"); };

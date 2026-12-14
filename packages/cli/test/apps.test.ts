@@ -122,6 +122,25 @@ describe("app publish", () => {
     expect(readAppBundle(new Uint8Array(readFileSync(join(dir, "app.ghostlyapp"))))).toMatchObject({ ok: true, bundle: { manifest: { sequence: 2 } } });
   }, 60_000);
 
+  it("says a name missing from the source is missing, with a bundle at --out, not that it is another app", async () => {
+    const { manifest, files } = chess();
+    const dir = appFolder(manifest, files);
+    const key = vectorKey(tmp(), "publisher");
+    ok(await ghostly(["app", "publish", dir, "--key", key]));
+    for (const name of [undefined, 7]) {
+      const { name: _n, ...rest } = JSON.parse(readFileSync(join(dir, "ghostly-app.json"), "utf8")) as Record<string, unknown>;
+      writeFileSync(join(dir, "ghostly-app.json"), JSON.stringify(name === undefined ? rest : { ...rest, name }));
+      const refused = error(await ghostly(["app", "publish", dir, "--key", key]), "refused", 1) as { message: string; details?: { reason?: string; detail?: string } };
+      expect(refused.details?.reason, String(name)).toBe(name === undefined ? "missing-key" : "bad-field");
+      expect(refused.message).toMatch(/name/);
+      expect(refused.message).not.toContain("another --out");
+    }
+    // A name that is there and differs is still another app.
+    writeFileSync(join(dir, "ghostly-app.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, "ghostly-app.json"), "utf8")) as object, name: "checkers" }));
+    expect((error(await ghostly(["app", "publish", dir, "--key", key]), "refused", 1) as { details?: { reason?: string } }).details?.reason).toBe("other-app");
+    expect(readAppBundle(new Uint8Array(readFileSync(join(dir, "app.ghostlyapp"))))).toMatchObject({ ok: true, bundle: { manifest: { sequence: 1 } } });
+  }, 60_000);
+
   it("publishes sources all on hosts no client reads from, and says clients find no update there", async () => {
     const { manifest, files } = chess();
     const key = vectorKey(tmp(), "publisher");
@@ -145,6 +164,26 @@ describe("app publish", () => {
     expect(made.files).toEqual([...files.keys()].sort());
     const read = readAppBundle(new Uint8Array(readFileSync(out)));
     expect(read.ok && [...read.bundle.files.keys()]).not.toContain("app.ghostlyapp");
+  }, 60_000);
+
+  it("an --out inside the folder, one named through a symlink and the other by its real path, is never bundled", async () => {
+    const { manifest, files } = chess();
+    const dir = appFolder(manifest, files);
+    const link = join(tmp(), "link");
+    symlinkSync(dir, link);
+    const key = vectorKey(tmp(), "publisher");
+    const listed = [...files.keys()].sort();
+    for (const [folder, out] of [[link, join(dir, "dist", "x.ghostlyapp")], [dir, join(link, "dist", "x.ghostlyapp")]]) {
+      mkdirSync(dirname(out), { recursive: true });
+      // Each publish reads the bundle the one before it left at --out: it is the version this one follows, not a file.
+      for (const sequence of [1, 2, 3]) expect(await publishApp(folder, key, out)).toMatchObject({ files: listed, sequence });
+      const read = readAppBundle(new Uint8Array(readFileSync(out)));
+      expect(read.ok && [...read.bundle.files.keys()].sort()).toEqual(listed);
+      // The revocation list `app revoke --bundle` writes beside that --out is left out the same way.
+      writeFileSync(join(dir, "dist", "ghostly-revoke.json"), "[]");
+      expect(await publishApp(folder, key, out)).toMatchObject({ files: listed, sequence: 4 });
+      rmSync(join(dir, "dist"), { recursive: true });
+    }
   }, 60_000);
 
   it("makes an owner-only key on first use and never prints it", async () => {
@@ -304,6 +343,56 @@ describe("app publish", () => {
     expect(ok(await ghostly(["app", "publish", parser, "--key", key]))).toMatchObject({ files: ["icon.css", "index.html", "pem.js"] });
   }, 60_000);
 
+  it("never bundles a Ghostly home: the CLI's own inside the folder, or any folder holding a profile's store", async () => {
+    const key = vectorKey(tmp(), "publisher");
+    // A bot's repository with its home beside the code (`GHOSTLY_HOME=./data`): the store holds the profile's seed.
+    const dir = tmp();
+    ok(await ghostly(["app", "init", dir]));
+    ok(await ghostly(["--home", join(dir, "data"), "profile", "create", "first", "--use"]));
+    mkdirSync(join(dir, "data", "profiles", "first", "db"), { recursive: true });
+    writeFileSync(join(dir, "data", "profiles", "first", "db", "snapshot.bin"), "a store");
+    for (const env of [{ GHOSTLY_HOME: join(dir, "data") }, { GHOSTLY_HOME: join(tmp(), "home") }]) {
+      const refusal = error(await ghostly(["app", "publish", dir, "--key", key], { env }), "refused", 1) as { message: string; details?: { reason?: string; detail?: string } };
+      expect(refusal.details?.reason).toBe("private-key");
+      expect(refusal.details?.detail).toMatch(/^data(\/profiles\/first)?$/);
+      expect(refusal.message).toContain("move it out of the app's folder");
+      expect(existsSync(join(dir, "app.ghostlyapp"))).toBe(false);
+    }
+    // --home names it as the variable does; the home is refused before its profile has a store too.
+    const fresh = tmp();
+    ok(await ghostly(["app", "init", fresh]));
+    ok(await ghostly(["--home", join(fresh, "bot"), "profile", "create", "first", "--use"]));
+    expect((error(await ghostly(["--home", join(fresh, "bot"), "app", "publish", fresh, "--key", key]), "refused", 1) as { details?: unknown }).details).toEqual({ reason: "private-key", detail: "bot" });
+    // Another home's profile, deeper in the folder, and the folder that is a profile's own.
+    const other = tmp();
+    ok(await ghostly(["app", "init", other]));
+    mkdirSync(join(other, "backup", "old", "profiles", "ana", "db"), { recursive: true });
+    writeFileSync(join(other, "backup", "old", "profiles", "ana", "db", "journal.bin"), "a journal");
+    await expect(publishApp(other, key)).rejects.toMatchObject({ details: { reason: "private-key", detail: "backup/old/profiles/ana" } });
+    writeFileSync(join(other, "backup", "old", "profiles", "ana", "ghostly-app.json"), readFileSync(join(other, "ghostly-app.json")));
+    await expect(publishApp(join(other, "backup", "old", "profiles", "ana"), key)).rejects.toMatchObject({ details: { reason: "private-key", detail: "." } });
+    // A store under any name: a profile's folder copied as another, a bare store folder, and the store folder itself.
+    const copied = tmp();
+    ok(await ghostly(["app", "init", copied]));
+    mkdirSync(join(copied, "data", "db"), { recursive: true });
+    for (const file of ["snapshot.bin", "journal.bin"]) writeFileSync(join(copied, "data", "db", file), "a store");
+    await expect(publishApp(copied, key)).rejects.toMatchObject({ details: { reason: "private-key", detail: "data/db" } });
+    const loose = tmp();
+    ok(await ghostly(["app", "init", loose]));
+    mkdirSync(join(loose, "store"));
+    for (const file of ["journal.bin", "rows.db", "snapshot.bin"]) writeFileSync(join(loose, "store", file), "a store");
+    await expect(publishApp(loose, key)).rejects.toMatchObject({ details: { reason: "private-key", detail: "store" } });
+    writeFileSync(join(loose, "store", "ghostly-app.json"), readFileSync(join(loose, "ghostly-app.json")));
+    await expect(publishApp(join(loose, "store"), key)).rejects.toMatchObject({ details: { reason: "private-key", detail: "." } });
+    // A folder that is only named so, with no store in it, is the app's.
+    const plain = tmp();
+    ok(await ghostly(["app", "init", plain]));
+    mkdirSync(join(plain, "profiles", "ana"), { recursive: true });
+    writeFileSync(join(plain, "profiles", "ana", "card.json"), "{}");
+    writeFileSync(join(plain, "snapshot.bin"), "a game's save");
+    expect(ok(await ghostly(["app", "publish", plain, "--key", key]))).toMatchObject({ files: expect.arrayContaining(["profiles/ana/card.json", "snapshot.bin"]) });
+  }, 60_000);
+
   it("reads a file of key headers with no end once: 1 MiB of them publishes in moments, a key after them is still found", async () => {
     const { manifest, files } = chess();
     const key = vectorKey(tmp(), "publisher");
@@ -407,6 +496,41 @@ describe("app publish", () => {
       ["bank.json", JSON.stringify(Array.from({ length: 64 }, (_, i) => englishWords[(i * 997) % 2048]))],
     ] as const).map(([path, text]) => [path, new TextEncoder().encode(text)] as [string, Uint8Array])]));
     expect(ok(await ghostly(["app", "publish", clean, "--key", key]))).toMatchObject({ files: ["about.txt", "bank.json", "box.js", "docs.md", "hashes.json", "index.html", "package-lock.json", "twelve.txt", "wallet.js", "words-b.txt", "words.js"] });
+  }, 60_000);
+
+  // The guard's other kinds: a node's login (an LND macaroon, a Core Lightning rune, a bitcoind cookie or RPC password)
+  // and a remote signer's link with its secret. Every value is made here.
+  it("never bundles a node's login nor a signer's link with its secret", async () => {
+    const { manifest, files } = chess();
+    const key = vectorKey(tmp(), "publisher");
+    const hex = (bytes: number) => randomBytes(bytes).toString("hex");
+    // Version 2, location "lnd", an identifier, and the 32-byte signature.
+    const macaroon = Buffer.from([2, 1, 3, ...Buffer.from("lnd"), 2, 16, ...randomBytes(16), 6, 32, ...randomBytes(32)]);
+    // createrune's: a 32-byte authcode (not text), then its unique id, in padded base64url.
+    const rune = Buffer.concat([Buffer.from([0]), randomBytes(31), Buffer.from("=0")]).toString("base64url") + "==";
+    const pubkey = hex(32);
+    for (const [path, text] of [
+      ["lnd.json", JSON.stringify({ host: "node.example:10009", macaroon: macaroon.toString("hex") })],
+      ["lnd-b.json", JSON.stringify({ host: "node.example:8080", macaroon: macaroon.toString("base64") })],
+      ["cln.json", JSON.stringify({ host: "node.example", rune })],
+      // After a built app's inline font: its base64 between `+` and `/` is hundreds of runs a rune's length.
+      ["bundle.js", `const font = "data:font/woff2;base64,${randomBytes(60 * 1024).toString("base64")}";\nexport const cln = { rune: "${rune}" };\n`],
+      // The same, under no word that says it is one: createrune's id alone.
+      ["bundle-b.js", `const font = "data:font/woff2;base64,${randomBytes(60 * 1024).toString("base64")}";\nexport const login = "${rune}";\n`],
+      ["bitcoin.conf", `rpcuser=ana\nrpcpassword=${hex(32)}\n`],
+      ["cookie.txt", `__cookie__:${hex(32)}`],
+      ["signer.js", `export const link = "bunker://${pubkey}?relay=wss%3A%2F%2Frelay.example&secret=${hex(16)}";\n`],
+    ] as const) {
+      const leaky = appFolder(manifest, new Map([...files, [path, new TextEncoder().encode(text)]]));
+      await expect(publishApp(leaky, key), path).rejects.toMatchObject({ details: { reason: "private-key", detail: path } });
+      expect(existsSync(join(leaky, "app.ghostlyapp"))).toBe(false);
+    }
+    // Not secrets: a signer's link with no secret, code that builds one, a hash beside a word about cookies.
+    const clean = appFolder(manifest, new Map([...files, ...([
+      ["signer.js", `export const link = "bunker://${pubkey}?relay=wss://relay.example";\nexport const make = (pk, relay, secret) => \`nostrconnect://\${pk}?relay=\${relay}&secret=\${secret}\`;\n`],
+      ["consent.js", `const cookieHash = "${hex(32)}"; document.cookie = "seen=1";\n`],
+    ] as const).map(([path, text]) => [path, new TextEncoder().encode(text)] as [string, Uint8Array])]));
+    expect(await publishApp(clean, key)).toMatchObject({ files: ["consent.js", "index.html", "signer.js"] });
   }, 60_000);
 
   it("refuses a source with a query or fragment, where a private repository's link carries its token, and writes no bundle", async () => {
@@ -675,6 +799,12 @@ describe("app revoke", () => {
     ok(await ghostly(["app", "publish", dir, "--key", key, "--out", inner]));
     expect(ok(await ghostly(["app", "revoke", dir, "--key", key, "--bundle", inner, "--up-to", "1"]))).toMatchObject({ file: join(dir, "dist", "ghostly-revoke.json") });
     expect(ok(await ghostly(["app", "publish", dir, "--key", key, "--out", inner]))).toMatchObject({ files: ["index.html"], sequence: 2 });
+    // Its help says so: the list beside the bundle, not in <dir>.
+    for (const args of [["help", "app", "revoke"], ["app", "revoke", "--help"]]) {
+      const { stdout } = await ghostly(args);
+      expect(stdout, args.join(" ")).toContain("added to the ghostly-revoke.json beside the bundle (<dir>/app.ghostlyapp, or --bundle)");
+      expect(stdout, args.join(" ")).not.toContain("<dir>/ghostly-revoke.json");
+    }
   }, 60_000);
 });
 
@@ -738,13 +868,26 @@ describe("a file that is not a regular one, in a bundle's place or its folder", 
     await notFile(verifyApp(join(dir, "fifo.ghostlyapp")));
   });
 
-  it("reads a ghostly-revoke.json beside a bundle that links to a device as no revocation", async () => {
+  it("refuses a bundle whose ghostly-revoke.json links to a device or is not a valid list: what it revokes is unknown", async () => {
     if (process.platform === "win32") return;
     const { vector } = chess();
     const dir = tmp();
     writeFileSync(join(dir, "app.ghostlyapp"), fromSegments(vector.bytes));
     symlinkSync("/dev/zero", join(dir, "ghostly-revoke.json"));
+    await notFile(verifyApp(join(dir, "app.ghostlyapp")));
+    rmSync(join(dir, "ghostly-revoke.json"));
+    writeFileSync(join(dir, "ghostly-revoke.json"), "[{\"statement\":");
+    await expect(verifyApp(join(dir, "app.ghostlyapp"))).rejects.toMatchObject({ code: "refused", details: { reason: "bad-revocation" } });
+    rmSync(join(dir, "ghostly-revoke.json"));
     expect(await verifyApp(join(dir, "app.ghostlyapp"))).toMatchObject({ valid: true, digest: vector.read.digest });
+  });
+
+  it("refuses to publish over a ghostly-revoke.json that is not a valid list", async () => {
+    const { manifest, files } = chess();
+    const dir = appFolder(manifest, files);
+    writeFileSync(join(dir, "ghostly-revoke.json"), "{}");
+    await expect(publishApp(dir, vectorKey(tmp(), "publisher"))).rejects.toMatchObject({ code: "refused", details: { reason: "bad-revocation" } });
+    expect(existsSync(join(dir, "app.ghostlyapp"))).toBe(false);
   });
 
   it("refuses to publish a folder whose ghostly-app.json or ghostly-revoke.json links to a device", async () => {
@@ -865,6 +1008,19 @@ describe("app verify <url>", () => {
     revoked = false;
     expect(await verifyApp(url)).toMatchObject({ valid: true, digest: vector.read.digest });
   }, 60_000);
+
+  it("does not pass a version whose ghostly-revoke.json beside the URL does not answer or is not a valid list", async () => {
+    let answer = (): Response | Promise<Response> => new Response("busy", { status: 503 });
+    vi.stubGlobal("fetch", async (url: string) => (url.includes("/app.ghostlyapp") ? new Response(stream([bundle]), { status: 200 }) : answer()));
+    const url = "https://raw.githubusercontent.com/ana/chess/HEAD/app.ghostlyapp";
+    await expect(verifyApp(url)).rejects.toMatchObject({ code: "unavailable", message: expect.stringContaining("whether its publisher revoked this version is unknown") });
+    answer = () => { throw new TypeError("fetch failed"); };
+    await expect(verifyApp(url)).rejects.toMatchObject({ code: "unavailable" });
+    answer = () => new Response(stream([new TextEncoder().encode("[1]")]), { status: 200 });
+    await expect(verifyApp(url)).rejects.toMatchObject({ code: "refused", details: { reason: "bad-revocation" } });
+    answer = () => new Response("no", { status: 410 });
+    expect(await verifyApp(url)).toMatchObject({ valid: true, digest: vector.read.digest });
+  });
 
   it("reads the ghostly-revoke.json beside each of the manifest's sources too, as a client does, each once", async () => {
     const { manifest, files } = chess();
