@@ -98,6 +98,12 @@ describe("the copy of the network settings", () => {
     await putDeviceRecord({ v: 1, profile: "ghostly", state: "standby", saved: 1, turn: 7, rev: 0, takeovers: 0, earlierSets: [], deviceSet: [], network: { relays: "https://a.test" } });
     await expect(readDeviceRecord("ghostly")).rejects.toThrow("network");
   });
+
+  it("a record with one more Iroh relay than Settings takes is refused", async () => {
+    const irohRelays = Array.from({ length: MAX_IROH_RELAYS + 1 }, (_, i) => `https://iroh${i}.person.test`);
+    await putDeviceRecord({ v: 1, profile: "ghostly", state: "standby", saved: 1, turn: 7, rev: 0, takeovers: 0, earlierSets: [], deviceSet: [], network: { irohRelays } });
+    await expect(readDeviceRecord("ghostly")).rejects.toThrow("network");
+  });
 });
 
 describe("a standby's network", () => {
