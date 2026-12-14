@@ -42,7 +42,7 @@ describe("a group named where only a 1:1 chat goes", () => {
   it.each([
     ["chat.verify", { code: "123" }],
     ["chat.accept", {}],
-    ["chat.pay", { sats: 10 }],
+    ["chat.pay", { amount: 10 }],
     ["chat.request", { sats: 10 }],
     ["chat.payRequest", { payment: "p1" }],
     ["payment.check", { payment: "p1" }],
@@ -113,7 +113,7 @@ describe("group:<ref> where only a 1:1 chat goes, beside a contact that calls it
   it.each([
     ["chat.request", { sats: 21 }],
     ["chat.accept", {}],
-    ["chat.pay", { sats: 21 }],
+    ["chat.pay", { amount: 21 }],
     ["call.start", {}],
   ] as const)("%s refuses it as the group", async (method, params) => {
     await expect(callApi(withBob("group:Crew"), method, { chat: "group:Crew", ...params })).rejects.toMatchObject(isGroup("group:Crew"));

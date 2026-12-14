@@ -1,9 +1,11 @@
 // covers: payments.escrow.engine, headless.one-shot
 import { rmSync } from "node:fs";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { PLS_MARKET_KIND, createIdentity, formatPlsMarketBlock, randomBytes, signPlsMarketListing } from "@ghostly/core";
 import type { StoredLink } from "@ghostly/browser/shared/types";
-import { ghostly, home, ok } from "./support/cli";
+import { error, ghostly, home, localRelay, ok } from "./support/cli";
+import { startOnceFound, type ApiContext } from "../src/api";
+import { looksUpFirst } from "../src/main";
 import { profilePaths } from "../src/profiles";
 
 /**
@@ -39,5 +41,49 @@ describe("one-shot escrow reads", { timeout: 120_000 }, () => {
     const { listings } = ok(await ghostly(["--home", dir, "escrow", "market", "list"])) as { listings: { id: string; title: string }[] };
     expect(listings.map((l) => [l.id, l.title])).toEqual([["pls-lamps01", "Lamps"]]);
     expect(ok(await ghostly(["--home", dir, "escrow", "list"]))).toEqual({ escrows: [] });
+  });
+
+  /**
+   * `escrow release|refund|cancel|dispute|fund|arbitrate|sweep` given an id it does not hold looks it up first
+   * (main.ts `LOOKED_UP_FIRST`): it started every saved chat and group, then said not_found (with 500 chats, 1.5 s and
+   * 31 relay requests). The chats seeded above stay unstarted: no relay is asked about anything.
+   */
+  it("refuses an escrow action on an unknown id with no chat started", async () => {
+    const relay = await localRelay();
+    const requests: string[] = [];
+    relay.server.on("request", (request: { method?: string; url?: string }) => requests.push(`${request.method} ${request.url}`));
+    try {
+      const env = { GHOSTLY_PKARR_RELAYS: relay.url };
+      const calls = [
+        ["escrow", "release", "nopeNOPEnope"], ["escrow", "refund", "nopeNOPEnope"], ["escrow", "cancel", "nopeNOPEnope"],
+        ["escrow", "dispute", "nopeNOPEnope", "--reason", "late"], ["escrow", "fund", "nopeNOPEnope"],
+        ["escrow", "arbitrate", "nopeNOPEnope", "--award", "buyer"], ["escrow", "sweep", "nopeNOPEnope", "tb1qnowhere"],
+      ];
+      for (const args of calls) {
+        expect(error(await ghostly(["--home", dir, ...args], { env }), "not_found", 3).message, args.join(" ")).toContain("nopeNOPEnope");
+      }
+      expect(requests).toEqual([]);
+    } finally {
+      relay.server.closeAllConnections();
+      relay.server.close();
+    }
+  });
+
+  it("starts the saved chats and groups once the escrow is found, as before", async () => {
+    const escrowStatus = vi.fn(async ({ id }: { id: string }) => {
+      if (id !== "pls-found01") throw new Error(`Escrow ${id} not found`);
+      return { id };
+    });
+    const startDeferredChats = vi.fn(async () => {});
+    const ctx = { runtime: { server: { node: { escrowStatus, startDeferredChats } } } } as unknown as ApiContext;
+    for (const method of ["escrow.fund", "escrow.release", "escrow.refund", "escrow.dispute", "escrow.arbitrate", "escrow.cancel", "escrow.sweep"]) {
+      expect(looksUpFirst(method), method).toBe(true);
+      await expect(startOnceFound(ctx, method, { escrow: "nope" }), method).rejects.toMatchObject({ code: "not_found" });
+    }
+    // A key the method does not take is refused first, as its handler refuses it.
+    await expect(startOnceFound(ctx, "escrow.cancel", { escrow: "pls-found01", feeRate: 2 })).rejects.toMatchObject({ code: "bad_request" });
+    expect(startDeferredChats).not.toHaveBeenCalled();
+    await startOnceFound(ctx, "escrow.release", { escrow: "pls-found01" });
+    expect(startDeferredChats).toHaveBeenCalledTimes(1);
   });
 });

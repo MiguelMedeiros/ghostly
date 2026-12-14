@@ -86,12 +86,12 @@ const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 
  * The chain as Esplora (and Boltz) tell it. `listed`: the lockup is in Esplora's address list; `named`: Boltz names its
  * txid and Esplora has it unspent. Either way it is `confirmed` or in the mempool only.
  */
-const chain = { listed: false, named: false, confirmed: false };
+const chain = { listed: false, named: false, confirmed: false, tip: 500 };
 const fetcher = vi.fn(async (input: string | URL | Request) => {
   const url = String(input);
   // Block 0 of regtest: every Esplora here is on the withdrawal's chain.
   if (url === `${ESPLORA}/block-height/0`) return new Response("0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206");
-  if (url === `${ESPLORA}/blocks/tip/height`) return new Response("500");
+  if (url === `${ESPLORA}/blocks/tip/height`) return new Response(String(chain.tip));
   if (url === `${ESPLORA}/address/${tree.lockupAddress}/utxo`) {
     return json(chain.listed ? [{ txid: LOCKUP_TXID, vout: 0, value: 6_000, status: { confirmed: chain.confirmed } }] : []);
   }
@@ -112,6 +112,7 @@ const host = {
 type Internals = {
   openSwapSecrets(swap: StoredOnchainSwap): Promise<unknown>;
   buildAndBroadcastBoltzClaim(params: { swap: StoredOnchainSwap; utxo: { txid: string; vout: number } }): Promise<StoredOnchainSwap>;
+  readStoredSwap(id: string): Promise<StoredOnchainSwap | undefined>;
 };
 
 let manager: CashuOnchainManager | undefined;
@@ -132,7 +133,7 @@ async function newManager(boltz: boolean): Promise<CashuOnchainManager> {
 }
 
 beforeEach(async () => {
-  Object.assign(chain, { listed: false, named: false, confirmed: false });
+  Object.assign(chain, { listed: false, named: false, confirmed: false, tip: 500 });
   fetcher.mockClear();
   await transact([STORES.settings], (stores) => stores[STORES.settings].clear());
 });
@@ -210,5 +211,63 @@ describe("the recovery pace of a Boltz withdrawal waiting for its lockup's confi
     await elapse(HOUR);
     // 0 s, then 30 s, 60 s, 2, 4, 8 minutes apart, then every 10 minutes.
     expect(addressAsks()).toBe(10);
+  });
+});
+
+// While the lockup waits for its confirmation, Boltz holds the Lightning payment: the melt is pending by construction,
+// so recovery's once-a-minute ask does not also ask the mint about it (each such ask refreshed the whole wallet).
+describe("the melt check of a Boltz withdrawal waiting for its lockup's confirmation", () => {
+  const reconciles = () => vi.mocked(host.reconcileBoltzMelt).mock.calls.length;
+
+  beforeEach(() => {
+    vi.mocked(host.reconcileBoltzMelt).mockClear();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], now: 1_700_000_000_000 });
+  });
+
+  it.each([
+    ["Esplora lists the lockup in the mempool", false],
+    ["Boltz names the lockup, Esplora has it unconfirmed", true],
+  ])("%s: an hour of asks, no melt check, then the claim once it is mined", async (_, named) => {
+    if (named) chain.named = true;
+    else chain.listed = true;
+    (await newManager(named)).start();
+    await flush();
+    await elapse(HOUR);
+    expect(addressAsks()).toBeGreaterThanOrEqual(59);
+    expect(reconciles()).toBe(0);
+
+    chain.confirmed = true;
+    await elapse(60_000);
+    expect(claim).toHaveBeenCalledTimes(1);
+  });
+
+  it("still checks the melt of a withdrawal whose lockup is not seen at all", async () => {
+    (await newManager(false)).start();
+    await flush();
+    await elapse(HOUR);
+    expect(reconciles()).toBe(10);
+  });
+});
+
+// At the lockup's timeout block Boltz takes it back, so a lockup still in the mempool there no longer means the melt is
+// pending: recovery asks the mint for its final answer, which releases the melt's proofs, and ends the withdrawal.
+describe("a Boltz withdrawal whose lockup is still in the mempool at its timeout block", () => {
+  beforeEach(() => {
+    vi.mocked(host.reconcileBoltzMelt).mockClear();
+  });
+
+  it("asks the mint for the melt's final answer and ends the withdrawal as failed", async () => {
+    chain.listed = true;
+    chain.tip = TIMEOUT_BLOCK;
+    vi.mocked(host.reconcileBoltzMelt).mockResolvedValueOnce({ outcome: "unpaid" } as never);
+    const m = await newManager(false);
+
+    await m.recoverPendingOnchainSwaps();
+
+    expect(host.reconcileBoltzMelt).toHaveBeenCalledWith(expect.objectContaining({ meltQuoteId: "quote-swap1", forceAnswered: true }));
+    expect(claim).not.toHaveBeenCalled();
+    const stored = await (m as unknown as Internals).readStoredSwap("boltz-swap1");
+    expect(stored?.state).toBe("failed");
+    expect(stored?.lockupTxid).toBeUndefined();
   });
 });

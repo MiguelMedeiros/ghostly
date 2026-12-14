@@ -6,7 +6,7 @@ import type { EngineState, LinkView, StoredMessage } from "@ghostly/browser/shar
 import { callApi, type ApiContext } from "../src/api";
 import { CliError } from "../src/errors";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
-import { chatViewOf } from "./support/chatView";
+import { chatViewOf, transfersOf } from "./support/chatView";
 // covers: headless.files
 
 /**
@@ -28,6 +28,7 @@ function contextFor(to: LinkView) {
   const node = {
     chatView: chatViewOf,
     getState: () => ({ links: [chat("source"), to], groups: [], settings: {}, transport: {}, transfers }) as unknown as EngineState,
+    get transfers() { return transfersOf(this); },
     getMessage: vi.fn(async (_: string, id: string) => rows.get(id)),
     forwardMessages: vi.fn(async ({ to: targets }: { to: string[] }) => {
       // The copy is a new file of mine in the chat, waiting for the contact.

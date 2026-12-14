@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { ApiContext } from "../src/apiKit";
 import { holdChat, holdOf, resumeHolds } from "../src/holds";
 import { home } from "./support/cli";
+import { chatViewOf } from "./support/chatView";
 
 /**
  * A daemon's profile with one chat on its live link, as backupHoldRace.test.ts has it: its store is the chat's mode.
@@ -17,6 +18,7 @@ function profile(name: string) {
   let links = [{ id: "chat-1", profile: "paired-chat/1", deliveryMode: "stream", runnableTransports: ["webrtc/1"] }];
   const setMode = (mode: string) => { links = links.map((l) => ({ ...l, deliveryMode: mode })); };
   const node = {
+    chatView: chatViewOf,
     getState: () => ({ links }),
     setChatTransport: async () => { setMode("dht"); },
     setDeliveryMode: async ({ mode }: { mode: string }) => { setMode(mode); },

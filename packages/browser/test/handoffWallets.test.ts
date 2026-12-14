@@ -80,6 +80,17 @@ describe("wallets that move", () => {
     expect(why(view({ mints: [mint(0)] }, {}, { intents: [intent("submitted", "cashu", "bitcoin")] }))).toBe("mainnet");
   });
 
+  it("a Mainnet Lightning card that cannot read what it holds may hold money: it keeps the profile here, on Testnet it moves", () => {
+    // An NWC connection without get_balance, an LND macaroon without offchain:read: read, and no balance to show.
+    for (const providerId of ["nwc", "lnd", "core-lightning"]) {
+      const unread = card({ mode: "mainnet", providerId, balance: undefined });
+      expect(plan(view({ lightnings: [unread] })).refusal, providerId).toMatchObject({ why: "mainnet", network: "mainnet", wallet: "lightning", at: "networks.mainnet.lightnings[0].balance" });
+      expect(why(view({}, { lightnings: [{ ...unread, mode: "testnet" }] })), `${providerId} on Testnet`).toBeNull();
+    }
+    // One that reads 0 holds nothing: it moves as a record.
+    expect(why(view({ lightnings: [card({ mode: "mainnet", balance: 0 })] }))).toBeNull();
+  });
+
   it("an empty Mainnet wallet of a type that moves moves as a record: the default Mainnet Cashu wallet", () => {
     const v = view({ mints: [mint(0)], lightnings: [card({ card: "cashu", providerId: "cashu-mint", mode: "mainnet", read: undefined })] });
     expect(why(v)).toBeNull();
@@ -96,6 +107,14 @@ describe("wallets that move", () => {
     for (const network of cases) {
       expect(why(view({}, network)), `testnet ${JSON.stringify(network)}`).toBe("loading");
       expect(why(view(network)), `mainnet ${JSON.stringify(network)}`).toBe("loading");
+    }
+  });
+
+  it("a source whose last read said 0 and whose reads now fail is not known to be empty", () => {
+    const failed = "Could not read the balance: x";
+    for (const network of [{ lightnings: [card({ mode: "mainnet", balance: 0, error: failed })] }, { bitcoin: bitcoin({ mode: "mainnet", balance: 0, error: failed }) }]) {
+      expect(plan(view(network)).refusal, JSON.stringify(network)).toMatchObject({ why: "loading", network: "mainnet" });
+      expect(why(view({}, network)), `testnet ${JSON.stringify(network)}`).toBe("loading");
     }
   });
 

@@ -100,6 +100,19 @@ const SENT = Date.UTC(2026, 8, 25, 12);
 const message = (text: string): ChatMessage => ({ id: "m1", text, sender: "peer", timestamp: SENT });
 const KEY = "Zm9vYmFy".repeat(16);
 
+describe("a .tap-target's hit area on a touch screen 768 px or wider", () => {
+  // A phone on its side (874 × 402) and a tablet are 768 px or wider: under `width < 768px` alone the details ✕, a key's
+  // Copy and a code block's Copy took taps on 20-28 px there. The code block's rules go with it, or its Copy's hit area
+  // would grow up over the line above on those screens.
+  it("index.css and rich-text.css grow it under 768 px or a coarse pointer, as the `touch:` variant", () => {
+    for (const [name, css] of [["index.css", INDEX], ["rich-text.css", RICH]] as const) {
+      const queries = [...css.matchAll(/@media ([^{]+)\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g)].filter(([block]) => block.includes(".tap-target")).map(([, query]) => query.trim());
+      expect(queries.length, name).toBeGreaterThan(0);
+      for (const query of queries) expect(query, name).toBe("(width < 768px), (pointer: coarse)");
+    }
+  });
+});
+
 describe("on a phone, a code block's Copy right under a key's line", () => {
   it.each(Object.entries(TEXT_SCALE))("at text size %s (× %s), takes taps only inside its own block, not on the line above", (_size, scale) => {
     renderApp(<MessageBubble message={message(`key ${KEY}\n\`\`\`js\nconst b = 2;\n\`\`\``)} peerPubKey="peer" />);

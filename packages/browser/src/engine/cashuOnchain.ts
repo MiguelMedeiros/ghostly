@@ -101,6 +101,12 @@ export interface CashuOnchainWithdrawRequest extends CashuOnchainQuoteRequest {
   note?: string;
   /** Wait for claim broadcast / direct melt settlement before resolving (`true` by default). */
   waitForClaim?: boolean;
+  /** The reviewed quote's `totalCashuSats`: refused (`fee_above_cap`) when the quote at confirm would spend more. */
+  maxTotalCashuSats?: number;
+  /** The reviewed quote's `netReceiveOnchainSats`: refused (`fee_above_cap`) when the quote at confirm would pay out less. */
+  minPayoutSats?: number;
+  /** The reviewed quote's `boltzPairHash`: refused (`fee_above_cap`) when Boltz's pair (its fees) changed since. */
+  boltzPairHash?: string;
 }
 
 export interface CashuOnchainQuoteView {
@@ -291,10 +297,13 @@ const DEFAULT_HTTP_TIMEOUT_MS = 20_000;
 const MAX_HTTP_RESPONSE_CHARS = 256 * 1024;
 const MELT_ONCHAIN_HTTP_TIMEOUT_MS = 120_000;
 
+/**
+ * The Boltz a new withdrawal asks when none is given. No public network has one: Boltz turned its swaps off on
+ * 2026-08-03 (its API answers only refunds), so a mint without NUT-05 `onchain` is refused instead of a swap that can
+ * only fail. Regtest keeps the local one the tests run. An explicit `boltzUrl` (a self-hosted Boltz) still works, and
+ * a withdrawal already started keeps the `boltzUrl` it stored for its claim or refund.
+ */
 const DEFAULT_BOLTZ_URLS: Partial<Record<BitcoinNetwork, string>> = {
-  bitcoin: "https://api.boltz.exchange",
-  mutinynet: "https://api.boltz.mutinynet.com",
-  testnet: "https://api.testnet.boltz.exchange",
   regtest: "http://127.0.0.1:9001",
 };
 
@@ -307,6 +316,34 @@ const DEFAULT_ESPLORA_URLS: Record<BitcoinNetwork, readonly string[]> = {
 };
 
 const URGENT_RBF_HEADROOM_BLOCKS = 18;
+
+/**
+ * About how long each chain takes to mine a block. Mutinynet's signet mines one every 30 s; the others aim for 10
+ * minutes. Regtest mines on demand: it is paced like Mutinynet, so a local test chain is asked often.
+ */
+const BLOCK_INTERVAL_MS: Record<BitcoinNetwork, number> = {
+  bitcoin: 10 * 60_000,
+  testnet: 10 * 60_000,
+  signet: 10 * 60_000,
+  mutinynet: 30_000,
+  regtest: 30_000,
+};
+
+/**
+ * The longest wait between two recovery asks about a Boltz withdrawal whose claim waits in the mempool, `blocksLeft`
+ * blocks before its timeout block (`undefined`: the tip could not be read). Its fee bump runs only on an ask within
+ * `URGENT_RBF_HEADROOM_BLOCKS` of that block, so the wait is counted in the chain's blocks: at most a third of that
+ * window while it is ahead (several asks land inside it), no further than its first block, and one block inside it or
+ * past the timeout. On 10-minute blocks that is `RECOVERY_BACKOFF_CAP_MS` throughout; on Mutinynet's 30-second blocks
+ * the 10-minute backoff alone skipped most of the window.
+ */
+function claimInMempoolPaceCapMs(bitcoinNetwork: BitcoinNetwork, blocksLeft: number | undefined): number {
+  const blockMs = BLOCK_INTERVAL_MS[bitcoinNetwork] ?? RECOVERY_BACKOFF_CAP_MS;
+  const third = Math.max(1, Math.floor(URGENT_RBF_HEADROOM_BLOCKS / 3));
+  const blocks =
+    blocksLeft === undefined ? third : Math.max(1, Math.min(third, blocksLeft - URGENT_RBF_HEADROOM_BLOCKS));
+  return Math.min(RECOVERY_BACKOFF_CAP_MS, blocks * blockMs);
+}
 
 const MAINNET_GENESIS = "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f";
 const TESTNET3_GENESIS = "000000000933ea01ad0ee984209779baaec3ced90fa3f408719526f8d77f4943";
@@ -325,6 +362,12 @@ const GENESIS_BY_NETWORK: Record<BitcoinNetwork, readonly string[]> = {
   signet: [SIGNET_GENESIS],
   mutinynet: [SIGNET_GENESIS],
   regtest: [REGTEST_GENESIS],
+};
+
+/** Block 1 of the signets that share block 0: it tells public signet from Mutinynet (`/block-height/1`). */
+const BLOCK_1_BY_NETWORK: Partial<Record<BitcoinNetwork, string>> = {
+  signet: "00000086d6b2636cb2a392d45edc4ec544a10024d30141c9adf4bfd9de533b53",
+  mutinynet: "000002855893a0a9b24eaffc5efc770558a326fee4fc10c9da22fc19cd2954f9",
 };
 
 /** Path segments that name a test network on a shared explorer host (`mempool.space/testnet4/api`, `/api/signet`). */
@@ -376,6 +419,35 @@ function normalizeServiceUrl(raw: string, label: string, walletMode: WalletNetwo
   return cleaned;
 }
 
+interface ReviewedQuoteBounds {
+  maxTotalCashuSats?: number;
+  minPayoutSats?: number;
+}
+
+/** Refuses a withdrawal whose quote at confirm spends more, or pays out less, than the one the user reviewed. */
+function assertWithinReviewedQuote(reviewed: ReviewedQuoteBounds, totalCashuSats: number, payoutSats: number): void {
+  if (reviewed.maxTotalCashuSats !== undefined && totalCashuSats > reviewed.maxTotalCashuSats) {
+    throw new CashuOnchainSwapError(
+      "fee_above_cap",
+      `Total Cashu spend (${totalCashuSats} sats) is more than the reviewed quote (${reviewed.maxTotalCashuSats} sats); review the new quote`,
+    );
+  }
+  if (reviewed.minPayoutSats !== undefined && payoutSats < reviewed.minPayoutSats) {
+    throw new CashuOnchainSwapError(
+      "fee_above_cap",
+      `On-chain payout (${payoutSats} sats) is less than the reviewed quote (${reviewed.minPayoutSats} sats); review the new quote`,
+    );
+  }
+}
+
+/** The tighter of the send budget and the reviewed total, as the outlay ceiling the melt is prepared under. */
+function outlayCeiling(amountMode: "receive" | "send", amountSats: number, reviewed: ReviewedQuoteBounds): number | undefined {
+  const caps = [amountMode === "send" ? amountSats : undefined, reviewed.maxTotalCashuSats].filter(
+    (cap): cap is number => cap !== undefined,
+  );
+  return caps.length > 0 ? Math.min(...caps) : undefined;
+}
+
 function cleanErrorMessage(error: unknown): string {
   const msg = error instanceof Error ? error.message : String(error);
   return msg.replace(/[\r\n\t]+/g, " ").trim().slice(0, 240) || "Swap failed";
@@ -385,6 +457,14 @@ function isAlreadyInChainOrMempool(body: string): boolean {
   return /\b(txn-already-known|txn-already-in-mempool|transaction already in block chain|outputs already in utxo set|already in (mempool|block chain))\b/i.test(
     body,
   );
+}
+
+/**
+ * This swap's preimage is out: a claim was accepted once (`claim_pending`), or the melt settled paid. A claim only
+ * signed (`claiming`, its broadcast refused) published nothing.
+ */
+function claimWentOut(swap: StoredOnchainSwap): boolean {
+  return swap.state === "claim_pending" || swap.cashuSettledSpentSats !== undefined;
 }
 
 interface HttpResponse {
@@ -511,6 +591,63 @@ function extractLockupUtxoFromRawTxHex(
   return undefined;
 }
 
+/**
+ * Whether a run over several mints passes a mint without asking it for an on-chain quote: when the amount is what
+ * arrives on-chain, the mint's fees come on top, so a mint holding less than the amount is short whatever it quotes.
+ * A send budget can be quoted below itself (a mint's maximum), so that mint is still asked.
+ */
+function shortBeforeQuote(
+  mintCount: number,
+  amountMode: "receive" | "send",
+  freeBalance: number,
+  amountSats: number,
+): boolean {
+  return mintCount > 1 && amountMode === "receive" && freeBalance < amountSats;
+}
+
+/**
+ * The error a withdrawal's run over several mints ends with, by what it says rather than by which mint was tried last.
+ * A failure at a mint that could have paid (unreachable, a minimum, fees) comes first, then "not enough sats at that
+ * mint", then what a mint that could never pay said ("can't pay out on-chain", or anything at a mint holding less than
+ * the amount). Two or more mints that pay out on-chain short of sats end with one error naming the most one holds.
+ */
+class MintRunErrors {
+  private kept: unknown;
+  private keptRank = -1;
+  private readonly short: { host: string; have: number }[] = [];
+
+  /** A mint that pays out on-chain, holding `have` sats: fewer than this withdrawal needs there (`message`). */
+  shortAt(mint: string, have: number, message: string): void {
+    this.short.push({ host: new URL(mint).host, have });
+    this.keep(1, new CashuOnchainSwapError("insufficient_funds", message));
+  }
+
+  /** `error` at a mint holding `freeBalance` sats (undefined: not read), for a withdrawal of `amountSats`. */
+  failedAt(error: unknown, freeBalance: number | undefined, amountSats: number): void {
+    const code = error instanceof CashuOnchainSwapError ? error.code : undefined;
+    const couldPay = freeBalance === undefined || freeBalance >= amountSats;
+    this.keep(code === "unsupported_onchain_melt" || !couldPay ? 0 : code === "insufficient_funds" ? 1 : 2, error);
+  }
+
+  /** The error to throw, or `fallback` when no mint said anything. */
+  final(fallback: CashuOnchainSwapError): Error {
+    if (this.keptRank === 1 && this.short.length > 1) {
+      const have = Math.max(...this.short.map((s) => s.have));
+      return new CashuOnchainSwapError(
+        "insufficient_funds",
+        `No one Cashu mint that pays out on-chain holds enough for this withdrawal: the fullest has ${have} sats (${this.short.map((s) => `${s.host} ${s.have}`).join(", ")})`,
+      );
+    }
+    return this.kept instanceof Error ? this.kept : fallback;
+  }
+
+  private keep(rank: number, error: unknown): void {
+    if (rank < this.keptRank) return;
+    this.kept = error;
+    this.keptRank = rank;
+  }
+}
+
 const BOLTZ_FAILED_STATUSES = new Set([
   "swap.expired",
   "invoice.expired",
@@ -529,6 +666,11 @@ export class CashuOnchainManager {
   /** Boltz withdrawals whose lockup the last check saw unspent but not yet mined: their claim waits for it. */
   private readonly unconfirmedLockups = new Set<string>();
   /**
+   * Boltz withdrawals whose claim the last check saw in the mempool, with the blocks left before their timeout block
+   * (`undefined`: the tip could not be read): their recovery is paced in their chain's blocks (`claimInMempoolPaceCapMs`).
+   */
+  private readonly unconfirmedClaims = new Map<string, number | undefined>();
+  /**
    * Each stored withdrawal's own recovery pace: asked at the recovery interval, then twice as late after every pass
    * that brought no news about it, up to `RECOVERY_BACKOFF_CAP_MS`. In memory: an app start asks every one at once.
    */
@@ -539,7 +681,7 @@ export class CashuOnchainManager {
    * The block 0 hash each Esplora server answered, asked once per run. A server that could not be asked is not kept:
    * it is left out until a later read gets its answer.
    */
-  private readonly esploraGeneses = new Map<string, Promise<string | undefined>>();
+  private readonly esploraBlockHashes = new Map<string, Promise<string | undefined>>();
 
   constructor(
     private readonly host: CashuWalletOnchainHost,
@@ -582,7 +724,7 @@ export class CashuOnchainManager {
     // A start asks every stored withdrawal at once, whatever pace an earlier run had reached.
     this.recoveryPaces = undefined;
     this.recoveryMarks.clear();
-    this.esploraGeneses.clear();
+    this.esploraBlockHashes.clear();
     void this.recoverPendingOnchainSwaps().catch(() => {});
   }
 
@@ -753,8 +895,8 @@ export class CashuOnchainManager {
   private requireBoltzUrl(boltzUrl: string | undefined, bitcoinNetwork: BitcoinNetwork): string {
     if (boltzUrl) return boltzUrl;
     throw new CashuOnchainSwapError(
-      "invalid_input",
-      `No default Boltz reverse swap endpoint exists for Bitcoin network "${bitcoinNetwork}"; use a NUT-05 onchain mint, pass bitcoinNetwork: "mutinynet", or configure boltzUrl explicitly`,
+      "unsupported_onchain_melt",
+      `This Cashu mint can't pay out to Bitcoin Layer 1 directly (no NUT-05 method=onchain), and no swap service is configured for Bitcoin network "${bitcoinNetwork}": use a mint that pays out on-chain, or send over Lightning`,
     );
   }
 
@@ -828,13 +970,21 @@ export class CashuOnchainManager {
 
   /**
    * The servers of `esploraUrls`, in their order, that are on `bitcoinNetwork`'s chain: each answers its block 0 once
-   * per run (`/block-height/0`). One on another chain is left out for the run; one that could not be asked is left out
-   * of this read and asked again by the next. None left: nothing is read from Esplora, as when every server is down.
+   * per run (`/block-height/0`), and a signet's server its block 1 too (`BLOCK_1_BY_NETWORK`). One on another chain is
+   * left out for the run; one that could not be asked is left out of this read and asked again by the next. None left:
+   * nothing is read from Esplora, as when every server is down.
    */
   private async esplorasOnChain(esploraUrls: readonly string[], bitcoinNetwork: BitcoinNetwork): Promise<string[]> {
     const wanted = GENESIS_BY_NETWORK[bitcoinNetwork];
-    const answers = await Promise.all(esploraUrls.map((esplora) => this.esploraGenesis(esplora)));
-    return esploraUrls.filter((_, i) => answers[i] !== undefined && wanted.includes(answers[i]));
+    const block1 = BLOCK_1_BY_NETWORK[bitcoinNetwork];
+    const onChain = await Promise.all(
+      esploraUrls.map(async (esplora) => {
+        const genesis = await this.esploraBlockHash(esplora, 0);
+        if (genesis === undefined || !wanted.includes(genesis)) return false;
+        return block1 === undefined || (await this.esploraBlockHash(esplora, 1)) === block1;
+      }),
+    );
+    return esploraUrls.filter((_, i) => onChain[i]);
   }
 
   /** The Esplora servers a stored withdrawal is read from: its own (or its network's defaults) that are on its chain. */
@@ -842,36 +992,48 @@ export class CashuOnchainManager {
     return this.esplorasOnChain(swap.esploraUrls ?? DEFAULT_ESPLORA_URLS[swap.bitcoinNetwork], swap.bitcoinNetwork);
   }
 
-  private esploraGenesis(esplora: string): Promise<string | undefined> {
-    const known = this.esploraGeneses.get(esplora);
+  private esploraBlockHash(esplora: string, height: number): Promise<string | undefined> {
+    const key = `${height}@${esplora}`;
+    const known = this.esploraBlockHashes.get(key);
     if (known) return known;
-    const asked = boundedFetch(this.fetcher, `${esplora}/block-height/0`, {}, 6_000)
+    const asked = boundedFetch(this.fetcher, `${esplora}/block-height/${height}`, {}, 6_000)
       .then((res) => {
         const hash = res.body.trim().toLowerCase();
         return res.status === 200 && /^[0-9a-f]{64}$/.test(hash) ? hash : undefined;
       })
       .catch(() => undefined)
       .then((hash) => {
-        if (hash === undefined && this.esploraGeneses.get(esplora) === asked) this.esploraGeneses.delete(esplora);
+        if (hash === undefined && this.esploraBlockHashes.get(key) === asked) this.esploraBlockHashes.delete(key);
         return hash;
       });
-    this.esploraGeneses.set(esplora, asked);
+    this.esploraBlockHashes.set(key, asked);
     return asked;
   }
 
+  /** The highest tip the servers answer: how close a timeout is, which one server can't hide by answering low. */
   private async fetchCurrentBlockHeight(esploraUrls: readonly string[]): Promise<number | undefined> {
-    for (const esplora of esploraUrls) {
-      try {
-        const res = await boundedFetch(this.fetcher, `${esplora}/blocks/tip/height`, {}, 6_000);
-        if (res.status === 200) {
+    return (await this.fetchChainTips(esploraUrls))?.highest;
+  }
+
+  /**
+   * The tip each server of `esploraUrls` answers, all asked at once: `highest` says how close a timeout is, `lowest`
+   * is a claim's lock time, so one server answering a tip past the real one can't keep the claim out of the next block.
+   */
+  private async fetchChainTips(esploraUrls: readonly string[]): Promise<{ highest: number; lowest: number } | undefined> {
+    const tips = await Promise.all(
+      esploraUrls.map(async (esplora) => {
+        try {
+          const res = await boundedFetch(this.fetcher, `${esplora}/blocks/tip/height`, {}, 6_000);
+          if (res.status !== 200) return undefined;
           const height = Number(res.body.trim());
-          if (Number.isSafeInteger(height) && height >= 0) return height;
+          return Number.isSafeInteger(height) && height >= 0 ? height : undefined;
+        } catch {
+          return undefined;
         }
-      } catch {
-        // Try next Esplora source.
-      }
-    }
-    return undefined;
+      }),
+    );
+    const heights = tips.filter((h): h is number => h !== undefined);
+    return heights.length ? { highest: Math.max(...heights), lowest: Math.min(...heights) } : undefined;
   }
 
   private async fetchBoltzPairInfo(boltzUrl: string): Promise<BoltzReversePairInfo> {
@@ -891,9 +1053,12 @@ export class CashuOnchainManager {
     wallet: Wallet,
     amountSats: number,
     amountMode: "receive" | "send",
-    requestedRoute?: CashuOnchainRoute,
+    requestedRoute: CashuOnchainRoute | undefined,
+    canSwap: boolean,
   ): boolean {
     if (requestedRoute === "boltz_reverse_swap") return false;
+    // An amount outside the mint's on-chain limits says so when no swap service could take it instead.
+    const refuseLimits = requestedRoute === "nut05_onchain" || !canSwap;
     const info = wallet.getMintInfo() as unknown as { cache?: unknown };
     const rawInfo = info?.cache ?? info;
     const support = detectMintOnchainMeltSupport(rawInfo, "sat");
@@ -905,7 +1070,7 @@ export class CashuOnchainManager {
     }
     if (amountMode === "receive") {
       if (support.minAmountSats !== null && amountSats < support.minAmountSats) {
-        if (requestedRoute === "nut05_onchain") {
+        if (refuseLimits) {
           throw new CashuOnchainSwapError(
             "amount_below_minimum",
             `Amount (${amountSats} sats) is below mint on-chain minimum (${support.minAmountSats} sats)`,
@@ -914,7 +1079,7 @@ export class CashuOnchainManager {
         return false;
       }
       if (support.maxAmountSats !== null && amountSats > support.maxAmountSats) {
-        if (requestedRoute === "nut05_onchain") {
+        if (refuseLimits) {
           throw new CashuOnchainSwapError(
             "amount_above_maximum",
             `Amount (${amountSats} sats) exceeds mint on-chain maximum (${support.maxAmountSats} sats)`,
@@ -923,7 +1088,7 @@ export class CashuOnchainManager {
         return false;
       }
     } else if (support.minAmountSats !== null && amountSats < support.minAmountSats) {
-      if (requestedRoute === "nut05_onchain") {
+      if (refuseLimits) {
         throw new CashuOnchainSwapError(
           "amount_below_minimum",
           `Send budget (${amountSats} sats) is below mint on-chain minimum (${support.minAmountSats} sats)`,
@@ -1204,16 +1369,21 @@ export class CashuOnchainManager {
     const mints = this.resolveCandidateMints(network, request.mint);
     const feeRateSatPerVb = await this.estimateFeeRate(request.feeRateSatPerVb, boltzUrl, esploraUrls, bitcoinNetwork);
 
-    let lastError: unknown;
+    const errors = new MintRunErrors();
     let cachedPair: BoltzReversePairInfo | undefined;
 
     for (const mint of mints) {
+      let freeBalance: number | undefined;
       try {
         const wallet = await this.host.loadMintWallet(mint);
         const proofs = await this.host.freeProofsAt(mint);
-        const freeBalance = proofs.reduce((sum, p) => sum + p.amount, 0);
+        freeBalance = proofs.reduce((sum, p) => sum + p.amount, 0);
 
-        if (this.canUseMintNut05Onchain(wallet, request.amountSats, amountMode, request.route)) {
+        if (this.canUseMintNut05Onchain(wallet, request.amountSats, amountMode, request.route, Boolean(boltzUrl))) {
+          if (shortBeforeQuote(mints.length, amountMode, freeBalance, request.amountSats)) {
+            errors.shortAt(mint, freeBalance, `Need more than ${request.amountSats} sats at ${new URL(mint).host}, have ${freeBalance} sats`);
+            continue;
+          }
           const { parsedQuote, feeIndex, withdrawalQuote } = await this.quoteNut05AtMint({
             mint,
             wallet,
@@ -1225,8 +1395,9 @@ export class CashuOnchainManager {
             feeRateSatPerVb,
           });
           if (freeBalance < withdrawalQuote.totalCashuSats && mints.length > 1) {
-            lastError = new CashuOnchainSwapError(
-              "insufficient_funds",
+            errors.shortAt(
+              mint,
+              freeBalance,
               `Need ${withdrawalQuote.totalCashuSats} sats at ${new URL(mint).host}, have ${freeBalance} sats`,
             );
             continue;
@@ -1261,10 +1432,7 @@ export class CashuOnchainManager {
           claimMinerFeeSats,
         });
         if (freeBalance < quote.totalCashuSats && mints.length > 1) {
-          lastError = new CashuOnchainSwapError(
-            "insufficient_funds",
-            `Need ${quote.totalCashuSats} sats at ${new URL(mint).host}, have ${freeBalance} sats`,
-          );
+          errors.shortAt(mint, freeBalance, `Need ${quote.totalCashuSats} sats at ${new URL(mint).host}, have ${freeBalance} sats`);
           continue;
         }
         return {
@@ -1282,13 +1450,11 @@ export class CashuOnchainManager {
           requiresConfirmation: network === "mainnet",
         };
       } catch (error) {
-        lastError = error;
+        errors.failedAt(error, freeBalance, request.amountSats);
       }
     }
 
-    throw lastError instanceof Error
-      ? lastError
-      : new CashuOnchainSwapError("swap_failed", "Unable to quote Cashu to Bitcoin Layer 1 withdrawal");
+    throw errors.final(new CashuOnchainSwapError("swap_failed", "Unable to quote Cashu to Bitcoin Layer 1 withdrawal"));
   }
 
   async withdrawCashuToOnchain(request: CashuOnchainWithdrawRequest): Promise<CashuOnchainSwapView> {
@@ -1303,6 +1469,15 @@ export class CashuOnchainManager {
     if (!Number.isSafeInteger(request.amountSats) || request.amountSats <= 0) {
       throw new CashuOnchainSwapError("invalid_input", "amountSats must be a positive whole number of sats");
     }
+    for (const bound of [request.maxTotalCashuSats, request.minPayoutSats]) {
+      if (bound !== undefined && (!Number.isSafeInteger(bound) || bound <= 0)) {
+        throw new CashuOnchainSwapError("invalid_input", "maxTotalCashuSats and minPayoutSats must be positive whole numbers of sats");
+      }
+    }
+    const reviewed = {
+      maxTotalCashuSats: request.maxTotalCashuSats,
+      minPayoutSats: request.minPayoutSats,
+    };
 
     const amountMode = request.amountMode ?? "receive";
     const { destination, destinationSource, bitcoinNetwork, boltzUrl, esploraUrls } =
@@ -1324,15 +1499,24 @@ export class CashuOnchainManager {
       | { parsedQuote: ParsedCashuMeltQuoteOnchain; feeIndex: number; withdrawalQuote: CashuL1WithdrawalQuote }
       | undefined;
     let cachedPair: BoltzReversePairInfo | undefined;
-    let lastError: unknown;
+    const errors = new MintRunErrors();
 
     for (const mint of mints) {
+      let freeBalance: number | undefined;
       try {
         const wallet = await this.host.loadMintWallet(mint);
         const proofs = await this.host.freeProofsAt(mint);
-        const freeBalance = proofs.reduce((sum, p) => sum + p.amount, 0);
+        freeBalance = proofs.reduce((sum, p) => sum + p.amount, 0);
 
-        if (this.canUseMintNut05Onchain(wallet, request.amountSats, amountMode, request.route)) {
+        if (this.canUseMintNut05Onchain(wallet, request.amountSats, amountMode, request.route, Boolean(boltzUrl))) {
+          if (shortBeforeQuote(mints.length, amountMode, freeBalance, request.amountSats)) {
+            errors.shortAt(
+              mint,
+              freeBalance,
+              `Not enough spendable Cashu sats at ${new URL(mint).host} (need more than ${request.amountSats} sats, have ${freeBalance} sats)`,
+            );
+            continue;
+          }
           const quotedNut05 = await this.quoteNut05AtMint({
             mint,
             wallet,
@@ -1347,8 +1531,9 @@ export class CashuOnchainManager {
             quotedNut05.parsedQuote.amountSats + quotedNut05.parsedQuote.feeReserveSats;
           const outlay = await this.host.estimateOutlay(mint, wallet, proofs, neededBeforeInputFee);
           if (freeBalance < quotedNut05.withdrawalQuote.totalCashuSats || outlay === undefined) {
-            lastError = new CashuOnchainSwapError(
-              "insufficient_funds",
+            errors.shortAt(
+              mint,
+              freeBalance,
               `Not enough spendable Cashu sats at ${new URL(mint).host} (need ${quotedNut05.withdrawalQuote.totalCashuSats} sats, have ${freeBalance} sats)`,
             );
             continue;
@@ -1377,8 +1562,9 @@ export class CashuOnchainManager {
           boltzQuote.invoiceAmountSats + boltzQuote.cashuMeltFeeReserveSats;
         const outlay = await this.host.estimateOutlay(mint, wallet, proofs, neededInvoicePlusReserve);
         if (freeBalance < boltzQuote.totalCashuSats || outlay === undefined) {
-          lastError = new CashuOnchainSwapError(
-            "insufficient_funds",
+          errors.shortAt(
+            mint,
+            freeBalance,
             `Not enough spendable Cashu sats at ${new URL(mint).host} (need ${boltzQuote.totalCashuSats} sats, have ${freeBalance} sats)`,
           );
           continue;
@@ -1388,14 +1574,20 @@ export class CashuOnchainManager {
         chosenRoute = "boltz_reverse_swap";
         break;
       } catch (error) {
-        lastError = error;
+        errors.failedAt(error, freeBalance, request.amountSats);
       }
     }
 
     if (!chosenMint || !chosenWallet || !chosenRoute) {
-      throw lastError instanceof Error
-        ? lastError
-        : new CashuOnchainSwapError("insufficient_funds", "Not enough spendable Cashu sats for withdrawal");
+      throw errors.final(new CashuOnchainSwapError("insufficient_funds", "Not enough spendable Cashu sats for withdrawal"));
+    }
+
+    // The mint and Boltz are asked again at confirm: what they answer now must not cost more than what was reviewed.
+    if (chosenRoute === "boltz_reverse_swap" && request.boltzPairHash !== undefined && cachedPair?.pairHash !== request.boltzPairHash) {
+      throw new CashuOnchainSwapError("fee_above_cap", "Boltz fees changed since the quote was reviewed; review the new quote");
+    }
+    if (prefetchedNut05) {
+      assertWithinReviewedQuote(reviewed, prefetchedNut05.withdrawalQuote.totalCashuSats, prefetchedNut05.parsedQuote.amountSats);
     }
 
     if (chosenRoute === "nut05_onchain") {
@@ -1410,6 +1602,7 @@ export class CashuOnchainManager {
         amountMode,
         feeRateSatPerVb,
         prefetchedQuote: prefetchedNut05,
+        reviewed,
         note: request.note,
       });
       return toSwapView(settled);
@@ -1428,6 +1621,7 @@ export class CashuOnchainManager {
       amountSats: request.amountSats,
       amountMode,
       feeRateSatPerVb,
+      reviewed,
       note: request.note,
       waitForClaim: request.waitForClaim !== false,
     });
@@ -1445,6 +1639,7 @@ export class CashuOnchainManager {
     amountMode: "receive" | "send";
     feeRateSatPerVb: number;
     prefetchedQuote?: { parsedQuote: ParsedCashuMeltQuoteOnchain; feeIndex: number; withdrawalQuote: CashuL1WithdrawalQuote };
+    reviewed?: ReviewedQuoteBounds;
     note?: string;
   }): Promise<StoredOnchainSwap> {
     const { parsedQuote, feeIndex } =
@@ -1467,7 +1662,7 @@ export class CashuOnchainManager {
       storageKey,
       parsedQuote,
       feeIndex,
-      ...(params.amountMode === "send" ? { maxOutlaySats: params.amountSats } : {}),
+      maxOutlaySats: outlayCeiling(params.amountMode, params.amountSats, params.reviewed ?? {}),
       buildSwap: async ({ outlaySats, keysetInputFeeSats, secrets, serializedOutputs }) => {
         if (params.amountMode === "send" && outlaySats > params.amountSats) {
           throw new CashuOnchainSwapError(
@@ -1668,6 +1863,7 @@ export class CashuOnchainManager {
     amountSats: number;
     amountMode: "receive" | "send";
     feeRateSatPerVb: number;
+    reviewed?: ReviewedQuoteBounds;
     note?: string;
     waitForClaim: boolean;
   }): Promise<StoredOnchainSwap> {
@@ -1797,6 +1993,7 @@ export class CashuOnchainManager {
       if (!finalQuoteCheck.ok) {
         throw new CashuOnchainSwapError(finalQuoteCheck.code, finalQuoteCheck.reason);
       }
+      assertWithinReviewedQuote(params.reviewed ?? {}, estimatedOutlay, verifiedSwap.onchainAmountSats - claimMinerFeeSats);
 
       // Durable write-ahead: seal preimage + claimSecretKey and commit PendingOnchainSwap + PendingMelt
       // BEFORE initiating completeMelt on the Cashu mint.
@@ -1807,7 +2004,7 @@ export class CashuOnchainManager {
         mint: params.mint,
         storageKey,
         meltQuote,
-        ...(params.amountMode === "send" ? { maxOutlaySats: params.amountSats } : {}),
+        maxOutlaySats: outlayCeiling(params.amountMode, params.amountSats, params.reviewed ?? {}),
         note: params.note,
         buildSwap: async ({ outlaySats }) => {
           if (params.amountMode === "send" && outlaySats > params.amountSats) {
@@ -1945,6 +2142,7 @@ export class CashuOnchainManager {
             preimageHex: params.preimageHex,
             claimSecretKeyHex: params.claimSecretKeyHex,
             tipHeight: found.tipHeight,
+            lockTimeHeight: found.lockTimeHeight,
             meltPromise,
             getMeltActualSpentSats: () => meltActualSpentSats,
           });
@@ -1966,6 +2164,10 @@ export class CashuOnchainManager {
         meltDefinitivelyUnpaid ??= { unpaid: true, reason: found.terminalFailure };
         break;
       }
+      // The lockup is out but not yet mined, which takes a block (about 10 minutes): the claim waits for it in
+      // recovery, which asks once a minute (`LOCKUP_CONFIRMATION_PACE_CAP_MS`), not on this watch's every poll. The
+      // withdrawal stays `melting`, and is returned as pending.
+      if (this.unconfirmedLockups.has(swap.id)) break;
       if (stopWatch.signal.aborted || this.stopped) break;
       await this.sleepOrAbort(this.pollIntervalMs, stopWatch.signal);
     }
@@ -2093,10 +2295,12 @@ export class CashuOnchainManager {
     swap: StoredOnchainSwap,
     verifiedTree: VerifiedBoltzReverseSwapTree,
     signal?: AbortSignal,
-  ): Promise<{ utxo?: BoltzLockupUtxo; tipHeight?: number; terminalFailure?: string }> {
+  ): Promise<{ utxo?: BoltzLockupUtxo; tipHeight?: number; lockTimeHeight?: number; terminalFailure?: string }> {
     const esploraUrls = await this.swapEsploras(swap);
     const boltzUrl = swap.boltzUrl;
-    const tipHeight = await this.fetchCurrentBlockHeight(esploraUrls);
+    const tips = await this.fetchChainTips(esploraUrls);
+    const tipHeight = tips?.highest;
+    const lockTimeHeight = tips?.lowest;
     this.unconfirmedLockups.delete(swap.id);
     let lockupUnconfirmed = false;
 
@@ -2136,6 +2340,7 @@ export class CashuOnchainManager {
                   scriptPubKeyHex: verifiedTree.scriptPubKeyHex,
                 },
                 tipHeight,
+                lockTimeHeight,
               };
             }
             if (matches.length > 0) lockupUnconfirmed = true;
@@ -2221,7 +2426,7 @@ export class CashuOnchainManager {
               signal,
             });
             if (verifiedOnEsplora.utxo) {
-              return { utxo: verifiedOnEsplora.utxo, tipHeight };
+              return { utxo: verifiedOnEsplora.utxo, tipHeight, lockTimeHeight };
             }
             if (verifiedOnEsplora.unconfirmed) lockupUnconfirmed = true;
           }
@@ -2247,7 +2452,7 @@ export class CashuOnchainManager {
           signal,
         });
         if (verifiedOnEsplora.utxo) {
-          return { utxo: verifiedOnEsplora.utxo, tipHeight };
+          return { utxo: verifiedOnEsplora.utxo, tipHeight, lockTimeHeight };
         }
         if (verifiedOnEsplora.unconfirmed) lockupUnconfirmed = true;
       }
@@ -2500,6 +2705,8 @@ export class CashuOnchainManager {
     preimageHex: string;
     claimSecretKeyHex: string;
     tipHeight?: number;
+    /** The lowest tip the servers answer (`fetchChainTips`): the claim's lock time when below the timeout block. */
+    lockTimeHeight?: number;
     forceFeeRateSatPerVb?: number;
     meltPromise?: Promise<{ outcome: "paid" | "pending" | "unpaid"; actualSpentSats?: number; error?: unknown }>;
     getMeltActualSpentSats?: () => number | undefined;
@@ -2545,15 +2752,21 @@ export class CashuOnchainManager {
       let nextClaimTxids = [...new Set([...(swap.claimTxids ?? []), ...(swap.txid ? [swap.txid] : [])])];
 
       if (!claimTxHex || !claimTxid || payoutSats === undefined) {
-        if (params.tipHeight !== undefined && params.tipHeight >= params.verifiedTree.timeoutBlockHeight) {
+        if (
+          params.tipHeight !== undefined &&
+          params.tipHeight >= params.verifiedTree.timeoutBlockHeight &&
+          !claimWentOut(swap)
+        ) {
           throw new CashuOnchainSwapError(
             "timelock_too_close",
             `Current block height (${params.tipHeight}) reached swap timeoutBlockHeight (${params.verifiedTree.timeoutBlockHeight})`,
           );
         }
         const safeLockTime =
-          params.tipHeight !== undefined && params.tipHeight > 0 && params.tipHeight < params.verifiedTree.timeoutBlockHeight
-            ? params.tipHeight
+          params.lockTimeHeight !== undefined &&
+          params.lockTimeHeight > 0 &&
+          params.lockTimeHeight < params.verifiedTree.timeoutBlockHeight
+            ? params.lockTimeHeight
             : 0;
         const built = buildBoltzReverseClaimTx({
           verifiedTree: params.verifiedTree,
@@ -2689,41 +2902,38 @@ export class CashuOnchainManager {
   ): Promise<void> {
     const errors: string[] = [];
     const wantedTxid = expectedTxid.trim().toLowerCase();
-    let esploraAccepted = false;
 
     // Broadcast to independent Esplora endpoints FIRST so a rogue Boltz server cannot harvest `preimage`
-    // without an on-chain/mempool-accepted claim transaction.
-    for (const esplora of esploraUrls) {
-      try {
-        const res = await boundedFetch(
-          this.fetcher,
-          `${esplora}/tx`,
-          {
-            method: "POST",
-            headers: { "content-type": "text/plain" },
-            body: txHex,
-          },
-          this.httpTimeoutMs,
-        );
-        const trimmed = res.body.trim().toLowerCase();
-        if (res.status === 200 && trimmed === wantedTxid) {
-          esploraAccepted = true;
-          break;
-        }
-        if (res.status === 400 && isAlreadyInChainOrMempool(res.body)) {
-          const verified = await this.checkEsploraTxStatus(wantedTxid, [esplora]);
-          if (verified.seen) {
-            esploraAccepted = true;
-            break;
+    // without an on-chain/mempool-accepted claim transaction. Every server gets it: one that answers it took the claim
+    // but keeps it to itself can't hold it back from the others' mempools.
+    const accepted = await Promise.all(
+      esploraUrls.map(async (esplora) => {
+        try {
+          const res = await boundedFetch(
+            this.fetcher,
+            `${esplora}/tx`,
+            {
+              method: "POST",
+              headers: { "content-type": "text/plain" },
+              body: txHex,
+            },
+            this.httpTimeoutMs,
+          );
+          const trimmed = res.body.trim().toLowerCase();
+          if (res.status === 200 && trimmed === wantedTxid) return true;
+          if (res.status === 400 && isAlreadyInChainOrMempool(res.body)) {
+            const verified = await this.checkEsploraTxStatus(wantedTxid, [esplora]);
+            if (verified.seen) return true;
           }
+          errors.push(`Esplora (${new URL(esplora).host}) HTTP ${res.status}: ${cleanErrorMessage(res.body)}`);
+        } catch (error) {
+          errors.push(`Esplora (${new URL(esplora).host}): ${cleanErrorMessage(error)}`);
         }
-        errors.push(`Esplora (${new URL(esplora).host}) HTTP ${res.status}: ${cleanErrorMessage(res.body)}`);
-      } catch (error) {
-        errors.push(`Esplora (${new URL(esplora).host}): ${cleanErrorMessage(error)}`);
-      }
-    }
+        return false;
+      }),
+    );
 
-    if (!esploraAccepted) {
+    if (!accepted.includes(true)) {
       throw new CashuOnchainSwapError(
         "network_unreachable",
         `Claim transaction broadcast was not accepted by Esplora (${errors.join("; ") || "no Esplora endpoint answered"})`,
@@ -2745,34 +2955,45 @@ export class CashuOnchainManager {
     }
   }
 
+  /**
+   * A transaction's status across `esploraUrls`: seen (or confirmed) only when two servers say so, or the one server
+   * when there is only one, so a single server can't stop a claim's rebroadcast or end its watch. Not seen sends the
+   * caller on to the lockup's own outputs, which a claim that is out still shows.
+   */
   private async checkEsploraTxStatus(
     txid: string,
     esploraUrls: readonly string[],
   ): Promise<{ seen: boolean; confirmed: boolean; blockHeight?: number }> {
-    let seenUnconfirmed = false;
-    for (const esplora of esploraUrls) {
-      try {
-        const res = await boundedFetch(this.fetcher, `${esplora}/tx/${txid}/status`, {}, 8_000);
-        if (res.status !== 200) continue;
-        const parsed = parseJsonSafe(res.body, "Esplora /tx/status") as {
-          confirmed?: unknown;
-          block_height?: unknown;
-        };
-        if (parsed?.confirmed === true) {
-          const blockHeight =
-            typeof parsed.block_height === "number" && Number.isSafeInteger(parsed.block_height)
-              ? parsed.block_height
-              : undefined;
-          return { seen: true, confirmed: true, ...(blockHeight !== undefined ? { blockHeight } : {}) };
+    const quorum = Math.min(2, esploraUrls.length);
+    const answers = await Promise.all(
+      esploraUrls.map(async (esplora) => {
+        try {
+          const res = await boundedFetch(this.fetcher, `${esplora}/tx/${txid}/status`, {}, 8_000);
+          if (res.status !== 200) return undefined;
+          const parsed = parseJsonSafe(res.body, "Esplora /tx/status") as {
+            confirmed?: unknown;
+            block_height?: unknown;
+          };
+          if (parsed?.confirmed === true) {
+            const blockHeight =
+              typeof parsed.block_height === "number" && Number.isSafeInteger(parsed.block_height)
+                ? parsed.block_height
+                : undefined;
+            return { confirmed: true, blockHeight };
+          }
+          return parsed?.confirmed === false ? { confirmed: false, blockHeight: undefined } : undefined;
+        } catch {
+          return undefined;
         }
-        if (parsed?.confirmed === false) {
-          seenUnconfirmed = true;
-        }
-      } catch {
-        // Try next Esplora.
-      }
+      }),
+    );
+    const seen = answers.filter((a) => a !== undefined);
+    const confirmed = seen.filter((a) => a.confirmed);
+    if (quorum > 0 && confirmed.length >= quorum) {
+      const blockHeight = confirmed.find((a) => a.blockHeight !== undefined)?.blockHeight;
+      return { seen: true, confirmed: true, ...(blockHeight !== undefined ? { blockHeight } : {}) };
     }
-    return { seen: seenUnconfirmed, confirmed: false };
+    return { seen: quorum > 0 && seen.length >= quorum, confirmed: false };
   }
 
   /**
@@ -2815,6 +3036,7 @@ export class CashuOnchainManager {
     this.recoveryPace.keepOnly(openIds);
     for (const id of this.recoveryMarks.keys()) if (!openIds.has(id)) this.recoveryMarks.delete(id);
     for (const id of this.unconfirmedLockups) if (!openIds.has(id)) this.unconfirmedLockups.delete(id);
+    for (const id of this.unconfirmedClaims.keys()) if (!openIds.has(id)) this.unconfirmedClaims.delete(id);
     const wantedMints = params?.mints ? new Set(params.mints) : undefined;
     const pending = open.filter(
       (s) => (!params?.network || s.network === params.network) && (!wantedMints || wantedMints.has(s.mint)),
@@ -2849,11 +3071,20 @@ export class CashuOnchainManager {
         return;
       }
       const after = updated ? rowMark(updated) : mark;
-      // A lockup seen but not yet mined: asked at least every minute, so the claim follows its first confirmation.
-      const lockupCap = this.unconfirmedLockups.has(swap.id)
-        ? Math.max(this.recoveryIntervalMs, LOCKUP_CONFIRMATION_PACE_CAP_MS)
-        : undefined;
-      this.recoveryPace.missed(swap.id, Date.now(), after !== mark, lockupCap);
+      // A lockup seen but not yet mined: asked at least every minute, so the claim follows its first confirmation. A
+      // claim waiting in the mempool: asked at a pace counted in its chain's blocks, so its fee bump near the timeout
+      // block runs early in that window and at every block inside it.
+      const lockupCap = this.unconfirmedLockups.has(swap.id) ? LOCKUP_CONFIRMATION_PACE_CAP_MS : Infinity;
+      const claimCap = this.unconfirmedClaims.has(swap.id)
+        ? claimInMempoolPaceCapMs(swap.bitcoinNetwork, this.unconfirmedClaims.get(swap.id))
+        : Infinity;
+      const paceCap = Math.min(lockupCap, claimCap);
+      this.recoveryPace.missed(
+        swap.id,
+        Date.now(),
+        after !== mark,
+        paceCap === Infinity ? undefined : Math.max(this.recoveryIntervalMs, paceCap),
+      );
       this.recoveryMarks.set(swap.id, after);
       nextAt = Math.min(nextAt, this.recoveryPace.at(swap.id, Date.now()));
     };
@@ -2937,6 +3168,7 @@ export class CashuOnchainManager {
   }
 
   private async recoverSingleBoltzSwap(swap: StoredOnchainSwap): Promise<StoredOnchainSwap> {
+    this.unconfirmedClaims.delete(swap.id);
     const esploraUrls = await this.swapEsploras(swap);
 
     const hasTreeMetadata =
@@ -3001,12 +3233,17 @@ export class CashuOnchainManager {
           });
           this.host.notifyChanged();
         }
-        const tipHeight = await this.fetchCurrentBlockHeight(esploraUrls);
+        const tips = await this.fetchChainTips(esploraUrls);
+        const tipHeight = tips?.highest;
+        this.unconfirmedClaims.set(
+          swap.id,
+          tipHeight !== undefined && swap.timeoutBlockHeight !== undefined ? swap.timeoutBlockHeight - tipHeight : undefined,
+        );
         if (
           verifiedTree &&
           tipHeight !== undefined &&
           swap.timeoutBlockHeight !== undefined &&
-          tipHeight < swap.timeoutBlockHeight &&
+          // Past the timeout block too: Boltz's refund now races this claim, whose preimage is out.
           swap.timeoutBlockHeight - tipHeight <= URGENT_RBF_HEADROOM_BLOCKS &&
           swap.lockupTxid &&
           swap.lockupVout !== undefined &&
@@ -3027,6 +3264,7 @@ export class CashuOnchainManager {
               preimageHex: secretPayload.preimageHex,
               claimSecretKeyHex: secretPayload.claimSecretKeyHex,
               tipHeight,
+              lockTimeHeight: tips?.lowest,
               forceFeeRateSatPerVb: bumpedRate,
             });
           }
@@ -3045,7 +3283,12 @@ export class CashuOnchainManager {
 
     if (inspected.utxo) {
       const secretPayload = (await this.openSwapSecrets(swap).catch(() => undefined)) as SealedBoltzSecrets | undefined;
-      if (secretPayload?.kind === "boltz" && (inspected.tipHeight === undefined || inspected.tipHeight < swap.timeoutBlockHeight)) {
+      // Past the timeout block a claim is sent only when the preimage is already out (the melt paid): the claim racing
+      // Boltz's refund is then the only way to the coins. Otherwise the preimage stays in.
+      if (
+        secretPayload?.kind === "boltz" &&
+        (inspected.tipHeight === undefined || inspected.tipHeight < swap.timeoutBlockHeight || claimWentOut(swap))
+      ) {
         const urgentRbfRate =
           inspected.tipHeight !== undefined &&
           swap.timeoutBlockHeight - inspected.tipHeight <= URGENT_RBF_HEADROOM_BLOCKS
@@ -3058,6 +3301,7 @@ export class CashuOnchainManager {
           preimageHex: secretPayload.preimageHex,
           claimSecretKeyHex: secretPayload.claimSecretKeyHex,
           tipHeight: inspected.tipHeight,
+          lockTimeHeight: inspected.lockTimeHeight,
           ...(urgentRbfRate !== undefined ? { forceFeeRateSatPerVb: urgentRbfRate } : {}),
         });
       }
@@ -3096,6 +3340,12 @@ export class CashuOnchainManager {
       (swap.state === "claim_pending" || swap.state === "claiming") &&
       (inspected.tipHeight === undefined || inspected.tipHeight < swap.timeoutBlockHeight)
     ) {
+      return swap;
+    }
+
+    // A lockup out but not yet mined: Boltz holds the Lightning payment until the claim shows the preimage, so the melt
+    // is pending by construction and the mint has nothing to tell yet (the wallet's own melt poll still asks it).
+    if (this.unconfirmedLockups.has(swap.id) && !inspected.terminalFailure) {
       return swap;
     }
 

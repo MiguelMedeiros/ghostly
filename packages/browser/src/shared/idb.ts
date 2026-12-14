@@ -14,7 +14,7 @@ export function databaseName(): string {
   return dbName;
 }
 /** The schema this build reads and writes. A database stored at a higher one is a newer build's: it is never opened. */
-export const DB_VERSION = 18;
+export const DB_VERSION = 19;
 
 /**
  * Why the profile's database did not open. `newer`: a newer Ghostly stored it (IndexedDB never opens a database below
@@ -175,7 +175,22 @@ export const STORES = {
   appStores: "appStores",
   /** Each installed app's own storage, by (app reference, scope, key): `AppStorageRow`. Scope: a chat's link id, or `alone`. */
   appStorage: "appStorage",
+  /**
+   * The messages that carry an escrow or marketplace block (`carriesEscrowBlock`), by `[linkId, id]`, for
+   * `db.getEscrowBlockMessages`: derived from the messages store only, kept in step by its writes in their own
+   * transactions and rebuilt from it when its stamp (`ESCROW_BLOCK_STAMP`) is missing or of another index version.
+   * Never in a backup: a restored profile builds it again.
+   */
+  escrowBlocks: "escrowBlocks",
 } as const;
+
+/**
+ * The stores a backup carries the shape of but not the rows: what is derived from other stores and built again from
+ * them (`STORES.escrowBlocks`), so a restore (whose messages may also come from outside this database) never trusts it.
+ */
+export const DERIVED_STORES: readonly string[] = [STORES.escrowBlocks];
+/** The escrow index's stamp, its one record keyed by a string (every other key is an array, which sorts after strings). */
+export const ESCROW_BLOCK_STAMP = "index";
 
 /** The app storage store's index by (app reference, scope): one scope's rows, for its 5 MiB cap and its keys. */
 export const APP_STORAGE_SCOPE_INDEX = "byAppScope";
@@ -317,6 +332,9 @@ export function openDb(): Promise<IDBDatabase> {
       if (!messages.indexNames.contains(PAYMENT_INDEX)) messages.createIndex(PAYMENT_INDEX, ["linkId", "paymentId"]);
       if (!messages.indexNames.contains(WIRE_INDEX)) messages.createIndex(WIRE_INDEX, ["linkId", "wireId"]);
       if (!messages.indexNames.contains(REPLY_INDEX)) messages.createIndex(REPLY_INDEX, ["linkId", "replyTo.messageId"]);
+      // v19: the messages that carry an escrow or marketplace block, so an escrow list without a chat reads those rows
+      // and not every history. Made empty and without its stamp: the first read builds it from the messages (`db.ts`).
+      if (!has(STORES.escrowBlocks)) db.createObjectStore(STORES.escrowBlocks);
     };
     request.onsuccess = () => {
       // Opened after it was said to be blocked: nobody uses this connection, and it must not block the next open.
@@ -344,18 +362,21 @@ export function openDb(): Promise<IDBDatabase> {
 }
 
 /** The stores "Clear all data" empties: chats and their keys, messages, files, shared services, groups, mini-apps and their data. */
-export const PROFILE_STORES = [STORES.links, STORES.messages, STORES.files, STORES.fileState, STORES.fileChunks, STORES.services, STORES.groups, STORES.apps, STORES.appStores, STORES.appStorage] as const;
+export const PROFILE_STORES = [STORES.links, STORES.messages, STORES.escrowBlocks, STORES.files, STORES.fileState, STORES.fileChunks, STORES.services, STORES.groups, STORES.apps, STORES.appStores, STORES.appStorage] as const;
 
 /**
  * Records of the settings store that belong to the profile, not to a wallet: its DID and its key, its identity proofs
  * with their keys and revocations and when the contacts' were last looked up for one (and which, of a lookup under way), its own Nostr data, the public profiles it read, the built-in mini-apps it removed
  * (`BUILT_IN_APPS_KEY` of `engine/apps.ts`), the digests of the mini-app bundles it may hold (`APP_BUNDLES_KEY`) and the mini-app revocations it verified (`APP_REVOCATIONS_KEY`), its x401 credentials and their keys (`engine/x401.ts`), its contact links
  * (`engine/contactLinks.ts`), the requests it sent through others' (`engine/contactAsks.ts`) and its saved messages
- * (`engine/saved.ts`), and the mark its goodbye left for the next start (`DEPARTED_KEY`). A list of what goes
+ * (`engine/saved.ts`), the paid invoices a chat is still to be told of (`engine/payments.ts`), the groups whose admin work
+ * it turned off (`GROUP_ADMIN_OFF_KEY`), the escrow replay it owes (`ESCROW_REPLAY_OWED_KEY`), its lock password's
+ * handoff verifier (`HANDOFF_VERIFIER` of `engine/nodeTypes.ts`) and the mark its goodbye left for the next start
+ * (`DEPARTED_KEY`). A list of what goes
  * rather than of what stays, on purpose: every other record of that store is a wallet's (seeds, configuration, pending
  * operations), and a wallet record a newer version adds must never be deleted by mistake.
  */
-export const PROFILE_SETTINGS_KEYS = ["profileDid", "identityProofs", "identityRevocations", "identityRevocationsCheckedAt", "identityRevocationsRound", "identityWithdrawnLookups", "nostrSocial", "publicProfiles", "appBuiltIns", "appBundles", "appRevocations", "x401Credentials", "contactLinks", "contactAsks", "savedMessages", "companionSync", "escrowMarketSeed", "escrowApprovals", "escrowProcessedMsgs", "departedAtStop"] as const;
+export const PROFILE_SETTINGS_KEYS = ["profileDid", "identityProofs", "identityRevocations", "identityRevocationsCheckedAt", "identityRevocationsRound", "identityWithdrawnLookups", "nostrSocial", "publicProfiles", "appBuiltIns", "appBundles", "appRevocations", "x401Credentials", "contactLinks", "contactAsks", "savedMessages", "companionSync", "escrowMarketSeed", "escrowApprovals", "escrowProcessedMsgs", "invoicePaidClaims", "groupAdminOff", "escrowReplayOwed", "handoffVerifier", "departedAtStop"] as const;
 /** The mark this app's goodbye leaves in the settings store for its next start (`GhostlyNode.lastRunDeparted`). */
 export const DEPARTED_KEY = "departedAtStop";
 
@@ -365,6 +386,9 @@ export const GROUP_LIVE_RANGE = (): IDBKeyRange => IDBKeyRange.bound(groupLiveKe
 /** A private group's pin and deletions for everyone, while its record is behind on them (`GroupLight`): the profile's too. */
 export const groupLightKey = (groupId: string): string => `groupLight:${groupId}`;
 export const GROUP_LIGHT_RANGE = (): IDBKeyRange => IDBKeyRange.bound(groupLightKey(""), `${groupLightKey("")}￿`);
+/** A community's counter, ahead of its record after a fleeting frame (`CommunitySeq`): the profile's too. */
+export const communitySeqKey = (groupId: string): string => `communitySeq:${groupId}`;
+export const COMMUNITY_SEQ_RANGE = (): IDBKeyRange => IDBKeyRange.bound(communitySeqKey(""), `${communitySeqKey("")}￿`);
 
 /**
  * The fields of the peer's `settings` record that are a wallet's, kept by "Clear all data": the mint list, the first-run
@@ -389,7 +413,11 @@ const SPENDABLE_ESCROW_STATES: ReadonlySet<string> = new Set([
   "disputed",
 ]);
 
-function isSpendableEscrowRecord(rec: unknown): rec is Record<string, unknown> {
+/**
+ * Whether an escrow record may still hold coins this profile's escrow keys spend: what "Clear all data" keeps, and what
+ * Delete profile names as going with the profile.
+ */
+export function isSpendableEscrowRecord(rec: unknown): rec is Record<string, unknown> {
   if (!rec || typeof rec !== "object") return false;
   const machine = (rec as { machine?: unknown }).machine;
   if (!machine || typeof machine !== "object") return false;
@@ -416,11 +444,31 @@ function isSpendableEscrowRecord(rec: unknown): rec is Record<string, unknown> {
   return false;
 }
 
+/**
+ * What a kept escrow holds once the profile is cleared: what a spend needs (keys, addresses, outpoints, proposals) and
+ * what its counterparts' frames are checked against (their peer keys, bound by their role signatures, and its chat).
+ * Its title, the contacts' names, the card it was shown in and every reason written in it (dispute, its evidence's
+ * file names, cancel) go: words a spend never reads. A list of what goes: a free-text field a newer record adds
+ * belongs here too.
+ */
 function scrubRetainedEscrowRecord(rec: Record<string, unknown>): Record<string, unknown> {
   const cloned = structuredClone(rec);
   delete cloned.cardMessageId;
   const machine = cloned.machine as Record<string, unknown> | undefined;
   if (machine && typeof machine === "object") {
+    if (typeof machine.title === "string") machine.title = "";
+    delete machine.cancelReason;
+    const approvals = machine.cancelApprovals as Record<string, Record<string, unknown>> | undefined;
+    if (approvals && typeof approvals === "object") {
+      for (const approval of Object.values(approvals)) if (approval && typeof approval === "object") delete approval.reason;
+    }
+    const dispute = machine.dispute as Record<string, unknown> | undefined;
+    if (dispute && typeof dispute === "object") {
+      dispute.reason = "";
+      if (Array.isArray(dispute.evidence)) {
+        for (const item of dispute.evidence) if (item && typeof item === "object") (item as Record<string, unknown>).name = "";
+      }
+    }
     const roles = machine.roles as Record<string, Record<string, unknown>> | undefined;
     if (roles && typeof roles === "object") {
       for (const slot of Object.values(roles)) {
@@ -470,6 +518,7 @@ async function clearStoresOf(db: IDBDatabase): Promise<void> {
     for (const key of PROFILE_SETTINGS_KEYS) settings.delete(key);
     settings.delete(GROUP_LIVE_RANGE());
     settings.delete(GROUP_LIGHT_RANGE());
+    settings.delete(COMMUNITY_SEQ_RANGE());
     const read = settings.get("settings");
     read.onsuccess = () => {
       const record = read.result as Record<string, unknown> | undefined;

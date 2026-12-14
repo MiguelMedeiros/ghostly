@@ -17,7 +17,8 @@ function QuoteBody({ name, snippet, mine, member, note, italic }: { name?: strin
     <span className={`quote-body flex min-w-0 flex-col border-s-4 ps-2 pe-1 py-1 ${mine ? "border-accent" : colour ? `border-current ${colour}` : "border-link"}`}>
       {name && <span data-testid="reply-quote-name" data-key={colour && member} dir="auto" className={`max-w-full self-start truncate chat-text-quote-name font-medium ${mine ? "text-accent-hover" : colour ?? "text-link"}`}>{name}</span>}
       <span data-testid="reply-quote-snippet" dir="auto" className={`truncate chat-text-quote text-text-primary/70 ${italic ? "italic" : ""}`}>{snippet}</span>
-      {note && <span data-testid="reply-quote-note" className="truncate chat-text-quote-note text-text-muted">{note}</span>}
+      {/* Quiet as a bubble's edited mark: the muted ink is for the pages and read 2.6:1 on a dark sent bubble. */}
+      {note && <span data-testid="reply-quote-note" className="truncate chat-text-quote-note text-text-primary/65">{note}</span>}
     </span>
   );
 }

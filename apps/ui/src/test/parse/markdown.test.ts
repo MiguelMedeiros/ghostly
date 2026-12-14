@@ -152,6 +152,27 @@ describe("mixed", () => {
   });
 });
 
+describe("code fences", () => {
+  it("reads ```code``` closed on its own line as inline code, with more lines after it", () => {
+    expect(parse("```npm i``` installs it\nthen run it")).toBe("p(<code:npm i> installs it\nthen run it)");
+    expect(parse("first line\n```npm i``` installs it\nthird")).toBe("p(first line\n<code:npm i> installs it\nthird)");
+    expect(parse("```js code```\nmore")).toBe("p(<code:js code>\nmore)");
+    expect(parse("```a``` and ```b```\n- item")).toBe("p(<code:a> and <code:b>)\nul • item");
+    expect(parseMessage("````a````\nmore").map((b) => b.type)).toEqual(["paragraph"]);
+  });
+
+  it("still opens a block on a fence whose code goes on past its line", () => {
+    expect(parse("```js\nconst a = 1\n```\nafter")).toBe("code(const a = 1)\np(after)");
+    expect(parse("```\nx\n```")).toBe("code(x)");
+    expect(parse("```const a = 1\nb```")).toBe("code(const a = 1\nb)");
+    expect(parse("look:\n```npm i``` first\n```\nreal\n```")).toBe("p(look:\n<code:npm i> first)\ncode(real)");
+  });
+
+  it("leaves a fence that never closes as text", () => {
+    expect(parse("```npm i installs it\nthen run it")).toBe("p(```npm i installs it\nthen run it)");
+  });
+});
+
 describe("[text](url) links", () => {
   const link = (text: string) => parseMessage(text).flatMap((b) => (b.type === "paragraph" ? b.segments : [])).find((s) => s.type === "atom");
 
@@ -219,7 +240,9 @@ describe("[text](url) links", () => {
       "\u30fb", "\uff65", "\ua4f8", "\ua60e", "\ua78f", "\u{10a50}", "\u{1d16d}", "\u2981", "\u0323",
     ]) {
       expect(labelMisleads(`paypal${dot}com`, "https://evil.example/login"), `U+${dot.codePointAt(0)!.toString(16)}`).toBe(true);
-      expect(labelMisleads(`ghostly${dot}tools`, "https://ghostly.tools"), `U+${dot.codePointAt(0)!.toString(16)}`).toBe(false);
+      // The right-to-left ones count even in the link's own host (mdlinkRtlDot.test.ts).
+      const rtl = dot === "܂" || dot === "\u{10a50}";
+      expect(labelMisleads(`ghostly${dot}tools`, "https://ghostly.tools"), `U+${dot.codePointAt(0)!.toString(16)}`).toBe(rtl);
     }
     expect(link("[paypal\ua4f8com](https://evil.example/login)")).toMatchObject({ data: { showUrl: true } });
   });
