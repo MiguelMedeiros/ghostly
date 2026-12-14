@@ -443,6 +443,58 @@ test("on a 320 px phone a call's device and screen-share notices show their whol
   await expect(alice.page.getByTestId("call-status")).toHaveCount(0);
 });
 
+/**
+ * Your sharing notice's two parts, the sentence and whether the screen's sound goes ("· Compartilhando o som"), by
+ * their lines of text: where the sound part's first line is against the sentence's last, and which parts are cut.
+ */
+const sharingParts = (page: Page) => page.getByTestId("call-sharing").evaluate((notice) => {
+  const sound = notice.querySelector("[data-testid=call-sharing-sound]")!;
+  const lines = (node: Node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return [...range.getClientRects()].filter((r) => r.width > 0);
+  };
+  // The sentence's own text, whether the sound part is beside it or inside its words.
+  const sentenceLines = lines(notice.querySelector(".call-notice-words")!.firstChild!), soundLines = lines(sound);
+  return {
+    // A line of the sound part above the sentence's last one: the two stand side by side, not one after the other.
+    beside: soundLines[0].top < sentenceLines[sentenceLines.length - 1].top - 1,
+    cut: [...notice.querySelectorAll<HTMLElement>(".call-notice-words, [data-testid=call-sharing-sound]")]
+      .filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent),
+  };
+});
+
+/**
+ * "Você está compartilhando sua tela · Compartilhando o som": the sound part was a column of its own beside the
+ * sentence in a narrow window, its middle dot alone on the first line, and in the small window each part was cut on its
+ * own ("Você está… · C…"). It follows the sentence now, and the small window cuts the one line once.
+ */
+test("in a narrow window your sharing notice reads as one sentence with its sound, cut once in the small window", { tag: ["@feature:calls.screen-share", "@feature:calls.mini-window", "@feature:app.i18n"] }, async ({ peer }) => {
+  const alice = await peer("alice", { viewport: { width: 375, height: 740 } });
+  const bob = await peer("bob");
+  await link(alice, bob);
+  await connect(alice, bob);
+  await alice.page.evaluate(() => {
+    const settings = JSON.parse(localStorage.getItem("ghostly_app_settings") ?? "{}");
+    localStorage.setItem("ghostly_app_settings", JSON.stringify({ ...settings, language: "pt" }));
+  });
+  await alice.page.reload();
+  await expect(alice.page.locator("html")).toHaveAttribute("lang", /^pt/);
+  await expect(alice.page.getByTestId("call-audio")).toBeEnabled({ timeout: 30_000 });
+  await alice.page.getByTestId("call-audio").click();
+  await bob.page.getByTitle("Accept audio call").click();
+  await expect(alice.page.getByTestId("call-status")).toHaveAttribute("data-state", "connected");
+  await alice.page.getByTestId("share-screen").click();
+  await expect(alice.page.getByTestId("call-sharing-sound")).toBeVisible();
+  expect(await sharingParts(alice.page)).toEqual({ beside: false, cut: [] });
+
+  await alice.page.getByTestId("call-minimize").click();
+  await expect(alice.page.getByTestId("call-window")).toHaveAttribute("data-mini", "true");
+  await expect.poll(async () => (await sharingParts(alice.page)).cut.length).toBe(1);
+  await alice.page.getByTestId("call-hang-up").click();
+  await expect(bob.page.getByTestId("call-status")).toHaveCount(0);
+});
+
 test("on a phone the notice that the contact shares their screen is clear of your own picture",{ tag: ["@feature:calls.video", "@feature:calls.screen-share", "@feature:app.mobile-layout"] }, async ({ peer }) => {
   const alice = await peer("alice");
   const bob = await peer("bob", { mobile: true, viewport: { width: 375, height: 667 } });

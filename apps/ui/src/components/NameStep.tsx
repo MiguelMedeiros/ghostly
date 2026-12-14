@@ -6,10 +6,12 @@ import { JOIN_OPEN_EVENT, DEVICE_LINK_EVENT, deviceLinkOffered } from "../lib/de
 import { useFittedNameField } from "../hooks/useGroupNameField";
 import { nameStepAllowed, nameStepDone, nameStepPending } from "../lib/nameStep";
 import { OWN_NAME_LENGTH, cleanOwnName, fitsOwnName } from "../lib/ownName";
+import { findSecret, type SecretFinding } from "../lib/parse/secrets";
 import { closedByArrival } from "../lib/layerHistory";
 import { currentProfile } from "../lib/profiles";
 import { touchOnly } from "../lib/touchOnly";
 import { DeviceDialog, field, primaryButton } from "./devices/DeviceDialog";
+import { SecretGuardDialog } from "./SecretGuardDialog";
 
 /**
  * Where the focus goes once the step closes. It opened as the app started, with nothing focused before it, so the
@@ -51,8 +53,10 @@ export function NameStep() {
   // Whether the last keystroke or paste had no room: said once, until a delete makes room again. Room is counted by the
   // name's own rule (one more letter fits), never in UTF-16 units; a change the hook cut says so after this (`onDropped`).
   const [full, setFull] = useState(false);
+  const [secret, setSecret] = useState<SecretFinding | null>(null);
   const keep = (next: string) => { if (fitsOwnName(next + "a")) setFull(false); setName(next); };
-  // Counted in characters as seen, never cut inside an emoji (`fitsOwnName`): no `maxLength`, which counts UTF-16 units.
+  // Counted in code points as contacts count them, never cut inside an emoji (`fitsOwnName`): no `maxLength`, which
+  // counts UTF-16 units.
   const nameField = useFittedNameField(name, keep, fitsOwnName, () => setFull(true));
   const input = nameField.ref;
 
@@ -81,8 +85,11 @@ export function NameStep() {
   // link opens, as on a first visit with the link, and Back has an entry to close it again (`useBackCloses`).
   const close = () => { if (!closedByArrival()) done(); };
   const chosen = cleanOwnName(name);
-  const save = () => {
+  const save = (confirmed = false) => {
     if (!chosen) return;
+    // A name that looks like a secret (a pasted nsec fits) is asked about before it is kept and sent, as a status is.
+    const found = confirmed ? null : findSecret(chosen);
+    if (found) { setSecret(found); return; }
     updateDefaultNickname(chosen);
     done();
   };
@@ -104,6 +111,7 @@ export function NameStep() {
           {t("profile.nameStep.skip")}
         </button>
       </form>
+      {secret && <SecretGuardDialog finding={secret} onCancel={() => setSecret(null)} onConfirm={() => { setSecret(null); save(true); }} />}
     </DeviceDialog>
   );
 }

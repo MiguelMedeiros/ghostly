@@ -73,7 +73,9 @@ export class FakeLndNode {
     }
     if (this.payments.get(hash)?.status === "SUCCEEDED") return this.ok({ error: { code: 6, message: "invoice is already paid", details: [] } });
     const fee = Math.min(Number(fee_limit_sat), 1);
-    if (this.pays === "lost") throw new Error("Failed to fetch");
+    // The node took the payment and its answer never came back: a lookup by hash finds it in flight, as LND's would.
+    // Thrown before registering, a check in between heard "payment isn't initiated" and called it failed for good.
+    if (this.pays === "lost") { this.payments.set(hash, { status: "IN_FLIGHT", fee_sat: "0" }); throw new Error("Failed to fetch"); }
     if (this.pays === "hang") {
       this.payments.set(hash, { status: "IN_FLIGHT", fee_sat: "0" });
       return { status: 200, lines: [{ result: { payment_hash: hash, status: "IN_FLIGHT" } }], timedOut: true };

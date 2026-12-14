@@ -15,20 +15,21 @@ type Mint = WalletState["mints"][number];
  * Removing one mint of the Cashu wallet, asked once below its row (Remove there opens it). A mint that still waits
  * for money (an invoice not paid yet, paid ecash not claimed) lists it, and goes only once the person agrees; the
  * engine checks it again. The last mint of a network is the wallet itself: the wallet's own removal opens, and says so.
- * `onClose(true)` once the mint is removed (its row goes with it), `onClose()` on Cancel.
+ * `onClose(true)` once the mint is removed (its row goes with it), `onClose()` on Cancel; `onWalletRemoved` once its
+ * last mint took the wallet (and its card) with it.
  */
-export function RemoveMintConfirm({ mint, wallet, state, onClose }: { mint: Mint; wallet: WalletPlatform; state: WalletState; onClose: (removed?: boolean) => void }) {
+export function RemoveMintConfirm({ mint, wallet, state, onClose, onWalletRemoved }: { mint: Mint; wallet: WalletPlatform; state: WalletState; onClose: (removed?: boolean) => void; onWalletRemoved?: () => void }) {
   const { t } = useI18n();
   const [understood, setUnderstood] = useState(false);
-  const { busy, error, run } = useRun();
   const network = state.mode === "testnet" ? "testnet" : "mainnet";
+  const { busy, error, run } = useRun(network);
   const words = removalWords(t);
   const awaiting = mint.awaiting ?? [];
   const question = t("wallet.cashu.removeMintQuestion", { name: mint.name });
 
   if (state.mints.length === 1) {
     const removal = walletRemoval("cashu", network, state, state.intents, undefined, words);
-    return <RemoveWalletDialog removal={removal} wallet={wallet} lead={t("wallet.cashu.removeLastMint", { label: walletLabel("cashu", network) })} onClose={() => onClose()} onRemoved={() => onClose()} />;
+    return <RemoveWalletDialog removal={removal} wallet={wallet} lead={t("wallet.cashu.removeLastMint", { label: walletLabel("cashu", network) })} onClose={() => onClose()} onRemoved={() => { onClose(true); onWalletRemoved?.(); }} />;
   }
   return (
     <Block>

@@ -48,11 +48,14 @@ export async function waitForEdit(ctx: ApiContext, chat: string, messageId: stri
   }
 }
 
-/** Waits until the contact confirmed my removal of a message, which is already gone here. */
-export async function waitForRemoval(ctx: ApiContext, chat: string, messageId: string, ms: number): Promise<void> {
+/**
+ * Waits until the contact confirmed my removal of a message, which is already gone here. `waitsLive`, read at the
+ * timeout: why it does not go by itself (a chat on the DHT only), said in place of "it still goes".
+ */
+export async function waitForRemoval(ctx: ApiContext, chat: string, messageId: string, ms: number, waitsLive?: () => string | undefined): Promise<void> {
   const until = performance.now() + ms;
   while (node(ctx).removalPending({ linkId: chat, messageId })) {
-    if (performance.now() >= until || stopped(ctx)) throw new CliError("timeout", `${ended(ctx, ms)}: the message is gone here and the contact has not confirmed yet. Its removal ${goesOn(ctx, chat)}`, known(ctx, { messageId }));
+    if (performance.now() >= until || stopped(ctx)) throw new CliError("timeout", `${ended(ctx, ms)}: the message is gone here and the contact has not confirmed yet. ${waitsLive?.() ?? `Its removal ${goesOn(ctx, chat)}`}`, known(ctx, { messageId }));
     await new Promise((resolve) => setTimeout(resolve, 250));
     if (callGone()?.aborted) throw connectionClosed();
   }
@@ -78,22 +81,23 @@ export async function purgeMessage(ctx: ApiContext, message: StoredMessage): Pro
     gone = !(await node(ctx).getMessage(chat, messageId));
   }
   if (gone) await node(ctx).forgetQuotesOf(message);
-  await ctx.runtime.store.compact({ scrub: true });
+  ctx.companion?.noteMessageDeleted(chat.startsWith("group:") ? chat : `chat:${chat}`, messageId);
+  await Promise.all([ctx.runtime.store.compact({ scrub: true }), ctx.companion?.flush()]);
   if (!gone) throw new CliError("timeout", `Timed out after ${PURGE_WAIT_MS / 1000} s: the message is deleted, but what it said may stay in the profile's store until its next fold (within the hour)`, { messageId, deleted: messageId });
 }
 
 /**
  * `message delete --purge` that the delete answers no to (`not_found`, `refused`): the store folds all the same, so
- * the error says so in its words and `details.purged`. A message no longer here (the contact deleted it for everyone,
- * or a delete here without `--purge` took it) and another member's group message (only its author deletes it, and
- * once they do it is gone here) answered no and folded nothing: what a deleted copy said stayed in `db/journal.bin`
+ * the error says so in its words and `details.purged`. A message no longer here (`not_found`: the contact deleted it
+ * for everyone, or a delete here without `--purge` took it) and a contact's or another member's message (`refused`:
+ * only its author deletes it for everyone) answered no and folded nothing: what a deleted copy said stayed in `db/journal.bin`
  * and rows.db's WAL until the fold within the hour. A usage mistake (`bad_request`) folds nothing.
  */
 export function foldsAnyway(method: Method): Method {
   return async (ctx, params, call) => {
     try { return await method(ctx, params, call); } catch (error) {
       if (params.purge !== true || !(error instanceof CliError) || (error.code !== "not_found" && error.code !== "refused")) throw error;
-      await ctx.runtime.store.compact({ scrub: true });
+      await Promise.all([ctx.runtime.store.compact({ scrub: true }), ctx.companion?.reconcileAndFlush()]);
       // Said first: a refusal may end in a command to paste (`... is a group, not a chat: ghostly message delete ...`).
       throw new CliError(error.code, `The store was folded anyway, so a deleted copy of it is gone from the profile's folder. ${error.message}`, { ...error.details, purged: true });
     }
@@ -139,6 +143,28 @@ export async function waitForGroupFrame(ctx: ApiContext, groupId: string, messag
     const out = outOf(group);
     if (out) throw new CliError("refused", `${out}: no member took it, and it no longer goes`, { messageId, ...("edit" in which ? { edits: which.edit } : which) });
     if (performance.now() >= until || stopped(ctx)) throw new CliError("timeout", `${ended(ctx, ms)}: no member's edge took it yet (it stays in the group and goes when one opens). It ${goesOn(ctx)}`, known(ctx, { messageId, ...("edit" in which ? { edits: which.edit } : which) }));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    if (callGone()?.aborted) throw connectionClosed();
+  }
+}
+
+/**
+ * Waits until an edge took the community link I just replaced or turned off (`groupLinkTaken`): until one does, every
+ * member still lets people in with the old link. 0 at once with nobody else in the group (nobody to tell), or for a
+ * private group (only the admin's app answers its link). `link`: the new one (null: turned off), said again at a timeout,
+ * which is no failure to make it: a bot that resets again would only replace it once more.
+ */
+export async function waitForLinkTaken(ctx: ApiContext, groupId: string, link: Record<string, unknown>, ms: number): Promise<number> {
+  const until = performance.now() + ms;
+  for (;;) {
+    const taken = node(ctx).groupLinkTaken({ groupId });
+    if (taken === null || taken > 0) return taken ?? 0;
+    const group = groupIn(ctx, groupId);
+    if (!group?.members.some((m) => !m.me)) return 0;
+    if (performance.now() >= until || stopped(ctx)) {
+      const what = link.link ? "the new link" : "the link turned off";
+      throw new CliError("timeout", `${ended(ctx, ms)}: no member's edge took ${what} yet, and until one does the members still let people in with the old link. It ${goesOn(ctx)}`, known(ctx, link));
+    }
     await new Promise((resolve) => setTimeout(resolve, 250));
     if (callGone()?.aborted) throw connectionClosed();
   }
@@ -202,7 +228,8 @@ async function waitForDelivery(ctx: ApiContext, chat: string, messageId: string,
       try {
         const done = look(message);
         if (done) finish(null, done);
-        else if (last) finish(new CliError("timeout", `${ended(ctx, ms)}: the message is ${message?.delivery ?? "not sent yet"} and ${goesOn(ctx, chat)}`, known(ctx, { messageId, delivery: message?.delivery ?? null })));
+        // A message that waits says why (no relay took it, one before it waits): the timeout read as a slow network.
+        else if (last) finish(new CliError("timeout", `${ended(ctx, ms)}: the message is ${message?.delivery ?? "not sent yet"} and ${goesOn(ctx, chat)}${message?.delivery === "waiting" && message.deliveryError ? `. ${message.deliveryError}` : ""}`, known(ctx, { messageId, delivery: message?.delivery ?? null })));
       } catch (error) { finish(error); }
     }, finish);
     const giveUp = () => check(true);

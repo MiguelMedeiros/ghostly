@@ -155,8 +155,20 @@ describe("the LND provider", () => {
     expect(await provider.paymentStatus({ invoice, paymentHash: hex.encode(hash) })).toEqual({ state: "pending" });
     node.payments.set(hex.encode(hash), { status: "SUCCEEDED", fee_sat: "2", payment_preimage: "ab".repeat(32) });
     expect(await provider.paymentStatus({ invoice, paymentHash: hex.encode(hash) })).toEqual({ state: "paid", fee: 2, preimage: "ab".repeat(32) });
-    // A payment LND never started is not going anywhere.
-    expect(await provider.paymentStatus({ invoice, paymentHash: hex.encode(random32()) })).toEqual({ state: "failed" });
+  });
+
+  it("a payment LND has not started is failed only once its invoice is too old for LND to start it", async () => {
+    const node = new FakeLndNode(), provider = new LndLightning(node.transport(), full);
+    const hash = random32(), invoice = fakeInvoice(10, hash, "", 60);
+    // A send cut off on the way may still reach the node and start the payment.
+    expect(await provider.paymentStatus({ invoice, paymentHash: hex.encode(hash) })).toEqual({ state: "pending" });
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + 61_000);
+    expect(await provider.paymentStatus({ invoice, paymentHash: hex.encode(hash) })).toEqual({ state: "pending" });
+    // LND refuses an expired invoice: past the expiry and a margin for the clocks, nothing can start it.
+    vi.spyOn(Date, "now").mockReturnValue(now + 60_000 + 11 * 60_000);
+    expect(await provider.paymentStatus({ invoice, paymentHash: hex.encode(hash) })).toEqual({ state: "failed" });
+    vi.restoreAllMocks();
   });
 
   it("an error the node answered is checked by payment hash: nothing spent only when LND never started it", async () => {
@@ -201,10 +213,51 @@ describe("the LND provider", () => {
     expect(await service.pay((await service.quote(invoice)).quote)).toBe(false);
     expect((await service.list()).find((op) => op.direction === "out")).toMatchObject({ state: "unknown" });
     await expect(service.quote(invoice).then((q) => service.pay(q.quote))).rejects.toThrow("already being paid");
+    // A pass a timer or a source change can start meanwhile finds it still in flight at the node: left unknown.
+    await service.reconcile(true);
+    expect((await service.list()).find((op) => op.direction === "out")).toMatchObject({ state: "unknown" });
     node.payments.set(hex.encode(hash), { status: "SUCCEEDED", fee_sat: "1" });
     await service.reconcile();
     expect((await service.list()).find((op) => op.direction === "out")).toMatchObject({ state: "paid", fee: 1 });
     expect(events.resolved).toHaveBeenCalledWith(expect.objectContaining({ providerId: "lnd" }), true);
+    await service.stop();
+  });
+
+  it("a send whose answer was lost and that the node starts only after a lookup is not written failed", async () => {
+    const node = new FakeLndNode(), inner = node.transport();
+    // The first send leaves but its answer is lost; the node gets to it later.
+    let held: Parameters<LndTransport["request"]>[0] | undefined;
+    const transport: LndTransport = {
+      request: async (request) => {
+        if (request.path === "/v2/router/send" && !held) { held = request; throw new Error("Failed to fetch"); }
+        return inner.request(request);
+      },
+      close: () => inner.close(),
+    };
+    const events = { changed: vi.fn(), received: vi.fn(), resolved: vi.fn() };
+    const cashu = { balance: async () => 0 } as unknown as CashuWallet;
+    const descriptor = { ...lnd, create: async () => new LndLightning(transport, full) };
+    const service = new LightningService("testnet", () => [cashuMint, descriptor], () => ({ platform: "web", cashu }), events, CASHU_MINT_SOURCE);
+    await service.start();
+    await service.sources.set("lnd", { url: "https://127.0.0.1:1", macaroon: SCOPED });
+    await vi.waitFor(() => expect(service.view).toMatchObject({ providerId: "lnd", status: "ready" }));
+
+    const hash = random32(), invoice = fakeInvoice(50, hash);
+    expect(await service.pay((await service.quote(invoice)).quote)).toBe(false);
+    // The file shares one IndexedDB: an earlier test leaves its own paid out op.
+    const out = async () => (await service.list()).find((op) => op.direction === "out" && op.paymentHash === hex.encode(hash));
+    expect(await out()).toMatchObject({ state: "unknown" });
+    // A lookup before the node registered the payment: LND says it isn't initiated.
+    await service.reconcile();
+    expect(await out()).toMatchObject({ state: "unknown" });
+    expect(events.resolved).not.toHaveBeenCalled();
+    // The node then pays it.
+    await inner.request(held!);
+    expect(node.balance).toBeLessThan(100_000);
+    await service.reconcile();
+    expect(await out()).toMatchObject({ state: "paid" });
+    expect(events.resolved).toHaveBeenCalledWith(expect.objectContaining({ providerId: "lnd" }), true);
+    expect(events.resolved).not.toHaveBeenCalledWith(expect.anything(), false);
     await service.stop();
   });
 });

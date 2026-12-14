@@ -1,11 +1,12 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DHT_POLL_INTERVALS, RELAY_POLL_INTERVALS, newDeviceSetSecret, toBase64Url, type PkarrTransport, type PollIntervals } from "@ghostly/core";
+import { DEFAULT_RELAYS, DHT_POLL_INTERVALS, RELAY_POLL_INTERVALS, newDeviceSetSecret, toBase64Url, type PkarrTransport, type PollIntervals } from "@ghostly/core";
 import { openDeviceGate, resetDeviceGates } from "../src/devices/gate";
 import { DeviceLinkOnlyServer } from "../src/devices/linkOnly";
-import { deviceNetworkOf, saveDeviceNetwork, standbyNetwork } from "../src/devices/network";
+import { deviceNetworkOf, grantedNetwork, saveDeviceNetwork, standbyNetwork } from "../src/devices/network";
 import { createPeerServer, standbyEngine } from "../src/devices/peer";
 import { NATIVE_RETRY_MAX_MS, NATIVE_RETRY_MS } from "../src/devices/links";
+import { MAX_IROH_RELAYS } from "../src/platform/irohWeb";
 import { DEVICE_KEYS_DB, closeDeviceKeysDb, createDeviceSigningKey } from "../src/devices/signingKey";
 import type { DeviceNetwork } from "../src/devices/state";
 import { DEVICES_DB, closeDevicesDb, enrollDevice, readDeviceRecord, setDeviceMirror } from "../src/devices/store";
@@ -86,8 +87,21 @@ describe("the copy of the network settings", () => {
     expect((await saveDeviceNetwork("ghostly", { online: true, relays: [], iceServers: [] }))!.network).toEqual({});
   });
 
+  it("holds as many Iroh relays as Settings takes", async () => {
+    await enrollDevice("ghostly", "active", await firstDeviceSet("ghostly", newDeviceSetSecret(), "MacBook"));
+    const irohRelays = Array.from({ length: MAX_IROH_RELAYS }, (_, i) => `https://iroh${i}.person.test`);
+    expect((await saveDeviceNetwork("ghostly", { online: true, relays: [], iceServers: [], irohRelays }))!.network).toEqual({ irohRelays });
+    expect((await readDeviceRecord("ghostly"))!.network).toEqual({ irohRelays });
+  });
+
   it("is refused in a record when it is not one", async () => {
     await putDeviceRecord({ v: 1, profile: "ghostly", state: "standby", saved: 1, turn: 7, rev: 0, takeovers: 0, earlierSets: [], deviceSet: [], network: { relays: "https://a.test" } });
+    await expect(readDeviceRecord("ghostly")).rejects.toThrow("network");
+  });
+
+  it("a record with one more Iroh relay than Settings takes is refused", async () => {
+    const irohRelays = Array.from({ length: MAX_IROH_RELAYS + 1 }, (_, i) => `https://iroh${i}.person.test`);
+    await putDeviceRecord({ v: 1, profile: "ghostly", state: "standby", saved: 1, turn: 7, rev: 0, takeovers: 0, earlierSets: [], deviceSet: [], network: { irohRelays } });
     await expect(readDeviceRecord("ghostly")).rejects.toThrow("network");
   });
 });
@@ -101,7 +115,7 @@ describe("a standby's network", () => {
     const configure = vi.fn();
     const given = { configure } as unknown as PkarrTransport;
     expect(standbyNetwork(NETWORK, given).transport).toBe(given);
-    expect(configure).toHaveBeenCalledWith({ relays: NETWORK.relays, readRelays: true });
+    expect(configure).toHaveBeenCalledWith({ relays: NETWORK.relays, readRelays: true, dhtDirect: true });
     const configs: RTCConfiguration[] = [];
     vi.stubGlobal("RTCPeerConnection", function RTCPeerConnection(config: RTCConfiguration) { configs.push(config); return {}; });
     standbyNetwork(NETWORK).createPeerConnection!();
@@ -110,6 +124,35 @@ describe("a standby's network", () => {
     const defaults = standbyNetwork(undefined);
     expect(defaults.transport.describe().relays.length).toBeGreaterThan(0);
     expect(defaults.irohRelays).toBeUndefined();
+  });
+
+  it("closes a standby Desktop's DHT with Hide my IP from contacts on, and opens it again with it off, relays chosen or not", () => {
+    const configure = vi.fn();
+    const given = { configure } as unknown as PkarrTransport;
+    standbyNetwork({ relayOnly: true }, given);
+    expect(configure).toHaveBeenLastCalledWith({ relays: DEFAULT_RELAYS, readRelays: false, dhtDirect: false });
+    standbyNetwork({ relays: ["https://r.test"], relayOnly: true }, given);
+    expect(configure).toHaveBeenLastCalledWith({ relays: ["https://r.test"], readRelays: false, dhtDirect: false });
+    // Off (a folder that kept the switch on disk from when it was on): the DHT node opens again.
+    standbyNetwork({ readRelays: true }, given);
+    expect(configure).toHaveBeenLastCalledWith({ relays: DEFAULT_RELAYS, readRelays: true, dhtDirect: true });
+    expect(configure).toHaveBeenCalledTimes(3);
+    // No copy (a restored standby's record): the transport keeps the folder's remembered choice, DHT closed or not.
+    standbyNetwork(undefined, given);
+    expect(configure).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps an enrollment grant's push relay and Hide my IP from contacts, but not a push relay Settings would refuse", () => {
+    expect(grantedNetwork({ relays: ["https://r.test"], pushRelay: "https://push.test", relayOnly: true })).toEqual({ relays: ["https://r.test"], pushRelay: "https://push.test", relayOnly: true });
+    expect(grantedNetwork({ pushRelay: "http://push.test" })).toEqual({});
+    expect(grantedNetwork({ pushRelay: "https://user:secret@push.test" })).toEqual({});
+  });
+
+  it("drops an Iroh relay Settings would refuse (plain http, a login in it), as an enrollment's grant may name one", () => {
+    const network = { irohRelays: ["http://iroh.person.test", "https://user:secret@iroh.person.test", "https://iroh.person.test"] };
+    expect(standbyNetwork(network).irohRelays).toEqual(["https://iroh.person.test"]);
+    // None left: the app's defaults, as with none at all.
+    expect(standbyNetwork({ irohRelays: ["http://iroh.person.test"] }).irohRelays).toBeUndefined();
   });
 
   it("homes the links' Iroh endpoints on the person's Iroh relays", async () => {

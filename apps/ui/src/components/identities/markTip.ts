@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
-import { hasPublicProfile } from "@ghostly/browser/profiles/readers";
+import { hasPublicProfile } from "@ghostly/browser/profiles/proof";
 import { isGood, type Badge } from "./contactBadges";
 
 /* When a contact's identity marks open their card (IdentityTip.tsx), in the chat list and in the chat's header. */

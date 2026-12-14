@@ -30,16 +30,18 @@ it("a start loads the groups and says so before it reads any chat's history", as
   const states: EngineState[] = [];
   node = new GhostlyNode({ onState: s => states.push(s), onMessages: vi.fn(), onCallSignal: vi.fn() }, { transport: fixture as never, automaticWallets: false, nativeTransports: {} });
   const seen: { linkId: string; groupsLoaded: boolean; heard: boolean }[] = [];
-  const read = db.getMessages.bind(db);
-  vi.spyOn(db, "getMessages").mockImplementation(async (linkId, ...rest) => {
-    if (linkId.startsWith("chat-")) {
+  const whole = vi.spyOn(db, "getMessages");
+  const readPage = db.getMessagePage.bind(db);
+  vi.spyOn(db, "getMessagePage").mockImplementation(async (linkId, opts) => {
+    if (linkId.startsWith("chat-") && opts.limit > 1) {
       seen.push({ linkId, groupsLoaded: !!node!.getState().groupsLoaded, heard: states.some(s => s.groupsLoaded) });
-      // A whole history takes a while to read: the pages hear the groups meanwhile.
+      // Hydrating a chat window takes a while: the pages hear the groups meanwhile.
       await new Promise(resolve => setTimeout(resolve, 30));
     }
-    return read(linkId, ...rest);
+    return readPage(linkId, opts);
   });
   await node.start();
+  expect(whole).not.toHaveBeenCalled();
   expect(seen.length).toBeGreaterThan(0);
   expect(seen.every(s => s.groupsLoaded)).toBe(true);
   // The state that says so went out while the chats' histories were still being read.

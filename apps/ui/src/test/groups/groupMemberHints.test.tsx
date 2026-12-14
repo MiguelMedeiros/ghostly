@@ -24,6 +24,14 @@ describe("the members panel on a phone", () => {
     expect(within(row(BOB)).getByTestId("group-member-missing")).not.toHaveAttribute("title");
   });
 
+  // Out of the group, my app reaches nobody in it again: those messages can never arrive, so no row says they have not yet.
+  it.each(["left", "removed", "forked"] as const)("says no member's messages have not arrived yet once I am out of the group (%s)", (status) => {
+    open(groupView({ status, canSend: false, epoch: 2, isAdmin: false, members: [member({ key: ME, me: true }), member({ key: ALICE, nick: "Alice", missing: 1 }), member({ key: BOB, nick: "Bob", missing: 2 })] }));
+    expect(within(row(ALICE)).getByTestId("group-member-name")).toHaveTextContent("Alice");
+    expect(screen.queryByTestId("group-member-missing")).not.toBeInTheDocument();
+    expect(row(BOB)).not.toHaveTextContent(/not arrived/);
+  });
+
   it("says once under the list what a hub is, when a member is one", () => {
     const { unmount } = open(groupView({ status: "active", isAdmin: false, members: [member({ key: ME, me: true }), member({ key: ALICE, nick: "Alice", hub: true }), member({ key: BOB, nick: "Bob", hub: true })] }));
     expect(screen.getByTestId("group-hubs-why")).toHaveTextContent("A hub passes the group's messages on to the members it is connected to. It sees who talks when, not what is said.");

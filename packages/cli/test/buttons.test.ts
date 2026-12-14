@@ -235,6 +235,8 @@ describe("button update", () => {
     await callApi(ctx, "chat.send", { chat: "Alice", text: "Deploy?", buttons: [{ id: "yes", label: "Yes" }, { id: "no", label: "No" }] });
     await expect(callApi(ctx, "button.update", { chat: "Alice", message: "me_3", chosen: "maybe" })).rejects.toMatchObject({ code: "not_found", message: 'That message has no button "maybe"; its buttons: yes, no' });
     await expect(callApi(ctx, "button.update", { chat: "Alice", message: "me_2" })).rejects.toMatchObject({ code: "bad_request", message: /Nothing to update/ });
+    // A secret given as the button is described, not said back.
+    await expect(callApi(ctx, "button.update", { chat: "Alice", message: "me_3", chosen: `nsec1${"q".repeat(58)}` })).rejects.toMatchObject({ code: "not_found", message: "That message has no button (a private key); its buttons: yes, no" });
     expect(node.editMessage).not.toHaveBeenCalled();
   });
 });
@@ -298,6 +300,7 @@ describe("button press", () => {
     await expect(callApi(ctx, "button.press", { chat: "Alice", message: "me_1", button: "yes" })).rejects.toMatchObject({ code: "not_found", message: /from someone else/ });
     await expect(callApi(ctx, "button.press", { chat: "Alice", message: "peer_plain", button: "yes" })).rejects.toMatchObject({ code: "bad_request", message: /no buttons/ });
     await expect(callApi(ctx, "button.press", { chat: "Alice", message: "peer_closed", button: "maybe" })).rejects.toMatchObject({ code: "not_found", message: /its buttons: yes, no/ });
+    await expect(callApi(ctx, "button.press", { chat: "Alice", message: "peer_closed", button: `nsec1${"q".repeat(58)}` })).rejects.toMatchObject({ code: "not_found", message: "That message has no button (a private key); its buttons: yes, no" });
     expect(node.pressButton).not.toHaveBeenCalled();
     const refused = await callApi(ctx, "button.press", { chat: "Alice", message: "peer_closed", button: "yes" }).catch((error: CliError) => error);
     expect(refused).toMatchObject({ code: "refused", message: "These buttons are closed" });
@@ -432,6 +435,35 @@ describe("presses in the stream", () => {
     expect(events[1]).not.toHaveProperty("message");
     expect(events.map((e) => toTurn(e)?.source ?? null)).toEqual([null, null, "group.mentioned"]);
     expect(toTurn(events[2]!)!.press).toEqual({ messageId: "gq", button: "go", label: "Go", by: "anakey" });
+  });
+
+  it("a group reply that pressed my button and is edited later to mention me is still one agent turn", async () => {
+    const { h, events } = await hub("press-then-mention");
+    h.baseline(state([], [group()]), new Map([["group:g1", []]]));
+    const pressed = row("group:g1", "gr1", { text: "Go", member: "anakey", replyTo: { id: "gq", snippet: "Deploy?", from: "me", button: "go", messageId: "gq" }, press: { messageId: "gq", button: "go", label: "Go" } });
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [pressed] });
+    // The member edits the reply to name me: the edit, and no mention after the turn its press made.
+    const edited = { ...pressed, text: "@me Go now", mentioned: true as const, mentions: [{ k: "me", o: 0, l: 3 }], edit: { seq: 1, at: 2, history: [] } };
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [edited] });
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [edited] });
+    expect(events.map((e) => e.id)).toEqual(["group.message:g1:gr1", "button.pressed:g1:gr1", "group.message.edited:g1:gr1:1"]);
+    expect(events.map((e) => toTurn(e)?.source ?? null)).toEqual(["group.message", null, null]);
+    // Restarted: the mention stays noted, so nothing is a turn again.
+    const again = await hub("press-then-mention");
+    again.h.baseline(state([], [group()]), new Map([["group:g1", [edited]]]));
+    expect(again.events).toEqual([]);
+  });
+
+  it("a group message that mentioned me and whose press of my button comes late is one agent turn: the mention's", async () => {
+    const { h, events } = await hub("mention-then-press");
+    h.baseline(state([], [group()]), new Map([["group:g1", []]]));
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [row("group:g1", "gr1", { text: "@me Go", member: "anakey", mentioned: true })] });
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [row("group:g1", "gr1", { text: "@me Go", member: "anakey", mentioned: true, replyTo: { id: "gq", snippet: "Deploy?", from: "me", button: "go", messageId: "gq" }, press: { messageId: "gq", button: "go", label: "Go" } })] });
+    // The press is said, without the reply, which already made its turn.
+    expect(events.map((e) => e.id)).toEqual(["group.message:g1:gr1", "button.pressed:g1:gr1"]);
+    expect(events[1]).toMatchObject({ messageId: "gq", button: "go", by: "anakey", replyId: "gr1" });
+    expect(events[1]).not.toHaveProperty("message");
+    expect(events.map((e) => toTurn(e)?.source ?? null)).toEqual(["group.message", null]);
   });
 
   it("an agent turn carries the press beside the untrusted text, and a plain turn none", () => {
