@@ -376,9 +376,10 @@ export interface AppsHost {
   readBuiltIn?(app: BuiltInApp): Promise<Uint8Array>;
   /**
    * After every update check (the scheduled one included), once an app's damaged files were dropped (it needs its
-   * files now), and once its missing files were fetched back: the pages read the installed apps again.
+   * files now), and once its missing files were fetched back: the pages read the installed apps again. `stores`: the
+   * stores were read again too (the update check), so the pages read them again as well.
    */
-  checked?(results: AppCheckResult[]): void;
+  checked?(results: AppCheckResult[], stores?: boolean): void;
 }
 
 /**
@@ -2421,7 +2422,7 @@ export class Apps {
       // would read its installed apps again for nothing).
       if (!results) return [];
       // A version found removed or revoked stops where it runs: the pages hear of every check, the scheduled one too.
-      try { this.host.checked?.(results); } catch { /* a page's listener */ }
+      try { this.host.checked?.(results, true); } catch { /* a page's listener */ }
       return results;
     }).finally(() => { this.checking = null; });
     return this.checking;

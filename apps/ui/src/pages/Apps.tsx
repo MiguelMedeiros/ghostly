@@ -671,8 +671,19 @@ export function Apps() {
   const installFrom = useCallback((key: string, listing: AppListing) => setInstalling({ store: key, listing }), []);
   // Every update check (the engine's scheduled one, another tab's) reads every store again, and another tab's store
   // Add, Refresh or Remove changes them: the engine tells every page (`apps-checked`), and the stores are read again,
-  // as the installed apps are (`installed.ts`).
-  useEffect(() => (available ? engine.onAppsChecked(() => void reloadStores()) : undefined), [available, reloadStores]);
+  // as the installed apps are (`installed.ts`). Not after a tell that changed no store (an app installed, updated,
+  // uninstalled, its files fetched or dropped): every store's listings would be read and cloned again for nothing.
+  // Tells that come while a read they asked is on its way are read once after it, together, not once each.
+  const toldRead = useRef<{ again: boolean } | null>(null);
+  const storesTold = useCallback(() => {
+    if (toldRead.current) { toldRead.current.again = true; return; }
+    const reading = { again: false };
+    toldRead.current = reading;
+    void (async () => {
+      try { do { reading.again = false; await reloadStores(); } while (reading.again); } finally { toldRead.current = null; }
+    })();
+  }, [reloadStores]);
+  useEffect(() => (available ? engine.onAppsChecked((stores) => { if (stores) storesTold(); }) : undefined), [available, storesTold]);
   useEffect(() => {
     if (!available) return;
     void reloadStores();
