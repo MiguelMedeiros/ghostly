@@ -23,6 +23,7 @@ export function checkGuardedSize(text: string, what: string): void {
 export function secretWords(secret: SecretFinding): string {
   if (secret.kind === "cashu") return "a Cashu token (money anyone who reads it can take)";
   if (secret.kind === "signer-link") return "a secret (a signer connection link with its secret)";
+  if (secret.kind === "private-key") return "a secret (a private key file: an SSH, TLS or PGP key)";
   return secret.kind === "node-login" ? "a secret (a login to a node: a macaroon, a rune, an RPC password or cookie)" : "a secret (a seed or a private key)";
 }
 

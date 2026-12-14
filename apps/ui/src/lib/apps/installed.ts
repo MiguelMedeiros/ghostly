@@ -4,7 +4,7 @@ import type { BuiltInAppOffer, InstalledAppView } from "@ghostly/browser/engine/
 import { appCardId, appCardUrl, statusCardText, type AppCard } from "@ghostly/core";
 import { dropAppIconsExcept } from "./icons";
 import { kept } from "./kept";
-import { appsRunning, openApp, readingApps, stopTakenDown, type OpenAppOptions } from "./open";
+import { appsRunning, openApp, readingApps, runningDigest, stopTakenDown, type OpenAppOptions } from "./open";
 
 /*
  * The apps installed in this profile, as the engine lists them (`appList`, no request), shared by every screen that
@@ -32,6 +32,12 @@ engine.onAppsChecked(() => { if (apps !== null || loading || appsRunning()) { to
 let asked = 0;
 /** How many reads the engine's tell asked (`refreshInstalledAppsAfter`). */
 let told = 0;
+
+/**
+ * How many times the engine's tell had the list read: one that moved while work ran says the engine told the pages of
+ * it, so what that work changed is being read already (the Apps page's stores, after a store's Add, Refresh, Remove).
+ */
+export const appsTold = (): number => told;
 
 /** An app is the same app from one read to the next by its ref. */
 const byRef = (app: { ref: string }) => app.ref;
@@ -75,8 +81,21 @@ export async function refreshInstalledAppsAfter<T>(work: () => Promise<T>, alsoR
     if (alsoRefused && told === before) void refreshInstalledApps();
     throw e;
   }
-  await (told !== before ? loading : refreshInstalledApps());
+  await readInstalledAppsSince(before);
   return done;
+}
+
+/** How many reads the engine's tell asked so far: what `readInstalledAppsSince` is given before work it may tell of. */
+export function installedAppsTold(): number {
+  return told;
+}
+
+/**
+ * The list read after work begun when `installedAppsTold` was `since` (an Open, which fetches an app's missing files):
+ * the read the engine's tell asked meanwhile, else a read of its own. Not a second whole list once the engine told.
+ */
+export function readInstalledAppsSince(since: number): Promise<void> {
+  return told !== since ? loading ?? Promise.resolve() : refreshInstalledApps();
 }
 
 /** For tests: forget what was read. */
@@ -182,9 +201,25 @@ const unsent = new Set<string>();
 export async function sendOpenedCard(linkId: string, app: InstalledAppView, shown: "shown" | "superseded" | void): Promise<string | null> {
   const key = `${linkId}\n${app.ref}`;
   if (shown === "superseded" || (shown === "shown" && !unsent.has(key))) return null;
-  const failed = await sendAppCard(linkId, app, true);
+  const failed = await sendAppCard(linkId, await openedVersion(app, linkId), true);
   if (failed) unsent.add(key); else unsent.delete(key);
   return failed;
+}
+
+/**
+ * The version of `app` that opened in `linkId`, as last read: `app` is what the row showed when Open was pressed, and the
+ * update check may have installed a newer one by itself since (the Apps page's chat picker left up, an open on its way).
+ * Its card named the old version then, and a contact's Join of a link pinned to a commit installed that one. The version
+ * running there (the digest its opener registered) when one does, else the one installed now; read again once when the
+ * list held is behind what runs.
+ */
+async function openedVersion(app: InstalledAppView, linkId: string): Promise<InstalledAppView> {
+  const ran = runningDigest(app.ref, linkId);
+  const find = () => apps?.find((a) => a.ref === app.ref && (ran === undefined || a.digest === ran));
+  await loading;
+  let now = find();
+  if (!now && ran !== undefined && ran !== app.digest) { await refreshInstalledApps(); now = find(); }
+  return now ?? app;
 }
 
 /**

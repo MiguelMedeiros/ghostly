@@ -85,26 +85,37 @@ export const SERVICE_LOCKED = "The profile locked before the contact's app opene
  */
 let viewCloser: (() => void) | null = null;
 let callWindows = 0;
-/** Others drawn over the whole app that make way too: a video filling the window (Desktop on Linux). */
-const makingWay = new Set<() => void>();
+/**
+ * Others drawn over the whole app that make way too: a video filling the window (Desktop on Linux), an app the person
+ * opened alone (hidden, and back once no call's window is on screen).
+ */
+const makingWay = new Set<{ leave: () => void; back?: () => void }>();
 
 /** How to close a contact's app drawn over the app: set by the web host. */
 export function setServiceViewCloser(next: (() => void) | null): void {
   viewCloser = next;
 }
 
-/** Calls `leave` when a call's window comes on screen, until the returned end. */
-export function onCallWindowShown(leave: () => void): () => void {
-  makingWay.add(leave);
-  return () => { makingWay.delete(leave); };
+/**
+ * Calls `leave` when a call's window comes on screen, and `back` once the last one goes (the ringing declined, missed
+ * or answered, the call ended), until the returned end.
+ */
+export function onCallWindowShown(leave: () => void, back?: () => void): () => void {
+  const way = { leave, back };
+  makingWay.add(way);
+  return () => { makingWay.delete(way); };
 }
 
 /** A call's window (a ringing call, a call full screen or small) on screen, from its effect: returns its end. */
 export function callWindowShown(): () => void {
   callWindows += 1;
   viewCloser?.();
-  for (const leave of [...makingWay]) leave();
-  return () => { callWindows -= 1; };
+  for (const way of [...makingWay]) way.leave();
+  return () => {
+    callWindows -= 1;
+    // Answered, the ringing card goes as the call's window comes, in the same commit: back, then away again, unpainted.
+    if (callWindows === 0) for (const way of [...makingWay]) way.back?.();
+  };
 }
 
 /** Whether a call's window is on screen: a contact's app does not open over it. */
