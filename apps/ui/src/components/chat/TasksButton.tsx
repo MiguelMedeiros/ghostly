@@ -24,15 +24,15 @@ const icon = { width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke
 /** The popover's width, its tallest, and the space kept from the window's edges and from the button. */
 const WIDTH = 352, TALLEST = 560, MARGIN = 8, GAP = 4;
 
-const rowClass = "flex w-full min-w-0 snap-start flex-col gap-1 px-3 py-1.5 text-start transition-colors hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:outline-none cursor-pointer max-md:min-h-11 max-md:justify-center";
+const rowClass = "flex w-full min-w-0 snap-start flex-col gap-1 px-3 py-1.5 text-start transition-colors hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:outline-none cursor-pointer touch:min-h-11 touch:justify-center";
 
 /**
  * A bot's name and the open Finished line stay at the top of the list while their rows scroll under them: they are all
  * this high, and the list keeps as much room above a row it scrolls to (and snaps its rows there), so no row stops
  * half under one of them.
  */
-const STICKY = "sticky top-0 z-10 h-8 max-md:min-h-11 max-md:h-auto bg-surface-alt";
-const UNDER_STICKY = "scroll-pt-8 max-md:scroll-pt-11";
+const STICKY = "sticky top-0 z-10 h-8 touch:min-h-11 touch:h-auto bg-surface-alt";
+const UNDER_STICKY = "scroll-pt-8 touch:scroll-pt-11";
 
 /** After a fold opens: as much of it in view as fits, its line kept clear of the name stuck above it. */
 function reveal(toggle: HTMLElement | null) {
@@ -292,20 +292,18 @@ function TasksPanel({ entries, nameOf, faceOf, anchorRef, onClose, onJump }: {
     </div>
   </>;
 
-  const common = { ref, role: "dialog", "aria-modal": true, "aria-labelledby": titleId, tabIndex: -1, "data-testid": "chat-tasks-panel", onKeyDown: keys } as const;
-  if (phone) return createPortal(<>
-    <div aria-hidden="true" data-testid="chat-tasks-backdrop" className="fixed inset-0 z-50 bg-black/40 animate-fade-in" />
-    <div {...common} data-layout="sheet"
-      className="fixed inset-x-0 bottom-0 z-50 flex max-h-[calc(100dvh_-_2.5rem_-_env(safe-area-inset-top))] flex-col rounded-t-2xl border-t border-border bg-surface-alt pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] shadow-2xl outline-none animate-fade-in">
+  // One tree for the sheet and the popover: a phone turned across 768 px (412 px upright, 866 px on its side) keeps the
+  // same panel, with the row that has the focus and the routines it opened, instead of a new one with the focus lost.
+  return createPortal(<>
+    {phone && <div aria-hidden="true" data-testid="chat-tasks-backdrop" className="fixed inset-0 z-50 bg-black/40 animate-fade-in" />}
+    <div ref={ref} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} data-testid="chat-tasks-panel" onKeyDown={keys} data-layout={phone ? "sheet" : "popover"}
+      style={phone ? undefined : place ? { left: place.left, top: place.top, width: place.width, maxHeight: place.maxHeight } : { visibility: "hidden" }}
+      className={phone
+        ? "fixed inset-x-0 bottom-0 z-50 flex max-h-[calc(100dvh_-_2.5rem_-_env(safe-area-inset-top))] flex-col rounded-t-2xl border-t border-border bg-surface-alt pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] shadow-2xl outline-none animate-fade-in"
+        : "fixed z-50 flex flex-col overflow-hidden rounded-lg border border-border bg-surface-alt shadow-lg outline-none animate-fade-in"}>
       {body}
     </div>
   </>, document.body);
-  return createPortal(
-    <div {...common} data-layout="popover"
-      style={place ? { left: place.left, top: place.top, width: place.width, maxHeight: place.maxHeight } : { visibility: "hidden" }}
-      className="fixed z-50 flex flex-col overflow-hidden rounded-lg border border-border bg-surface-alt shadow-lg outline-none animate-fade-in">
-      {body}
-    </div>, document.body);
 }
 
 /**
@@ -350,7 +348,7 @@ export function TasksButton({ rows, nameOf, faceOf, open: openGiven, onOpenChang
   return (
     <div className="relative" ref={ref}>
       {!returnFocus && <button ref={button} type="button" data-testid="chat-tasks" onClick={() => (open ? close() : setOpen(true))} aria-haspopup="dialog" aria-expanded={open} aria-label={label} title={label}
-        className="relative inline-flex items-center justify-center p-2 max-md:w-[44px] max-md:h-[44px] text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer">
+        className="relative inline-flex items-center justify-center p-2 touch:h-[44px] touch:w-[44px] touch:p-0 text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer">
         <svg {...icon}><path d="M9 6h11M9 12h11M9 18h11" /><path d="m3.5 6 1.2 1.2L7 5M3.5 12l1.2 1.2L7 11M3.5 18l1.2 1.2L7 17" /></svg>
         {active > 0 && (
           <span data-testid="chat-tasks-count" aria-hidden="true"

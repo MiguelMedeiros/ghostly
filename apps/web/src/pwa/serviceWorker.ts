@@ -1,7 +1,7 @@
 import { checkVersionFeed } from "@ghostly/browser/updateFeed";
 import { carryIncomingShare, incomingShare, receiveShare, type IncomingShare } from "../../../ui/src/lib/incomingShare";
 import { activeProfileId, listProfiles, switchProfile } from "../../../ui/src/lib/profiles";
-import type { ChatTaken, FromWorker, ToWorker, WindowSays } from "../sw/messages";
+import { SHARE_HOLD_MS, type ChatTaken, type FromWorker, type ToWorker, type WindowSays } from "../sw/messages";
 
 /*
  * The page's side of the service worker (`src/sw/sw.ts`): registering it, putting a new version in place when
@@ -192,6 +192,17 @@ export function onBuildGone(listener: () => void): () => void {
   return () => { goneListeners.delete(listener); };
 }
 
+/**
+ * Reload where a part of the app did not load (`reloadIfServed`). Once a file of this build is gone from the server, a
+ * plain reload is answered by the old worker with this build's page, which asks for the same gone file again, every
+ * time: the reload goes the way Reload on "New version" does (`applyUpdate`), so the new build is what loads.
+ */
+export function reloadApp({ reload = () => window.location.reload() } = {}): Promise<void> {
+  if (gone) return applyUpdate({ reload });
+  reload();
+  return Promise.resolve();
+}
+
 /** The worker said so. The check that follows fetches the new worker once it finds the deploy (`prepareUpdate`). */
 function noteBuildGone(): void {
   gone = true;
@@ -199,6 +210,24 @@ function noteBuildGone(): void {
 }
 
 // ---------- share target ----------
+
+/** When a page of this tab last gave shares back to the worker as it went: the next page asks for them (`shareCarriedOver`). */
+const CARRIED_KEY = "ghostly_share_carried";
+
+/**
+ * Whether the page before this one in this tab gave shares back to the worker as it went, and the worker still holds
+ * them: this page asks for them as one opened for a share does. A reload that does not open Share to… (F5, Reload on
+ * a new version) starts on its own route, and the worker hands a kept share only to a page that asks. Said once.
+ */
+export function shareCarriedOver(): boolean {
+  try {
+    const at = Number(sessionStorage.getItem(CARRIED_KEY));
+    sessionStorage.removeItem(CARRIED_KEY);
+    return at > 0 && Date.now() - at < SHARE_HOLD_MS;
+  } catch {
+    return false;
+  }
+}
 
 /** Whether this page was opened for a share (the worker redirects there after the POST). */
 export function openedForShare(): boolean {
@@ -222,10 +251,10 @@ export function listenForShares(peerLock?: string): void {
     if (message?.type !== "share" || !message.item) return;
     const { item } = message;
     // The page restarts with it still in the picker (a profile switch): the worker holds it again for the next page,
-    // with the count of those not kept that it shows.
-    const carry = ({ dropped: lost }: IncomingShare) => {
+    // with the count of those not kept that it shows, for the profile that page is of only.
+    const carry = ({ dropped: lost }: IncomingShare, to = activeProfileId()) => {
       if (!workers.controller) return false;
-      tell(workers.controller, { type: "share-keep", item, ...(typeof lost === "number" && lost > 0 && { dropped: lost }) });
+      tell(workers.controller, { type: "share-keep", item, profile: to, ...(typeof lost === "number" && lost > 0 && { dropped: lost }) });
       return true;
     };
     // Any website can post to the share target: a share waits behind one already in the picker, never in its place.
@@ -240,8 +269,11 @@ export function listenForShares(peerLock?: string): void {
   // to the worker, which hands them to that page ahead of the new one, instead of going with this page.
   // Said to the worker too, so it forwards no share to this page on its way out without waiting for its lock to go;
   // a page that dies says nothing, and the lock the browser lets go of says it then.
+  // Any other way it goes (a reload on its own route), the next page of the tab asks for them (`shareCarriedOver`).
   addEventListener("pagehide", () => {
-    carryIncomingShare();
+    if (carryIncomingShare()) {
+      try { sessionStorage.setItem(CARRIED_KEY, String(Date.now())); } catch { /* not noted: only a page at #/shared asks */ }
+    }
     tell(workers.controller, { type: "share-away" });
   });
   // This page takes the shares forwarded to its profile: the worker gives one to the page of the profile in front last.

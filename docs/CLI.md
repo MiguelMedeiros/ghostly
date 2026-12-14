@@ -218,6 +218,10 @@ ghostly listen --from alice --from bob --group k3x9q2abcdefghijklmnop --exec ./b
 - With either flag, an event of any other chat or group never reaches `--exec`, `--webhook` or stdout. The message
   itself is kept in the chat as always, and the cursor moves past it. Events of the profile itself
   (`daemon.started`, `events.gap`, `identity.approval`) still pass.
+- A contact key in `--from` is matched to a chat by asking the daemon whose chat it is. When that lookup fails (the
+  daemon restarting or busy), the event is held, not dropped: the cursor stays before it, later events wait behind it,
+  and the lookup is tried again (up to a minute apart) until it answers. stderr says so once, naming the chat and the
+  event. Only a chat with no contact key, or one that is gone, is dropped.
 - `--group` alone lets no 1:1 chat through, and `--from` alone no group.
 - It is a flag, not profile state. Several listeners can run on one profile, each for its own agent with its own
   allowlist, and the allowlist is in plain sight in the command that wakes the agent. Nothing stored in the profile
@@ -320,12 +324,12 @@ Safety rules the CLI enforces:
 - **Secret guard.** `send` (and `edit`, `forward`, the task, routine and usage cards, the memo of `chat pay` and
   `chat request`, the comment of `pay` to a Lightning address, the name of `group create` and `group rename`, the
   name contacts see in `profile set`, `profile create --name` and `settings set nick`, a file's name and type in `file send`,
-  the name of `service add`, the `--reason` of `app revoke`, and the engine's own `sendMessage`, `sendGroupMessage`, `editMessage`,
+  the name of `service add`, the `--reason` of `app revoke`, the reason and `--evidence` names of `escrow dispute`, and the engine's own `sendMessage`, `sendGroupMessage`, `editMessage`,
   `forwardMessages`, `sendGroupFile` caption and file name, `sendFile`'s file name, payment memos of `sendPayment`,
   `requestPayment`, `requestGroupPayment`, `askToPay` and `preparePayment`, `fedimintInvoice`'s memo,
   `lnurlInvoice`'s comment, the name of `createGroup`, `renameGroup` and `addService`, `updateSettings`' nick, `setOwnStatus`'
   text, the note or profile fields of `nostrDraft`, the title and terms of `escrowPropose`, the title, summary and
-  description of `escrowMarketPost` and the reason of `escrowDispute` and `escrowCancel` through `ghostly engine`) refuses text that looks like a recovery phrase, a private key or a Cashu token (exit 5) unless
+  description of `escrowMarketPost` and the reason and evidence names of `escrowDispute` and the reason of `escrowCancel` through `ghostly engine`) refuses text that looks like a recovery phrase, a private key or a Cashu token (exit 5) unless
   `--force`, before anything is sent or asked of a server. A text it would read past 16 KiB of UTF-8 (the most any
   text Ghostly sends carries; a memo goes as its first 140 characters) is refused with its size instead (`bad_request`), but for an escrow's terms, which leave the device only as their
   hash and go at any length.
