@@ -420,6 +420,7 @@ interface HostStream {
   frame: HttpRequestFrame;
   service: HostedHttpService;
   url: string;
+  /** Full slabs of `BODY_SLAB_BYTES` and the one being filled: a body costs its bytes, however small its chunks. */
   body: Uint8Array[];
   bodyBytes: number;
   /** Body bytes since the pace was last checked. */
@@ -427,6 +428,29 @@ interface HostStream {
   abort: AbortController;
   started: boolean;
   paceTimer?: ReturnType<typeof setTimeout>;
+}
+
+const BODY_SLAB_BYTES = 64 * 1024;
+
+/** Copied into the last slab, not kept as its own array: a body in 1-byte chunks would weigh many times its size. */
+function appendBody(stream: HostStream, payload: Uint8Array): void {
+  for (let at = 0; at < payload.length; ) {
+    const filled = stream.bodyBytes % BODY_SLAB_BYTES;
+    if (filled === 0) stream.body.push(new Uint8Array(BODY_SLAB_BYTES));
+    const n = Math.min(payload.length - at, BODY_SLAB_BYTES - filled);
+    stream.body[stream.body.length - 1]!.set(payload.subarray(at, at + n), filled);
+    at += n;
+    stream.bodyBytes += n;
+  }
+}
+
+function joinBody(stream: HostStream): Uint8Array {
+  const body = new Uint8Array(stream.bodyBytes);
+  stream.body.forEach((slab, i) => {
+    const offset = i * BODY_SLAB_BYTES;
+    body.set(slab.subarray(0, Math.min(BODY_SLAB_BYTES, body.length - offset)), offset);
+  });
+  return body;
 }
 
 export class HttpHost {
@@ -496,10 +520,9 @@ export class HttpHost {
       this.end(stream);
       return this.fail(chunk.id, 503, "busy", "Too many request bodies at once.");
     }
-    stream.bodyBytes += bytes;
+    appendBody(stream, chunk.payload);
     this.heldBodyBytes += bytes;
     stream.movedBytes += bytes;
-    if (chunk.payload.length > 0) stream.body.push(chunk.payload.slice());
     if (chunk.end) void this.run(stream);
   }
 
@@ -565,6 +588,7 @@ export class HttpHost {
   private release(stream: HostStream): void {
     this.live.delete(stream);
     this.heldBodyBytes -= stream.bodyBytes;
+    stream.body = [];
     stream.bodyBytes = 0;
   }
 
@@ -595,8 +619,8 @@ export class HttpHost {
     const { frame, service } = stream;
     const timeout = setTimeout(() => stream.abort.abort(), LIMITS.requestTimeoutMs);
     let headersSent = false;
-    // The chunks go once joined, so a body is held once while the local service reads it.
-    const body = stream.body.length > 0 ? concatBytes(...stream.body) : null;
+    // The slabs go once joined, so a body is held once while the local service reads it.
+    const body = stream.bodyBytes > 0 ? joinBody(stream) : null;
     stream.body = [];
 
     try {

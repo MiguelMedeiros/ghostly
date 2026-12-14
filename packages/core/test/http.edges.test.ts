@@ -286,6 +286,34 @@ describe("HttpHost", () => {
     expect(utf8Decode(seen[0].body!)).toBe("hello");
   });
 
+  it("takes a body of many 1-byte chunks up to exactly the request limit, and refuses one byte more", async () => {
+    const seen: LocalRequest[] = [];
+    const t = host(async (request) => (seen.push(request), ok()));
+    const tiny = 200_000;
+    const piece = 12_345;
+    const send = (id: number, end: boolean) => {
+      t.host.handleRequest(req({ id, m: "POST", b: true }));
+      for (let i = 0; i < tiny; i++) t.host.handleChunk({ kind: CHUNK_KIND.requestBody, id, end: false, payload: Uint8Array.of(i % 251) });
+      for (let sent = tiny; sent < LIMITS.maxRequestBodyBytes; sent += piece) {
+        const payload = new Uint8Array(Math.min(piece, LIMITS.maxRequestBodyBytes - sent)).map((_, j) => (sent + j) % 251);
+        t.host.handleChunk({ kind: CHUNK_KIND.requestBody, id, end: false, payload });
+      }
+      t.host.handleChunk({ kind: CHUNK_KIND.requestBody, id, end, payload: end ? new Uint8Array(0) : Uint8Array.of(0) });
+    };
+
+    send(1, true);
+    await flush();
+    expect(seen).toHaveLength(1);
+    const body = seen[0].body!;
+    expect(body).toHaveLength(LIMITS.maxRequestBodyBytes);
+    expect(body.every((b, i) => b === i % 251)).toBe(true);
+    expect(errorOf(t.controls(), 1)).toEqual([200, undefined]);
+
+    send(2, false);
+    expect(errorOf(t.controls(), 2)).toEqual([413, "request-too-large"]);
+    expect(seen).toHaveLength(1);
+  });
+
   it("does not wait for a body on GET or HEAD even when one is announced", async () => {
     const seen: LocalRequest[] = [];
     const t = host(async (request) => (seen.push(request), ok()));
