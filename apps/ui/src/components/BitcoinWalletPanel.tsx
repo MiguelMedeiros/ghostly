@@ -133,7 +133,7 @@ export function BitcoinWalletPanel({ wallet, state }: { wallet: WalletPlatform; 
             </div>
           )}
           {review && <PaymentReview key={review.id} review={review} wallet={wallet} onClose={() => setReview(null)} />}
-          {intents.map((i) => <Button key={i.id} className="block w-full text-start" onClick={() => setReview(i)}>{t("wallet.panel.intent", { amount: formatAmount(i.amount, t.language), unit, state: paymentStateLabel(t, i.state) })}</Button>)}
+          {intents.map((i) => <Button key={i.id} className="block w-full text-start" data-review-of={i.id} onClick={() => setReview(i)}>{t("wallet.panel.intent", { amount: formatAmount(i.amount, t.language), unit, state: paymentStateLabel(t, i.state) })}</Button>)}
           {error && <Notice problem={error} testId="bitcoin-error" />}
         </div>
       )}

@@ -1,4 +1,5 @@
 // covers: headless.secret-guard
+import { generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { guardText } from "../src/secretGuard";
 import { secretIn } from "../src/statusCards";
@@ -38,6 +39,15 @@ describe("the secret guard on a text of several MiB", { timeout: 60_000 }, () =>
     const terms = `${text} ${SEED}`;
     expect(() => guardText(terms, false, "terms", "propose it")).toThrow(/The terms looks like a secret \(a seed or a private key\); propose it with --force/);
     expect(secretIn({ items: [terms] })).toEqual({ kind: "mnemonic" });
+    expect(() => guardText(terms, true, "terms", "propose it")).not.toThrow();
+  });
+
+  it.each(TEXTS)("a private key file at the end of 6 MiB of %s is refused as one", (_, text) => {
+    // Made here and thrown away: no key is kept in the repository.
+    const key = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }) as string;
+    const terms = `${text}\n${key}`;
+    expect(() => unhung(() => guardText(terms, false, "terms", "propose it"))).toThrow(/The terms looks like a secret \(a private key file: an SSH, TLS or PGP key\); propose it with --force/);
+    expect(secretIn({ items: [terms] })).toEqual({ kind: "private-key" });
     expect(() => guardText(terms, true, "terms", "propose it")).not.toThrow();
   });
 });

@@ -181,6 +181,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["Your contact needs an updated Ghostly for calls", `${CORE}/ghostlink.ts`],
   ["Calls are not available in this app", `${CORE}/ghostlink.ts`],
   ["You blocked this contact. Unblock them to call", `${BROWSER}/engine/stateSnapshot.ts`],
+  ["You blocked this contact. Unblock them to receive it", `${BROWSER}/engine/fileDesk.ts`],
   ["All native connection slots are in use. This chat takes one once a chat live over one has been quiet for 2 minutes. Disconnect a native connection in another chat to free one now.", "packages/browser/src/engine/transportOps.ts"],
   ["Could not reach the HyperDHT relay", `${BROWSER}/platform/hyperdhtRelay.ts`],
   ["The HyperDHT relay did not answer", `${BROWSER}/platform/hyperdhtRelay.ts`],
@@ -249,6 +250,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["Your contact has too many files waiting. Try again later.", `${CORE}/chatFiles.ts`],
   ["The file arrived damaged and was deleted. Send it again.", `${CORE}/chatFiles.ts`],
   ["Not accepted in time", `${CORE}/chatFiles.ts`],
+  ["Not delivered in time. Send it again.", `${CORE}/chatFiles.ts`],
   ["The file arrived damaged and was deleted. Ask for it again.", `${CORE}/chatFiles.ts`],
   ["The offer expired", `${CORE}/chatFiles.ts`],
   ["Not delivered in time", `${CORE}/chatFiles.ts`],
@@ -616,6 +618,44 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ['That signature is for "git", not "ghostly": run the command with -n ghostly', `${BROWSER}/proofs/providers/ssh.ts`, "`That signature is for \"${parsed.namespace}\", not \"${SSHSIG_NAMESPACE}\": run the command with -n ${SSHSIG_NAMESPACE}`"],
   ["The signature is not over this statement: copy the command again and sign exactly what it shows", `${BROWSER}/proofs/providers/ssh.ts`],
   ...PROOF_REASONS,
+  // The identity engine's own refusals: Check again or Show profile offline, a 33rd identity, a share past expiry.
+  ["Offline: turn the network on to check again", `${BROWSER}/engine/identities.ts`],
+  ["Offline: turn the network on first", `${BROWSER}/engine/identities.ts`],
+  ["No public profile for this identity", `${BROWSER}/engine/identities.ts`],
+  ["No public profile found", `${BROWSER}/engine/identities.ts`],
+  ["Remove an identity first", `${BROWSER}/engine/identities.ts`],
+  ["This identity has expired. Make a new proof in your profile.", `${BROWSER}/engine/identities.ts`],
+  ["This proof was started too long ago. Start again.", `${BROWSER}/engine/identities.ts`],
+  ["Identities can be shared in paired chats only", `${BROWSER}/engine/identities.ts`],
+  ["Connect to this contact first", `${BROWSER}/engine/identities.ts`],
+  ["This profile's data was cleared", `${BROWSER}/engine/identities.ts`],
+  ["Unknown kind of identity", `${BROWSER}/engine/identities.ts`],
+  ["Choose between 1 and 365 days", `${BROWSER}/engine/identities.ts`, "`Choose between 1 and ${p.validity.maxDays} days`"],
+  // The Nostr cards' own refusals: Post, Update profile, Follow and Unfollow, a load that failed.
+  ["Publishing on Nostr is off. Turn it on in Identities → Nostr first.", `${BROWSER}/engine/nostrSocial.ts`],
+  ["No Nostr identity with this key in your profile", `${BROWSER}/engine/nostrSocial.ts`],
+  ["This contact has not shared a verified Nostr identity with this key", `${BROWSER}/engine/nostrSocial.ts`],
+  ["No relay answered; publishing now could replace what you published elsewhere", `${BROWSER}/engine/nostrSocial.ts`],
+  ["That is your own key", `${BROWSER}/engine/nostrSocial.ts`],
+  ["That is not a Nostr public key", `${BROWSER}/engine/nostrSocial.ts`],
+  ["That is not a Nostr note", `${BROWSER}/engine/nostrSocial.ts`],
+  ["This draft is too old. Start again.", `${BROWSER}/engine/nostrSocial.ts`],
+  ["The signer did not return a valid signed event", `${BROWSER}/engine/nostrSocial.ts`],
+  ["Your signer holds a different key than this identity", `${BROWSER}/engine/nostrSocial.ts`, "\"Your signer holds a different key than this identity\""],
+  ["The signer changed the event; nothing was published", `${BROWSER}/engine/nostrSocial.ts`],
+  ["No relay accepted it: wss://relay.example: blocked: rate-limited", `${BROWSER}/engine/nostrSocial.ts`, "`No relay accepted it: ${"],
+  ["Write something to post", `${BROWSER}/nostr/social.ts`],
+  ["A note is at most 4000 characters", `${BROWSER}/nostr/social.ts`, "`A note is at most ${MAX_NOTE_LENGTH} characters`"],
+  ["Already followed", `${BROWSER}/nostr/social.ts`],
+  ["Not followed", `${BROWSER}/nostr/social.ts`],
+  ["At most 2000 follows", `${BROWSER}/nostr/social.ts`, "`At most ${MAX_FOLLOWS} follows`"],
+  ["The handle is not valid", `${BROWSER}/nostr/social.ts`, "\"The handle\""],
+  ["The name is not valid", `${BROWSER}/nostr/social.ts`, "\"The name\""],
+  ["The bio is not valid", `${BROWSER}/nostr/social.ts`, "\"The bio\""],
+  ["The picture address (https://…) is not valid", `${BROWSER}/nostr/social.ts`, "\"The picture address (https://…)\""],
+  ["The NIP-05 address (name@domain) is not valid", `${BROWSER}/nostr/social.ts`, "\"The NIP-05 address (name@domain)\""],
+  ["The website (https://…) is not valid", `${BROWSER}/nostr/social.ts`, "\"The website (https://…)\""],
+  ["The profile is too long", `${BROWSER}/nostr/social.ts`],
   // What the Add dialog's field refuses (agents#2222).
   ["Enter a domain name, like example.com", `${CORE}/domainProofs.ts`],
   ["Enter only the domain name, without a path or port", `${CORE}/domainProofs.ts`],
@@ -671,18 +711,23 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["A contact's app does not open in the browser extension while Hide my IP from contacts is on", "apps/extension/src/background.ts"],
   ["A contact's app does not open in the web app while Hide my IP from contacts is on", "apps/web/src/host.ts"],
   ["The profile locked before the contact's app opened", "apps/ui/src/lib/serviceWindows.ts"],
-  ["Use an https:// relay address: http://relay.example.org/", `${BROWSER}/platform/irohWeb.ts`, "Use an https:// relay address: ${value}"],
-  ["Use an https:// relay address: http://push.example.org/", `${BROWSER}/shared/pushRelay.ts`, "Use an https:// relay address: ${url}"],
-  ["Not a relay address: https://relay.example.org/?key=1", `${BROWSER}/platform/irohWeb.ts`, "Not a relay address: ${value}"],
-  ["Not a relay address: ftp//x", `${BROWSER}/nostr/relays.ts`, "Not a relay address: ${value.slice(0, 40)}"],
+  ["Use an https:// relay address: http://relay.example.org/", `${BROWSER}/platform/irohWeb.ts`, "Use an https:// relay address: ${shownAddress(value)}"],
+  ["Use an https:// relay address: http://push.example.org/", `${BROWSER}/shared/pushRelay.ts`, "Use an https:// relay address: ${shownAddress(url)}"],
+  ["Not a relay address: https://relay.example.org/", `${BROWSER}/platform/irohWeb.ts`, "Not a relay address: ${shownAddress(value)}"],
+  ["Not a relay address: https://relay,example.org/", `${BROWSER}/platform/irohWeb.ts`, "relayHostname(new URL(value).hostname) ? null : `Not a relay address: ${shownAddress(value)}`"],
+  ["Not a relay address: https://push,example.org/", `${BROWSER}/shared/pushRelay.ts`, "relayHostname(parsed.hostname) ? null : `Not a relay address: ${shownAddress(url)}`"],
+  ["Not a relay address: ftp//x", `${BROWSER}/nostr/relays.ts`, "Not a relay address: ${shownAddress(value)}"],
+  ["Not a relay address: (hidden)", `${BROWSER}/nostr/relays.ts`, "Not a relay address: ${shownAddress(value)}"],
   ["Use an https:// relay address: wss://relay.example.org", `${CORE}/relay.ts`, "`Use an https:// relay address: ${line}`"],
   ["Not a relay address: not a url", `${CORE}/relay.ts`, "`Not a relay address: ${line}`"],
   // What Settings, Network refuses before Save, and the engine on it (agents#2373).
   ["Enter a relay address (wss://…)", `${BROWSER}/shared/hyperdhtRelay.ts`],
   ["Use a wss:// relay address", `${BROWSER}/shared/hyperdhtRelay.ts`],
-  ["Not a relay address: wss://relay.example.org/?key=1", `${BROWSER}/shared/hyperdhtRelay.ts`, "Not a relay address: ${url}"],
-  [`Use a shorter relay address: wss://${"a".repeat(121)}`, `${BROWSER}/shared/hyperdhtRelay.ts`, "Use a shorter relay address: ${url}"],
-  [`Use a shorter relay address: https://${"a".repeat(121)}`, `${BROWSER}/platform/irohWeb.ts`, "Use a shorter relay address: ${value}"],
+  ["Not a relay address: wss://relay.example.org/", `${BROWSER}/shared/hyperdhtRelay.ts`, "Not a relay address: ${shownAddress(url)}"],
+  ["Not a relay address: wss://relay,example.org/", `${BROWSER}/shared/hyperdhtRelay.ts`, "relayHostname(new URL(url).hostname) ? null : `Not a relay address: ${shownAddress(url)}`"],
+  [`Use a shorter relay address: wss://${"a".repeat(32)}…`, `${BROWSER}/shared/hyperdhtRelay.ts`, "Use a shorter relay address: ${shownAddress(url)}"],
+  [`Use a shorter relay address: https://${"a".repeat(32)}…`, `${BROWSER}/platform/irohWeb.ts`, "Use a shorter relay address: ${shownAddress(value)}"],
+  ["Use a shorter relay address: https://…", `${BROWSER}/platform/irohWeb.ts`, "Use a shorter relay address: ${shownAddress(value)}"],
   ["Enter a relay address (https://…)", `${BROWSER}/shared/pushRelay.ts`],
   ["Leave the user and password out of the address", `${BROWSER}/shared/pushRelay.ts`],
   ["Use at most five Iroh relays", `${BROWSER}/engine/node.ts`],
@@ -738,6 +783,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["The subkey that signed (0123456789ABCDEF0123456789ABCDEF01234567) has been revoked when it signed.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed (${sub.getFingerprint().toUpperCase()}) has been revoked${past}.`"],
   ["The subkey that signed expired on 2025-01-01.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed expired on ${expiry.toISOString().slice(0, 10)}${past}.`"],
   ["The subkey that signed expired on 2025-01-01 when it signed.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed expired on ${expiry.toISOString().slice(0, 10)}${past}.`"],
+  ["This signature expired on 2025-01-01. Sign the statement again.", `${BROWSER}/proofs/openpgp.ts`, "}. Sign the statement again.`"],
   ["The subkey that signed is not a valid signing subkey.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed is not a valid signing subkey${past}.`"],
   ["The subkey that signed is not a valid signing subkey when it signed.", `${BROWSER}/proofs/openpgp.ts`, "`The subkey that signed is not a valid signing subkey${past}.`"],
   ["The key that signed is not a valid signing key.", `${BROWSER}/proofs/openpgp.ts`, "`The key that signed is not a valid signing key${past}.`"],
@@ -776,6 +822,28 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["Your server did not let Ghostly delete its record.", `${BROWSER}/proofs/atproto/oauth.ts`],
   ["Provider keys could not be fetched: Failed to fetch", `${BROWSER}/proofs/oidc/jwks.ts`, "`Provider keys could not be fetched: ${"],
   ["Provider keys unavailable (503)", `${BROWSER}/proofs/oidc/jwks.ts`, "`Provider keys unavailable (${response.status})`"],
+  // Add's sign-in and signer steps, and the public DID's listing: a blocked pop-up, another account, a mistyped bunker link.
+  ["Allow pop-ups for Ghostly to sign in.", `${BROWSER}/proofs/atproto/popup.ts`],
+  ["Sign-in returned to an unexpected address.", `${BROWSER}/proofs/oidc/flow.ts`],
+  ["The sign-in could not start.", `${BROWSER}/proofs/atproto/oauth.ts`],
+  ["The sign-in could not be completed. Nothing was published.", `${BROWSER}/proofs/atproto/oauth.ts`],
+  ["Sign-in answer does not belong to this request.", `${BROWSER}/proofs/oidc/flow.ts`],
+  ["Invalid sign-in nonce", `${BROWSER}/proofs/oidc/flow.ts`],
+  ["You logged in to another account than the one you typed. Nothing was published.", `${BROWSER}/proofs/atproto/oauth.ts`],
+  ["That is not a handle (like alice.bsky.social)", `${BROWSER}/proofs/atproto/oauth.ts`],
+  ["The account could not be resolved", `${BROWSER}/proofs/atproto/oauth.ts`],
+  ["This Ghostly build cannot sign in to an AT Protocol server here (its return address is not registered).", `${BROWSER}/proofs/atproto/oauth.ts`],
+  ["This provider cannot finish sign-in here.", `${BROWSER}/proofs/oidc/flow.ts`],
+  ["Enter a bunker:// connection URL from your signer", `${BROWSER}/proofs/nostr.ts`],
+  ["Invalid bunker connection URL", `${BROWSER}/proofs/nostr.ts`],
+  ["Bunker URL too long", `${BROWSER}/proofs/nostr.ts`],
+  ["Use secure wss:// relays (ws:// is allowed only on loopback for local testing)", `${BROWSER}/proofs/nostr.ts`],
+  ["No NIP-07 signer in this window. Use a bunker connection from your Nostr signer.", `${BROWSER}/proofs/nostr.ts`],
+  ["The signer granted different permissions than Ghostly asked for (one proof folder). Nothing was written.", `${BROWSER}/proofs/pubky.ts`],
+  ["The homeserver of this Pubky key publishes no address a browser can reach", `${BROWSER}/proofs/pubky.ts`],
+  ["Pubky Ring approved, but this browser blocks your homeserver's sign-in cookie (Vanadium and Safari block cookies from other sites), so nothing was written. Approve with Pubky Passport instead, or use Firefox or the Ghostly desktop app.", `${BROWSER}/proofs/pubky.ts`],
+  ["Your DID has no room for another identity (1000 bytes). Take one out first.", `${BROWSER}/engine/did.ts`],
+  ["This identity cannot be listed in your DID", `${BROWSER}/engine/did.ts`],
   // Companion sync's Save companion (Profile): what the code, key, shared secret and name fields can be refused with.
   ["companion-bad-key: peerKey must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.", `${BROWSER}/engine/companionPeer.ts`, "`companion-bad-key: ${label} must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.`"],
   ["companion-bad-key: deviceKey must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.", `${BROWSER}/engine/companionPeer.ts`, "`companion-bad-key: ${label} must be a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key.`"],
@@ -792,6 +860,13 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["companion-bad-name: Device name must be 64 characters or fewer.", `${BROWSER}/engine/companionPeer.ts`],
   ["companion-self-key: Cannot pair this device with its own companion key.", `${BROWSER}/engine/companionPeer.ts`],
   ["companion-roster-full: A companion roster holds at most 5 devices.",`${BROWSER}/engine/companionPeer.ts`, "`companion-roster-full: A companion roster holds at most ${COMPANION_SYNC_LIMITS.maxDevices} devices.`"],
+  // Companion sync's other codes: its saved settings, a device no longer paired, and one not read by name.
+  ["companion-not-initialized: Companion sync is not configured on this profile.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-not-found: No enrolled companion device matching Home Pi.", `${BROWSER}/engine/companionPeer.ts`, "companion-not-found: No enrolled companion device matching ${options.device}."],
+  ["companion-storeUnavailable: Could not read the saved companion sync settings; nothing was changed. Try again.", `${BROWSER}/engine/companionPeer.ts`, "Could not read the saved companion sync settings; nothing was changed. Try again."],
+  ["companion-corrupt: Corrupt companion store: invalid role", `${BROWSER}/engine/companionPeer.ts`, "Corrupt companion store: invalid role"],
+  ["companion-unsupportedVersion: Unsupported companion store version", `${BROWSER}/engine/companionPeer.ts`, "Unsupported companion store version"],
+  ["companion-bad-role: Role must be client or companion.", `${BROWSER}/engine/companionPeer.ts`],
 ];
 
 const translators = Object.fromEntries(LANGUAGES.map((l) => [l, translateWith(LOCALES[l], l)]));
@@ -1277,6 +1352,19 @@ describe("errors in the app's language", () => {
     expect(errorText(new Error("Relay said: rate limited"), translators.pt)).toBe("Relay said: rate limited");
     expect(errorText("plain", translators.fr)).toBe("plain");
     expect(errorText(42, translators.fr)).toBe("42");
+  });
+
+  // What an action pressed in an extension tab whose peer does not start was answered with, under the Reconnecting
+  // banner that says the tab keeps trying: "Reopen the extension to retry", which the tab already does by itself.
+  it("an extension peer that did not start says, as the Reconnecting banner does, that the tab keeps trying, not to reopen the extension", () => {
+    const notStarted = new Error("Error: The Ghostly peer did not start. Reopen the extension to retry.");
+    const unavailable = new Error("The Ghostly peer is unavailable. Reopen the extension to retry.");
+    expect(errorText(notStarted, translators.en)).toBe("Ghostly didn't start in this browser. This tab keeps trying. Try again once it's back.");
+    expect(errorText(unavailable, translators.en)).toBe("Ghostly isn't running in this browser. This tab keeps trying. Try again once it's back.");
+    expect(errorText(notStarted, translators.pt)).toBe("O Ghostly não iniciou neste navegador. Esta aba continua tentando. Tente de novo quando ele voltar.");
+    for (const language of LANGUAGES) {
+      for (const error of [notStarted, unavailable]) expect(errorText(error, translators[language])).not.toMatch(/extension|extensão|extensión|estensione|拡張機能|扩展|الإضافة/i);
+    }
   });
 
   // The Share form showed these as "Something went wrong." and the engine's English, in every language.

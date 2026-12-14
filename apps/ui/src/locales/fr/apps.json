@@ -66,6 +66,7 @@
     "title": "Apps avec {{name}}"
   },
   "errors": {
+    "callOn": "Un appel est en cours. Terminez-le pour ouvrir l'app.",
     "damaged": "Ses fichiers sur cet appareil sont endommagés. Récupérez ses fichiers à nouveau.",
     "equivocation": "Ce lien contient une autre copie d'une version que vous avez. Ghostly a gardé la vôtre.",
     "expired": "C'était trop long. Vérifiez l'app à nouveau.",
@@ -85,6 +86,7 @@
     "notStore": "Ce lien ne contient pas de boutique valide.",
     "offline": "Vous êtes hors ligne.",
     "otherApp": "Le lien contient une autre app.",
+    "otherCopy": "Ce lien contient une autre copie de la version indiquée par la carte.",
     "permissionsChanged": "Cette mise à jour ajoute maintenant d'autres autorisations. Revoyez-les avant de mettre à jour.",
     "privateLink": "Ce lien a une partie après ? ou #, là où se trouve le jeton d'un dépôt privé, et elle parviendrait à vos contacts avec l'app. Publiez l'app dans un dépôt public et collez ce lien.",
     "refused": "Ghostly ne l'installera pas",
@@ -102,6 +104,8 @@
     "unlistedVersion": "Le lien contient une version que cette boutique ne propose pas encore.",
     "updateFilesGone": "Les fichiers de la mise à jour ont disparu. Ghostly les récupère à la prochaine vérification.",
     "updateGone": "Cette mise à jour n'attend plus. La version installée est celle affichée ci-dessus.",
+    "updateRemoved": "Une boutique que vous avez ajoutée a retiré cette mise à jour. La version installée est celle affichée ci-dessus.",
+    "updateRevoked": "Son éditeur a révoqué cette mise à jour. La version installée est celle affichée ci-dessus.",
     "updateUnlisted": "Cette boutique ne propose plus cette mise à jour. Ghostly regarde ce qu'elle propose à la prochaine vérification."
   },
   "files": {
@@ -159,6 +163,7 @@
     "unknownPublisher": "Éditeur inconnu",
     "unknownPublisherInfo": "N'importe qui peut signer une app avec une nouvelle clé. Seule une boutique que vous avez ajoutée peut garantir son éditeur. Comparez la clé avec celle que publie l'éditeur.",
     "update": "Mettre à jour",
+    "updateNamed": "Mettre à jour {{title}}",
     "webkit": "Dans ce navigateur, une app peut quand même contacter d'autres serveurs.",
     "webkitInfo": "Safari et tout navigateur sur iPhone ou iPad laissent une app ouvrir des connexions que Ghostly ne peut pas bloquer. Ces serveurs apprennent votre adresse IP. L'app de bureau les bloque."
   },
@@ -192,6 +197,7 @@
     "fromStore": "De la boutique",
     "indexed": "Indexée",
     "installed": "Installée",
+    "installedVersion": "Version {{version}} installée",
     "noMatch": "Aucune app de cette boutique ne correspond.",
     "notRead": "Pas encore lue",
     "read": "Lire",
@@ -214,6 +220,8 @@
   },
   "title": "Apps",
   "view": {
+    "aloneTitle": "{{title}} · app de {{fingerprint}}",
+    "appBy": "App de {{fingerprint}}",
     "back": "Retour à la discussion",
     "beside": "Afficher la discussion",
     "full": "Pleine largeur",

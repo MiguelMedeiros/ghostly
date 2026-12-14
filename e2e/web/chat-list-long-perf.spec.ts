@@ -90,6 +90,72 @@ test("a list of 300 chats keeps every row in the page and scrolls with no React 
   await expect(list.getByTestId("chat-row")).toHaveCount(CHATS);
 });
 
+/**
+ * Types `text` into the chat list's search as one key does: the field's value, then its `input` event, and reads in the
+ * same task, once the key's own draw is done, what the field and the list show.
+ */
+const keyInSearch = (page: Page, text: string) => page.evaluate(text => {
+  const field = document.querySelector<HTMLInputElement>("input[type=search][aria-label='Search chats']")!;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text);
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  return { field: field.value, rows: document.querySelectorAll("[data-testid=chat-list] [data-testid=chat-row]").length };
+}, text);
+
+test("a search that matches every chat again puts the rows back after the key's own draw", { tag: ["@feature:chats.list.search"] }, async ({ peer }) => {
+  test.setTimeout(3 * 60_000);
+  const bob = await peer("long-list-bob", { mobile: true });
+  const list = await longList(bob.page);
+  const search = bob.page.getByPlaceholder("Search chats...");
+  await search.fill("chat 30");
+  // "Chat 30" and "Chat 300".
+  await expect(list.getByTestId("chat-row")).toHaveCount(2);
+  // Erased back to "chat ", which every chat matches: the field shows it at once, and the 298 rows the search took out
+  // come back in a draw of their own, which the next key can stop. In the key's own draw they cost ~0.36 s at 4x CPU.
+  // "Chat 3", "Chat 30" to "Chat 39" and "Chat 300".
+  expect(await keyInSearch(bob.page, "chat 3")).toEqual({ field: "chat 3", rows: 2 });
+  await expect(list.getByTestId("chat-row")).toHaveCount(12);
+  expect(await keyInSearch(bob.page, "chat ")).toEqual({ field: "chat ", rows: 12 });
+  await expect(list.getByTestId("chat-row")).toHaveCount(CHATS);
+  await expect(search).toHaveValue("chat ");
+});
+
+test("a list of 300 chats on a phone answers the search's keys quickly", { tag: ["@feature:chats.list.search", "@perf"] }, async ({ peer }) => {
+  test.setTimeout(3 * 60_000);
+  const bob = await peer("long-list-bob", { mobile: true });
+  const list = await longList(bob.page);
+  const search = bob.page.getByPlaceholder("Search chats...");
+  await search.click();
+  // A mid phone: the key that brings every row back cost 320-384 ms at 4x in its own draw, ~100 ms after.
+  const cdp = await bob.context.newCDPSession(bob.page);
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
+  await bob.page.evaluate(() => {
+    const w = window as unknown as { __keys: Map<number, number> };
+    w.__keys = new Map();
+    new PerformanceObserver(entries => {
+      // One key is several events (keydown, input, keyup) of one interaction: its longest. TypeScript's DOM types have no
+      // `interactionId` yet.
+      for (const e of entries.getEntries() as (PerformanceEntry & { interactionId?: number })[]) if (e.interactionId) w.__keys.set(e.interactionId, Math.max(w.__keys.get(e.interactionId) ?? 0, e.duration));
+    }).observe({ type: "event", durationThreshold: 16 } as PerformanceObserverInit);
+  });
+  const worst: number[] = [];
+  for (let run = 0; run < 4; run++) {
+    await bob.page.keyboard.type("chat 30", { delay: 150 });
+    await expect(list.getByTestId("chat-row")).toHaveCount(2);
+    await bob.page.waitForTimeout(300);
+    await bob.page.evaluate(() => (window as unknown as { __keys: Map<number, number> }).__keys.clear());
+    for (let i = 0; i < 7; i++) {
+      await bob.page.keyboard.press("Backspace");
+      await bob.page.waitForTimeout(150);
+    }
+    await expect(list.getByTestId("chat-row")).toHaveCount(CHATS);
+    await bob.page.waitForTimeout(500);
+    worst.push(await bob.page.evaluate(() => Math.round(Math.max(0, ...(window as unknown as { __keys: Map<number, number> }).__keys.values()))));
+  }
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+  console.log(`chat-list-long-perf search keys at 4x, worst of each erase (ms): ${JSON.stringify(worst)}`);
+  budget("chat list of 300 on a phone at 4x, worst search key erasing back to every chat", median(worst), 200);
+});
+
 test("a list of 300 chats switches Light/Dark cheaply", { tag: ["@feature:chats.list.rows", "@perf"] }, async ({ peer }) => {
   test.setTimeout(3 * 60_000);
   const bob = await peer("long-list-bob", { viewport: { width: 1280, height: 800 } });

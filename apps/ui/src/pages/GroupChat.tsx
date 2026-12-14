@@ -45,7 +45,7 @@ import { forgetSentOriginal } from "../lib/sentOriginals";
 import { useI18n, type Translate } from "../contexts/I18nContext";
 import { GroupInvitationCard, focusPastRow, rowAfter } from "../components/GroupInvitation";
 import { GroupOthers } from "../components/GroupOthers";
-import { authorName, forgetGroupLocal, groupPath, groupReadAt, groupStatusText, groupUnreadAt, markGroupRead, formerName, memberName, memberPhoto, myGroupKeys, othersName, sameNamed, withoutTypingOrCall } from "../lib/groups";
+import { authorName, forgetGroupLocal, groupPath, groupReadAt, groupStatusText, groupUnreadAt, markGroupRead, formerName, memberName, memberPhoto, myGroupKeys, othersName, sameNamed, withKeyEnd, withoutTypingOrCall } from "../lib/groups";
 import { NowPlayingChat, stopPlayingFrom } from "../lib/nowPlaying";
 import { clearChatNotification } from "../lib/notifications";
 import { closeWakeNotices } from "../lib/wakePush";
@@ -65,7 +65,7 @@ import { useHandler } from "../hooks/useHandler";
 import { useGroupTypingSender } from "../hooks/useTyping";
 import { GroupTypingText, type GroupTyper } from "../components/TypingIndicator";
 import { navOnly } from "../lib/navigation";
-import { mentionViews, type MentionCandidate } from "../lib/parse/mentions";
+import { mentionLabel, mentionViews, type MentionCandidate } from "../lib/parse/mentions";
 import { COMMUNITY_LIMITS, GROUP_FILE_LIMITS, GROUP_LIMITS, isPlayableVideoType, mayPin, replySnippet, type GroupMention, type RoutineCard, type VoiceMeta } from "@ghostly/core";
 import { servicesPlatform } from "../lib/platform";
 import { useEngineReconnecting, useEngineValue } from "../lib/engineState";
@@ -109,8 +109,8 @@ type Payments = Partial<EngineState["payments"]>;
 
 /** A roster's names as the history's rows read them: built once per roster, not once per message. */
 interface RosterNames {
-  /** Each member as a mention names them. */
-  members: { key: string; me: boolean; name: string }[];
+  /** Each member as a mention names them, what "@" writes for them, and how one who shares a name is told apart (`mentionViews`). */
+  members: { key: string; me: boolean; name: string; label?: string; apart?: (written: string) => string }[];
   /** Who wrote a message (`authorName`). */
   author: (key: string) => string;
 }
@@ -120,9 +120,13 @@ function rosterNames(group: Pick<GroupView, "profile" | "members" | "formerNames
   const byKey = new Map<string, string>();
   const same = sameNamed(group.members, myName);
   const members = group.members.map(m => {
-    const name = memberName(m, t, same);
-    if (!byKey.has(m.key)) byKey.set(m.key, m.me ? name : othersName(name, t));
-    return { key: m.key, me: m.me, name: m.me ? myName : name };
+    const name = m.me ? memberName(m, t, same) : othersName(memberName(m, t, same), t);
+    if (!byKey.has(m.key)) byKey.set(m.key, name);
+    return {
+      key: m.key, me: m.me, name: m.me ? myName : name,
+      ...(!m.me && m.nick && { label: mentionLabel(m.nick) }),
+      ...(same.has(m.key) && { apart: (written: string) => withKeyEnd(written, m.key) }),
+    };
   });
   // A former member's name is told apart from the roster's in a community (`authorName`).
   return { members, author: key => byKey.get(key) ?? authorName(group, key, t) };
@@ -411,10 +415,11 @@ function memberChats(state: EngineState | null, groupId: string) {
 }
 
 /**
- * Who is typing in the open group while it lasts, in place of `children` (the member count), as a 1:1 chat's header
- * does. Read here, not by the page: each start and stop draws this line, not the page with its rows.
+ * The line under the group's name, a button that opens Members: who is typing in the open group while it lasts, in
+ * place of `subtitle` (the member count), as a 1:1 chat's header does. Read here, not by the page: each start and stop
+ * draws this line, not the page with its rows.
  */
-function GroupTypingLine({ group, children }: { group: GroupView; children: ReactNode }) {
+function GroupMembersLine({ group, subtitle, onOpen }: { group: GroupView; subtitle: string | undefined; onOpen: () => void }) {
   const { t } = useI18n();
   const typing = useEngineValue(state => state?.groups.find(g => g.id === group.id)?.typing);
   const typers = useMemo(() => (typing ?? []).map(({ key, kind, status }): GroupTyper => {
@@ -422,11 +427,21 @@ function GroupTypingLine({ group, children }: { group: GroupView; children: Reac
     // Someone else types (`othersName`): a member named "You" reads "“You” is typing…", not as if I were.
     return { key, name: member ? othersName(memberName(member, t, sameNamed(group.members)), t) : t("group.member.unnamed", { key: key.slice(0, 8) }), ...(kind ? { kind } : {}), ...(status ? { status } : {}) };
   }), [typing, group, t]);
-  return <>
-    {/* Only who is typing is said by a screen reader: the count, inside the live region, was read again each time they stopped. */}
-    <span role="status" aria-live="polite">{typers.length > 0 && <GroupTypingText testId="group-typing" typers={typers} />}</span>
-    {!typers.length && children}
-  </>;
+  const typingNow = typers.length > 0;
+  // The button and who is typing share one cell: the button keeps the count as its name while it is hidden under the
+  // typing line (a voice's "click 3 members" still finds it), and the live region is beside it, not in it, where a
+  // button's children are presentational and some screen readers never said it. The cell is as wide as its text (the
+  // count, or the typing line when longer), not the name above it: the button's focus ring and tap area stay its own.
+  return <div className="grid grid-cols-1 w-fit max-w-full">
+    {/* On a phone where a tap lands reaches up over the name: the line alone is 24px tall, under a thumb's 44px. The
+        cut with … is inside it, so it does not clip that taller area. */}
+    <button onClick={onOpen} data-testid="group-members" aria-label={subtitle} className="relative block max-w-full [grid-area:1/1] text-start text-xs text-text-muted hover:text-accent cursor-pointer touch:min-h-[24px] touch:min-w-[44px] touch:before:absolute touch:before:inset-x-0 touch:before:bottom-0 touch:before:-top-[20px] touch:before:content-['']">
+      <span className={`block truncate ${typingNow ? "invisible" : ""}`}>{subtitle}</span>
+    </button>
+    {/* Only who is typing is said by a screen reader: the count, inside the live region, was read again each time they
+        stopped. Taps go through it to the button. */}
+    <span role="status" aria-live="polite" className="pointer-events-none block min-w-0 self-center truncate text-xs [grid-area:1/1]">{typingNow && <GroupTypingText testId="group-typing" typers={typers} />}</span>
+  </div>;
 }
 
 /** One private group: its members and roles behind the header, its history, and the composer. */
@@ -438,7 +453,7 @@ export function GroupChat() {
   // What the page shows of the engine's state, each compared by content (lib/engineState): the whole state drew the
   // open group, its header and its rows' authors on every change, up to 20 a second while a file moves.
   const started = useEngineValue(state => !!state);
-  // Who is typing changes all the time, and only the header's line shows it: that line reads it (`GroupTypingLine`).
+  // Who is typing changes all the time, and only the header's line shows it: that line reads it (`GroupMembersLine`).
   // Nor who is in its call: the call's button reads that (`P2PGroupCallHost`).
   const rosterGroup = useEngineValue(state => withoutTypingOrCall(state?.groups.find(g => g.id === groupId)));
   // An extension tab that lost its peer (the Reconnecting notice): who is reachable is the last thing it was told.
@@ -578,7 +593,8 @@ export function GroupChat() {
   const shareBack = useMemo(() => ({ get current() { return shareRef.current ?? noticeRef.current ?? optionsRef.current; } }), []);
   // On a phone held upright (or in a column as narrow on a touch screen, as Chat.tsx does), Back, the picture, the
   // connection, the call and ⋮ stay in the row and Share link is a row of ⋮, so the name keeps its room even at 150%
-  // browser text size.
+  // browser text size. With a mouse it stays in the row in any column (a chat's header, not a group's, takes the
+  // phone's with a mouse in a column of 20 rem or less: usePhoneHeader's `mouse`).
   const [column, setColumn] = useState<HTMLDivElement | null>(null);
   const phoneHeader = usePhoneHeader(column);
   const { settings } = useSettings();
@@ -810,8 +826,11 @@ export function GroupChat() {
     adminWas.current = { id: groupId, admin: isAdmin };
     setRoleSaid(said => was?.id !== groupId || !isAdmin ? "" : !was.admin ? t("group.event.adminYou") : said);
   }, [known, groupId, isAdmin, t]);
-  if (!started) return null;
-  const back = <button onClick={nav.up} className="md:hidden w-[44px] h-[44px] flex items-center justify-center text-text-secondary rounded-full active:bg-surface-hover cursor-pointer shrink-0" title={t("common.back")} aria-label={t("common.back")} data-testid="chat-back">
+  // The engine's first states come before it loaded its groups: a group missing then is not gone yet (EngineState
+  // groupsLoaded). The page opened again as the app starts (a reload, Desktop opened again) said "This group is gone".
+  const groupsLoaded = useEngineValue(state => !!state?.groupsLoaded);
+  if (!started || (!group && !groupsLoaded)) return null;
+  const back =<button onClick={nav.up} className="md:hidden w-[44px] h-[44px] flex items-center justify-center text-text-secondary rounded-full active:bg-surface-hover cursor-pointer shrink-0" title={t("common.back")} aria-label={t("common.back")} data-testid="chat-back">
     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="rtl:-scale-x-100"><path d="M15 19l-7-7 7-7" /></svg>
   </button>;
   // Deleted on another device, or an address kept from before: the header keeps its way back (the group page hides the tabs).
@@ -826,7 +845,8 @@ export function GroupChat() {
   // by a replaced link), I hold a new one, and the group refuses an edit or a deletion of what I wrote before.
   const underMyKey = (m: StoredMessage) => !group.myKey || m.id.startsWith(`${group.myKey}:`);
   // So does a reaction of mine from before (it stays under the old key): one row with it takes no other of mine.
-  let rejoinedAt = 0;
+  // A community's, only when it let me back in under a new key (`myKeySince`): under the same, the old one is still mine.
+  let rejoinedAt = group.myKeySince ?? 0;
   if (group.profile === "mesh") for (const m of messages) if (m.event === "joined" && !m.member) rejoinedAt = Math.max(rejoinedAt, m.timestamp);
   const reactedBefore = (m: StoredMessage) => !!m.reactions?.me?.e && m.reactions.me.at < rejoinedAt;
   // A line under a key I held before is still mine to read ("You renamed the group"), not to change (`underMyKey`).
@@ -997,16 +1017,10 @@ export function GroupChat() {
               <h1 ref={headingRef} tabIndex={-1} dir="auto" className="text-[15px] font-normal m-0 leading-tight truncate text-text-primary outline-none" data-testid="group-name">{group.name || t("group.chat.unnamed")}</h1>
             </div>
             {noMembers ? <p data-testid="group-members" className="m-0 max-w-full text-xs text-text-muted truncate">{subtitle}</p>
-            // On a phone where a tap lands reaches up over the name: the line alone is 24px tall, under a thumb's 44px. The
-            // cut with … is inside it, so it does not clip that taller area.
-            : <button onClick={() => setShowMembers(true)} data-testid="group-members" className="relative block max-w-full text-start text-xs text-text-muted hover:text-accent cursor-pointer max-md:min-h-[24px] max-md:min-w-[44px] max-md:before:absolute max-md:before:inset-x-0 max-md:before:bottom-0 max-md:before:-top-[20px] max-md:before:content-['']">
-              <span className="block truncate">
-              <GroupTypingLine group={group}>{subtitle}</GroupTypingLine>
-              </span>
-            </button>}
+            : <GroupMembersLine group={group} subtitle={subtitle} onOpen={() => setShowMembers(true)} />}
           </div>
         </div>
-        <div className="flex items-center gap-1 max-md:gap-[4px] shrink-0">
+        <div className="flex items-center gap-1 touch:gap-[4px] shrink-0">
           {group.status === "active" && <GroupConnection group={group} />}
           {/* Only in a group whose admin named a call node (WISP 602); another group opened ends this one's call. */}
           {group.status === "active" && groupCallOf(group) && <GroupCallButton key={group.id} group={group} />}
@@ -1017,12 +1031,12 @@ export function GroupChat() {
           {/* Only while a bot's card is here (WISP 405 · Status Cards). */}
           <TasksButton rows={cardRows} nameOf={author => nameOf("peer", author) ?? `…${author.slice(-6)}`} faceOf={memberFace} />
           {canShare && !phoneHeader && <button ref={shareRef} onClick={() => void openShare()} data-testid="group-share" title={t("group.chat.shareHint")} aria-label={t("group.chat.shareLink")}
-            className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-full border border-transparent bg-accent/15 px-[11px] text-sm font-semibold text-accent hover:bg-accent/20 hover:text-accent-hover forced-colors:border-[color:ButtonText] max-md:min-h-[44px] max-md:min-w-[44px] max-md:px-[9px]">
+            className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-full border border-transparent bg-accent/15 px-[11px] text-sm font-semibold text-accent hover:bg-accent/20 hover:text-accent-hover forced-colors:border-[color:ButtonText] touch:min-h-[44px] touch:min-w-[44px] touch:px-[9px]">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></svg>
             <span className="@max-[480px]/group-head:hidden">{t("group.chat.shareLink")}</span>
           </button>}
           <div className="relative" ref={menuRef}>
-            <button ref={optionsRef} onClick={() => setMenuOpen(!menuOpen)} onKeyDown={openOnArrow(() => setMenuOpen(true))} className="flex items-center justify-center p-2 max-md:h-[44px] max-md:w-[44px] max-md:p-0 text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer" title={t("chat.options")} aria-haspopup="true" aria-expanded={menuOpen} data-testid="group-options">
+            <button ref={optionsRef} onClick={() => setMenuOpen(!menuOpen)} onKeyDown={openOnArrow(() => setMenuOpen(true))} className="flex items-center justify-center p-2 touch:h-[44px] touch:w-[44px] touch:p-0 text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer" title={t("chat.options")} aria-haspopup="true" aria-expanded={menuOpen} data-testid="group-options">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="1" /><circle cx="12" cy="5" r="1" /><circle cx="12" cy="19" r="1" /></svg>
             </button>
             <Menu testId="group-options-menu" open={menuOpen} onClose={closeMenu} anchorRef={menuRef} focusFirst>
@@ -1066,7 +1080,7 @@ export function GroupChat() {
       {group.isAdmin && group.status === "active" && !!community?.unansweredKnocks && <div role="status" data-testid="group-knocks-unanswered" className="flex flex-wrap items-center gap-2 px-4 py-2 text-xs bg-surface-alt text-text-secondary border-b border-border">
         <span className="min-w-0 flex-1">{t("group.link.unanswered")}</span>
         <button type="button" data-testid="group-knocks-reset" {...working(resetting)} onClick={() => { if (!resetting) setAskingReset(true); }}
-          className="rounded px-2 py-1 font-semibold text-accent hover:bg-accent/10 cursor-pointer data-[loading]:opacity-40 max-md:min-h-11 max-md:px-3">{t("group.link.reset")}</button>
+          className="rounded px-2 py-1 font-semibold text-accent hover:bg-accent/10 cursor-pointer data-[loading]:opacity-40 touch:min-h-11 touch:px-3">{t("group.link.reset")}</button>
         {askingReset && <GroupLinkAskDialog kind="reset" onClose={() => setAskingReset(false)} onConfirm={() => {
           setAskingReset(false);
           if (resetting) return;
@@ -1133,7 +1147,7 @@ export function GroupChat() {
           {linkUnanswered && <button data-testid="group-link-retry" onClick={e => tryAgain(e.currentTarget)}
             className="mt-4 block w-full min-h-11 rounded-lg bg-accent px-4 text-sm font-semibold text-panel-header hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText]">{t("group.join.tryAgain")}</button>}
           <button ref={cancelJoinRef} onClick={cancelJoin} data-testid="group-joining-cancel"
-            className="mt-4 rounded px-2 py-1 text-xs text-text-muted hover:bg-danger/10 hover:text-danger max-md:min-h-11 max-md:px-3">{t("group.join.cancel")}</button>
+            className="mt-4 rounded px-2 py-1 text-xs text-text-muted hover:bg-danger/10 hover:text-danger touch:min-h-11 touch:px-3">{t("group.join.cancel")}</button>
         </div>
       </div> : <div className="relative flex-1 min-h-0 flex flex-col">
       <div ref={jump.listRef} data-message-list aria-busy={reading || undefined} className="flex-1 overflow-y-auto [overflow-anchor:none] chat-wallpaper">
@@ -1241,7 +1255,7 @@ function LinkJammed({ groupId, onReplaced }: { groupId: string; onReplaced(): vo
       <div className="flex flex-wrap items-center gap-2">
         <span className="min-w-0 flex-1 text-warn-ink">{t("group.link.jammed")}</span>
         <button type="button" data-testid="group-link-jammed-reset" {...working(busy)} onClick={() => { if (!busy) setAsking(true); }}
-          className="rounded px-2 py-1 font-semibold text-accent hover:bg-accent/10 cursor-pointer data-[loading]:opacity-40 max-md:min-h-11 max-md:px-3">{t("group.link.reset")}</button>
+          className="rounded px-2 py-1 font-semibold text-accent hover:bg-accent/10 cursor-pointer data-[loading]:opacity-40 touch:min-h-11 touch:px-3">{t("group.link.reset")}</button>
       </div>
       {asking && <GroupLinkAskDialog kind="reset" onClose={() => setAsking(false)} onConfirm={confirm} />}
       {problem && <Notice problem={problem} className="text-xs" />}
@@ -1288,14 +1302,14 @@ function ManageHere({ groupId, shown, focusAfter }: { groupId: string; shown: bo
     <div role="status" data-testid="group-manage-off" className="px-4 py-2 text-xs bg-surface-alt text-text-secondary border-b border-border space-y-1.5">
       <div className="flex flex-wrap items-center gap-2">
         <span className="min-w-0 flex-1">{t("devices.manage.off")}</span>
-        {!asking && <button ref={turnOn} type="button" data-testid="group-manage-open" onClick={() => ask(true)} className="rounded px-2 py-1 font-semibold text-accent hover:bg-accent/10 cursor-pointer max-md:min-h-11 max-md:px-3">{t("devices.manage.turnOn")}</button>}
+        {!asking && <button ref={turnOn} type="button" data-testid="group-manage-open" onClick={() => ask(true)} className="rounded px-2 py-1 font-semibold text-accent hover:bg-accent/10 cursor-pointer touch:min-h-11 touch:px-3">{t("devices.manage.turnOn")}</button>}
       </div>
       {asking && (
         <div className="flex flex-wrap items-center gap-2">
           <span data-testid="group-manage-warning" className="min-w-0 flex-1 text-danger-ink">{t("devices.manage.warning")}</span>
           <button type="button" data-testid="group-manage-confirm" {...working(busy)} onClick={confirm}
-            className="rounded px-2 py-1 font-semibold text-accent hover:bg-accent/10 cursor-pointer data-[loading]:opacity-40 max-md:min-h-11 max-md:px-3">{t("devices.manage.confirm")}</button>
-          <button ref={cancel} type="button" data-testid="group-manage-cancel" onClick={() => ask(false)} className="rounded px-2 py-1 hover:bg-surface-hover cursor-pointer max-md:min-h-11 max-md:px-3">{t("common.cancel")}</button>
+            className="rounded px-2 py-1 font-semibold text-accent hover:bg-accent/10 cursor-pointer data-[loading]:opacity-40 touch:min-h-11 touch:px-3">{t("devices.manage.confirm")}</button>
+          <button ref={cancel} type="button" data-testid="group-manage-cancel" onClick={() => ask(false)} className="rounded px-2 py-1 hover:bg-surface-hover cursor-pointer touch:min-h-11 touch:px-3">{t("common.cancel")}</button>
         </div>
       )}
       {problem && <Notice problem={problem} testId="group-manage-problem" className="text-xs" />}

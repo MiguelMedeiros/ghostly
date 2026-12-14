@@ -1,7 +1,7 @@
 import { WALLET_NETWORKS, parsePaymentAmount } from "@ghostly/core";
 import { useOutsideDismiss } from "../hooks/useDismiss";
 import { composingKey } from "../hooks/useComposition";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { useI18n } from "../contexts/I18nContext";
 import { cardOn, rememberNetwork, rememberRail, rememberedRail, startNetwork, type ChatAccepts } from "../lib/chatPayments";
 import type { WalletNetwork, WalletPlatform } from "../lib/platform";
@@ -261,9 +261,16 @@ export function PaymentComposer({ balance, onSend, onRequest, onClose, onDone = 
   const amountRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (side === "cards") containerRef.current?.querySelector<HTMLElement>('[role=radio][tabindex="0"], [role=switch][tabindex="0"]')?.focus({ preventScroll: true });
-    else if (flipped) amountRef.current?.focus({ preventScroll: true });
+    else if (flipped) {
+      amountRef.current?.focus({ preventScroll: true });
+      amountRef.current?.scrollIntoView?.({ block: "nearest" });
+    }
   }, [side, flipped]);
-  useSheetRoom(containerRef);
+  useEffect(() => {
+    if (side === "back" && atRest && document.activeElement === amountRef.current) {
+      amountRef.current?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [side, atRest]);
 
   const send = async (confirmedReal = false) => {
     setError(null); setBusy("send");
@@ -413,7 +420,7 @@ export function PaymentComposer({ balance, onSend, onRequest, onClose, onDone = 
   const modes = onSaveMethods && (
     <span role="tablist" aria-label={t("payments.mode.label", { name: isolate(who) })} className="payment-modes" onKeyDown={modeKeys}>
       {MODES.map((m) => (
-        <button key={m} type="button" role="tab" data-testid={`payment-mode-${m}`} aria-selected={mode === m} tabIndex={mode === m ? 0 : -1} onClick={() => switchMode(m)} className="max-md:min-h-11">
+        <button key={m} type="button" role="tab" data-testid={`payment-mode-${m}`} aria-selected={mode === m} tabIndex={mode === m ? 0 : -1} onClick={() => switchMode(m)} className="touch:min-h-11">
           {t(m === "pay" ? "payments.mode.pay" : "payments.mode.accept")}
         </button>
       ))}
@@ -424,7 +431,7 @@ export function PaymentComposer({ balance, onSend, onRequest, onClose, onDone = 
   const noWallet = (
     <div className="payment-none" data-testid="payment-network-empty">
       <p className="composer-sheet-hint">{t("payments.composer.noNetworkWallets", { network: NETWORK_NAME[net] })}</p>
-      <button type="button" data-testid="payment-network-new" className="payment-network-new" onClick={() => { onClose(); nav.place("/wallet", { newWallet: { network: net } }); }}>
+      <button type="button" data-testid="payment-network-new" className="payment-network-new touch:min-h-11" onClick={() => { onClose(); nav.place("/wallet", { newWallet: { network: net } }); }}>
         {t("payments.composer.newNetworkWallet", { network: NETWORK_NAME[net] })}
         <ForwardArrow />
       </button>
@@ -444,7 +451,7 @@ export function PaymentComposer({ balance, onSend, onRequest, onClose, onDone = 
       onKeyDown={(e) => { if (e.key === "Escape" && !composingKey(e.nativeEvent, null) && !e.defaultPrevented && e.currentTarget.contains(e.target as Node)) { e.preventDefault(); onClose(); } }}
     >
       {side === "cards" ? <>
-        <ComposerSheetHead title={modes || (sendUnavailable ? t("payments.composer.request") : t("payments.mode.pay"))} who={fillNames(t("payments.composer.with"), { name: who })} before={onBack && <button type="button" className="deck-flip-turn" data-testid="payment-recipient-change" aria-label={t("payments.composer.chooseOther")} title={t("payments.composer.chooseOther")} onClick={onBack}>
+        <ComposerSheetHead title={modes || (sendUnavailable ? t("payments.composer.request") : t("payments.mode.pay"))} who={fillNames(t("payments.composer.with"), { name: who })} before={onBack && <button type="button" className="deck-flip-turn touch:min-h-[44px] touch:min-w-[44px]" data-testid="payment-recipient-change" aria-label={t("payments.composer.chooseOther")} title={t("payments.composer.chooseOther")} onClick={onBack}>
           <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" className="rtl:-scale-x-100"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </button>} />
         {!cards.length && state ? <div className="payment-none" data-testid="payment-no-wallet">
@@ -485,19 +492,3 @@ export function PaymentComposer({ balance, onSend, onRequest, onClose, onDone = 
 
 /** A card's test id in the chat: its kind and its network (`payment-card-cashu-testnet`). */
 export const paymentCardTestId = (id: string) => `payment-card-${id.replace(/:/g, "-")}`;
-
-/**
- * The room the sheet has over the composer on a desktop: from its bottom edge (over the message field) up to the
- * window's top. Past that it scrolls, its action kept in view (payment-composer.css), so a short window (the
- * extension's side panel, a laptop split in two) still reaches Use and Save. A phone's sheet has its own height.
- */
-function useSheetRoom(ref: RefObject<HTMLElement | null>) {
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const fit = () => el.style.setProperty("--sheet-room", `${Math.max(180, Math.floor(el.getBoundingClientRect().bottom - 8))}px`);
-    fit();
-    window.addEventListener("resize", fit);
-    return () => window.removeEventListener("resize", fit);
-  }, [ref]);
-}

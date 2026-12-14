@@ -1,6 +1,7 @@
 /* The composer's card pickers (ComposerSheet.tsx): the payment picker and the identity picker. A head, the deck, a
    hint under it and the primary action, which takes the chosen card's ink (--card-rgb). */
 .composer-sheet{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+@media (min-width:768px){.composer-sheet{max-height:var(--sheet-room,calc(100dvh - 9rem));overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain}}
 .composer-sheet-head{display:flex;align-items:baseline;gap:6px;min-width:0;font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--theme-text-secondary)}
 .composer-sheet-title{flex:none}
 .composer-sheet-who{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;letter-spacing:0;text-transform:none;color:var(--theme-text-muted)}
@@ -14,4 +15,4 @@
 /* The action that undoes: outlined in the card's ink rather than filled with it. */
 .composer-sheet-action[data-variant=secondary]{color:rgb(var(--card-rgb,36,211,194));background:rgba(var(--card-rgb,36,211,194),.08);box-shadow:inset 0 0 0 1px rgba(var(--card-rgb,36,211,194),.55)}
 .composer-sheet-action[data-variant=secondary]:not(:disabled):not([aria-disabled=true]):hover{filter:none;background:rgba(var(--card-rgb,36,211,194),.16)}
-@media (width < 768px){.composer-sheet .composer-identities-manage{min-height:44px;min-width:44px}}
+@media (width < 768px), (pointer: coarse){.composer-sheet .composer-identities-manage{min-height:44px;min-width:44px}}

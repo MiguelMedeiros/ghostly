@@ -269,10 +269,10 @@ export function LockScreen() {
               placeholder={t("settings.password")}
               aria-invalid={error || undefined}
               aria-describedby={error || waitSeconds > 0 ? errorId : undefined}
-              className={`w-full bg-surface text-text-primary px-4 py-3 rounded-xl border focus:outline-none focus:ring-2 focus:ring-accent transition-all ${
+              className={`w-full bg-surface text-text-primary placeholder-text-muted px-4 py-3 rounded-xl border focus:outline-none focus:ring-2 focus:ring-accent transition-all ${
                 error
                   ? "border-danger animate-shake"
-                  : "border-border"
+                  : "border-field-border"
               }`}
               autoComplete="current-password"
             />
@@ -280,12 +280,12 @@ export function LockScreen() {
           )}
 
           {waitSeconds > 0 ? (
-            <p id={errorId} className="text-danger text-sm text-center animate-fade-in" role="alert">
+            <p id={errorId} className="text-danger-ink text-sm text-center animate-fade-in" role="alert">
               {t("lockScreen.tooManyAttempts", { seconds: waitSeconds })}
             </p>
           ) : (
             error && (
-              <p id={errorId} data-testid="lock-error" className="text-danger text-sm text-center animate-fade-in" role="alert">
+              <p id={errorId} data-testid="lock-error" className="text-danger-ink text-sm text-center animate-fade-in" role="alert">
                 {t("lockScreen.incorrectPassword")}
               </p>
             )

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { irohRelayUrl, normalizeRelayUrl, relayUrlProblem } from "@ghostly/core";
+import { shownAddress } from "@ghostly/browser/shared/shownAddress";
 import { iceServerProblem } from "@ghostly/browser/shared/ice";
 import { hyperdhtRelayProblem } from "@ghostly/browser/shared/hyperdhtRelay";
 import { pushRelayProblem } from "@ghostly/browser/shared/pushRelay";
@@ -57,11 +58,17 @@ function pushRelayRefusedKey(refused: { http: number; text?: string }): Translat
   return "network.pushRelayRefused";
 }
 
+/** A relay by its host, as people know it (`DiscoveryHealth`'s). */
+function hostOf(relay: string): string {
+  try { return new URL(relay).host; } catch { return relay; }
+}
+
 function refusedField(message: string, irohRelays: readonly string[]): FieldName | undefined {
   if (/^Enter at least one relay address/.test(message)) return "relays";
   if (/Iroh relays$/.test(message)) return "iroh";
+  // The refusal quotes the address as `shownAddress` says it (no login, cut at 32 characters).
   const address = /: (\S+)$/.exec(message)?.[1];
-  if (address && irohRelays.includes(address)) return "iroh";
+  if (address && irohRelays.some((url) => shownAddress(url) === address)) return "iroh";
   if (/needs a TURN server/.test(message)) return "turnUrl";
   return undefined;
 }
@@ -203,6 +210,12 @@ export function NetworkSettings() {
         <textarea id={FIELDS.relays} value={relays} onChange={(e) => { setRelays(e.target.value); edited("relays"); }} rows={2} {...exactText} dir="ltr" data-testid="network-relays"
           {...invalid("relays")} className={`${field} font-mono text-sm resize-y`} />
         {problemUnder("relays")}
+        {/* A listed relay whose last answer refused this app's origin (a self-hosted one's GHOSTLY_RELAY_ORIGINS without it):
+            the breaker takes it for a relay down, and only whoever runs it can let this app in. Said while it is in the field. */}
+        {network.relaysRefusingOrigin?.filter((relay) => relays.split(/\s+/).some((line) => normalizeRelayUrl(line) === relay)).map((relay) =>
+          <p key={relay} data-testid="network-relay-origin" data-relay={relay} className="mt-1 text-xs text-warn-ink">
+            {fillNames(t("network.relaysOrigin"), { host: hostOf(relay), origin: window.location.origin })}
+          </p>)}
       </Field>
 
       {network.iroh && <Field testId="network-iroh-field" label={t("network.iroh")} htmlFor="network-iroh-relays" hint={t("network.irohHint")} info={t(direct ? "network.irohInfoDirect" : "network.irohInfo")}
@@ -262,7 +275,7 @@ export function NetworkSettings() {
             {t("common.save")}
           </button>
           {saved && <span role="status" data-testid="network-saved" className="text-accent text-sm">{t("network.saved")}</span>}
-          {error && <span role="alert" dir={ownDirection(error)} data-testid="network-error" className="text-danger text-sm min-w-0 break-words">{error}</span>}
+          {error && <span role="alert" dir={ownDirection(error)} data-testid="network-error" className="text-danger-ink text-sm min-w-0 break-words">{error}</span>}
           <span data-testid="network-protocol" data-kind={reaches} className="text-text-muted text-xs ms-auto min-w-0">{fillNames(t(reaches === "direct" ? "network.protocolDirect" : "network.protocolRelays"), PROTOCOL_NAMES)}</span>
         </div>
       </Block>
