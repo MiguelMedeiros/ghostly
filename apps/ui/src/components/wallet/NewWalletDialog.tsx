@@ -250,7 +250,7 @@ export function NewWalletDialog({ wallet, offers, setupFailed = [], initialNetwo
                       {/* A failure says why on the card itself: on a phone the sheet scrolls, and the message under the kinds is out of sight. */}
                       {/* So does a kind the first-run setup could not make, until it is tried here. */}
                       {(mine === "error" && phase?.problem) || (!mine && action === "create" && setupFailure(type))
-                        ? <span className="block text-xs text-danger mt-1" data-testid={`new-wallet-type-${type}-reason`}>{failedBecause(mine === "error" && phase?.raw ? phase.raw : setupFailure(type)!, t)}</span>
+                        ? <span className="block text-xs text-danger-ink mt-1" data-testid={`new-wallet-type-${type}-reason`}>{failedBecause(mine === "error" && phase?.raw ? phase.raw : setupFailure(type)!, t)}</span>
                         : <span className="block text-xs text-text-secondary mt-1">{action === "off" && o?.reason ? shortReason(problemText(o.reason, t).title) : t(ABOUT[type](network))}</span>}
                     </span>
                     {mine === "busy" && <span className="new-wallet-shimmer" aria-hidden="true" />}
