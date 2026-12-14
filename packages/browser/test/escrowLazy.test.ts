@@ -104,7 +104,7 @@ describe("the node's escrow engine, loaded on first need", () => {
     const n = await newNode();
     await n.escrowOps.start();
     await n.escrowOps.onStoredMessage(message("lunch at noon?"));
-    await n.escrowOps.onPeerCardObserved("chat", { kind: "escrow", id: "esc_abcdefgh", address: "tb1pexample" });
+    await n.escrowOps.onPeerCardObserved(message("card"), { kind: "escrow", id: "esc_abcdefgh", address: "tb1pexample" });
 
     expect(engine.loads).toBe(0);
     expect(n.escrowOps.summaries()).toEqual([]);

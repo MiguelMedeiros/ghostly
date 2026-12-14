@@ -27,7 +27,8 @@ on:
     # Only a backstop: the train is driven by its events below (a label, CI ending, a push), and a batch that waits for
     # company leaves at a deadline (MAX_WAIT in the script) that the `wake` job below starts the train at. Every 15
     # minutes, not GitHub's shortest 5, which cost runner minutes for little: GitHub kept that one only loosely anyway
-    # (10 to 30 minutes apart on 2026-10-19).
+    # (10 to 30 minutes apart on 2026-10-19), and this one far worse (5 to 26 hours apart from 2026-12-01). So nothing
+    # may count on it coming soon: a review's verdict starts no run, and waits for the next event or this schedule.
     - cron: "*/15 * * * *"
   push:
     branches: [dev, "epic/**"]
@@ -235,7 +236,7 @@ jobs:
     needs: train
     # Also when another base's train failed: a held batch on dev still leaves at its time.
     if: ${{ !cancelled() && needs.train.outputs.wake_in != '' }}
-    # A batch held for company leaves at a set time, and GitHub's schedule may not come for 30 minutes after it. This job
+    # A batch held for company leaves at a set time, and GitHub's schedule may not come for hours after it. This job
     # sleeps until that time and starts the train with a workflow_dispatch, the one event the workflow's own token may
     # start a run with. The newest wake replaces the one sleeping (every run that holds the batch says the same time,
     # or a later one once the line moved), so at most one runner sleeps.

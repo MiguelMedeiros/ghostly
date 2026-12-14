@@ -34,6 +34,10 @@ export function openedServices<T extends Opened>(valid: (entry: Record<string, u
   };
   return {
     list,
+    /** The chats (tags) of `profile` on the list that are not among `kept`: every chat and group it has. */
+    gone(profile: string, kept: ReadonlySet<string>): string[] {
+      return [...new Set(list().filter((o) => o.profile === profile && !kept.has(o.tag)).map((o) => o.tag))];
+    },
     /**
      * Noted before the app opens: whatever it keeps there from then on is cleared with the chat. Several at once read
      * and write the list once: each read checks every entry.

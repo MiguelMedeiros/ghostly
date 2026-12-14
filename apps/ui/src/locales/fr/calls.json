@@ -80,7 +80,8 @@
     "start": "Lancer un appel",
     "unreachable": "Impossible de joindre l'appel du groupe",
     "volumeNote": "Vous seul entendez le changement. À 0, la personne est en sourdine pour vous.",
-    "volumeOf": "Volume de {{name}}"
+    "volumeOf": "Volume de {{name}}",
+    "yourScreen": "Votre écran"
   },
   "incomingAudio": "Appel audio entrant...",
   "incomingVideo": "Appel vidéo entrant...",

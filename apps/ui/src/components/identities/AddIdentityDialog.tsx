@@ -59,6 +59,8 @@ export function AddIdentityDialog({ onClose, fallback }: { onClose: () => void; 
   const [pasted, setPasted] = useState("");
   const [pending, setPending] = useState<Pending | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState<Problem | string>(""), [progress, setProgress] = useState(""), [authUrl, setAuthUrl] = useState("");
+  /** The subject Continue refused (its `error` is about it): marked on its field until it is changed. */
+  const [refusedSubject, setRefusedSubject] = useState<string | null>(null);
   /** A request the signer waits on elsewhere (Pubky Passport, Pubky Ring): shown in place of the form. */
   const [approval, setApproval] = useState<ApprovalRequest | null>(null);
   const abort = useRef<AbortController | null>(null);
@@ -157,7 +159,7 @@ export function AddIdentityDialog({ onClose, fallback }: { onClose: () => void; 
     } else {
       // A redirect signer opens its popup in the next click: that needs the click's user activation,
       // which an engine round trip here would use up.
-      const p = await begin(subject);
+      const p = await begin(subject).catch(e => { setRefusedSubject(subject); throw e; });
       setPending({ ...p, instructions: signer.kind === "redirect" ? undefined : signer.instructions(p.statement) });
     }
   });
@@ -188,9 +190,12 @@ export function AddIdentityDialog({ onClose, fallback }: { onClose: () => void; 
     {signer?.description && <p className="text-xs text-text-muted"><bdi>{signer.description}</bdi></p>}
   </>;
   const fieldsFilled = signer?.kind !== "in-app" || (signer.fields ?? []).every(f => f.optional || values[f.name]?.trim());
-  // A refused DID or pasted signature is said on its field too: a screen reader on it hears why, not a valid field.
+  // A refused subject or pasted signature is said on its field too: a screen reader on it hears why, not a valid field.
   const refusedBy = (id: string, refused: boolean) => refused ? { "aria-invalid": true, "aria-describedby": id } : {};
-  const subjectRefused = refusedBy("add-identity-preview-error-text", previewFirst && preview.status === "error");
+  const subjectRefused = previewFirst && preview.status === "error" ? refusedBy("add-identity-preview-error-text", true)
+    : refusedBy("add-identity-error-text", !!error && refusedSubject === subject);
+  // Changed, the subject Continue refused is not there any more: nor is its refusal.
+  const editSubject = (value: string) => { setSubject(value); if (refusedSubject !== null) { setRefusedSubject(null); setError(""); } };
   const pasteRefused = refusedBy("add-identity-error-text", !!error);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] [[data-keyboard=true]_&]:pb-2 max-md:p-0 animate-fade-in" {...backdrop}>
@@ -289,7 +294,7 @@ export function AddIdentityDialog({ onClose, fallback }: { onClose: () => void; 
               </div>
             ) : (
               <label className="block text-xs text-text-muted">{provider.subject.label}
-                <input data-testid="add-identity-subject" className={`${input} touch:min-h-11 mt-1 font-mono`} value={subject} placeholder={provider.subject.placeholder} disabled={busy} {...exactText} autoComplete="off" {...subjectRefused} onChange={e => setSubject(e.target.value)} />
+                <input data-testid="add-identity-subject" className={`${input} touch:min-h-11 mt-1 font-mono`} value={subject} placeholder={provider.subject.placeholder} disabled={busy} {...exactText} autoComplete="off" {...subjectRefused} onChange={e => editSubject(e.target.value)} />
                 {provider.subject.help && <span className="block mt-1">{provider.subject.help}</span>}
               </label>
             ))}

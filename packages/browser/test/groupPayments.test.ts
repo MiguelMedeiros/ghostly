@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GroupPayments, WAITING, authoredNote, mayAuthor, mergeGroupPay, parseGroupPay, type GroupPaymentsHost, type Placement } from "../src/engine/groupPayments";
+import { GroupPayments, MEMBER_NOTES, NOTES_PER_MINUTE, WAITING, authoredNote, mayAuthor, mergeGroupPay, parseGroupPay, type GroupPaymentsHost, type Placement } from "../src/engine/groupPayments";
 import { paymentWireId } from "../src/shared/paymentIds";
 import type { GroupPayFrame, GroupPayNote, PaymentView, StoredMessage } from "../src/shared/types";
 // covers: groups.payments.member, groups.payments.group-request, groups.payments.notes
@@ -244,6 +244,8 @@ function world(names: Record<string, string>) {
   /** When the membership of each member began (`GroupPaymentsHost.membership`); none: as an older host, no bound. */
   const since = new Map<string, number>();
   const roster = () => Object.entries(names).filter(([n]) => !gone.has(n));
+  /** Every member's clock (`GroupPaymentsHost.now`). */
+  const time = { now: 1_700_000_000_000 };
   for (const [me, key] of Object.entries(names)) {
     const sent: { to: string; frame: Record<string, unknown> }[] = [];
     const payments: PaymentView[] = [];
@@ -256,6 +258,7 @@ function world(names: Record<string, string>) {
       send: (linkId, frame) => { if (down.has(linkId)) throw new Error("down"); sent.push({ to: linkId, frame: frame as Record<string, unknown> }); },
       messages: async () => history.get(me) ?? [],
       putMessage: async message => { const list = (history.get(me) ?? []).filter(m => m.id !== message.id); history.set(me, [...list, message]); },
+      now: () => time.now,
     };
     peers.set(me, { payments, engine: new GroupPayments(host), sent, down });
   }
@@ -266,7 +269,7 @@ function world(names: Record<string, string>) {
     }
   };
   const noteOf = (name: string, id: string) => history.get(name)?.find(m => m.groupPay?.id === id)?.groupPay;
-  return { peers, deliver, noteOf, history, since, leave: (name: string) => gone.add(name) };
+  return { peers, deliver, noteOf, history, since, time, leave: (name: string) => gone.add(name) };
 }
 
 describe("GroupPayments: every member hears it, the parties say it", () => {
@@ -363,12 +366,15 @@ describe("GroupPayments: every member hears it, the parties say it", () => {
   });
 
   it("notes waiting for their initiator are bounded per group, the oldest dropped first", async () => {
-    const { peers, deliver, noteOf } = world({ A, B, C, D });
+    const { peers, deliver, noteOf, time } = world({ A, B, C, D });
     const engine = peers.get("C")!.engine;
     const kept = () => (engine as unknown as { notes: Map<string, Map<string, GroupPayNote>> }).notes.get("g1")!;
-    // B's claim on A's request arrives before A's note; then D makes up many more, each in A's name.
+    // B's claim on A's request arrives before A's note; then D makes up many more, each in A's name, at the pace taken.
     await engine.receive("g1", B, note({ id: "req-00009", f: B, to: A, by: B, st: "sent" }));
-    for (let i = 0; i < WAITING + 50; i++) await engine.receive("g1", D, note({ id: `fake-${String(i).padStart(5, "0")}`, f: "*", to: A, by: D, st: "sent", m: "x".repeat(140) }));
+    for (let i = 0; i < WAITING + 50; i++) {
+      time.now += 60_000 / NOTES_PER_MINUTE;
+      await engine.receive("g1", D, note({ id: `fake-${String(i).padStart(5, "0")}`, f: "*", to: A, by: D, st: "sent", m: "x".repeat(140) }));
+    }
     expect(kept().size).toBe(WAITING);
     expect(kept().has("req-00009")).toBe(false);
     expect(kept().has(`fake-${String(WAITING + 49).padStart(5, "0")}`)).toBe(true);
@@ -379,6 +385,32 @@ describe("GroupPayments: every member hears it, the parties say it", () => {
     expect(noteOf("C", "req-00009")).toMatchObject({ state: "open", to: A });
     expect(noteOf("C", "req-00009")!.claims).toBeUndefined();
     expect(kept().size).toBe(WAITING + 1);
+  });
+
+  it("a member's own notes are taken at a pace, and only so many stay per group", async () => {
+    const { peers, history, noteOf, time } = world({ A, B, C, D });
+    const engine = peers.get("C")!.engine;
+    const own = (i: number) => note({ id: `own-${String(i).padStart(6, "0")}`, f: "*", to: D, st: "open", m: "y".repeat(140) });
+    const rows = () => (history.get("C") ?? []).filter(m => m.groupPay && m.member === D).length;
+    // D's requests, described by D itself, many at once: a minute's worth stay.
+    for (let i = 0; i < 2000; i++) await engine.receive("g1", D, own(i));
+    expect(rows()).toBe(NOTES_PER_MINUTE);
+    // A note said again changes nothing and gives its room back.
+    time.now += 60_000;
+    for (let i = 0; i < 40; i++) await engine.receive("g1", D, own(i));
+    for (let i = 0; i < 40; i++) await engine.receive("g1", D, own(i));
+    for (let i = 2000; i < 2000 + NOTES_PER_MINUTE - 40; i++) await engine.receive("g1", D, own(i));
+    expect(rows()).toBe(2 * NOTES_PER_MINUTE - 40);
+    // Over time, at most MEMBER_NOTES of D's stay; D's notes already kept still move on, and another member's still show.
+    for (let i = 3000; rows() < MEMBER_NOTES; i++) { time.now += 60_000 / NOTES_PER_MINUTE; await engine.receive("g1", D, own(i)); }
+    for (let i = 10_000; i < 10_100; i++) { time.now += 60_000 / NOTES_PER_MINUTE; await engine.receive("g1", D, own(i)); }
+    expect(rows()).toBe(MEMBER_NOTES);
+    expect(noteOf("C", "own-010000")).toBeUndefined();
+    time.now += 60_000;
+    await engine.receive("g1", D, note({ ...own(0), st: "closed" }));
+    expect(noteOf("C", "own-000000")).toMatchObject({ state: "closed" });
+    await engine.receive("g1", B, note({ id: "req-00001", f: "*", to: B, st: "open" }));
+    expect(noteOf("C", "req-00001")).toMatchObject({ state: "open", to: B });
   });
 
   it("a note from someone it is not about is not kept", async () => {

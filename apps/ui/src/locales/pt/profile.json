@@ -113,6 +113,8 @@
     "confirmPlaceholder": "Digite {{name}}",
     "deleting": "Excluindo…",
     "downloaded": "Backup baixado ✓",
+    "escrowCount": "{{count}} contratos escrow em aberto",
+    "escrowCount_one": "1 contrato escrow em aberto",
     "lockPassword": "A senha de bloqueio dele",
     "lockPasswordLabel": "Senha de bloqueio de {{name}}",
     "reading": "Lendo…",
@@ -120,7 +122,9 @@
     "serviceOne": "1 app",
     "title": "Excluir “{{name}}”?",
     "wallet": "Carteira {{name}}",
-    "warning": "Não dá para desfazer. As carteiras vão junto."
+    "warning": "Não dá para desfazer. As carteiras vão junto.",
+    "withdrawalSats": "{{amount}} sats em saque para Bitcoin Layer 1",
+    "withdrawalSats_one": "{{amount}} sat em saque para Bitcoin Layer 1"
   },
   "deleteNamed": "Excluir {{name}}",
   "inThisProfile": "Neste perfil",
