@@ -47,6 +47,13 @@ import {
  */
 export const COMMUNITY_PROFILE = "group-community/1" as const;
 
+/**
+ * Whether a joiner takes a welcome that carries a checkpoint (WISP 903). A joiner has no known state to hold a checkpoint
+ * against, so one a former admin signed on a copy that leaves its hand-over out verifies. No app signs checkpoints yet:
+ * off until a joiner can check one; the compaction tests turn it on.
+ */
+export const COMMUNITY_CHECKPOINT_WELCOMES = { taken: false };
+
 export const COMMUNITY_LIMITS = {
   members: 256,
   chain: 2048,
@@ -1322,6 +1329,7 @@ function readWelcome(link: { g: string }, pieces: unknown[], welcome: unknown): 
   if (!welcome || typeof welcome !== "object") return { error: "Malformed welcome" };
   const w = welcome as Record<string, unknown>;
   if (w.t !== "group-welcome" || w.v !== 2 || w.g !== link.g || !Array.isArray(w.commits) || !Array.isArray(w.secrets) || !isSealed(w.rv) || !isSealed(w.entry)) return { error: "Malformed welcome" };
+  if (w.checkpoint !== undefined && !COMMUNITY_CHECKPOINT_WELCOMES.taken) return { error: "This welcome carries a checkpoint, which this app does not take" };
   const commits = [...pieces.flatMap(p => (p && typeof p === "object" && Array.isArray((p as CommunityChainFrame).commits)) ? (p as CommunityChainFrame).commits : []), ...w.commits];
   if (commits.length > COMMUNITY_LIMITS.chain) return { error: "Membership chain too long" };
   return { welcome: w, commits };
