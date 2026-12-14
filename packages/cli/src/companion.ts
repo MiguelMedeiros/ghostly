@@ -748,7 +748,7 @@ export class CompanionManager {
     const revokedIds = new Set(this.revokedIds);
     const newlyRevoked: string[] = [];
     for (const rawRevoke of options.revoke ?? []) {
-      const targetId = this.resolvePeerTarget(rawRevoke, peerById);
+      const targetId = this.resolvePeerTarget(rawRevoke, peerById, "--revoke");
       if (targetId === ownId) throw new CliError("bad_request", "Cannot revoke this profile's own companion device key");
       peerById.delete(targetId);
       revokedIds.add(targetId);
@@ -891,7 +891,7 @@ export class CompanionManager {
     const peerMap = new Map(this.peers.map((p) => [deviceKeyZ32(fromBase64Url(p.key)), p]));
     let targetIds: string[];
     if (options.device !== undefined) {
-      const resolved = this.resolvePeerTarget(options.device, peerMap);
+      const resolved = this.resolvePeerTarget(options.device, peerMap, "<device>");
       if (this.revokedIds.has(resolved)) {
         throw new CliError("refused", `Device ${resolved} has been revoked`, { reason: "deviceRevoked" });
       }
@@ -1027,7 +1027,7 @@ export class CompanionManager {
     };
   }
 
-  private resolvePeerTarget(raw: string, peerMap: ReadonlyMap<string, PersistedPeerDevice>): string {
+  private resolvePeerTarget(raw: string, peerMap: ReadonlyMap<string, PersistedPeerDevice>, label: string): string {
     const trimmed = raw.trim();
     if (!trimmed) throw new CliError("bad_request", "Device identifier cannot be empty");
     if (validZ32Key(trimmed)) return trimmed;
@@ -1042,6 +1042,8 @@ export class CompanionManager {
     if (byName.length > 1) throw new CliError("bad_request", `More than one enrolled device is named ${shownValue(raw)}: use its deviceId`);
     // Neither a key nor an enrolled device's name (a typo of one, mostly). Before: "device takes a 52-char … key", a flag
     // nobody has, as bad_request.
+    // Shaped like a key but not one (a mistyped or cut deviceId): say what a key looks like, not that it is not enrolled.
+    if (/^[A-Za-z0-9_+/=-]{40,}$/.test(trimmed)) return deviceKeyZ32(decodeDevicePublicKey(trimmed, label));
     throw new CliError("not_found", `No enrolled companion device ${shownValue(raw)} (ghostly companion status)`);
   }
 
