@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { LAST_UPDATED_APPS } from "../app/privacy/updated";
-import { PERMISSIONS, clientLabel } from "../content/apps";
+import { PERMISSIONS, apps, clientLabel } from "../content/apps";
 import { APPS_RELEASE, versionAtLeast } from "../lib/appsGate";
 import { VERSION } from "../lib/release";
 
@@ -149,7 +149,7 @@ test.describe("once the released Ghostly has Apps", () => {
     // Removed, revoked, another version than listed, and a host the app never reads from.
     for (const title of ["Removed App", "Revoked App", "Older App", "Elsewhere App"]) await expect(page.locator("main")).not.toContainText(title);
     await expect(page.locator(".ap-count")).toHaveText("2 apps");
-    await expect(page.locator(".ap-store")).toContainText(`Test Store. Signed by the store key ${fixture.key.slice(0, 16).match(/.{4}/g)!.join(" ")}.`);
+    await expect(page.locator(".ap-store")).toContainText(`\u2068Test Store\u2069. Signed by the store key ${fixture.key.slice(0, 16).match(/.{4}/g)!.join(" ")}.`);
     const icon = page.locator(".ap-card img");
     await expect(icon).toHaveCount(1);
     // A card waits to be near the screen: the store may list 200 apps.
@@ -164,7 +164,7 @@ test.describe("once the released Ghostly has Apps", () => {
     await page.goto(`${LIVE}/apps`);
     await page.locator(".ap-card", { hasText: "Test Chess" }).click();
     await expect(page).toHaveURL(`${LIVE}/apps/${CHESS}`);
-    await expect(page).toHaveTitle("Test Chess: Ghostly app | Ghostly");
+    await expect(page).toHaveTitle("\u2068Test Chess\u2069: Ghostly app | Ghostly");
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Test Chess");
     const main = page.locator("main");
     await expect(main).toContainText("Two players, one board, moves sent over the chat.");
@@ -181,13 +181,26 @@ test.describe("once the released Ghostly has Apps", () => {
     await expect(main).toContainText("Made for: Web, Desktop.");
     const fingerprint = `${PREFIX.a.slice(0, 4)} ${PREFIX.a.slice(4, 8)} ${PREFIX.a.slice(8, 12)} ${PREFIX.a.slice(12, 16)}`;
     await expect(main.locator(".ap-steps li")).toHaveCount(4);
-    await expect(main.locator(".ap-steps li").nth(2)).toHaveText(`Find Test Chess, check that its publisher key starts with ${fingerprint}, and press Install.`);
+    await expect(main.locator(".ap-steps li").nth(2)).toHaveText(`Find \u2068Test Chess\u2069, check that its publisher key starts with ${fingerprint}, and press Install.`);
     await expect(main.locator(".ap-fingerprint")).toHaveText(fingerprint);
     await expect(main.locator(".ap-code")).toHaveText("https://raw.githubusercontent.com/ghostly-fixtures/chess/HEAD/app.ghostlyapp");
     await expect(main.getByRole("link", { name: "Open Ghostly" })).toHaveAttribute("href", "https://app.ghostly.tools");
     await expect.poll(() => main.locator("img.ap-icon").evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth)).toBe(96);
     await expect(main).toContainText("Clocks for both players.");
-    await expect(main).toContainText("Listed by Test Store, reviewed by its maintainers.");
+    await expect(main).toContainText("Listed by \u2068Test Store\u2069, reviewed by its maintainers.");
+    // Source is the listing's reviewed repository (lib/appLinks.ts); the manifest's homepage is the same one, so no Website.
+    const facts = main.locator(".ap-facts dt");
+    await expect(facts.filter({ hasText: "Source" }).locator("+ dd a")).toHaveAttribute("href", "https://raw.githubusercontent.com/ghostly-fixtures/chess");
+    await expect(facts.filter({ hasText: "Website" })).toHaveCount(0);
+    // The publisher's description, under a heading that says whose words they are, after every block of Ghostly's own:
+    // drawn first, a line like "✓ Verified by Ghostly, no internet" read as the site's, above the permissions.
+    const description = main.getByRole("region", { name: "From the publisher" });
+    // One paragraph: its lines are one line break apart, not a blank line (lib/appDescription.ts).
+    await expect(description.locator("p")).toHaveCount(1);
+    expect(await description.locator("p").innerText()).toBe("A test app for the site's store pages.\nTwo players, one board, moves sent over the chat.");
+    await expect(description.locator("p").first()).toHaveAttribute("dir", "auto");
+    const blocks = await main.locator(".ap-main > .ap-block").evaluateAll((els) => els.map((el) => el.getAttribute("aria-labelledby")));
+    expect(blocks).toEqual(["ap-can", "ap-runs", "ap-install", "ap-from"]);
     expect(others()).toEqual([]);
   });
 
@@ -224,6 +237,52 @@ test.describe("once the released Ghostly has Apps", () => {
     expect(PERMISSIONS.files.info).toBe(
       "It reads only what you pick, without copying it. What you pick stays with the app, not with the chat: if it may also talk to your contact's app, it can share it in any chat you open it in.",
     );
+  });
+
+  test("the store's words keep their own direction, beside the site's and each other", async ({ page }) => {
+    // An RTL title or one ending in punctuation ("C++"), read in the site's LTR text, came out of order (FSI/PDI, dir=auto, bdi).
+    await page.goto(`${LIVE}/apps`);
+    const card = page.locator(".ap-card", { hasText: "Test Chess" });
+    await expect(card.locator(".ap-card-title")).toHaveAttribute("dir", "auto");
+    await expect(card.locator(".ap-card-tagline")).toHaveAttribute("dir", "auto");
+    await expect(card.locator(".ap-card-meta bdi")).toHaveText(["Games", "Ghostly fixtures"]);
+    expect(await page.locator(".ap-store").textContent()).toMatch(/^\u2068Test Store\u2069\. Signed by the store key /);
+    await page.goto(`${LIVE}/apps/${CHESS}`);
+    // The tab and the share card read the title in the site's sentence too.
+    expect(await page.title()).toBe("\u2068Test Chess\u2069: Ghostly app | Ghostly");
+    for (const meta of ['meta[property="og:title"]', 'meta[name="twitter:title"]'])
+      await expect(page.locator(meta), meta).toHaveAttribute("content", "\u2068Test Chess\u2069: Ghostly app | Ghostly");
+    const main = page.locator("main");
+    await expect(main.getByRole("heading", { level: 1 })).toHaveAttribute("dir", "auto");
+    await expect(main.locator(".ap-head .lead")).toHaveAttribute("dir", "auto");
+    for (const dd of await main.locator(".ap-meta dd").all()) await expect(dd).toHaveAttribute("dir", "auto");
+    await expect(main.locator(".ap-facts dt", { hasText: "What's new" }).locator("+ dd")).toHaveAttribute("dir", "auto");
+    expect(await main.locator(".ap-steps li").nth(2).textContent()).toContain("Find \u2068Test Chess\u2069,");
+    expect(await main.locator(".ap-side p.note").last().textContent()).toBe("Listed by \u2068Test Store\u2069, reviewed by its maintainers.");
+  });
+
+  test("a right-to-left title or tagline lines up with the page, beside the icon, not at the far edge", async ({ page }) => {
+    // dir="auto" gives the element its own direction; its alignment follows the page's (text-align: match-parent).
+    const arabic = "شطرنج للاختبار";
+    const gap = (selector: string) =>
+      page.locator(selector).first().evaluate((el, text) => {
+        el.textContent = text;
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return range.getBoundingClientRect().left - el.getBoundingClientRect().left;
+      }, arabic);
+    await page.goto(`${LIVE}/apps`);
+    for (const selector of [".ap-card-title", ".ap-card-tagline"]) expect(await gap(selector), selector).toBeLessThan(1);
+    await page.goto(`${LIVE}/apps/${CHESS}`);
+    for (const selector of [".ap-app-title", ".ap-head-copy .lead", ".ap-meta dd"]) expect(await gap(selector), selector).toBeLessThan(1);
+  });
+
+  test("a full-screen app's last install step opens it from Apps, with no chat to pick", async ({ page }) => {
+    // Apps opens a `full` app alone, with no chat picker (apps/ui pages/Apps.tsx `open`); a `chat` one asks for a chat.
+    await page.goto(`${LIVE}/apps/${NOTES}`);
+    await expect(page.locator("main .ap-steps li").last()).toHaveText("Press Open: it opens full screen, on its own. From a chat, start it from Apps there.");
+    await page.goto(`${LIVE}/apps/${CHESS}`);
+    await expect(page.locator("main .ap-steps li").last()).toHaveText("Press Open and pick a chat, or start it from Apps in a chat. It runs with your contact, live.");
   });
 
   test("an app with the internet permission says so, and one without an icon shows its letter", async ({ page, request }) => {
@@ -329,6 +388,46 @@ test.describe("once the released Ghostly has Apps", () => {
       const box = (await value.boundingBox())!;
       expect.soft(box.x + box.width, (await value.textContent())!).toBeLessThanOrEqual(320);
     }
+  });
+
+  test("at 320 px a description line, a license and release notes of one long word, as long as the store takes, wrap inside the page", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 812 });
+    // The store's own limits (lib/store-core/appBundle.ts): a description of 2000 characters, whose one line may be a
+    // payment address or a link; 128 for a license, 500 for release notes. They ran past the screen's edge, where the
+    // page clips them (overflow-x: clip): a person read a cut-off address.
+    const description = "lnurl1".padEnd(2000, "dp68gurn8ghj7"), license = "LicenseRef-".padEnd(128, "Custom"), notes = "Fixed".padEnd(500, "Synchronizer");
+    await page.goto(LIVE + `/apps/${CHESS}`);
+    await page.locator(".ap-description p").first().evaluate((el, text) => { el.textContent = text; }, description);
+    // Every fact as long as release notes; the license as long as a license.
+    await page.locator(".ap-facts dd").evaluateAll((values, [license, notes]) => {
+      values.forEach((value, i) => { value.textContent = i === 0 ? license : notes; });
+    }, [license, notes]);
+    for (const part of [".ap-description p", ".ap-facts dd"]) {
+      for (const value of await page.locator(part).all()) {
+        const box = (await value.boundingBox())!;
+        expect.soft(box.x + box.width, part).toBeLessThanOrEqual(320);
+      }
+    }
+  });
+
+  test("at 320 px an install step naming a title of one long word, as long as the store takes, wraps inside the page", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 812 });
+    // Step 3 names the app by its title (40 characters, lib/store-core/appBundle.ts). One word that long grew the
+    // steps' grid to the word, and every step ran past the screen's edge, where the page clips it.
+    const title = "W".repeat(40);
+    await page.goto(LIVE + `/apps/${CHESS}`);
+    const step = apps.app.install.steps(title, "jmbf dj6x dr6m p3op", APPS_RELEASE, "chat")[2];
+    await page.locator(".ap-steps li").nth(2).evaluate((el, text) => { el.textContent = text; }, step);
+    // The text's own edge: a block keeps its box while the words in it run past.
+    const rights = await page.locator(".ap-steps li").evaluateAll((items) =>
+      items.map((item) => {
+        const range = document.createRange();
+        range.selectNodeContents(item);
+        return Math.max(range.getBoundingClientRect().right, item.getBoundingClientRect().right);
+      }),
+    );
+    expect(rights).toHaveLength(4);
+    for (const right of rights) expect.soft(right).toBeLessThanOrEqual(320);
   });
 
   test("axe finds nothing serious on either page", async ({ page }) => {

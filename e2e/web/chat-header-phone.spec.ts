@@ -102,12 +102,12 @@ test("on a phone a chat's header keeps the contact's whole name beside the conne
     await expect(page.getByRole("dialog", { name: "Connection options" })).toBeHidden();
     await expect(page.getByTestId("connection-options")).toBeFocused();
 
-    // The sheet in groups: what is done now, the conversation (the identities, the bot's Tasks), More…, and Delete chat
-    // apart. No Move up or Move down: a pinned chat's place is the list's. A separator is "—".
+    // The sheet in groups: what is done now, the conversation (the identities, the bot's Tasks), More…, and Block
+    // contact and Delete chat apart. No Move up or Move down: a pinned chat's place is the list's. A separator is "—".
     await page.getByTestId("chat-options").click();
     const layout = (sheet: typeof menu) => sheet.locator("[data-menu-item], [role=separator]")
       .evaluateAll(els => els.map(el => el.getAttribute("role") === "separator" ? "—" : (el as HTMLElement).dataset.testid ?? el.textContent));
-    await expect.poll(() => layout(menu)).toEqual(["call-video", "chat-search-open", "chat-mute-open", "chat-pin-toggle", "—", "chat-identity-badges", "chat-tasks", "—", "chat-more-open", "—", "Delete chat"]);
+    await expect.poll(() => layout(menu)).toEqual(["call-video", "chat-search-open", "chat-mute-open", "chat-pin-toggle", "—", "chat-identity-badges", "chat-tasks", "—", "chat-more-open", "—", "chat-block", "Delete chat"]);
     await expect(menu.getByTestId("chat-more-open")).toHaveText("More…");
     await page.screenshot({ path: test.info().outputPath("phone-menu.png") });
     // More…: a second sheet with the rarer rows, the first one focused; Escape gives the focus back to ⋮.
@@ -131,8 +131,19 @@ test("on a phone a chat's header keeps the contact's whole name beside the conne
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("chat-hold")).toHaveCount(0);
 
-    // A phone on its side has the room: every button is in the header again.
+    // A phone on its side leaves the chat a pane beside the list as narrow as an upright phone's screen: the header is
+    // the phone's there, by the pane, and the whole name shows. It followed the window, had every button, and cut the
+    // name to "Cérebro…" (to "Con…" for a contact with no name) with an iPhone's safe areas. A Pro Max on its side has
+    // the room: every button is in the header again. By the pane only on a touch screen (this peer's, `mobile`): a
+    // Desktop window at its default size, with a mouse, keeps every button in a pane as narrow.
+    expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches && !matchMedia("(any-pointer: fine)").matches), "a touch screen").toBe(true);
+    await rename("Cérebro (Mac)");
     await page.setViewportSize({ width: 844, height: 390 });
+    for (const id of ["connection-options", "call-audio"]) await expect(page.getByTestId(id), id).toBeVisible();
+    for (const id of MOVED) await expect(page.getByTestId(id), id).toHaveCount(0);
+    const side = await line();
+    expect(side.whole, `on its side: ${JSON.stringify(side)}`).toBeLessThanOrEqual(side.shown);
+    await page.setViewportSize({ width: 932, height: 430 });
     for (const id of ["connection-options", ...MOVED]) await expect(page.getByTestId(id), id).toBeVisible();
   } finally {
     await bot.stop();

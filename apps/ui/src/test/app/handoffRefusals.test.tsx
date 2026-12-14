@@ -19,7 +19,7 @@ import { renderApp } from "../render";
  */
 
 const ROOT = join(fileURLToPath(import.meta.url), "../../../../../..");
-const engineSources = ["packages/browser/src/devices/handoff.ts", "packages/browser/src/engine/node.ts"].map(path => readFileSync(join(ROOT, path), "utf8")).join("\n");
+const engineSources = ["packages/browser/src/devices/handoff.ts", "packages/browser/src/engine/node.ts", "packages/browser/src/engine/deviceOps.ts"].map(path => readFileSync(join(ROOT, path), "utf8")).join("\n");
 
 describe("a move refused on this device", () => {
   it.each(Object.keys(LOCAL_REFUSALS))("%s: still thrown as it is by the engine", line => {

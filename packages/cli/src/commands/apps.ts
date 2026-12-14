@@ -1,15 +1,37 @@
-import { CliError } from "../errors";
-import { here, readInput, type Command } from "./shared";
+import { CliError, shownValue } from "../errors";
+import { fileHere, here, localStat, readInput, type Command } from "./shared";
+
+/**
+ * `app serve --grant`: chat or name (appServe.ts's GRANTABLE), or internet and files, which the method refuses with
+ * why. Another word is a usage error (exit 2) naming the flag before the profile opens: before, the method answered it
+ * once the profile was open (`bad_request`, exit 1), as "grant takes chat or name".
+ */
+function grants(values: unknown): void {
+  if (!Array.isArray(values)) return;
+  const other = values.filter((value) => !["chat", "name", "internet", "files"].includes(value));
+  if (other.length) throw new CliError("usage", `--grant takes chat or name, not ${other.map((value) => shownValue(value)).join(", ")}`);
+}
 
 /** The key file a command signs with: always named, never a default, never on the command line itself. */
 function keyFile(value: unknown, usage: string): string {
   if (typeof value !== "string" || !value) throw new CliError("usage", `--key <file> is needed: ghostly ${usage}`);
-  return value;
+  return fileHere(value)!;
 }
+
+/**
+ * `app serve`'s bundle file, in the API's words (apps.ts) when it is not there or a folder: said before the profile
+ * opens. Before, a one-shot went online first (about 12 s with no daemon) to say the file was not there.
+ */
+function bundleFile(path: string): string {
+  if (localStat(path).isDirectory()) throw new CliError("bad_request", `${path} is a folder: name a .ghostlyapp file`);
+  return path;
+}
+
+const APP_SEND = "app send <chat> <ref|name> <json|->";
 
 /** `app send`'s message: JSON on the command line, or `-` for stdin. */
 function appData(value: string | undefined): unknown {
-  if (value === undefined) throw new CliError("usage", "The message is needed, as JSON or - for stdin: ghostly app send <chat> <ref|name> <json|->");
+  if (value === undefined) throw new CliError("usage", `The message is needed, as JSON or - for stdin: ghostly ${APP_SEND}`);
   const text = value.trim() === "-" ? readInput(0) : value;
   try { return JSON.parse(text) as unknown; } catch { throw new CliError("usage", "The message is not valid JSON: quote it for the shell, like '{\"k\":\"move\"}', or pass - and write it on stdin"); }
 }
@@ -55,11 +77,11 @@ export const commands: Record<string, Command> = {
       out: { type: "string", description: "Where the bundle goes (default <dir>/app.ghostlyapp); the bundle there is the version this one follows" },
       sequence: { type: "number", description: "This version's sequence, higher than the bundle at --out's (default: one more than it)" },
     },
-    run: async ({ options }, a) => (await import("../apps")).publishApp(a.dir!, keyFile(options.key, "app publish <dir> --key <file> [--out <file>] [--sequence n]"), here(options.out), options.sequence as number | undefined),
+    run: async ({ options }, a) => (await import("../apps")).publishApp(a.dir!, keyFile(options.key, "app publish <dir> --key <file> [--out <file>] [--sequence n]"), fileHere(options.out), options.sequence as number | undefined, options.home as string | undefined),
   },
   "app revoke": {
     method: "app.revoke", usage: "app revoke <dir> --key <file> (--digest <digest>... | --up-to <sequence>) [--reason <text>] [--bundle <file>] [--force]",
-    summary: "Revoke versions of your app (WISP 1200 · Revocation): a ghostly-revoke/1 statement signed with its publisher key, added to <dir>/ghostly-revoke.json",
+    summary: "Revoke versions of your app (WISP 1200 · Revocation): a ghostly-revoke/1 statement signed with its publisher key, added to the ghostly-revoke.json beside the bundle (<dir>/app.ghostlyapp, or --bundle)",
     args: ["dir"],
     options: {
       key: { type: "string", description: "The app's publisher key file (never made here)" },
@@ -75,7 +97,7 @@ export const commands: Record<string, Command> = {
     }),
   },
   "app send": {
-    method: "app.send", usage: "app send <chat> <ref|name> <json|->",
+    method: "app.send", usage: APP_SEND,
     summary: "Send one message of a served app's own protocol to the contact's app (needs the daemon, and both sides open): any JSON value up to 32 KiB, or - to read it from stdin; live only, never kept for later",
     args: ["chat", "ref", "data..."],
     params: (_, a) => ({ chat: a.chat, ref: a.ref, data: appData(a.data) }),
@@ -86,9 +108,12 @@ export const commands: Record<string, Command> = {
     args: ["bundle"],
     options: {
       grant: { type: "list", description: "A permission the app asks and you allow: chat (talk to the contact's app) or name (your name in that chat); again for each" },
-      url: { type: "string", description: "Where a contact's app reads the bundle, for the card (default: the URL it was served from, else the manifest's first source)" },
+      url: { type: "string", description: "Where a contact's app reads the bundle, for the card (raw.githubusercontent.com, or cdn.jsdelivr.net at a commit; default: the first of those it was served from or its manifest names)" },
     },
-    params: ({ options }, a) => ({ bundle: /^[a-z][a-z0-9+.-]*:\/\//i.test(a.bundle ?? "") ? a.bundle : here(a.bundle), grant: options.grant, url: options.url }),
+    params: ({ options }, a) => {
+      grants(options.grant);
+      return { bundle: /^[a-z][a-z0-9+.-]*:\/\//i.test(a.bundle ?? "") ? a.bundle : bundleFile(here(a.bundle)!), grant: options.grant, url: options.url };
+    },
   },
   "app served": {
     method: "app.served", usage: "app served",
@@ -102,7 +127,7 @@ export const commands: Record<string, Command> = {
   },
   "app verify": {
     method: "app.verify", usage: "app verify <bundle|url>",
-    summary: "Check a .ghostlyapp as a client would, from a file or an https URL: its manifest and digest, or refused (exit 1) with the reason, revoked when the ghostly-revoke.json beside it revokes this version",
+    summary: "Check a .ghostlyapp as a client would, from a file or an https URL: its manifest and digest, or refused (exit 1) with the reason, revoked when the ghostly-revoke.json beside it (for a URL, or beside one of its sources) revokes this version",
     args: ["bundle"],
     run: async (_, a) => (await import("../apps")).verifyApp(a.bundle!),
   },

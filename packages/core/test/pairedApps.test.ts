@@ -7,7 +7,7 @@ import { LIMITS, type FrameChannel } from "../src/frames";
 import { GhostLink, type GhostLinkOptions } from "../src/ghostlink";
 import { createIdentity, identityFromSeed } from "../src/identity";
 import { createLink } from "../src/invite";
-import { APPS_CAPABILITY, KNOWN_SESSION_CAPABILITIES } from "../src/pairedCapabilities";
+import { APPS_CAPABILITY, KNOWN_SESSION_CAPABILITIES, sessionCapabilitiesFrame } from "../src/pairedCapabilities";
 import { isAppRef } from "../src/appStatements";
 import {
   APP_DATA_MAX_BYTES, APP_FRAME, APP_PEER_OPEN_MAX, APP_RATE_LIMIT, APP_RESUME_GRACE_MS, APP_RATE_WINDOW_MS, APP_SEND_LIMIT, AppSessions, appCloseFrame, appDataBytes,
@@ -167,7 +167,7 @@ describe("the receiver's limits", () => {
   const ids = Array.from({ length: APP_PEER_OPEN_MAX + 2 }, () => chatAppId(createIdentity().publicKey, createIdentity().publicKey, `${toZ32(createIdentity().publicKey)}/chess`));
   const [id, other] = ids;
   const wire = (frame: object) => JSON.parse(JSON.stringify(frame)) as Record<string, unknown>;
-  const sessions = (clock = { now: 1_000 }) => ({ clock, apps: new AppSessions(new Map(), () => clock.now) });
+  const sessions = (clock = { now: 1_000 }) => ({ clock, apps: new AppSessions(new Map(), () => clock.now, () => clock.now) });
 
   it("takes data only for an app open on both sides", () => {
     const { apps } = sessions();
@@ -206,6 +206,43 @@ describe("the receiver's limits", () => {
     expect(apps.receive(wire(appDataFrame(id, "late")))).toBeNull();
     clock.now += 1;
     expect(taken()).toBe(APP_RATE_LIMIT);
+  });
+
+  it("keeps each app's 50 a second, both ways, across sessions that end or are replaced", () => {
+    const { apps, clock } = sessions();
+    apps.open.set(id, "1.0.0");
+    let taken = 0, sent = 0;
+    // Before, each end or suspension gave the app a new window: 100 rounds took 4,900 frames in one second.
+    for (let round = 0; round < 100; round++) {
+      apps.receive(wire(appOpenFrame(id, "1.0.0")));
+      for (let n = 0; n < 2 * APP_RATE_LIMIT; n++) {
+        if (apps.receive(wire(appDataFrame(id, n)))) taken++;
+        if (apps.canSend(id, n) === null) sent++;
+      }
+      if (round % 2) apps.sessionEnded(); else apps.sessionSuspended();
+    }
+    expect(taken).toBeLessThan(APP_RATE_LIMIT);
+    expect(sent).toBe(APP_SEND_LIMIT);
+    clock.now += APP_RATE_WINDOW_MS;
+    apps.receive(wire(appOpenFrame(id, "1.0.0")));
+    expect(apps.receive(wire(appDataFrame(id, "next")))).toEqual({ app: id, d: "next" });
+    expect(apps.canSend(id, "next")).toBeNull();
+  });
+
+  it("a clock set back leaves each app its 50 a second both ways, not a window that never moves", () => {
+    const { apps, clock } = sessions({ now: 3_600_000 });
+    apps.open.set(id, "1.0.0");
+    apps.receive(wire(appOpenFrame(id, "1.0.0")));
+    for (let n = 0; n < APP_RATE_LIMIT; n++) { apps.receive(wire(appDataFrame(id, n))); apps.canSend(id, n); }
+    // An hour back: what was counted lies ahead of the clock. Before, it stayed counted until the clock caught up,
+    // and the app heard nothing and sent nothing for that hour.
+    clock.now -= 3_600_000 - APP_RATE_WINDOW_MS;
+    expect(apps.receive(wire(appDataFrame(id, "back")))).toEqual({ app: id, d: "back" });
+    expect(apps.canSend(id, "back")).toBeNull();
+    clock.now += APP_RATE_WINDOW_MS;
+    const taken = Array.from({ length: APP_RATE_LIMIT + 10 }, (_, n) => apps.receive(wire(appDataFrame(id, n)))).filter(Boolean).length;
+    expect(taken).toBe(APP_RATE_LIMIT);
+    expect(Array.from({ length: APP_RATE_LIMIT }, (_, n) => apps.canSend(id, n)).filter(sent => sent === null)).toHaveLength(APP_SEND_LIMIT);
   });
 
   it("keeps at most 16 apps the peer has open", () => {
@@ -301,6 +338,44 @@ describe("the receiver's limits", () => {
     expect(apps.heldExpired()).toEqual([]);
     clock.now = 18_000;
     expect(apps.heldExpired()).toEqual([{ app: id, o: "close", offline: true }]);
+  });
+
+  it("closes held apps 10 s after the session dropped even when the device clock is set back an hour meanwhile", () => {
+    const wall = { now: 1_700_000_000_000 }, steady = { now: 5_000 };
+    const apps = new AppSessions(new Map(), () => wall.now, () => steady.now);
+    apps.receive(wire(appOpenFrame(id, "1.0.0")));
+    apps.sessionSuspended();
+    expect(apps.heldLeft).toBe(APP_RESUME_GRACE_MS);
+    wall.now -= 60 * 60_000;
+    steady.now += APP_RESUME_GRACE_MS - 1;
+    expect(apps.heldLeft).toBe(1);
+    expect(apps.heldExpired()).toEqual([]);
+    // Before, the grace ended on the wall clock: an hour and 10 s after the clock went back.
+    steady.now += 1;
+    expect(apps.heldLeft).toBe(0);
+    expect(apps.heldExpired()).toEqual([{ app: id, o: "close", offline: true }]);
+    expect(apps.heldLeft).toBeUndefined();
+  });
+
+  it("times the grace on a clock the device clock does not move, by default", () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    try {
+      const apps = new AppSessions();
+      apps.receive(wire(appOpenFrame(id, "1.0.0")));
+      apps.sessionSuspended();
+      vi.setSystemTime(Date.now() - 60 * 60_000);
+      vi.advanceTimersByTime(APP_RESUME_GRACE_MS - 1);
+      expect(apps.heldExpired()).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(apps.heldExpired()).toEqual([{ app: id, o: "close", offline: true }]);
+      // A clock set forward does not end the grace early either.
+      apps.receive(wire(appOpenFrame(id, "1.0.0")));
+      apps.sessionSuspended();
+      vi.setSystemTime(Date.now() + 60 * 60_000);
+      expect(apps.heldExpired()).toEqual([]);
+      vi.advanceTimersByTime(APP_RESUME_GRACE_MS);
+      expect(apps.heldExpired()).toEqual([{ app: id, o: "close", offline: true }]);
+    } finally { vi.useRealTimers(); }
   });
 
   it("the sender says why a frame cannot go, and keeps under the receiver's rate", () => {
@@ -473,6 +548,26 @@ describe("apps on a paired session (apps/1)", () => {
     expect(Date.now() - left).toBeGreaterThanOrEqual(1_000);
   });
 
+  it("a contact that leaves closes its apps here once the grace is over, though the device clock was set back an hour", async () => {
+    // The device clock runs with real time until the test sets it back; timers and the monotonic clock stay real.
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    try {
+      const { a, b, app } = pair({ a: { appResumeGraceMs: 1_000 } });
+      await live(a, b);
+      await vi.waitFor(() => expect(a.link.supportsApps && b.link.supportsApps).toBe(true));
+      a.link.openApp(app, "1.0.0"); b.link.openApp(app, "1.0.0");
+      await vi.waitFor(() => expect(a.link.peerApps.has(app) && b.link.peerApps.has(app)).toBe(true));
+      await b.link.stop(false);
+      await vi.waitFor(() => expect(a.link.isDataLinkOpen).toBe(false));
+      // The contact's apps are held now; the clock goes back an hour during their grace.
+      await vi.waitFor(() => expect((a.link as unknown as { apps: AppSessions }).apps.holding).toBe(true));
+      vi.setSystemTime(Date.now() - 60 * 60_000);
+      // Before, the grace ended on the wall clock: the app stayed open here for the hour too.
+      await vi.waitFor(() => expect(a.events.at(-1)).toEqual({ app, o: "close", offline: true }), { timeout: 3_000 });
+      expect(a.link.peerApps.size).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("says open again when the session comes back over a new connection, and the apps never hear a close", async () => {
     const { a, b, app } = pair();
     await live(a, b);
@@ -510,6 +605,28 @@ describe("apps on a paired session (apps/1)", () => {
     const data = b.events.slice(before);
     // Counted before they are read: the open and the oversized frame took two of B's 50.
     expect(data).toEqual(Array.from({ length: APP_RATE_LIMIT - 2 }, (_, n) => ({ app, d: n })));
+    expect(b.link.isDataLinkOpen).toBe(true);
+  });
+
+  it("keeps an app's 50 a second while the peer turns apps/1 off and on", async () => {
+    const { a, b, app } = pair();
+    await live(a, b);
+    await vi.waitFor(() => expect(a.link.supportsApps && b.link.supportsApps).toBe(true));
+    a.link.openApp(app, "1.0.0"); b.link.openApp(app, "1.0.0");
+    await vi.waitFor(() => expect(a.link.peerApps.has(app) && b.link.peerApps.has(app)).toBe(true));
+    const channel = (a.link as unknown as { channel: FrameChannel }).channel;
+    const before = b.events.length;
+    // Sent straight on the channel: each round, apps/1 off and on again, the app open again, then 40 frames.
+    for (let round = 0; round < 3; round++) {
+      channel.send(JSON.stringify(sessionCapabilitiesFrame([])));
+      channel.send(JSON.stringify(sessionCapabilitiesFrame([APPS_CAPABILITY])));
+      channel.send(JSON.stringify(appOpenFrame(app, "1.0.0")));
+      for (let n = 0; n < 40; n++) channel.send(JSON.stringify(appDataFrame(app, `${round}.${n}`)));
+      await vi.waitFor(() => expect(b.link.peerApps.has(app)).toBe(true));
+      await pause();
+    }
+    // Before, each turn gave the app a new window: all 120 were taken.
+    expect(b.events.slice(before).filter(event => "d" in event).length).toBeLessThan(APP_RATE_LIMIT);
     expect(b.link.isDataLinkOpen).toBe(true);
   });
 

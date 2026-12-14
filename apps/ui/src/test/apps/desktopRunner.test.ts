@@ -59,6 +59,7 @@ function open(answer: (request: { type: string; id?: number }) => string, clock 
     addEventListener,
     EventTarget: { prototype: { addEventListener } },
     Event,
+    DOMException,
     TextEncoder,
     // A document of its own class, as WebKit's is: the runner wraps `Document.prototype.execCommand` before any app code.
     Document,
@@ -140,15 +141,16 @@ it("listens for the person's taps and keys again whenever the app opens its docu
   await settle();
   const said = () => asked.filter((type) => type === "activity").length;
   runInNewContext("addEventListener = function () {}; Reflect.apply = function () {};", window);
-  for (const name of ["open", "write", "writeln"]) {
-    delete listeners.pointerdown;
-    delete listeners.keydown;
-    runInNewContext(`Document.prototype.${name}.call(document)`, window);
-    expect([name, capture.pointerdown, capture.keydown, typeof listeners.pointerdown, typeof listeners.keydown]).toEqual([name, true, true, "function", "function"]);
-    const before = said();
-    clock.t += 5_000;
-    listeners.pointerdown!({ isTrusted: true });
-    expect(said(), name).toBe(before + 1);
+  delete listeners.pointerdown;
+  delete listeners.keydown;
+  runInNewContext("Document.prototype.open.call(document)", window);
+  expect([capture.pointerdown, capture.keydown, typeof listeners.pointerdown, typeof listeners.keydown]).toEqual([true, true, "function", "function"]);
+  const before = said();
+  clock.t += 5_000;
+  listeners.pointerdown!({ isTrusted: true });
+  expect(said()).toBe(before + 1);
+  for (const name of ["write", "writeln"]) {
+    expect(() => runInNewContext(`Document.prototype.${name}.call(document)`, window)).toThrow(/document\.write is not available to apps/);
   }
 });
 
@@ -169,12 +171,13 @@ it("stops the person's copy and cut before any of the app's listeners, whatever 
     listeners[type]!(made);
     expect(made.stopped, type).toBe(false);
   }
-  // A document opened again erases the window's listeners: the runner's go back on as it opens.
-  for (const name of ["open", "write", "writeln"]) {
-    delete listeners.copy;
-    delete listeners.cut;
-    runInNewContext(`Document.prototype.${name}.call(document)`, window);
-    expect([name, capture.copy, capture.cut, typeof listeners.copy, typeof listeners.cut]).toEqual([name, true, true, "function", "function"]);
+  // A document opened again erases the window's listeners: the runner's go back on as it opens, while writes stay refused.
+  delete listeners.copy;
+  delete listeners.cut;
+  runInNewContext("Document.prototype.open.call(document)", window);
+  expect([capture.copy, capture.cut, typeof listeners.copy, typeof listeners.cut]).toEqual([true, true, "function", "function"]);
+  for (const name of ["write", "writeln"]) {
+    expect(() => runInNewContext(`Document.prototype.${name}.call(document)`, window)).toThrow(/document\.write is not available to apps/);
   }
 });
 
@@ -206,8 +209,39 @@ it("refuses a request over 66 KiB without sending it", async () => {
   await expect(window.ghostly.storage.set("\u0001".repeat(256), "x".repeat(64 * 1024 - 2))).resolves.toBeNull();
   expect(sent).toHaveLength(2);
   await expect(window.ghostly.storage.set("k", "é".repeat(33 * 1024))).rejects.toThrow("too-large");
-  await expect(window.ghostly.storage.set("k", new Array(8 * 1024 * 1024).fill(0))).rejects.toThrow("too-large");
+  // A value that is no string, 256 KiB as JSON ("0," each): far over 66 KiB. Bigger only costs time, as the runner walks
+  // and writes all of it before it measures.
+  await expect(window.ghostly.storage.set("k", new Array(128 * 1024).fill(0))).rejects.toThrow("too-large");
   expect(sent).toHaveLength(2);
+});
+
+// Tauri reads the IPC body with serde_json, which refuses half a surrogate pair ("unexpected end of hex escape"): sent, a
+// request holding one came back as Tauri's words, which the app reads as `failed`, where the web broker answers
+// `bad-request` (WISP 1200). The runner refuses it itself, as it refuses what is not JSON, and never sends it.
+it("refuses a request holding a lone surrogate as bad-request without sending it, as the web broker does", async () => {
+  const sent: unknown[] = [];
+  const half = "\u{1F600}".slice(0, 1);
+  const { window } = open((request) => {
+    // Tauri, played: JSON.stringify writes a lone surrogate as a `\u` escape, which serde_json refuses.
+    if (/\\ud[89a-f]/i.test(JSON.stringify(request))) throw new Error("unexpected end of hex escape");
+    return request.type === "start" ? `"<p>chess</p>"` : `{"id":${request.id},"ok":true,"value":null}`;
+  }, undefined, sent);
+  await settle();
+  sent.length = 0;
+  const chat = window.ghostly.chat as unknown as { send(value: unknown): Promise<unknown> };
+  // The app's values are made in its window: an object of another realm is not plain JSON there.
+  const parse = runInNewContext("(text) => JSON.parse(text)", window) as (text: string) => unknown;
+  for (const [key, value] of [[`k${half}`, "v"], ["k", `v${half}`], ["k", parse(String.raw`{"m\ud83d":1}`)], ["k", parse(String.raw`{"a":[{"b":"\ude00"}]}`)]] as const) {
+    await expect(window.ghostly.storage.set(key, value), JSON.stringify([key, value])).rejects.toThrow("bad-request");
+  }
+  await expect(window.ghostly.storage.get(`k${half}`)).rejects.toThrow("bad-request");
+  await expect(chat.send(parse(String.raw`{"text":"hi \ud83d"}`))).rejects.toThrow("bad-request");
+  expect(sent).toEqual([]);
+  // A whole emoji is a pair, which Tauri takes; a member left out (undefined) is not sent, so its name is not read.
+  await expect(window.ghostly.storage.set("\u{1F600}", parse(String.raw`{"\ud83d\ude00":["\ud83d\ude00"]}`))).resolves.toBeNull();
+  await expect(window.ghostly.storage.set("k", runInNewContext("(key) => ({ [key]: undefined, n: 1 })", window)(`m${half}`))).resolves.toBeNull();
+  await expect(chat.send("\u{1F600}")).resolves.toBeUndefined();
+  expect(sent).toHaveLength(3);
 });
 
 // A file's bytes come as base64 in the answer (`bytes_response`), up to 64 MiB: decoded a character at a time, 64 MiB

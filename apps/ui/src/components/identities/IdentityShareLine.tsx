@@ -4,16 +4,18 @@ import { IDENTITY_CHALLENGE_WINDOW, identityRefusal } from "@ghostly/core";
 import type { LinkView } from "@ghostly/browser/shared/types";
 import { focus } from "../../lib/connection";
 import { clockTime } from "../../lib/time";
-import { useEngineValue } from "../../lib/identities";
+import { receivedRefusal, useEngineValue } from "../../lib/identities";
 import { playSwitch, reducedMotion } from "../deck/motion";
 import "../deck/deck.css";
 import { IdCardFace } from "./IdCardFace";
 import { idCardTone, shareIdCard, type ShareState } from "./idCard";
 import { ProviderMark } from "./ProviderMark";
+import { useProofClockOf } from "./proofClock";
 import { useI18n } from "../../contexts/I18nContext";
 import "./identity-share.css";
 import { problemLine } from "../../lib/problemText";
 import { fillNames, fillNodes } from "../../lib/fillNodes";
+import { isolate } from "../../lib/ownStatus";
 
 /**
  * Where a share stands now. A share that stopped later (the next entry of that identity on that side is a stop) is
@@ -51,6 +53,9 @@ export function IdentityShareLine({ entry, link, contact, onOpen }: { entry: Ide
   // My proof as this app holds it now, and nothing else of the engine's state: the chat's timeline shows one line per
   // share, and on the whole state each was drawn again on every state (up to 20 a second while a file moves).
   const proof = useEngineValue(state => (mine ? state?.identityProofs?.find(p => p.id === entry.proof) : undefined));
+  // The card's status changes by the clock alone (its last days, counted down, then expired), with nothing new from
+  // the engine: a quiet chat drew none of it, and the card said Verified past its expiry.
+  useProofClockOf(mine);
   const { t, language } = useI18n();
   const id = useId();
   const time = <time dateTime={new Date(entry.at).toISOString()} className="shrink-0 text-[10px] text-text-muted">{clockTime(entry.at, language)}</time>;
@@ -66,10 +71,11 @@ export function IdentityShareLine({ entry, link, contact, onOpen }: { entry: Ide
     const timer = setTimeout(wake, Math.min(Math.max(0, expires - Date.now()) + 1, 2 ** 31 - 1));
     return () => clearTimeout(timer);
   }, [expires, wakes]);
+  // The card's Shared with line names the contact inside a left-to-right card: isolated, as the picker's is.
   const card = shareIdCard(entry, state, {
     proof,
     received: mine ? undefined : link?.identities?.received.find(r => r.id === entry.proof),
-    contact, t, language,
+    contact: isolate(contact), t, language,
   });
   // The contact's name and the identity, each its own <bdi> in the sentence as fillNames puts them, the handle left to
   // right as on the card's face: "Ana (work)" and "GitHub (SSH key)" keep their brackets on their side in Arabic.
@@ -92,7 +98,8 @@ export function IdentityShareLine({ entry, link, contact, onOpen }: { entry: Ide
   // Mine refused: only a refusal this app writes, never the contact's own words as this app's line (identityRefusal).
   const why = state !== "failed" ? undefined : mine ? identityRefusal(entry.error) : entry.error;
   // The line is cut to one row: its tooltip reads it in full, in the same words (never the English it came from).
-  const reason = why && problemLine(why, t, "proof");
+  // Theirs refused here: said from this side (receivedRefusal), not in the words the contact was sent.
+  const reason = why && (mine ? problemLine(why, t, "proof") : receivedRefusal(why, t));
   // A mouse over the card: the deck's flourish, once (it ends at rest by itself). Never for a finger, nor with reduced motion.
   const flourish = (e: PointerEvent<HTMLButtonElement>) => {
     if (e.pointerType === "mouse" && !reducedMotion()) playSwitch({ glow: null, incoming: e.currentTarget, outgoing: null, dir: 1 });

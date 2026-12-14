@@ -4,15 +4,16 @@ import type { DeviceSetView } from "@ghostly/browser/devices/links";
 import { getBrowserHost } from "@ghostly/browser/host";
 import { engine } from "@ghostly/browser/platform/engine";
 import { useI18n } from "../contexts/I18nContext";
+import { NAME, withName } from "./apps/aroundName";
 import { useLockPassedNow } from "../contexts/LockScreenContext";
-import { listNamesFor, reenrollHere, reloadIntoGate, useConnectionCheck, useDeviceSet } from "../lib/devices";
+import { DEVICE_SET_EVERY_MS, listNamesFor, reenrollHere, reloadIntoGate, useConnectionCheck, useDeviceSet } from "../lib/devices";
 import { HandoffOffer, HandoffProgress, UseHereDialog } from "./devices/Handoff";
 import { TakeoverDialog } from "./devices/TakeoverDialog";
 import { RemoveHereDialog } from "./devices/RemoveHereDialog";
 import { DeviceGlyph } from "./devices/DeviceGlyph";
 import { SCREEN_BUTTON, SCREEN_QUIET } from "./devices/DeviceDialog";
 import { InfoButton } from "./layout/Section";
-import { useHandoffView } from "../lib/handoff";
+import { handoffProblem, useHandoffView } from "../lib/handoff";
 import { activeProfileId, listProfiles, switchProfile } from "../lib/profiles";
 import { deviceWakeWords, useStandbyPush } from "../lib/wakePush";
 import { useComputerAwake } from "../lib/keepAwake";
@@ -34,8 +35,14 @@ const BUSY = "aria-disabled:opacity-40 aria-disabled:cursor-progress";
  * progress of a move, a takeover), the person's other devices and their links, and the other profiles of this device,
  * one click away. Nothing of the profile itself is on it.
  */
-export function DeviceStandby({ gate }: { gate: DeviceGateView }) {
+export function DeviceStandby({ gate: asked }: { gate: DeviceGateView }) {
   const { t } = useI18n();
+  // A view that asks for the reload (a move's copy installed, or the move done) says nothing of where the device stands:
+  // the taking device read "Active on another device, on standby" until the page went. The screen stays as it was; a
+  // page whose first view is a reload says that one.
+  const [shown, setShown] = useState(asked);
+  if (!asked.reload && shown !== asked) setShown(asked);
+  const gate = asked.reload ? { ...shown, reload: asked.reload, keepUnlocked: asked.keepUnlocked } : asked;
   const lockPassedNow = useLockPassedNow();
   const [open, setOpen] = useState(false);
   const id = useId();
@@ -135,7 +142,7 @@ export function DeviceStandby({ gate }: { gate: DeviceGateView }) {
             <div className="flex flex-wrap justify-center gap-2">
               {others.map((profile) => (
                 <button key={profile.id} type="button" data-testid="device-standby-switch" onClick={() => switchProfile(profile.id, { route: "/" })} className={SCREEN_QUIET}>
-                  {t("profileSwitcher.switchTo", { name: profile.name })}
+                  {withName(t("profileSwitcher.switchTo", { name: NAME }), profile.name)}
                 </button>
               ))}
             </div>
@@ -157,8 +164,10 @@ function Actions({ children }: { children: ReactNode }) {
  */
 function StandbyHandoff({ gate }: { gate: DeviceGateView }) {
   const { t } = useI18n();
-  const view = useHandoffView();
   const [asking, setAsking] = useState(false);
+  // This screen stays up for hours with no move: asked as often as the set, not twice a second. Use here's dialog closing
+  // asks at once, so a pull it started shows its steps, not Use here again.
+  const view = useHandoffView(!asking, DEVICE_SET_EVERY_MS);
   const device = gate.activeDevice ?? t("devices.join.otherDevice");
   // Released, and the other device's word that it took the profile not heard yet: Use here stays (WISP 06 § What a standby
   // shows), and reads the turn first. That word can be lost, and this screen would otherwise wait for it for good.
@@ -182,6 +191,15 @@ function StandbyHandoff({ gate }: { gate: DeviceGateView }) {
     wasOffered.current = offered;
     if (was && !offered) focusMove(box.current);
   }, [offered]);
+  // The turn checked again (Try again after a settle that failed): its button goes once the check runs, and the keyboard
+  // focus goes to the move's steps, not to the page.
+  const settleFailed = gate.state === "taking" && view?.step === "failed" && view.failure === "settle";
+  const wasSettleFailed = useRef(settleFailed);
+  useEffect(() => {
+    const was = wasSettleFailed.current;
+    wasSettleFailed.current = settleFailed;
+    if (was && !settleFailed) focusMove(box.current);
+  }, [settleFailed]);
   if (!view && gate.state === "releasing") return null;
   // Not while the new device list waits for an answer: "If this list looks wrong, do not use this device". A replaced
   // device takes the profile back the same way (WISP 06 § User experience): what only it holds stays, in Data and storage.
@@ -192,9 +210,7 @@ function StandbyHandoff({ gate }: { gate: DeviceGateView }) {
       {view && view.step !== "offer" && <div className={PANEL}><HandoffProgress view={view} onCancel={() => engine.call("deviceHandoffCancel")} /></div>}
       {!view && gate.state === "taking" && <p data-testid="handoff-line" className="text-sm text-text-secondary">{t("devices.handoff.step.settling")}</p>}
       {/* Installed, and the turn could not be checked within 2 minutes: Try again checks it again. */}
-      {gate.state === "taking" && view?.step === "failed" && view.failure === "settle" && (
-        <Actions><button type="button" data-testid="handoff-settle-retry" onClick={() => void engine.call("deviceHandoffSettle").catch(() => {})} className={SCREEN_BUTTON}>{t("devices.handoff.tryAgain")}</button></Actions>
-      )}
+      {settleFailed && <SettleRetry device={device} />}
       {/* After a move that failed, the same button starts it again: the files already copied are not sent twice. */}
       {useHere && <Actions><button type="button" data-testid="handoff-use-here" onClick={() => { setFollow(false); setAsking(true); }} className={SCREEN_BUTTON}>{view?.step === "failed" ? t("devices.handoff.tryAgain") : t("devices.handoff.useHere")}</button></Actions>}
       {asking && <UseHereDialog device={device} onClose={() => setAsking(false)} onStarted={() => setFollow(true)} />}
@@ -209,6 +225,29 @@ function focusMove(box: HTMLElement | null): void {
   (find("handoff-cancel") ?? find("handoff-progress") ?? find("handoff-use-here"))?.focus();
 }
 
+/**
+ * Try again after a settle that failed: checks the turn once more. Its button keeps the keyboard focus while the engine
+ * answers (`aria-disabled`, and a second press does nothing); a refusal is said under it, in this device's words.
+ */
+function SettleRetry({ device }: { device: string }) {
+  const { t } = useI18n();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<Problem | null>(null);
+  const retry = () => {
+    if (busy) return;
+    setBusy(true); setError(null);
+    void engine.call("deviceHandoffSettle")
+      .catch((cause: unknown) => setError(handoffProblem(cause, t, { device }) ?? problemText(cause, t)))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <div className="space-y-3">
+      <Actions><button type="button" data-testid="handoff-settle-retry" aria-disabled={busy || undefined} aria-busy={busy || undefined} onClick={retry} className={`${SCREEN_BUTTON} ${BUSY}`}>{t("devices.handoff.tryAgain")}</button></Actions>
+      {error && <Notice problem={error} testId="handoff-settle-error" className="text-sm" />}
+    </div>
+  );
+}
+
 /** How often coming back to the front may read the turn: the relays' budget is shared with everything else. */
 const RETURN_READ_EVERY_MS = 30_000;
 
@@ -217,7 +256,9 @@ function useTurnReadOnReturn(on: boolean): void {
     if (!on) return;
     let last = Date.now();
     const back = () => {
-      if (document.visibilityState !== "visible" || Date.now() - last < RETURN_READ_EVERY_MS) return;
+      // A last read later than now (the device clock went back since) is long ago, or no return would read for as long.
+      const since = Date.now() - last;
+      if (document.visibilityState !== "visible" || (since >= 0 && since < RETURN_READ_EVERY_MS)) return;
       last = Date.now();
       void engine.call("deviceTurnCheck").catch(() => {});
     };
@@ -342,7 +383,8 @@ function Links() {
 /**
  * One of those devices. Check connection is there only while its link is connected: when the link drops under the
  * keyboard focus, the focus goes to this line, which now says Not connected, not to the page. The name keeps its
- * width (only one longer than the row is cut): on a narrow phone the button goes to a line of its own instead.
+ * width: on a narrow phone the button goes to a line of its own instead, and a name longer than the row (a large text
+ * size) wraps, never cut.
  */
 function LinkRow({ device, answer, onCheck }: { device: DeviceSetView["devices"][number]; answer?: string; onCheck(): void }) {
   const { t } = useI18n();
@@ -352,8 +394,8 @@ function LinkRow({ device, answer, onCheck }: { device: DeviceSetView["devices"]
   return (
     <li ref={row} data-testid="device-standby-link" data-status={device.status ?? "none"} className="flex flex-wrap items-center gap-3 px-4 py-3">
       <DeviceGlyph name={device.name} active={device.active} />
-      <div className="max-w-full flex-1">
-        <p dir="auto" className="truncate text-text-primary">{device.name}</p>
+      <div className="min-w-0 max-w-full flex-auto">
+        <p dir="auto" className="break-words text-text-primary">{device.name}</p>
         <p className="text-xs text-text-muted">
           {device.active ? `${t("devices.section.active")} · ` : ""}
           <span className="inline-flex items-center gap-1">

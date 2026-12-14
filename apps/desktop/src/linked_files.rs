@@ -24,7 +24,7 @@
 //! Refusals are `"<code>: words"`, the codes the broker passes to the app (`cancelled`, `changed`, `gone`, `too-fast`,
 //! `too-large`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -55,10 +55,15 @@ const MAX_VISITED: usize = if cfg!(test) { 1_000 } else { 1_000_000 };
 const MAX_WALK: Duration = Duration::from_secs(15);
 /// Apps whose links are kept in memory, at most: past it, one is let go and read from disk again when asked.
 const MAX_BOOKS: usize = 16;
+/// The picks let go before their dialog opened (`let_go`), kept until that pick comes.
+const MAX_LET_GO: usize = 64;
 /// Forgotten lines an app's links file takes before it is written whole again without them, at least.
 const COMPACT_AFTER: usize = 1_000;
 /// A link's id: 16 random bytes in base64url (`random_id`).
 const ID_CHARS: usize = 22;
+/// How long `list` answers each link's `available` as it last found it, rather than looking at every file on disk again:
+/// 100,000 links took 150-200 ms a list on a local disk, more on a network share.
+const RECHECK_AFTER: Duration = Duration::from_secs(2);
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 struct Link {
@@ -90,15 +95,18 @@ pub struct Entry {
 
 /// One app's links, in the order they were picked, and where each id is among them. A forgotten link leaves a hole
 /// (`None`) until the file is written whole again (`LinkedFiles::compact`); `gone` counts the forgotten lines on disk.
+/// `made` tells this book from every other made since the start: a forget leaves each link where it was, so it keeps it.
 #[derive(Default, Clone)]
 struct Book {
     links: Vec<Option<Link>>,
     by_id: HashMap<String, usize>,
     gone: usize,
+    made: u64,
 }
 
 impl Book {
     fn new(links: Vec<Link>) -> Self {
+        static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let by_id = links
             .iter()
             .enumerate()
@@ -108,6 +116,7 @@ impl Book {
             links: links.into_iter().map(Some).collect(),
             by_id,
             gone: 0,
+            made: MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         }
     }
 
@@ -160,6 +169,17 @@ pub struct LinkedFiles {
     /// The apps whose system dialog is up, by their links file (`start_pick`): kept here and not in the page, which a
     /// reload (a profile switch) starts again while the dialog stays on screen.
     picking: Arc<Mutex<HashSet<PathBuf>>>,
+    /// The picks (the client's id for each) whose app stopped: a pick let go before its dialog opened opens none.
+    let_go: Arc<Mutex<VecDeque<String>>>,
+    /// What `list` last found on disk for each app's links, by their file.
+    looked: Arc<Mutex<HashMap<PathBuf, Looked>>>,
+}
+
+/// Which of a book's links `list` found there as they were (by their place in it, a hole `false`), and when.
+struct Looked {
+    book: u64,
+    at: Instant,
+    available: Arc<Vec<bool>>,
 }
 
 /// A pick whose dialog is up: its app gets no other until this one is answered and dropped.
@@ -202,6 +222,19 @@ fn check_app(app: &str) -> Result<(), String> {
 }
 
 /// Extensions as a pick names them: 1 to 16 characters of `a-z` and `0-9`, at most `MAX_ACCEPT`.
+/// A pick's id, as the client makes it.
+fn check_pick(pick: &str) -> Result<(), String> {
+    if pick.is_empty()
+        || pick.len() > 64
+        || !pick
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("Invalid pick".into());
+    }
+    Ok(())
+}
+
 fn check_accept(accept: &[String]) -> Result<(), String> {
     if accept.len() > MAX_ACCEPT
         || !accept.iter().all(|e| {
@@ -497,6 +530,8 @@ impl LinkedFiles {
             writing: Arc::default(),
             cleared: Arc::default(),
             picking: Arc::default(),
+            let_go: Arc::default(),
+            looked: Arc::default(),
         }
     }
 
@@ -586,13 +621,21 @@ impl LinkedFiles {
         Ok(times(&file) + times(folder))
     }
 
-    /// A pick about to open its dialog: refused while the app's last one is up, whichever page asked for it.
-    pub fn start_pick(&self, space: &str, app: &str) -> Result<Picking, String> {
+    /// A pick about to open its dialog: refused while the app's last one is up, whichever page asked for it, and when
+    /// its app stopped before it got here (`let_go` for this `pick`).
+    pub fn start_pick(&self, space: &str, app: &str, pick: &str) -> Result<Picking, String> {
         let file = self.file(space, app)?;
+        check_pick(pick)?;
         // Held while `begin` reads, so a `page_started` meanwhile either finds this pick or comes before it.
         let mut picking = locked(&self.picking);
         if picking.contains(&file) {
             return Err("too-fast: The app's dialog is open".into());
+        }
+        // Held while `begin` reads too, so a `let_go` meanwhile is either found here or counted after `begun`.
+        let mut let_go = locked(&self.let_go);
+        if let Some(at) = let_go.iter().position(|p| p == pick) {
+            let_go.remove(at);
+            return Err("cancelled: The app stopped".into());
         }
         let begun = self.begin(space, app)?;
         picking.insert(file.clone());
@@ -620,10 +663,17 @@ impl LinkedFiles {
     }
 
     /// The app stopped with its dialog up: the system's dialog cannot be taken back, so what the person picks in it is
-    /// kept for nobody, as after an uninstall. The app's links stay.
-    pub fn let_go(&self, space: &str, app: &str) -> Result<(), String> {
+    /// kept for nobody, as after an uninstall. The app's links stay. The cancel can come before the pick it is for
+    /// (two calls from the page, in no set order): that pick then opens no dialog (`start_pick`).
+    pub fn let_go(&self, space: &str, app: &str, pick: &str) -> Result<(), String> {
         let file = self.file(space, app)?;
+        check_pick(pick)?;
         let _writing = locked(&self.writing);
+        let mut let_go = locked(&self.let_go);
+        if let_go.len() >= MAX_LET_GO {
+            let_go.pop_front();
+        }
+        let_go.push_back(pick.to_string());
         self.clear(file);
         Ok(())
     }
@@ -693,9 +743,40 @@ impl LinkedFiles {
         Ok(added)
     }
 
-    /// Every link the app keeps; `available` says whether its file is there as it was.
+    /// Every link the app keeps; `available` says whether its file is there as it was, as last looked at: each file is
+    /// looked at again once `RECHECK_AFTER` passed, or the links changed other than by a forget.
     pub fn list(&self, space: &str, app: &str) -> Result<Vec<Entry>, String> {
-        Ok(self.load(space, app)?.live().map(entry).collect())
+        let file = self.file(space, app)?;
+        let book = self.load(space, app)?;
+        let fresh = locked(&self.looked)
+            .get(&file)
+            .filter(|seen| seen.book == book.made && seen.at.elapsed() < RECHECK_AFTER)
+            .map(|seen| seen.available.clone());
+        let found = match fresh {
+            Some(found) => found,
+            None => {
+                let at = Instant::now();
+                let found: Arc<Vec<bool>> = Arc::new(
+                    book.links
+                        .iter()
+                        .map(|link| link.as_ref().is_some_and(available))
+                        .collect(),
+                );
+                let seen = Looked {
+                    book: book.made,
+                    at,
+                    available: found.clone(),
+                };
+                keep(&mut locked(&self.looked), file, seen);
+                found
+            }
+        };
+        Ok(book
+            .links
+            .iter()
+            .zip(found.iter())
+            .filter_map(|(link, &there)| link.as_ref().map(|link| shown(link, there)))
+            .collect())
     }
 
     /// One link as `list` gives it, or None for an id the app does not keep: what `files.serve` looks up, so serving
@@ -799,6 +880,7 @@ impl LinkedFiles {
         let removed = fs::remove_dir_all(&folder);
         // After the files went: a read meanwhile finds them gone, not kept in memory.
         locked(&self.books).retain(|file, _| !file.starts_with(&folder));
+        locked(&self.looked).retain(|file, _| !file.starts_with(&folder));
         match removed {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
             _ => Ok(()),
@@ -806,13 +888,21 @@ impl LinkedFiles {
     }
 }
 
-/// A link as the app sees it, `available` when its file is there as it was: itself, not a symbolic link to one. Looked
-/// at, not opened (a list of 100,000): a folder above swapped for a link shows at the read, refused there.
+/// A link as the app sees it, `available` when its file is there as it was now.
 fn entry(link: &Link) -> Entry {
-    let available = fs::symlink_metadata(&link.full).is_ok_and(|meta| {
+    shown(link, available(link))
+}
+
+/// Whether a link's file is there as it was: itself, not a symbolic link to one. Looked at, not opened (a list of
+/// 100,000): a folder above swapped for a link shows at the read, refused there.
+fn available(link: &Link) -> bool {
+    fs::symlink_metadata(&link.full).is_ok_and(|meta| {
         let other_file = matches!((link.file, path_id(&meta)), (Some(at), Some(id)) if at != id);
         meta.is_file() && !other_file && stamp(&meta) == (link.size, link.modified)
-    });
+    })
+}
+
+fn shown(link: &Link, available: bool) -> Entry {
     Entry {
         id: link.id.clone(),
         path: link.path.clone(),
@@ -827,8 +917,8 @@ fn forgotten_file(file: &Path) -> PathBuf {
     file.with_extension("forgotten")
 }
 
-/// Keeps an app's links in memory, letting another app's go past `MAX_BOOKS`.
-fn keep(books: &mut HashMap<PathBuf, Arc<Book>>, file: PathBuf, book: Arc<Book>) {
+/// Keeps an app's links (or what was found of them) in memory, letting another app's go past `MAX_BOOKS`.
+fn keep<T>(books: &mut HashMap<PathBuf, T>, file: PathBuf, book: T) {
     if books.len() >= MAX_BOOKS && !books.contains_key(&file) {
         if let Some(other) = books.keys().next().cloned() {
             books.remove(&other);
@@ -844,6 +934,14 @@ fn state<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<LinkedFiles, St
         .ok_or_else(|| "Linked files unavailable".into())
 }
 
+/// Where Linux's pick dialog starts: the person's home, while it is a folder. GTK given none starts in the app's working
+/// folder (the AppImage's own folder, a build's sources), as the save dialog did (`file_store::save_folder`); Windows
+/// and macOS pick their own.
+#[cfg(target_os = "linux")]
+fn pick_start(home: Option<PathBuf>) -> Option<PathBuf> {
+    home.filter(|dir| dir.is_dir())
+}
+
 /// Asks the person in the system's dialog, titled by the client ("Cinema asks to read a folder"), and keeps links to
 /// what was picked.
 #[tauri::command]
@@ -851,6 +949,7 @@ pub async fn linked_files_pick<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     space: String,
     app_ref: String,
+    pick: String,
     title: String,
     folder: bool,
     accept: Vec<String>,
@@ -860,7 +959,7 @@ pub async fn linked_files_pick<R: tauri::Runtime>(
     check_app(&app_ref)?;
     check_accept(&accept)?;
     // Held until what was picked is added (or not): the app's next dialog waits for this one, page reload or not.
-    let up = links.start_pick(&space, &app_ref)?;
+    let up = links.start_pick(&space, &app_ref, &pick)?;
     #[cfg(target_os = "android")]
     {
         let _ = (links, up, title, folder);
@@ -873,6 +972,13 @@ pub async fn linked_files_pick<R: tauri::Runtime>(
             .dialog()
             .file()
             .set_title(title.chars().take(200).collect::<String>());
+        #[cfg(target_os = "linux")]
+        {
+            use tauri::Manager;
+            if let Some(home) = pick_start(app.path().home_dir().ok()) {
+                dialog = dialog.set_directory(home);
+            }
+        }
         if !folder && !accept.is_empty() {
             let extensions: Vec<&str> = accept.iter().map(String::as_str).collect();
             dialog = dialog.add_filter("", &extensions);
@@ -913,9 +1019,10 @@ pub async fn linked_files_pick_cancel<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     space: String,
     app_ref: String,
+    pick: String,
 ) -> Result<(), String> {
     let links = state(&app)?;
-    tauri::async_runtime::spawn_blocking(move || links.let_go(&space, &app_ref))
+    tauri::async_runtime::spawn_blocking(move || links.let_go(&space, &app_ref, &pick))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -990,6 +1097,7 @@ mod tests {
     use super::*;
 
     const APP: &str = "ybndrfg8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1u/cinema";
+    const PICK: &str = "TdXg7wqLsk2Rk0bYp1vZcA";
 
     fn folder() -> PathBuf {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1000,6 +1108,19 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// The issue: Linux's pick dialog opened in the app's working folder (a build's sources, the AppImage's own folder),
+    /// not in the person's home. Home gone: GTK's own choice.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_linux_pick_dialog_starts_at_home() {
+        let home = folder();
+        let gone = home.join("Gone");
+        assert_eq!(pick_start(Some(home.clone())), Some(home.clone()));
+        assert_eq!(pick_start(Some(gone)), None);
+        assert_eq!(pick_start(None), None);
+        let _ = fs::remove_dir_all(&home);
     }
 
     /// A pick begun and landed at once.
@@ -1489,6 +1610,36 @@ mod tests {
         assert!(links.entry("../x", APP, &up.id).is_err());
     }
 
+    // Every list looked at each linked file on disk: 150-200 ms a list with 100,000 links.
+    #[test]
+    fn a_list_looks_at_the_files_again_once_its_last_look_is_old_or_a_pick_came() {
+        let links = LinkedFiles::new(folder());
+        let root = films();
+        let added = pick(&links, walk(&root, &["mp4".to_string()]).unwrap()).unwrap();
+        let up = &added[1];
+        let available = || -> Vec<bool> {
+            let listed = links.list("ghostly", APP).unwrap();
+            listed.iter().map(|e| e.available).collect()
+        };
+        assert_eq!(available(), [true, true]);
+        // As last looked at; the one link looked up alone is looked at now.
+        fs::write(root.join("Up.mp4"), b"01234567890").unwrap();
+        assert_eq!(available(), [true, true]);
+        let alone = links.entry("ghostly", APP, &up.id).unwrap().unwrap();
+        assert!(!alone.available);
+        // A pick looks at them all again.
+        let srt = pick(&links, picked_files(vec![root.join("Up.srt")], &[])).unwrap();
+        assert_eq!(available(), [true, false, true]);
+        // A forget leaves the others as last looked at.
+        fs::remove_file(root.join("Season 1").join("E01.mp4")).unwrap();
+        links.forget("ghostly", APP, &srt[0].id).unwrap();
+        assert_eq!(available(), [true, false]);
+        // Once the last look is old, looked at again.
+        let file = links.file("ghostly", APP).unwrap();
+        locked(&links.looked).get_mut(&file).unwrap().at -= RECHECK_AFTER;
+        assert_eq!(available(), [false, false]);
+    }
+
     #[test]
     fn forget_drops_one_link_or_all_and_a_deleted_profile_drops_its_links() {
         let links = LinkedFiles::new(folder());
@@ -1551,7 +1702,7 @@ mod tests {
         let root = films();
         assert_eq!(pick(&links, walk(&root, &[]).unwrap()).unwrap().len(), 4);
         let begun = links.begin("ghostly", APP).unwrap();
-        links.let_go("ghostly", APP).unwrap();
+        links.let_go("ghostly", APP, PICK).unwrap();
         assert!(links
             .add("ghostly", APP, begun, walk(&root, &[]).unwrap())
             .unwrap_err()
@@ -1559,7 +1710,33 @@ mod tests {
         assert_eq!(links.list("ghostly", APP).unwrap().len(), 4);
         // The app reopened picks again.
         assert_eq!(pick(&links, walk(&root, &[]).unwrap()).unwrap().len(), 4);
-        assert!(links.let_go("ghostly", "cinema").is_err());
+        assert!(links.let_go("ghostly", "cinema", PICK).is_err());
+    }
+
+    // The page's cancel and its pick are two calls in no set order: a cancel that came first was counted into the
+    // pick's `begun`, and what the person then picked for the stopped app was linked.
+    #[test]
+    fn a_pick_let_go_before_its_dialog_opens_opens_none_and_keeps_nothing() {
+        let links = LinkedFiles::new(folder());
+        let root = films();
+        links.let_go("ghostly", APP, PICK).unwrap();
+        assert!(links
+            .start_pick("ghostly", APP, PICK)
+            .err()
+            .unwrap()
+            .starts_with("cancelled: "));
+        assert!(links.list("ghostly", APP).unwrap().is_empty());
+        // The app's next pick (another id) opens its dialog and keeps what is picked.
+        let up = links.start_pick("ghostly", APP, "another-pick").unwrap();
+        assert_eq!(
+            links
+                .add("ghostly", APP, up.begun, walk(&root, &[]).unwrap())
+                .unwrap()
+                .len(),
+            4
+        );
+        assert!(links.start_pick("ghostly", APP, "").is_err());
+        assert!(links.let_go("ghostly", APP, "a/b").is_err());
     }
 
     // The one-dialog guard and the cancel lived in the page: after a reload (a profile switch) with a dialog up, the
@@ -1569,20 +1746,20 @@ mod tests {
         let links = LinkedFiles::new(folder());
         let root = films();
         let other = APP.replace("/cinema", "/chess");
-        let up = links.start_pick("ghostly", APP).unwrap();
+        let up = links.start_pick("ghostly", APP, PICK).unwrap();
         assert!(links
-            .start_pick("ghostly", APP)
+            .start_pick("ghostly", APP, PICK)
             .err()
             .unwrap()
             .starts_with("too-fast: "));
         // Another app, or the same app in another profile, has a dialog of its own.
-        let other_up = links.start_pick("ghostly", &other).unwrap();
-        drop(links.start_pick("ghostly_b", APP).unwrap());
+        let other_up = links.start_pick("ghostly", &other, PICK).unwrap();
+        drop(links.start_pick("ghostly_b", APP, PICK).unwrap());
         drop(other_up);
         links.page_started();
         // The page before is gone, its dialog still up: the app reopened gets no other.
         assert!(links
-            .start_pick("ghostly", APP)
+            .start_pick("ghostly", APP, PICK)
             .err()
             .unwrap()
             .starts_with("too-fast: "));
@@ -1594,9 +1771,9 @@ mod tests {
         assert!(links.list("ghostly", APP).unwrap().is_empty());
         drop(up);
         // Answered, the app picks again; a dialog opened after the reload keeps what is picked.
-        let again = links.start_pick("ghostly", APP).unwrap();
+        let again = links.start_pick("ghostly", APP, PICK).unwrap();
         links.page_started();
-        let later = links.start_pick("ghostly", &other).unwrap();
+        let later = links.start_pick("ghostly", &other, PICK).unwrap();
         drop(again);
         assert_eq!(
             links
@@ -1612,7 +1789,7 @@ mod tests {
     fn a_page_reload_does_not_wait_for_a_pick_being_kept() {
         let links = LinkedFiles::new(folder());
         let root = films();
-        let up = links.start_pick("ghostly", APP).unwrap();
+        let up = links.start_pick("ghostly", APP, PICK).unwrap();
         // A pick's links being written, as long as that takes.
         let writing = locked(&links.writing);
         let (done, started) = std::sync::mpsc::channel();

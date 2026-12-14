@@ -1,0 +1,1 @@
+The CLI's part of slice 9 is split: its start gate (passphrase from `--passphrase-file`, the environment or a terminal, paced, before the store opens) and `profile passphrase` are built (Headless clients); `encrypt`, `decrypt` and the compaction of the journal and `rows.db` are not built yet.

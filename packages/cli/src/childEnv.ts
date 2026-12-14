@@ -1,10 +1,11 @@
 /**
  * Environment variables only the command that reads them needs: the backup passphrase is read by a one-shot
- * `profile backup`/`profile restore` and sent as a call parameter, and an encrypted profile's passphrases are read
- * before its engine starts (a detached daemon gets its own on a pipe), so no other process (the daemon, a hook,
- * ffmpeg, the translator, `ps`, `xattr`) ever needs them. The one list every child's environment is cleaned with.
+ * `profile backup`/`profile restore` and sent as a call parameter, the profile passphrase unlocks `<profile>/profile-key.json`
+ * once at start (and `profile passphrase` reads the new one once), and `listen` reads its webhook's URL (a bridge's token
+ * in it) once at the start; no hook, ffmpeg, translator, `ps` or `xattr` ever needs them. The one list every child's
+ * environment is cleaned with.
  */
-export const SECRET_ENV = ["GHOSTLY_BACKUP_PASSPHRASE", "GHOSTLY_PROFILE_PASSPHRASE", "GHOSTLY_PROFILE_NEW_PASSPHRASE"] as const;
+export const SECRET_ENV = ["GHOSTLY_BACKUP_PASSPHRASE", "GHOSTLY_PROFILE_PASSPHRASE", "GHOSTLY_PROFILE_NEW_PASSPHRASE", "GHOSTLY_WEBHOOK"] as const;
 
 /** `env` less the secrets in `SECRET_ENV`: what a process this one starts gets. */
 export function childEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {

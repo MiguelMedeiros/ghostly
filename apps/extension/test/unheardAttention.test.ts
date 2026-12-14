@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AttentionEvent } from "@ghostly/browser/shared/rpc";
 import { fire, settle, type FakeWorld } from "./fakeChrome";
 import { resetEngine, engineControl } from "./fakeEngine";
-import { bootExtension, engine, PEER } from "./extension";
+import { bootExtension, engine, PEER, restartServiceWorker } from "./extension";
 
 // covers: app.attention.notifications, extension.engine
 
@@ -37,7 +37,7 @@ beforeEach(async () => {
 let n = 0;
 const event = (fields: Partial<AttentionEvent> = {}): AttentionEvent => ({ id: `message:link-a:m${++n}`, type: "message", at: Date.now(), linkId: "link-a", ...fields });
 
-const created = () => world.callsTo("notifications.create") as [string, { message: string; title: string }][];
+const created = () => world.callsTo("notifications.create") as [string, { message: string; title: string; silent: boolean }][];
 const asked = () => world.callsTo("runtime.sendMessage").filter(([m]) => (m as { type?: string }).type === "notify");
 
 /** The peer hears an event; `shown`: wait until the worker showed it (the first loads the profile's words). */
@@ -64,7 +64,8 @@ describe("a message with no Ghostly tab open", () => {
     await hear({}, true);
     expect(created()).toHaveLength(1);
     const [id, options] = created()[0]!;
-    expect(options).toMatchObject({ title: "Ghostly", message: "New message", silent: true });
+    // No tab played the message's sound: the notification asks for the system's.
+    expect(options).toMatchObject({ title: "Ghostly", message: "New message", silent: false });
     // The peer asked; the worker, which alone has `chrome.notifications`, showed it.
     expect(asked()).toHaveLength(1);
     expect(world.session.get(`notice:${id}`)).toBe(CHAT);
@@ -84,6 +85,18 @@ describe("a message with no Ghostly tab open", () => {
     await hear({ type: "reaction", linkId: "group:g1" }, true);
     expect(world.notices.size).toBe(2);
     expect(created().at(-1)![1].message).not.toBe("Nova mensagem");
+  });
+
+  /** No tab plays a sound for it, so the notification is not silent where a tab's sound would have played. */
+  it("sounds as a tab would have: once a burst, not for a reaction, not with Sounds off", async () => {
+    await hear({}, true);
+    await hear({}, true);
+    // A mention is heard inside a burst of messages, as in a tab.
+    await hear({ linkId: "group:g1", mention: true }, true);
+    await hear({ type: "reaction", linkId: "group:g2" }, true);
+    world.storage.set("ghostly_app_settings", JSON.stringify({ language: "en", notifications: { soundEnabled: false, systemEnabled: true } }));
+    await hear({ linkId: "group:g3" }, true);
+    expect(created().map(([, options]) => options.silent)).toEqual([false, true, false, true, true]);
   });
 
   it("nothing when Settings → Notifications is off", async () => {
@@ -121,6 +134,26 @@ describe("a message with no Ghostly tab open", () => {
     expect(asked()).toHaveLength(1);
   });
 
+  it("builds no chat's view but the one a 1:1 chat's event that may be shown is about", async () => {
+    // `getState` builds every chat's and group's view: it was built for each event the peer heard with no tab open, then
+    // for each 1:1 chat's message shown (3.7 ms at 300 chats, 15 ms at 2,000, where its own chat's view takes 0.005 ms).
+    const built = vi.spyOn(engine().node, "getState");
+    const one = vi.spyOn(engine().node, "chatView");
+    notificationsOn(false);
+    await hear();
+    notificationsOn();
+    await hear({ type: "coin", linkId: undefined });
+    await hear({ type: "sent" });
+    await hear({ at: Date.now() - 60_000 });
+    await hear({ linkId: "group:g1" }, true);
+    expect(one).not.toHaveBeenCalled();
+    await hear({}, true);
+    await hear({}, true);
+    expect(built).not.toHaveBeenCalled();
+    expect(one.mock.calls).toEqual([["link-a"], ["link-a"]]);
+    expect(world.session.get(`notice:${created().at(-1)![0]}`)).toBe(CHAT);
+  });
+
   it("nothing without the notifications permission", async () => {
     resetEngine();
     world = await bootExtension();
@@ -129,5 +162,53 @@ describe("a message with no Ghostly tab open", () => {
     await vi.waitFor(() => expect(asked()).toHaveLength(1), { timeout: 10_000 });
     await settle();
     expect(world.callsTo("notifications.create")).toEqual([]);
+  });
+});
+
+/**
+ * A contact sending a few texts back to back, a forward of several, a group's members writing at once: the peer asks for
+ * a notification per message in the same moment, and the worker shows one per chat, as a tab does, not one per message.
+ */
+describe("messages that come together with no Ghostly tab open", () => {
+  /** The peer hears these events in the same moment; waits until the worker showed every one. */
+  async function hearAtOnce(...events: Partial<AttentionEvent>[]): Promise<void> {
+    const before = created().length;
+    for (const fields of events) engine().attention(event(fields));
+    await vi.waitFor(() => expect(created().length).toBe(before + events.length), { timeout: 4_000 });
+    await settle();
+  }
+
+  const chatOf = (id: string) => world.session.get(`notice:${id}`);
+  const noticeKeys = () => [...world.session.keys()].filter((key) => key.startsWith("notice:"));
+
+  it("five of one chat are one notification, shown again for each", async () => {
+    await hearAtOnce({}, {}, {}, {}, {});
+    expect(new Set(created().map(([id]) => id)).size).toBe(1);
+    expect(world.notices.size).toBe(1);
+    expect(noticeKeys()).toHaveLength(1);
+    expect(chatOf(created()[0]![0])).toBe(CHAT);
+  });
+
+  it("two chats at once are two notifications, one each", async () => {
+    await hearAtOnce({}, { linkId: "group:g1" }, {}, { linkId: "group:g1" }, {}, { linkId: "group:g1" });
+    expect(world.notices.size).toBe(2);
+    expect(noticeKeys()).toHaveLength(2);
+    expect([...world.notices.keys()].map(chatOf).sort()).toEqual([CHAT, "group:g1"].sort());
+  });
+
+  it("one after another still takes the place of the one before", async () => {
+    for (let i = 0; i < 3; i++) await hear({}, true);
+    expect(new Set(created().map(([id]) => id)).size).toBe(1);
+    expect(world.notices.size).toBe(1);
+  });
+
+  it("a worker Chrome stopped and started again goes on with the chat's notification", async () => {
+    await hear({}, true);
+    const [id] = created()[0]!;
+    await restartServiceWorker(world);
+    await hearAtOnce({}, {}, {}, {});
+    expect(created().map(([shown]) => shown)).toEqual([id, id, id, id, id]);
+    expect([...world.notices.keys()]).toEqual([id]);
+    expect(noticeKeys()).toEqual([`notice:${id}`]);
   });
 });

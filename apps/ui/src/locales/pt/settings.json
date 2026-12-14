@@ -1,6 +1,13 @@
 {
   "about": "Sobre",
   "appearance": "Aparência",
+  "blocked": {
+    "hint": "Bloqueie um contato pelo menu da conversa: nada do que ele enviar chega a você, em nenhum dos seus aparelhos.",
+    "none": "Nenhum contato bloqueado",
+    "title": "Contatos bloqueados",
+    "unblock": "Desbloquear",
+    "unblockLabel": "Desbloquear {{name}}"
+  },
   "changePassword": "Alterar senha",
   "chatListDensities": {
     "comfortable": "Confortável",
@@ -12,6 +19,7 @@
   "clearAllData": "Limpar todos os dados",
   "clearAllDataConfirm": "Isto apaga de vez:",
   "clearAllDataDescription": "Conversas, identidades e ajustes deste perfil. As carteiras ficam.",
+  "clearAllDataFailed": "Não foi possível limpar tudo. Alguns dados podem continuar neste dispositivo: tente de novo.",
   "clearAllDataInfo": "Antes, o Ghostly retira o que puder: itens guardados para contatos, seu DID, suas provas e o despertar. Provas que você publicou em outros sites continuam lá.",
   "clearAllDataItems": {
     "appsData": "Apps instalados e seus dados",
@@ -24,6 +32,7 @@
     "storage": "Ajustes do S3 e despertar com o app fechado"
   },
   "clearAllDataKeeps": "Ficam: suas carteiras, seus backups e os outros perfis.",
+  "clearingData": "Limpando…",
   "colorScheme": "Modo",
   "colorSchemes": {
     "dark": "Escuro",
@@ -60,6 +69,15 @@
   "deleteAllChatsConfirm": "Excluir todas as {{count}} conversas?",
   "deleteAllChatsConfirm_one": "Excluir {{count}} conversa?",
   "deleteAllChatsHint": "Mensagens e arquivos são apagados. Ajustes e carteiras ficam.",
+  "escrowMainnetBeta": "Pagamentos Protegidos: Mainnet (Beta)",
+  "escrowMainnetBetaAck": "Verifiquei o backup da minha frase de recuperação e entendo que contratos na Mainnet (Beta) bloqueiam Bitcoin real (bc1p...).",
+  "escrowMainnetBetaBadge": "MAINNET BETA",
+  "escrowMainnetBetaConfirm": "Ativar Mainnet (Beta)",
+  "escrowMainnetBetaDialogBody": "Ativar a Mainnet (Beta) permite que este perfil crie, participe e financie contratos Taproot 2-de-3 de Pagamento Protegido usando Bitcoin real (bc1p...). Transações on-chain são irreversíveis e pagam taxas reais de mineração.",
+  "escrowMainnetBetaDialogSeed": "Antes de financiar qualquer contrato na Mainnet, confirme que o backup do seu perfil Ghostly e a seed de recuperação da carteira Bitcoin estão anotados com segurança.",
+  "escrowMainnetBetaDialogTitle": "Ativar Pagamentos Protegidos na Mainnet (Beta)?",
+  "escrowMainnetBetaHint": "Permite contratos escrow Taproot 2-de-3 com Bitcoin real (bc1p...). Desativado por padrão.",
+  "escrowSection": "Pagamentos Protegidos",
   "groupDownloads": {
     "always": "Sempre",
     "hint": "Mensagens de voz e arquivos pequenos",
@@ -70,6 +88,7 @@
   },
   "incorrectPassword": "Senha incorreta",
   "language": "Idioma",
+  "languageNeedsUpdate": "{{language}} precisa da nova versão do Ghostly.",
   "languageNotLoaded": "Não foi possível carregar {{language}}. Verifique sua conexão.",
   "languageRetry": "Tentar de novo",
   "license": "Licença",
@@ -117,6 +136,7 @@
   "noticesMisplaced": "Mova o Ghostly para Aplicativos para permitir",
   "noticesOpenSettings": "Abrir ajustes",
   "noticesRunning": "Enquanto o Ghostly estiver aberto",
+  "noticesRunningExtension": "Enquanto o navegador estiver aberto, mesmo sem nenhuma aba do Ghostly",
   "noticesUnavailable": "Indisponível aqui",
   "notificationSounds": "Sons",
   "notificationSoundsDescription": "Mensagens, chamadas e pagamentos confirmados",
@@ -152,12 +172,14 @@
   "searchEmpty": "Nenhum ajuste encontrado",
   "searchWords": {
     "account": "conta",
+    "blocked": "bloquear, bloqueado, desbloquear, contato, ignorar",
     "camera": "vídeo, webcam",
     "chatList": "compacto, confortável, linhas",
     "clearData": "redefinir, apagar, limpar",
     "colour": "cor, destaque, tema",
     "deleteChats": "apagar, histórico",
     "domains": "DNS, DoH",
+    "escrowMainnetBeta": "escrow, mainnet, bitcoin, pagamentos protegidos, taproot, multisig, pls",
     "groupDownloads": "automático, download automático, mídia, Wi-Fi, dados móveis, mensagens de voz, arquivos, grupos",
     "language": "tradução, localidade",
     "linkPreviews": "links, URL",
@@ -187,7 +209,6 @@
   "sharePresenceHint": "Os contatos veem um ponto enquanto você usa o Ghostly. Um status que você definir aparece de qualquer forma.",
   "shareProfile": "Compartilhar meu nome e foto com contatos",
   "shareProfileHint": "Seus contatos veem o nome e a foto deste perfil. Desligado, veem “Contato” e um padrão no lugar.",
-  "sourceCode": "Código fonte",
   "stayConnected": "Manter conectado em segundo plano",
   "stayConnectedHint": "Conversas e grupos continuam conectados enquanto o Ghostly está fora de vista, com uma notificação discreta. Usa mais bateria.",
   "stayConnectedStopped": "O Android parou o Ghostly em segundo plano",
@@ -230,12 +251,6 @@
     "large": "Grande",
     "larger": "Maior",
     "small": "Pequeno"
-  },
-  "theme": "Tema",
-  "themes": {
-    "dark": "Escuro",
-    "light": "Claro",
-    "system": "Sistema"
   },
   "timeout": "Bloquear após",
   "timeoutOptions": {

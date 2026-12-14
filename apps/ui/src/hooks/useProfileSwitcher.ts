@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { isAltLetterKey } from "../lib/appCommands";
+import { canTakeFocus } from "../lib/focus";
 import { changesGlance, profileGlance, recounted, type ProfileGlance } from "../lib/profileData";
 import { currentProfile, listProfiles, onOwnThemeSaved, type ProfileEntry } from "../lib/profiles";
 import { PEEK_EVENT } from "../lib/profilePeek";
@@ -19,7 +21,8 @@ export function openProfileSwitcher(): void {
 export const SWITCHER_SHORTCUT = "Alt+Shift+P";
 const isMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 export const shortcutLabel = () => (isMac() ? "⌥⇧P" : SWITCHER_SHORTCUT);
-const isShortcut = (e: globalThis.KeyboardEvent) => e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === "KeyP";
+// The key that types P, as Ctrl+N's (appCommands.ts): on Dvorak the key at a US keyboard's P types L (the rail's).
+const isShortcut = (e: globalThis.KeyboardEvent) => e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && isAltLetterKey(e, "p");
 
 export interface OtherProfile { entry: ProfileEntry; glance?: ProfileGlance }
 
@@ -71,21 +74,36 @@ export function useProfileGlances(): { current: ProfileEntry; others: OtherProfi
   return { ...state, othersUnread, othersFresh };
 }
 
+function findSwitcherOpener(): HTMLElement | null {
+  for (const el of document.querySelectorAll<HTMLElement>("[data-switcher-opener]")) {
+    if (canTakeFocus(el)) return el;
+  }
+  return null;
+}
+
 /**
  * Open/closed state of a switcher, opened by `openProfileSwitcher()` and by the keyboard shortcut. Only
  * one place holds it at a time (the account bar and the tab bar are never on screen together).
  */
 export function useProfileSwitcher(available: boolean) {
   const [open, setOpen] = useState(false);
+  const openRef = useRef(false);
+  openRef.current = open;
   const returnFocus = useRef<HTMLElement | null>(null);
+  const captureFocus = () => {
+    const active = document.activeElement;
+    returnFocus.current = active instanceof HTMLElement && active !== document.body ? active : null;
+  };
   const show = useCallback(() => {
     if (!available) return;
-    returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    captureFocus();
     setOpen(true);
   }, [available]);
   const close = useCallback((restoreFocus = true) => {
     setOpen(false);
-    if (restoreFocus) returnFocus.current?.focus();
+    if (!restoreFocus) return;
+    const target = canTakeFocus(returnFocus.current) ? returnFocus.current : findSwitcherOpener();
+    target?.focus({ preventScroll: true });
   }, []);
   useEffect(() => {
     if (!available) return;
@@ -93,12 +111,15 @@ export function useProfileSwitcher(available: boolean) {
       // Not behind a modal dialog or the lock screen: the menu would open under it, out of reach.
       if (!isShortcut(e) || modalOpen()) return;
       e.preventDefault();
-      setOpen((was) => { if (!was) returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; return !was; });
+      // Held down, once (appCommands.ts): each repeat closed and opened it again.
+      if (e.repeat) return;
+      if (openRef.current) close(true);
+      else show();
     };
     window.addEventListener(OPEN_EVENT, show);
     window.addEventListener("keydown", onKey);
     return () => { window.removeEventListener(OPEN_EVENT, show); window.removeEventListener("keydown", onKey); };
-  }, [available, show]);
+  }, [available, show, close]);
   return { open, show, close, toggle: () => (open ? close() : show()) };
 }
 

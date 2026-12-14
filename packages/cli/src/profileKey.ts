@@ -1,7 +1,7 @@
 import { closeSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import type { ProfileKeyRecord } from "@ghostly/browser/shared/profileKey";
-import { CliError, localFileError } from "./errors";
+import { CliError, localFileError, secretFileError } from "./errors";
 import { DEFAULT_PROFILE } from "./profiles";
 
 /**
@@ -12,8 +12,6 @@ import { DEFAULT_PROFILE } from "./profiles";
  */
 export const PROFILE_KEY = "profile-key.json";
 export const PASSPHRASE_ENV = "GHOSTLY_PROFILE_PASSPHRASE";
-/** Said by `profile backup` on an encrypted profile, before any passphrase is asked for. */
-export const ENCRYPTED_BACKUP = "A backup of an encrypted profile is not supported yet: its secrets are sealed under the profile's key, which a backup does not carry";
 /** `profile passphrase`'s new one, when it is not typed. */
 export const NEW_PASSPHRASE_ENV = "GHOSTLY_PROFILE_NEW_PASSPHRASE";
 /** Wrong passphrases in a row, kept beside the record: after FREE_ATTEMPTS, a wait that doubles from 1 s to 5 min. */
@@ -22,6 +20,7 @@ const FREE_ATTEMPTS = 3;
 const MAX_DELAY_MS = 5 * 60_000;
 /** Tries a terminal gets before the command gives up. */
 const PROMPTS = 3;
+const WRONG = "Wrong passphrase";
 
 /** The id the record is bound to: the profile's name, empty for the default profile, as on the other clients. */
 export const profileKeyId = (profile: string): string => (profile === DEFAULT_PROFILE ? "" : profile);
@@ -34,7 +33,7 @@ export function readProfileKey(dir: string): ProfileKeyRecord | null {
     throw localFileError(error, join(dir, PROFILE_KEY)) ?? error;
   }
   try { return JSON.parse(text) as ProfileKeyRecord; } catch {
-    throw new CliError("refused", `${join(dir, PROFILE_KEY)} is damaged: it is not the profile's key record`);
+    throw new CliError("refused", "This profile's key file is damaged and cannot be read");
   }
 }
 
@@ -52,8 +51,12 @@ export function writeProfileKey(dir: string, record: ProfileKeyRecord): void {
 export interface PassphraseSource {
   /** `--passphrase-file`'s value, if given. */
   file?: unknown;
+  /** What the command calls the file, as an error names it. */
+  flag?: string;
   /** The environment variable it may come from. */
   env: string;
+  /** The variable's value when the command read (and removed) it already, as `listen` does at its start. */
+  given?: string;
   /** What a prompt says, and what the usage error names when there is no way to ask. */
   prompt: string;
   missing: string;
@@ -67,15 +70,20 @@ export interface Terminal {
   read(prompt: string): Promise<string>;
 }
 
+/** Whether `source` reads from the terminal (no file, nothing in the environment). */
+const typedFrom = (source: PassphraseSource, terminal: Terminal): boolean =>
+  typeof source.file !== "string" && !source.given && !process.env[source.env] && terminal.isTTY;
+
 /** One passphrase, from the first of: the file, the environment, the terminal. Never from argv. */
 export async function readPassphrase(source: PassphraseSource, terminal: Terminal = processTerminal()): Promise<string> {
   if (typeof source.file === "string") {
+    const flag = source.flag ?? "--passphrase-file";
     let value: string;
-    try { value = readFileSync(source.file, "utf8").replace(/\r?\n$/, ""); } catch (error) { throw localFileError(error, source.file) ?? error; }
-    if (!value) throw new CliError("bad_request", `${source.file} is empty: it holds the profile's passphrase`);
+    try { value = readFileSync(source.file, "utf8").replace(/\r?\n$/, ""); } catch (error) { throw secretFileError(error, source.file, flag, "the passphrase") ?? error; }
+    if (!value) throw new CliError("bad_request", `${flag} names an empty file: it holds the profile's passphrase`);
     return value;
   }
-  const value = process.env[source.env];
+  const value = source.given || process.env[source.env];
   if (value) return value;
   if (!terminal.isTTY) throw new CliError("usage", source.missing);
   const typed = await terminal.read(source.prompt);
@@ -96,17 +104,19 @@ function attempts(dir: string): Attempts {
 /**
  * One try at the profile's passphrase, paced as the lock screen's are: three wrong ones are free, then each waits twice
  * as long as the last (1 s up to 5 min), across commands. It slows a person at the device, not a reader of the folder.
+ * `open` fails with "Wrong passphrase" (a `CliError` or an `Error`) for a wrong one; any other failure is passed on,
+ * `refused` when it is not a `CliError` already.
  */
 export async function tryProfileKey<T>(dir: string, open: () => Promise<T>): Promise<T> {
   const before = attempts(dir), now = Date.now();
-  if (before.retryAt > now) throw new CliError("refused", `Wrong passphrase. Try again in ${Math.ceil((before.retryAt - now) / 1000)} s`);
+  if (before.retryAt > now) throw new CliError("refused", `${WRONG}. Try again in ${Math.ceil((before.retryAt - now) / 1000)} s`);
   let opened: T;
   try { opened = await open(); } catch (error) {
-    if (!(error instanceof Error) || error.message !== "Wrong passphrase") throw new CliError("refused", error instanceof Error ? error.message : String(error));
+    if (!(error instanceof Error) || error.message !== WRONG) throw error instanceof CliError ? error : new CliError("refused", error instanceof Error ? error.message : String(error));
     const failures = before.failures + 1;
     const retryAt = failures < FREE_ATTEMPTS ? 0 : Date.now() + Math.min(MAX_DELAY_MS, 1000 * 2 ** (failures - FREE_ATTEMPTS));
     try { writeSmall(join(dir, ATTEMPTS), JSON.stringify({ failures, retryAt })); } catch { /* a read-only folder: no pace */ }
-    throw new CliError("refused", "Wrong passphrase");
+    throw new CliError("refused", WRONG);
   }
   if (before.failures) rmSync(join(dir, ATTEMPTS), { force: true });
   return opened;
@@ -117,45 +127,46 @@ function writeSmall(file: string, text: string): void {
   try { writeSync(fd, text); } finally { closeSync(fd); }
 }
 
-/**
- * The start gate: the profile's data key, unwrapped, before anything of the engine runs; null for a profile that is
- * not encrypted. A terminal gets PROMPTS tries; a file or the environment one.
- */
-export function unlockProfile(dir: string, profile: string, file?: unknown, terminal: Terminal = processTerminal()): Promise<CryptoKey | null> {
-  return withPassphrase(dir, profile, file, terminal, async (open) => (await open()).key);
-}
-
-/**
- * The passphrase, once it opened the record: `daemon --detach` checks it before it starts its child, which gets it on
- * a pipe (`/dev/fd/3`), never in its arguments or environment. Null for a profile that is not encrypted.
- */
-export function checkedPassphrase(dir: string, profile: string, file?: unknown, terminal: Terminal = processTerminal()): Promise<string | null> {
-  return withPassphrase(dir, profile, file, terminal, async (open) => (await open()).passphrase);
-}
-
-async function withPassphrase<T>(dir: string, profile: string, file: unknown, terminal: Terminal, take: (open: () => Promise<{ key: CryptoKey; passphrase: string }>) => Promise<T>): Promise<T | null> {
-  const record = readProfileKey(dir);
-  if (!record) return null;
-  const { unlockProfileKey } = await import("@ghostly/browser/shared/profileKey");
-  const source = profileSource(profile, file);
-  const typed = typeof file !== "string" && !process.env[PASSPHRASE_ENV] && terminal.isTTY;
-  for (let left = typed ? PROMPTS : 1; ; left--) {
-    const passphrase = await readPassphrase(source, terminal);
-    try {
-      return await take(() => tryProfileKey(dir, async () => ({ key: await unlockProfileKey(record, passphrase, profileKeyId(profile)), passphrase })));
-    } catch (error) {
-      if (left <= 1 || !(error instanceof CliError) || error.message !== "Wrong passphrase") throw error;
-      process.stderr.write("ghostly: Wrong passphrase\n");
-    }
-  }
-}
-
 /** Where an encrypted profile's passphrase comes from, as the usage error says it. */
-export function profileSource(profile: string, file?: unknown): PassphraseSource {
+export function profileSource(profile: string, file?: unknown, given?: string): PassphraseSource {
   return {
-    file, env: PASSPHRASE_ENV, prompt: `Passphrase of profile ${profile}: `,
+    file, given, env: PASSPHRASE_ENV, prompt: `Passphrase of profile ${profile}: `,
     missing: `Profile ${profile} is encrypted: its passphrase comes from --passphrase-file, ${PASSPHRASE_ENV} or a terminal`,
   };
+}
+
+/**
+ * The start gate: the profile's 32-byte data key, unwrapped with its passphrase before anything of the engine runs
+ * (handed to the runtime as `storageKey`; the caller zeroes it once the store is open). Null for a profile that is not
+ * encrypted. `given`: GHOSTLY_PROFILE_PASSPHRASE's value when the command took it out of the environment already. A
+ * terminal gets PROMPTS tries; a file or the environment one.
+ */
+export function unlockProfile(dir: string, profile: string, file?: unknown, given?: string, terminal: Terminal = processTerminal()): Promise<Buffer | null> {
+  return withPassphrase(dir, profile, profileSource(profile, file, given), terminal, (key) => key);
+}
+
+/**
+ * The passphrase, once it opened the record: `daemon --detach` and `daemon restart` check it before they start (or
+ * stop) anything, and hand it to the daemon they start. Null for a profile that is not encrypted.
+ */
+export function checkedPassphrase(dir: string, profile: string, file?: unknown, terminal: Terminal = processTerminal()): Promise<string | null> {
+  return withPassphrase(dir, profile, profileSource(profile, file), terminal, (key, passphrase) => { key.fill(0); return passphrase; });
+}
+
+async function withPassphrase<T>(dir: string, profile: string, source: PassphraseSource, terminal: Terminal, take: (key: Buffer, passphrase: string) => T): Promise<T | null> {
+  const record = readProfileKey(dir);
+  if (!record) return null;
+  const { unwrapProfileKeyRecord } = await import("./runtime/profileMessageStore");
+  for (let left = typedFrom(source, terminal) ? PROMPTS : 1; ; left--) {
+    const passphrase = await readPassphrase(source, terminal);
+    try {
+      const key = await tryProfileKey(dir, async () => unwrapProfileKeyRecord(record, passphrase, profileKeyId(profile)));
+      return take(key, passphrase);
+    } catch (error) {
+      if (left <= 1 || !(error instanceof CliError) || error.message !== WRONG) throw error;
+      process.stderr.write(`ghostly: ${WRONG}\n`);
+    }
+  }
 }
 
 /**
@@ -168,10 +179,10 @@ export async function changeProfilePassphrase(dir: string, profile: string, file
   const { rewrapProfileKey } = await import("@ghostly/browser/shared/profileKey");
   const current = await readPassphrase({ ...profileSource(profile, file), prompt: `Current passphrase of profile ${profile}: ` }, terminal);
   const next = await readPassphrase({
-    file: newFile, env: NEW_PASSPHRASE_ENV, prompt: "New passphrase (at least 12 characters): ", confirm: true,
+    file: newFile, flag: "--new-passphrase-file", env: NEW_PASSPHRASE_ENV, prompt: "New passphrase (at least 12 characters): ", confirm: true,
     missing: `The new passphrase comes from --new-passphrase-file, ${NEW_PASSPHRASE_ENV} or a terminal`,
   }, terminal);
-  if (next.length < 12) throw new CliError("bad_request", "Use at least 12 characters for the profile passphrase");
+  if ([...next].length < 12) throw new CliError("bad_request", "Use at least 12 characters for the profile passphrase");
   writeProfileKey(dir, await tryProfileKey(dir, () => rewrapProfileKey(record, current, next, profileKeyId(profile))));
 }
 

@@ -152,6 +152,27 @@ describe("mixed", () => {
   });
 });
 
+describe("code fences", () => {
+  it("reads ```code``` closed on its own line as inline code, with more lines after it", () => {
+    expect(parse("```npm i``` installs it\nthen run it")).toBe("p(<code:npm i> installs it\nthen run it)");
+    expect(parse("first line\n```npm i``` installs it\nthird")).toBe("p(first line\n<code:npm i> installs it\nthird)");
+    expect(parse("```js code```\nmore")).toBe("p(<code:js code>\nmore)");
+    expect(parse("```a``` and ```b```\n- item")).toBe("p(<code:a> and <code:b>)\nul • item");
+    expect(parseMessage("````a````\nmore").map((b) => b.type)).toEqual(["paragraph"]);
+  });
+
+  it("still opens a block on a fence whose code goes on past its line", () => {
+    expect(parse("```js\nconst a = 1\n```\nafter")).toBe("code(const a = 1)\np(after)");
+    expect(parse("```\nx\n```")).toBe("code(x)");
+    expect(parse("```const a = 1\nb```")).toBe("code(const a = 1\nb)");
+    expect(parse("look:\n```npm i``` first\n```\nreal\n```")).toBe("p(look:\n<code:npm i> first)\ncode(real)");
+  });
+
+  it("leaves a fence that never closes as text", () => {
+    expect(parse("```npm i installs it\nthen run it")).toBe("p(```npm i installs it\nthen run it)");
+  });
+});
+
 describe("[text](url) links", () => {
   const link = (text: string) => parseMessage(text).flatMap((b) => (b.type === "paragraph" ? b.segments : [])).find((s) => s.type === "atom");
 
@@ -219,9 +240,25 @@ describe("[text](url) links", () => {
       "\u30fb", "\uff65", "\ua4f8", "\ua60e", "\ua78f", "\u{10a50}", "\u{1d16d}", "\u2981", "\u0323",
     ]) {
       expect(labelMisleads(`paypal${dot}com`, "https://evil.example/login"), `U+${dot.codePointAt(0)!.toString(16)}`).toBe(true);
-      expect(labelMisleads(`ghostly${dot}tools`, "https://ghostly.tools"), `U+${dot.codePointAt(0)!.toString(16)}`).toBe(false);
+      // The right-to-left ones count even in the link's own host (mdlinkRtlDot.test.ts).
+      const rtl = dot === "܂" || dot === "\u{10a50}";
+      expect(labelMisleads(`ghostly${dot}tools`, "https://ghostly.tools"), `U+${dot.codePointAt(0)!.toString(16)}`).toBe(rtl);
     }
     expect(link("[paypal\ua4f8com](https://evil.example/login)")).toMatchObject({ data: { showUrl: true } });
+  });
+
+  it("shows the address when the text is the link's own host in letters a bare link shows in punycode", () => {
+    for (const [label, url] of [
+      ["\u0440\u0430\u0443\u0440\u0430l.com", "https://xn--l-7sba6dbr.com/login"],
+      ["\u0430pple.com", "https://xn--pple-43d.com/"],
+      ["www.\u0430pple.com", "https://xn--pple-43d.com/"],
+      ["g\u043e\u043egle.com", "https://xn--ggle-55da.com/"],
+      ["https://\u0430pple.com/x", "https://xn--pple-43d.com/"],
+    ]) {
+      expect(labelMisleads(label, url), label).toBe(true);
+      expect(link(`[${label}](${url})`), label).toMatchObject({ data: { showUrl: true } });
+      expect(plainText(`[${label}](${url})`), label).toBe(url);
+    }
   });
 
   it.each([
@@ -231,8 +268,156 @@ describe("[text](url) links", () => {
     expect(labelMisleads(`paypal${String.fromCodePoint(code as number)}.com`, "https://evil.example/")).toBe(true);
   });
 
+  it.each([
+    ...Array.from({ length: 0x20 }, (_, code) => code).filter((code) => code !== 0x09 && code !== 0x0a),
+    ...Array.from({ length: 0x21 }, (_, i) => 0x7f + i),
+  ].map((code) => [code.toString(16), code]))("treats the control character U+%s, which draws as nothing, as hidden", (_, code) => {
+    const label = `paypal${String.fromCodePoint(code as number)}.com`;
+    expect(labelMisleads(label, "https://evil.example/login")).toBe(true);
+    expect(link(`[${label}](https://evil.example/login)`)).toMatchObject({ data: { showUrl: true } });
+  });
+
   it("shows the address when a character that draws as nothing splits the text's host", () => {
     expect(link("[paypal\u034f.com](https://evil.example/)")).toMatchObject({ data: { showUrl: true } });
+  });
+
+  it("reads a space narrower than a word's beside a dot as no gap, as the eye does", () => {
+    for (const space of [" ", " ", " ", " ", " ", " ", " ", " "]) {
+      for (const label of [`paypal${space}.com`, `paypal.${space}com`, `paypal${space}.${space}com`, `paypal·${space}com`]) {
+        const name = `${label} U+${space.codePointAt(0)!.toString(16)}`;
+        expect(labelMisleads(label, "https://evil.example/login"), name).toBe(true);
+        expect(link(`[${label}](https://evil.example/login)`), name).toMatchObject({ data: { showUrl: true } });
+      }
+      expect(labelMisleads(`ghostly${space}.tools`, "https://ghostly.tools/docs")).toBe(false);
+    }
+    // A word's space, a no-break one and an ideographic one show their gap: a sentence, not a host.
+    for (const label of ["see the docs. next", "Mr. Smith", "公司。　詳細", "paypal .com"]) {
+      expect(labelMisleads(label, "https://ghostly.tools/p"), label).toBe(false);
+    }
+  });
+
+  it("shows Japanese, Chinese and Arabic words a dot joins as text, not as a host (ジョン・スミス)", () => {
+    for (const label of [
+      "ジョン・スミスのブログ", "利用規約・プライバシー", "詳しくはこちら。ブログ", "点击这里。更多信息", "列夫·托尔斯泰", "مسافة ٢٠كم",
+      "東京・大阪・名古屋",
+    ]) expect(labelMisleads(label, "https://example.com/blog"), label).toBe(false);
+    expect(link("[利用規約・プライバシー](https://example.com/terms)")).toMatchObject({ data: { showUrl: false } });
+    // The host before such a word still counts, and so does a top-level domain written in those letters.
+    expect(labelMisleads("ghostly.tools。詳細", "https://ghostly.tools/docs")).toBe(false);
+    for (const label of [
+      "paypal.com・ログイン", "paypal.com。詳細", "ログイン。paypal.com", "ジョン・スミス.com", "paypal・コム", "工商银行。中国",
+      "例え。みんな", "موقع。شبكة", "https://ジョン・スミス", "paypal.com。詳細。ブログ",
+      // After a Latin word that is no host, any such word is its top-level domain.
+      "paypal・スミス", "paypal・ログ・イン",
+      // Drawn like one of their top-level domains (look-alike letters, marks, tatweel) or like a Latin one ("lol").
+      "paypal・コ厶", "ジョン・コ厶", "ジョン・セ一ル", "paypal・コム゙", "paypal.کوم", "موقع.کوم", "paypal.كَوم", "paypal.كـوم",
+      "paypal.丨〇丨", "例え・丨〇丨", "paypal.ا٥ا",
+      "icbc。中囯", "工商银行。中囯", "paypal。کوم", "بنك.مصـر", "shop.セ一ル", "google.グ一グル", "amazon.コ厶", "موقع。شبکة",
+      "例え。ミんな", "paypal.工〇", "paypal.丨〇", "apple.匚口",
+      // Radical and stroke forms, kana written big for small ones, Han variants, Arabic letters with other dots or none
+      // and its digits, and Latin-look radicals after a word of those scripts.
+      "ジョン・ポ亻ント", "ジョン・グーグ儿", "ジョン・勹ラウド", "ジョン・ス刂ア", "ジョン・フアツシヨン", "ジョン・ヌトマ",
+      "工商银行。娯乐", "工商银行。網站", "工商银行。中國", "موقع.شبك٥", "موقع.ٺونس", "موقع.ال١ردن", "موقع.موفع", "موقع.ڡطر",
+      "例え・匚口冂", "例え・丅人", "例え・匚冂", "موقع.ا٥ا",
+    ]) {
+      expect(labelMisleads(label, "https://evil.example/login"), label).toBe(true);
+      expect(link(`[${label}](https://evil.example/login)`), label).toMatchObject({ data: { showUrl: true } });
+    }
+  });
+
+  it("reads a host of many labels in those words to its last one, and a long sentence of them as text", () => {
+    const words = (script: string[], n: number) => Array.from({ length: n }, (_, i) => script[i % script.length]);
+    const ja = ["ログイン", "セキュア", "アカウント", "確認", "サポート", "ヘルプ", "本人", "認証", "ブログ"];
+    const zh = ["登录", "安全", "账户", "验证", "支持", "帮助", "本人", "认证", "详情"];
+    const ar = ["تسجيل", "دخول", "حساب", "تحقق", "دعم", "مساعدة", "خدمة", "امن", "بنك"];
+    const hosts = [[ja, ".", "com"], [ja, "・", "com"], [zh, ".", "com"], [ar, ".", "com"], [ja, ".", "中国"], [zh, "。", "公司"], [ja, ".", "com."]] as const;
+    for (const n of [8, 9, 10, 18, 19, 20]) {
+      for (const [script, dot, tld] of hosts) {
+        const label = [...words(script, n), tld].join(dot);
+        expect(labelMisleads(label, "https://evil.example/login"), label).toBe(true);
+        expect(link(`[${label}](https://evil.example/login)`), label).toMatchObject({ data: { showUrl: true } });
+      }
+      for (const label of [words(ja, n).join("・"), words(zh, n).join("。"), `${words(ja, n).join("・")}。`, words(ar, n).join(".")]) {
+        expect(labelMisleads(label, "https://example.com/blog"), label).toBe(false);
+      }
+    }
+  });
+
+  it("keeps those words as text before a sentence's punctuation, and still checks a word that only looks like a top-level domain", () => {
+    for (const label of [
+      "東京・大阪。", "ジョン・スミス（著）", "ジョン・スミス♪", "ジョン・スミス※", "北京。上海…", "東京・大阪～", "東京・大阪/名古屋", "詳細。ブログ!",
+      "مسافة ٢٠كم، تقريبا", "مسافة ٢٠كم؟",
+    ]) expect(labelMisleads(label, "https://example.com/blog"), label).toBe(false);
+    for (const label of [
+      // A sign no sentence sets after a word: the word before it is still checked.
+      "例え・セー§", "موقع.موق§",
+      // More Han variants, Latin-look letters, and a letter outside the common blocks in a top-level domain's place.
+      "工商银行。中囻", "工商银行。冈站", "例え・冊ヨ", "موقع.اٻ", "工商银行。中㐀",
+    ]) {
+      expect(labelMisleads(label, "https://evil.example/login"), label).toBe(true);
+      expect(link(`[${label}](https://evil.example/login)`), label).toMatchObject({ data: { showUrl: true } });
+    }
+  });
+
+  it("still checks a top-level domain with a letter drawn as two (グーグノレ, みんナょ)", () => {
+    for (const label of [
+      "例え・グーグノレ", "ジョン・セーノレ", "例え・セ一ノレ", "例え・みんナょ", "例え・ノヽ卦", "銀行.新カロ坡", "موقع.كوٴم", "موقع.ٵمارات",
+      "例え・アマソ゛ン",
+    ]) {
+      expect(labelMisleads(label, "https://evil.example/login"), label).toBe(true);
+      expect(link(`[${label}](https://evil.example/login)`), label).toMatchObject({ data: { showUrl: true } });
+    }
+    // Words holding such a pair that read as no top-level domain stay text.
+    for (const label of ["東京・モノレール", "詳細・カロリー", "東京・マカロン"]) {
+      expect(labelMisleads(label, "https://example.com/blog"), label).toBe(false);
+    }
+  });
+
+  it("reads a space narrower than a word's between two letters of a host as no gap", () => {
+    const spaces = [..."             "];
+    for (const space of spaces) {
+      for (const label of [`paypal.c${space}om`, `gmail.c${space}om`, `paypal.c${space}o${space}m`]) {
+        const name = `${label} U+${space.codePointAt(0)!.toString(16)}`;
+        expect(labelMisleads(label, "https://evil.example/login"), name).toBe(true);
+        expect(link(`[${label}](https://evil.example/login)`), name).toMatchObject({ data: { showUrl: true } });
+      }
+      expect(labelMisleads(`ghostly.t${space}ools`, "https://ghostly.tools/docs")).toBe(false);
+      expect(labelMisleads(`1${space}000 sats`, "https://ghostly.tools/docs")).toBe(false);
+    }
+  });
+
+  it("still reads such a space as a gap when that names another host (paypal.com<em space>secure.net)", () => {
+    for (const space of [..."\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f"]) {
+      const name = `U+${space.codePointAt(0)!.toString(16)}`;
+      expect(labelMisleads(`paypal.com${space}secure.net`, "https://paypal.comsecure.net/login"), name).toBe(true);
+      expect(labelMisleads(`paypal.com${space}login`, "https://paypal.comlogin/"), name).toBe(true);
+      // A mark on the space draws there (an underline), and the gap still reads as none.
+      expect(labelMisleads(`paypal.c${space}\u0332om`, "https://evil.example/login"), name).toBe(true);
+    }
+  });
+
+  it("reads a text with a wide and a narrow space at each width (secure<em space>paypal.c<hair space>om)", () => {
+    for (const wide of [..."\u2000\u2001\u2002\u2003\u2007"]) {
+      for (const narrow of [..."\u200a\u2006\u2009\u202f"]) {
+        const name = `U+${wide.codePointAt(0)!.toString(16)} U+${narrow.codePointAt(0)!.toString(16)}`;
+        expect(labelMisleads(`secure${wide}paypal.c${narrow}om`, "https://securepaypal.com/login"), name).toBe(true);
+        expect(labelMisleads(`Login${wide}paypal.c${narrow}om`, "https://loginpaypal.com/"), name).toBe(true);
+        expect(labelMisleads(`paypal.c${narrow}om${wide}pany`, "https://paypal.company/login"), name).toBe(true);
+      }
+    }
+  });
+
+  it("reads a mark between two narrow spaces as no gap (paypal.c<s><U+0332><s>om)", () => {
+    for (const space of [..."\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f"]) {
+      expect(labelMisleads(`paypal.c${space}\u0332${space}om`, "https://evil.example/login"), `U+${space.codePointAt(0)!.toString(16)}`).toBe(true);
+    }
+  });
+
+  it("reads a combining mark as part of the host it sits in, as a browser does", () => {
+    for (const label of ["paypal\u0332.com", "paypal.c\u0332om", "wiki\u0307.com", "paypal\u0320.com", "paypal.\u0332com", "paypal.co\u0332m"]) {
+      expect(labelMisleads(label, "https://evil.example/login"), label).toBe(true);
+    }
+    expect(link("[paypal.c\u0332om](https://evil.example/login)")).toMatchObject({ data: { showUrl: true } });
   });
 
   it("shows the address when formatting splits the text's host, as the bubble joins it again", () => {

@@ -1,12 +1,12 @@
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import type { Server as HttpServer } from "node:http";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { createProfileKey, type ProfileKeyRecord } from "@ghostly/browser/shared/profileKey";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { profilePaths } from "../src/profiles";
-import { PROFILE_KEY, readPassphrase, readProfileKey, tryProfileKey, writeProfileKey } from "../src/profileKey";
+import { PROFILE_KEY, readPassphrase, readProfileKey, tryProfileKey, unlockProfile, writeProfileKey } from "../src/profileKey";
 import { BIN, error, ghostly, home, hyperdhtTestnet, localRelay, ok, Running, testEnv } from "./support/cli";
 // covers: headless.daemon, headless.cli
 
@@ -83,8 +83,8 @@ describe("an encrypted CLI profile asks its passphrase before the engine starts"
     } finally { await daemon.stop(); }
   });
 
-  it("starts with the passphrase on a descriptor (/dev/fd/3), and --detach hands it to its child on one", async () => {
-    const { dir } = await encrypted("enc-fd");
+  it("starts with the passphrase on a descriptor (/dev/fd/3), and --detach checks it first and starts its child with it", async () => {
+    const { dir, passphraseFile } = await encrypted("enc-fd");
     // In the foreground, from a pipe this process writes: nothing on the command line or in the environment.
     const child = spawn(process.execPath, [BIN, "--home", dir, "daemon", "--passphrase-file", "/dev/fd/3"], { env: testEnv(env), stdio: ["ignore", "pipe", "pipe", "pipe"] });
     const pipe = child.stdio[3] as NodeJS.WritableStream;
@@ -95,8 +95,9 @@ describe("an encrypted CLI profile asks its passphrase before the engine starts"
     });
     expect(ready.daemon).toBe("ready");
     ok(await ghostly(["--home", dir, "daemon", "stop"], { env }));
-    // In the background, from the environment: the child gets it on its own pipe, and its arguments do not hold it.
-    const started = ok(await ghostly(["--home", dir, "daemon", "--detach", "--timeout", "60"], { env: { ...env, GHOSTLY_PROFILE_PASSPHRASE: PASSPHRASE } }));
+    // In the background, from a file: checked here, then the child opens the profile with it; its log never holds it.
+    error(await ghostly(["--home", dir, "daemon", "--detach", "--timeout", "60", "--passphrase-file", join(dir, "nothing-here")], { env }), "not_found", 3);
+    const started = ok(await ghostly(["--home", dir, "daemon", "--detach", "--timeout", "60", "--passphrase-file", passphraseFile], { env }));
     expect(started.daemon).toBe("started");
     expect(readFileSync(profilePaths(dir, "default").log, "utf8")).not.toContain(PASSPHRASE);
     // A restart checks it before it stops the running daemon: without one, the daemon keeps running.
@@ -139,10 +140,7 @@ describe("an encrypted CLI profile asks its passphrase before the engine starts"
     expect(all.stdout + all.stderr).not.toContain(NEXT);
   });
 
-  it("a backup of an encrypted profile is refused before any passphrase is asked for; a profile without the record is as before", async () => {
-    const { dir } = await encrypted("enc-backup");
-    const refused = error(await ghostly(["--home", dir, "profile", "backup", "--out", join(dir, "b.ghostly"), "--no-passphrase"], { env }), "refused", 1);
-    expect(refused.message).toMatch(/encrypted profile/);
+  it("a profile without the record asks nothing, and profile passphrase on it is refused", async () => {
     const plain = home("enc-plain");
     dirs.push(plain);
     ok(await ghostly(["--home", plain, "profile", "show"], { env }));
@@ -161,6 +159,26 @@ describe("the profile passphrase's sources and pace", () => {
     try { expect(await readPassphrase(source, terminal(["typed"]))).toBe("from env"); } finally { delete process.env.GHOSTLY_TEST_PROFILE_PASSPHRASE; }
     await expect(readPassphrase({ ...source, confirm: true }, terminal(["one", "two"]))).rejects.toMatchObject({ code: "bad_request" });
     expect(await readPassphrase({ ...source, confirm: true }, terminal(["same", "same"]))).toBe("same");
+  });
+
+  it("a terminal gets three tries at the start gate; the right one gives the 32-byte key, the file one try", async () => {
+    const dir = home("enc-prompt");
+    const folder = profilePaths(dir, "default").dir;
+    mkdirSync(folder, { recursive: true });
+    writeProfileKey(folder, (await createProfileKey(PASSPHRASE, "")).record);
+    const answers = ["wrong one, typed", PASSPHRASE];
+    const said = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const key = await unlockProfile(folder, "default", undefined, undefined, { isTTY: true, read: async () => answers.shift() ?? "" });
+      expect(key?.byteLength).toBe(32);
+      expect(said.mock.calls.map((call) => String(call[0]))).toEqual(["ghostly: Wrong passphrase\n"]);
+      // From a file there is one try: a wrong one is the answer.
+      const wrong = join(dir, "wrong");
+      writeFileSync(wrong, "wrong one, from a file\n");
+      await expect(unlockProfile(folder, "default", wrong, undefined, { isTTY: true, read: async () => PASSPHRASE })).rejects.toMatchObject({ code: "refused", message: "Wrong passphrase" });
+      // The record is bound to its profile: another profile's name does not open it.
+      await expect(unlockProfile(folder, "bot", undefined, PASSPHRASE)).rejects.toMatchObject({ code: "refused", message: "This profile key belongs to another profile" });
+    } finally { said.mockRestore(); }
   });
 
   it("three wrong passphrases are free, then each waits longer, across commands; the right one clears it", async () => {

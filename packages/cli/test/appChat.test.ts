@@ -1,12 +1,13 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { appCardId } from "@ghostly/core";
+import { appCardId, appRef, checkStatusCard, type AppManifest } from "@ghostly/core";
 import type { EngineState, LinkView } from "@ghostly/browser/shared/types";
 import { callApi, type ApiContext } from "../src/api";
 import { reportAppFrames } from "../src/appEvents";
 import type { ServedApp } from "../src/appServe";
+import { chatViewOf } from "./support/chatView";
 // covers: headless.api
 
 /** A served app in a chat, over a fake engine: what `app open` and `app close` ask of it, and what they refuse first. */
@@ -21,11 +22,15 @@ function fake({ mode = "daemon", apps = true, served = [CHESS] }: { mode?: strin
   const dir = mkdtempSync(join(tmpdir(), "ghostly-app-chat-"));
   dirs.push(dir);
   writeFileSync(join(dir, "apps.json"), JSON.stringify(served));
+  // What is open on this side, by chat and reference, as the engine keeps it.
+  const opened = new Set<string>();
   const node = {
-    getState: () => ({ links: [link("chat-one", { label: "Alice" })], groups: [] }) as unknown as EngineState,
+    chatView: chatViewOf, getState: () => ({ links: [link("chat-one", { label: "Alice" })], groups: [] }) as unknown as EngineState,
     appId: ({ linkId, ref }: { linkId: string; ref: string }) => ({ app: `id:${linkId}:${ref.split("/")[1]}` }),
-    appOpen: vi.fn(async () => ({ app: "id" })),
-    appClose: vi.fn(),
+    appIsOpen: ({ linkId, ref }: { linkId: string; ref: string }) => opened.has(`${linkId} ${ref}`),
+    appOpen: vi.fn(async ({ linkId, ref }: { linkId: string; ref: string }) => { opened.add(`${linkId} ${ref}`); return { app: "id" }; }),
+    appClose: vi.fn(({ linkId, ref }: { linkId: string; ref: string }) => { opened.delete(`${linkId} ${ref}`); }),
+    appsCloseOf: vi.fn(),
     appSend: vi.fn(async (): Promise<{ error: string | null }> => ({ error: null })),
     sendMessage: vi.fn(async (): Promise<{ error: string | null; refused?: boolean; messageId?: string }> => ({ error: null, messageId: "me_1" })),
   };
@@ -33,7 +38,7 @@ function fake({ mode = "daemon", apps = true, served = [CHESS] }: { mode?: strin
   const hub = { onAppFrame: (listener: typeof frames) => { frames = listener; return () => {}; }, emitLive: vi.fn() };
   reportAppFrames(hub as never, node, dir);
   const ctx = { runtime: { server: { node }, paths: { dir }, apps }, hub, mode, version: "test" } as unknown as ApiContext;
-  return { ctx, node, frame: (frame: Record<string, unknown>) => frames("chat-one", frame as never) };
+  return { ctx, node, hub, dir, frame: (frame: Record<string, unknown>) => frames("chat-one", frame as never) };
 }
 
 describe("app open", () => {
@@ -42,6 +47,15 @@ describe("app open", () => {
     expect(await callApi(ctx, "app.open", { chat: "Alice", ref: "chess" })).toEqual({ chat: "chat-one", app: REF, version: "2.3.0", card: "me_1", peer: null, live: false });
     expect(node.appOpen).toHaveBeenCalledWith({ linkId: "chat-one", ref: REF, version: "2.3.0" });
     expect(node.sendMessage).toHaveBeenCalledWith({ linkId: "chat-one", text: "", card: { kind: "app", id: appCardId(REF), ref: REF, digest: CHESS.digest, sequence: 4, title: "Chess", version: "2.3.0", url: CHESS.url, opened: true } });
+  });
+
+  it("leaves out a version longer than a card takes, as a person's app does, so the card still goes", async () => {
+    const version = "1.2.0-beta.3+20261106.a1b2c3d4e5f6a7b8";
+    const { ctx, node } = fake({ served: [{ ...CHESS, version }] });
+    expect(await callApi(ctx, "app.open", { chat: "Alice", ref: "chess" })).toMatchObject({ version, card: "me_1" });
+    const { card } = (node.sendMessage.mock.calls[0] as unknown as [{ card: Record<string, unknown> }])[0];
+    expect(card).not.toHaveProperty("version");
+    expect(checkStatusCard(card)).not.toHaveProperty("error");
   });
 
   it("sends no card when the contact's app is open there already, or with noCard", async () => {
@@ -59,6 +73,16 @@ describe("app open", () => {
     node.sendMessage.mockResolvedValueOnce({ error: "You are offline" });
     await expect(callApi(ctx, "app.open", { chat: "Alice", ref: REF })).rejects.toMatchObject({ code: "unavailable", message: "You are offline" });
     expect(node.appClose).toHaveBeenCalledWith({ linkId: "chat-one", ref: REF });
+    expect(node.appIsOpen({ linkId: "chat-one", ref: REF })).toBe(false);
+  });
+
+  it("leaves open an app an earlier open opened when its own card cannot go", async () => {
+    const { ctx, node } = fake();
+    await callApi(ctx, "app.open", { chat: "Alice", ref: REF });
+    node.sendMessage.mockResolvedValueOnce({ error: "You are offline" });
+    await expect(callApi(ctx, "app.open", { chat: "Alice", ref: REF })).rejects.toMatchObject({ code: "unavailable", message: "You are offline" });
+    expect(node.appClose).not.toHaveBeenCalled();
+    expect(node.appIsOpen({ linkId: "chat-one", ref: REF })).toBe(true);
   });
 
   it("refuses an app that is not served, a one-shot, and a daemon that offers no apps/1 yet, before the engine is asked", async () => {
@@ -90,6 +114,83 @@ describe("app close", () => {
     const { ctx, node } = fake();
     expect(await callApi(ctx, "app.close", { chat: "Alice", ref: "chess" })).toEqual({ chat: "chat-one", app: REF, closed: true });
     expect(node.appClose).toHaveBeenCalledWith({ linkId: "chat-one", ref: REF });
+  });
+
+  it("closes an app unserved on a daemon in every chat, which `app close` no longer names", async () => {
+    const { ctx, node } = fake();
+    await callApi(ctx, "app.open", { chat: "Alice", ref: "chess" });
+    expect(await callApi(ctx, "app.unserve", { ref: "chess" })).toMatchObject({ unserved: REF, apps: 0 });
+    expect(node.appsCloseOf).toHaveBeenCalledWith(REF);
+    await expect(callApi(ctx, "app.close", { chat: "Alice", ref: "chess" })).rejects.toMatchObject({ code: "not_found" });
+    // A one-shot holds no app open: it only changes the list.
+    const oneShot = fake({ mode: "one-shot" });
+    await callApi(oneShot.ctx, "app.unserve", { ref: "chess" });
+    expect(oneShot.node.appsCloseOf).not.toHaveBeenCalled();
+  });
+
+  it("clears the peer's open state on app.unserve so serving and opening again sends the app card", async () => {
+    const POLL: ServedApp = { ...CHESS, ref: `${"y".repeat(52)}/poll`, title: "Poll" };
+    const { ctx, node, hub, dir, frame } = fake({ served: [CHESS, POLL] });
+    frame({ app: "id:chat-one:chess", o: "open", v: "2.3.0" });
+    hub.emitLive.mockClear();
+
+    await callApi(ctx, "app.unserve", { ref: "chess" });
+    frame({ app: "id:chat-one:chess", d: "late" });
+    frame({ app: "id:chat-one:poll", o: "open", v: "1.0.0" });
+    frame({ app: "id:chat-one:chess", o: "close" });
+
+    expect(hub.emitLive.mock.calls.map(([type, , payload]) => [type, (payload as { app: string }).app])).toEqual([
+      ["app.opened", POLL.ref],
+    ]);
+
+    writeFileSync(join(dir, "apps.json"), JSON.stringify([CHESS, POLL]));
+    expect(await callApi(ctx, "app.open", { chat: "Alice", ref: "chess" })).toMatchObject({ card: "me_1", peer: null });
+    expect(node.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells open chats the new version when app.serve updates a served app on a running daemon", async () => {
+    type Segment = { hex: string } | { fill: string; size: number };
+    const vectors = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../core/test/vectors/app-bundle.json"), "utf8")).valid as {
+      name: string; bytes: Segment[]; read: { digest: string; manifest: AppManifest };
+    }[];
+    const bytesOf = (segments: Segment[]) => Buffer.concat(segments.map((s) => ("hex" in s ? Buffer.from(s.hex, "hex") : Buffer.alloc(s.size, Number.parseInt(s.fill, 16)))));
+    const v1 = vectors.find((v) => v.name === "the entry only")!;
+    const v7 = vectors.find((v) => v.name.startsWith("an icon, screenshots"))!;
+    const vRef = appRef(v1.read.manifest.publisher, v1.read.manifest.name);
+
+    const { ctx, node, dir } = fake({ served: [] });
+    node.getState = () => ({
+      links: [link("chat-one", { label: "Alice" }), link("chat-two", { label: "Bob" }), link("chat-unpaired", { label: "Wait" })],
+      groups: [],
+    }) as unknown as EngineState;
+    const baseIsOpen = node.appIsOpen;
+    node.appIsOpen = ({ linkId, ref }: { linkId: string; ref: string }) => {
+      if (linkId === "chat-unpaired") throw new Error("This chat is not paired yet");
+      return baseIsOpen({ linkId, ref });
+    };
+
+    const p1 = join(dir, "v1.ghostlyapp"), p7 = join(dir, "v7.ghostlyapp");
+    writeFileSync(p1, bytesOf(v1.bytes));
+    writeFileSync(p7, bytesOf(v7.bytes));
+
+    await callApi(ctx, "app.serve", { bundle: p1, grant: ["chat"] });
+    await callApi(ctx, "app.open", { chat: "Alice", ref: vRef, noCard: true });
+    node.appOpen.mockClear();
+
+    await callApi(ctx, "app.serve", { bundle: p7, grant: ["chat", "name"] });
+    expect(node.appOpen).toHaveBeenCalledTimes(1);
+    expect(node.appOpen).toHaveBeenCalledWith({ linkId: "chat-one", ref: vRef, version: v7.read.manifest.version });
+    expect(node.sendMessage).not.toHaveBeenCalled();
+
+    // Serving the identical bundle again sends no duplicate open, nor does a one-shot update.
+    node.appOpen.mockClear();
+    await callApi(ctx, "app.serve", { bundle: p7, grant: ["chat", "name"] });
+    expect(node.appOpen).not.toHaveBeenCalled();
+
+    const oneShot = fake({ mode: "one-shot", served: [] });
+    await callApi(oneShot.ctx, "app.serve", { bundle: p1, grant: ["chat"] });
+    await callApi(oneShot.ctx, "app.serve", { bundle: p7, grant: ["chat", "name"] });
+    expect(oneShot.node.appOpen).not.toHaveBeenCalled();
   });
 });
 

@@ -132,6 +132,14 @@ export const ANSWER_REFUSED_REDIALS = 4;
  * app has WebRTC alone (one from before native group links) was never reached again (groupCompat, 2026-10-12).
  */
 const ANSWER_REFUSED_AFTER_MS = 1_000;
+/**
+ * Chromium's twin of that race: an earlier answer to this side's offer (unread before the answerer reloaded and
+ * answered the standing offer again) already started the DTLS server handshake on this connection, so the second
+ * answer's `ClientHello` is ignored while ICE consent checks keep `iceConnectionState` `connected` for a minute. Once
+ * both descriptions are applied and ICE is connected, DTLS and SCTP finish in a few round trips; still unopened after
+ * this long, the connection is stuck in DTLS, says nothing against direct paths, and offers again at once.
+ */
+export const ANSWER_DTLS_STALL_MS = 4_000;
 /** An offer this close to the end of the offerer's attempt is not answered again: the new answer would come too late. */
 const REANSWER_MARGIN_MS = 15_000;
 /**
@@ -185,6 +193,8 @@ export class DataLink {
   private fullGather = false;
   /** The offer or answer out has no public candidate (as it went: the connection's description gains any that come later). */
   private sentLacksPublic = false;
+  /** Connections the gathering under way replaced for finding no candidate at all (`gathered`); 0 when none is under way. */
+  private gatherStalls = 0;
   private lastSignalTs = 0;
   /** The peer's description as this connection was given it: Chrome shows it as `remoteDescription` only once applied. */
   private remoteSdp: string | null = null;
@@ -192,8 +202,11 @@ export class DataLink {
   private connectingSince = 0;
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private disconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private dtlsTimer: ReturnType<typeof setTimeout> | null = null;
   /** The offer this side answered in the current attempt, when it took it (this clock), and how many times it answered it again. */
   private answered: { offer: RtcSignal; at: number; again: number } | null = null;
+  /** The peer's offer that crossed this side's, set aside for it (the lower key keeps its offer), and when it came. */
+  private setAside: { offer: RtcSignal; at: number } | null = null;
   /** Answers refused since a connection last opened, each followed by a new offer at once (`ANSWER_REFUSED_REDIALS`). */
   private refusedAnswers = 0;
   /** The last answer dropped as not for this side's offer (`answer-dropped`): each is said once. */
@@ -260,16 +273,20 @@ export class DataLink {
 
     if (signal.t === "o") {
       if (this.state === "offering") {
-        // Both sides offered at once: the lower public key keeps its offer.
-        if (this.options.myPubKeyZ32 < this.options.peerPubKeyZ32) return;
+        // Both sides offered at once: the lower public key keeps its offer. The peer's is kept aside, should this
+        // side's never go out (`answerAgain`).
+        if (this.options.myPubKeyZ32 < this.options.peerPubKeyZ32) { this.setAside = { offer: signal, at: Date.now() }; return; }
       }
+      this.setAside = null;
       // A fresh offer while connected means the peer lost the old connection. One that comes while an earlier one is
       // still being answered takes its place too: the peer gave that one up (its answer was refused there, say, and
       // it offered again at once), and a signal is fed once, so a newer offer left aside here was never answered.
       this.lastSignalTs = signal.ts;
       const wasOpen = this.state === "open";
+      const unpublic = this.gatherStalled;
       this.teardown();
       if (wasOpen) { this.options.onDirect?.("closed"); this.options.onClose(); }
+      if (unpublic) this.options.onDirect?.("no-public");
       this.answered = { offer: signal, at: Date.now(), again: 0 };
       await this.answer(signal);
     } else if (this.state === "connecting" && this.myOfferTs && signal.o === this.myOfferTs && this.pc) {
@@ -290,7 +307,10 @@ export class DataLink {
         this.remoteSdp = buildDataSdp(signal);
         await pc.setRemoteDescription({ type: "answer", sdp: this.remoteSdp });
         // On a quick path the channel is open before this resolves: never step back from open.
-        if (this.pc === pc && this.state === "offering") this.setState("connecting");
+        if (this.pc === pc && this.state === "offering") {
+          this.setState("connecting");
+          this.watchDtls(pc);
+        }
       } catch (error) {
         if (this.pc === pc) this.answerRefused(error);
       }
@@ -337,12 +357,18 @@ export class DataLink {
   /** The peer connection this link holds now (null when idle): a later one is another attempt. */
   get connection(): RTCPeerConnection | null { return this.pc; }
 
+  /** The time of the peer's offer this attempt answers, while it has not opened yet; null otherwise. */
+  get answeringOfferTs(): number | null {
+    return (this.state === "answering" || this.state === "connecting") && !this.myOfferTs ? this.answered?.offer.ts ?? null : null;
+  }
+
   close(): void {
     // Given up for another transport that went live while this one had long had both descriptions: evidence all the same.
     const stalled = Date.now() - this.connectingSince >= STALLED_EVIDENCE_MS;
-    const evidence = stalled ? this.directEvidence() : null;
+    // Or still gathering, with nothing found on every connection but the last (`gatherStalled`).
+    const evidence = (stalled ? this.directEvidence() : null) ?? (this.gatherStalled ? "no-public" : null);
     this.noteNoPublic(stalled);
-    this.answered = null;
+    this.answered = this.setAside = null;
     this.reset();
     if (evidence) this.options.onDirect?.(evidence);
   }
@@ -352,7 +378,7 @@ export class DataLink {
    * as `close`, with nothing learnt about direct connections from it.
    */
   abandon(): void {
-    this.answered = null;
+    this.answered = this.setAside = null;
     this.reset();
   }
 
@@ -374,6 +400,15 @@ export class DataLink {
     const local = this.pc.localDescription?.sdp ?? "";
     return !PUBLIC_CANDIDATE.test(local) ? "no-public" : symmetricNat(local) ? "symmetric" : this.myOfferTs ? "no-path" : null;
   }
+
+  /**
+   * The gathering under way found no candidate on every connection but the one it waits on now (`GATHER_ATTEMPTS` - 1
+   * stalls): ended from outside now (another transport went live, the contact's offer took its place), it says what
+   * one that ran out says, `no-public`. Saying nothing held the note back on a network that blocks direct connections:
+   * a browser there gathers none, its chats went live over Iroh before the third stall, and only a later attempt, if
+   * any came, said it (direct-blocked e2e, 2026-11-13).
+   */
+  private get gatherStalled(): boolean { return this.gatherStalls >= GATHER_ATTEMPTS - 1; }
 
   /**
    * The attempt on this connection failed (it timed out, ICE failed or closed, its channel closed). An answer the
@@ -406,6 +441,31 @@ export class DataLink {
     }
     this.reset();
     if (evidence) this.options.onDirect?.(evidence);
+  }
+
+  /**
+   * The answer to the offer this side took could not even be made (no candidate on any connection, `gathered`, or the
+   * offer refused as it went in), and the link is idle: it is made again for that offer while the peer still offers it
+   * (`offerStanding`), up to `REANSWERS` in all, as an answer whose connection failed is. So is the peer's offer that
+   * crossed this side's (`setAside`), once this side's never went out. The peer's packet carries the same offer for its
+   * whole attempt, and a signal is fed once: an enrollment's inviter that gathered nothing under load waited for the
+   * joiner's attempt to end (90 s) with its offer in hand, and the spec's 60 s ran out (CI, 2026-11-21). False when
+   * nothing was made again.
+   */
+  answerAgain(): boolean {
+    if (this.state !== "idle") return false;
+    const aside = this.setAside;
+    this.setAside = null;
+    // Taken now, it is answered for the first time.
+    const taken = !this.answered && !!aside && aside.offer.ts > this.lastSignalTs;
+    const answered = taken ? { offer: aside!.offer, at: aside!.at, again: 0 } : this.answered;
+    if (!answered || answered.again >= REANSWERS) return false;
+    const left = CONNECT_TIMEOUT_MS - (Date.now() - answered.at);
+    if (left <= REANSWER_MARGIN_MS || !this.options.offerStanding?.(answered.offer.ts)) return false;
+    if (taken) { this.lastSignalTs = answered.offer.ts; this.answered = answered; } else answered.again++;
+    traceLink(this.options.myPubKeyZ32, "reanswer", { again: answered.again, leftMs: left, unmade: true });
+    void this.answer(answered.offer);
+    return true;
   }
 
   /** The answer to this side's offer did not go in (`ANSWER_REFUSED_REDIALS`): the attempt ends, and the caller may offer again now. */
@@ -451,6 +511,7 @@ export class DataLink {
    */
   private async gathered(offer: boolean, describe: (pc: RTCPeerConnection) => Promise<void>): Promise<RTCPeerConnection | null> {
     let stalled: RTCPeerConnection | null = null;
+    this.gatherStalls = 0;
     for (let attempt = 1; ; attempt++) {
       // The new connection takes the old one's place first: closing that one then resets nothing.
       const pc = this.createConnection();
@@ -464,11 +525,13 @@ export class DataLink {
       const ms = Date.now() - gathering;
       if (sdpHasCandidates(pc.localDescription?.sdp)) {
         traceLink(this.options.myPubKeyZ32, "ice-gathered", { ms, offer, ...(attempt > 1 ? { attempt } : {}) });
+        this.gatherStalls = 0;
         return pc;
       }
       traceLink(this.options.myPubKeyZ32, "ice-stalled", { ms, offer, attempt });
       if (attempt >= GATHER_ATTEMPTS) { this.reset(); this.options.onDirect?.("no-public"); return null; }
       stalled = pc;
+      this.gatherStalls = attempt;
     }
   }
 
@@ -484,7 +547,7 @@ export class DataLink {
     dc.addEventListener("open", () => {
       if (this.pc !== pc) return;
       this.clearTimers();
-      this.answered = null;
+      this.answered = this.setAside = null;
       this.refusedAnswers = 0;
       this.fullGather = false;
       this.setState("open");
@@ -496,6 +559,10 @@ export class DataLink {
     }, { signal });
     dc.addEventListener("close", () => {
       if (this.pc === pc) this.failed(true);
+    }, { signal });
+
+    pc.addEventListener("iceconnectionstatechange", () => {
+      if (this.pc === pc) this.watchDtls(pc);
     }, { signal });
 
     pc.addEventListener("connectionstatechange", () => {
@@ -535,10 +602,28 @@ export class DataLink {
     if (this.pc && this.connectTimer && this.state !== "open" && this.state !== "idle") this.startAttemptTimer(this.pc);
   }
 
+  /**
+   * Arms (or clears) `ANSWER_DTLS_STALL_MS` while this side's answered offer has ICE connected and its channel is not
+   * yet open. Fakes that leave `iceConnectionState` unset never arm it.
+   */
+  private watchDtls(pc: RTCPeerConnection): void {
+    const iceReady = pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed";
+    if (this.pc !== pc || this.state !== "connecting" || !this.myOfferTs || !iceReady) {
+      if (this.dtlsTimer) { clearTimeout(this.dtlsTimer); this.dtlsTimer = null; }
+      return;
+    }
+    if (this.dtlsTimer) return;
+    this.dtlsTimer = setTimeout(() => {
+      this.dtlsTimer = null;
+      if (this.pc === pc && this.state === "connecting" && this.myOfferTs) this.answerRefused("dtls-stalled");
+    }, ANSWER_DTLS_STALL_MS);
+  }
+
   private clearTimers(): void {
     if (this.connectTimer) clearTimeout(this.connectTimer);
     if (this.disconnectTimer) clearTimeout(this.disconnectTimer);
-    this.connectTimer = this.disconnectTimer = null;
+    if (this.dtlsTimer) clearTimeout(this.dtlsTimer);
+    this.connectTimer = this.disconnectTimer = this.dtlsTimer = null;
   }
 
   private teardown(): boolean {
@@ -548,6 +633,7 @@ export class DataLink {
     this.myOfferTs = this.myOfferOutAt = 0;
     this.answerCameLate = false;
     this.remoteSdp = null;
+    this.gatherStalls = 0;
     if (!pc) return false;
     this.closeConnection(pc);
     return true;
