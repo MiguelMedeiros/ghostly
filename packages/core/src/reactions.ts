@@ -1,4 +1,5 @@
 import { utf8Encode } from "./bytes";
+import { RateWindow } from "./pairedEdits";
 import { REPLY_ID } from "./replies";
 
 /**
@@ -164,30 +165,13 @@ export function queueReaction(pending: readonly WireReaction[], reaction: WireRe
   return [...pending.filter(p => p.id !== reaction.id), wireReaction(reaction)].sort((a, b) => a.n - b.n).slice(-REACTION_LIMITS.pending);
 }
 
-/** A sliding window of `limit` events per `windowMs`: a sender's pace and a receiver's limit. */
-export class ReactionWindow {
-  private recent: number[] = [];
-
-  constructor(private readonly limit: number, private readonly windowMs: number = REACTION_LIMITS.windowMs, private readonly now: () => number = Date.now) {}
-
-  /** Counts one now; false (and not counted) when the window is full. */
-  take(): boolean {
-    const now = this.now();
-    this.recent = this.recent.filter(at => now - at < this.windowMs);
-    if (this.recent.length >= this.limit) return false;
-    this.recent.push(now);
-    return true;
+/**
+ * A sliding window of `limit` events per `windowMs`: a sender's pace and a receiver's limit. The same window as edits
+ * use, so a time later than now (the device clock went back) is long gone here too, and a window filled just before
+ * the step has room again at once.
+ */
+export class ReactionWindow extends RateWindow {
+  constructor(limit: number, windowMs: number = REACTION_LIMITS.windowMs, now: () => number = Date.now) {
+    super(limit, windowMs, now);
   }
-
-  /** Gives back the last one counted (`take`): what it was counted for turned out to change nothing. */
-  giveBack(): void { this.recent.pop(); }
-
-  /** Milliseconds until the window has room again; 0 when it has room now. */
-  wait(): number {
-    const now = this.now();
-    this.recent = this.recent.filter(at => now - at < this.windowMs);
-    return this.recent.length < this.limit ? 0 : this.recent[0] + this.windowMs - now;
-  }
-
-  reset(): void { this.recent = []; }
 }
