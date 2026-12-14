@@ -38,7 +38,9 @@ export function usePresence(locked: boolean): void {
   useEffect(() => {
     const say = (presence: Presence) => {
       const last = told.current;
-      if (presence === last.presence && (presence === "idle" || Date.now() - last.at < PRESENCE_TELL_EVERY_MS)) return;
+      // A last word dated after now (the clock set back since) holds nothing: the engine goes idle by its own timer.
+      const since = Date.now() - last.at;
+      if (presence === last.presence && (presence === "idle" || (since >= 0 && since < PRESENCE_TELL_EVERY_MS))) return;
       // A page hidden from the start has nothing to take back.
       if (presence === "idle" && !last.presence) return;
       told.current = { presence, at: Date.now() };

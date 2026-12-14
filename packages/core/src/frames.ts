@@ -55,8 +55,14 @@ export const LIMITS = {
    * Response-body bytes a client holds for all its responses before their readers took them. Past it, a response over
    * `maxUnreadResponseBytes` is reset at once, its reader's pace aside: one slow reader keeps its whole response (as
    * much as `maxResponseBodyBytes`), but many cannot add up (a contact's app reading each answer a chunk at a time).
+   * One under its own bound is given `unreadStallMs` then, so many answers that arrive whole and unread cannot either.
    */
   maxClientUnreadResponseBytes: 64 * 1024 * 1024,
+  /**
+   * What a queued response chunk counts toward the two unread bounds at least, its payload however small: keeping one
+   * costs a few hundred bytes of heap, so an answer in 1-byte chunks counted by payload would hold ~250 times its bound.
+   */
+  minUnreadChunkBytes: 256,
   maxChatMessageBytes: 16 * 1024,
   maxFileBytes: 100 * 1024 * 1024,
   /** Files a peer may be sending us at once. */
@@ -70,6 +76,11 @@ export const LIMITS = {
    * few bytes at a time is let go like one that stalls.
    */
   minRequestBodyBytesPerIdle: 16 * 1024,
+  /**
+   * The same for a response body its reader takes whole (`bytes()`): one that trickles would hold its in-flight slot
+   * for as long as it does. A body read as it arrives (a stream the page reads) has no floor.
+   */
+  minResponseBodyBytesPerIdle: 16 * 1024,
   /** Stop writing to the channel above this many buffered bytes. */
   sendHighWaterMark: 1024 * 1024,
   sendLowWaterMark: 256 * 1024,

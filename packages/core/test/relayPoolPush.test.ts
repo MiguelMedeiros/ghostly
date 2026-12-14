@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createIdentity,
@@ -11,6 +12,7 @@ import {
   type RelayPushDeliveryMeta,
   type RelayWebSocketLike,
   type SignedPacket,
+  toZ32,
 } from "../src";
 
 // covers: core.relay-client
@@ -1420,5 +1422,30 @@ describe("RelayPool live push integration with pkarr-relay", () => {
     const nextRead = await reader.resolve(contact.pubKeyZ32, { background: true });
     expect(nextRead?.records[0]?.value).toBe("v2");
     expect(proxy2.stats().gets).toBe(1);
+  });
+
+  it("keeps every other chat pushed when one watched key is canonical z-base-32 but no Ed25519 point", async () => {
+    const { url, relay } = await spawnPushRelay();
+    const pool = new RelayPool({ relays: [url], requestsPerMinute: Infinity, log: () => {} });
+    cleanups.push(() => pool.close());
+
+    let offCurve = "";
+    for (let i = 0; !offCurve; i++) {
+      const bytes = new Uint8Array(32).fill(i % 256);
+      bytes[0] = i >> 8;
+      try { ed25519.Point.fromBytes(bytes, false); } catch { offCurve = toZ32(bytes); }
+    }
+    const good = Array.from({ length: 5 }, () => createIdentity().pubKeyZ32);
+    for (const key of [...good, offCurve]) pool.subscribeKey(key, () => {});
+
+    await waitFor(() => good.every((key) => pool.isPushed(key)), 3_000);
+    expect(relay.stats().subscribedKeys).toBe(5);
+    expect(pool.isPushed(offCurve)).toBe(false);
+
+    // A chat watched later on the same socket is pushed too.
+    const late = createIdentity().pubKeyZ32;
+    pool.subscribeKey(late, () => {});
+    await waitFor(() => pool.isPushed(late), 3_000);
+    expect(relay.stats().subscribedKeys).toBe(6);
   });
 });
