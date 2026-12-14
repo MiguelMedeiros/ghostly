@@ -289,6 +289,25 @@ describe("persistent IndexedDB", () => {
     } finally { server.close(); }
   }, 120_000);
 
+  it("runs a write queued behind reads that asked for nothing, with no other transaction to come after it", async () => {
+    // A transaction with no request ends inside its own start: it took its store for the pass first, so the write after
+    // it waited, and no end came to start it. A one-shot's engine wrote its stop so: it waited for the next transaction,
+    // and the close that came instead spun 5 s on one core for it (a `chat history` of 0.6 s took 5.8 s).
+    const dir = folder();
+    const store = await openPersistentIndexedDb(dir);
+    opened.push(store);
+    const d = await db(store.factory);
+    d.transaction("settings");
+    d.transaction("settings");
+    const write = tx(d, ["settings"], (s) => { s.settings.put({ at: 1 }, "departedAtStop"); });
+    const stuck = new Promise<string>((resolve) => setTimeout(() => resolve("stuck"), 1000));
+    expect(await Promise.race([write.then(() => "written"), stuck])).toBe("written");
+    await store.close();
+
+    const again = await db(await open(dir));
+    expect(await read(again.transaction("settings").objectStore("settings").get("departedAtStop"))).toEqual({ at: 1 });
+  });
+
   it("replays clears and range deletes, and keeps the key generator", async () => {
     const dir = folder();
     const first = await db(await open(dir));
@@ -2015,6 +2034,33 @@ describe("messages kept in rows.db", () => {
     const again = await db(await open(dir));
     expect(await read(again.transaction("messages").objectStore("messages").getAllKeys())).toEqual(["a", "c"]);
   });
+
+  for (const [how, first] of [
+    ["its first put refused by a unique index", (s: IDBObjectStore) => { s.put({ u: 1 }, "b"); }],
+    ["abort() in its first request's success", (s: IDBObjectStore) => { s.put({ u: 3 }, "b").onsuccess = () => s.transaction.abort(); }],
+  ] as const) {
+    it(`a write queued behind one that aborts inside its start (${how}) on a store kept on disk waits for that abort and commits`, async () => {
+      // The aborted one's layer on the store goes with its `abort` event, a task later: started before it, the write
+      // after it met that layer and was aborted ("Two transactions wrote one store kept on disk at once").
+      const dir = folder();
+      const factory = await open(dir);
+      const d = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = factory.open("ghostly", 1);
+        request.onupgradeneeded = () => { request.result.createObjectStore("messages").createIndex("byU", "u", { unique: true }); };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      await tx(d, ["messages"], (s) => { s.messages.put({ u: 1 }, "a"); });
+      const aborted = d.transaction("messages", "readwrite");
+      first(aborted.objectStore("messages"));
+      const after = tx(d, ["messages"], (s) => { s.messages.put({ u: 2 }, "c"); });
+      await new Promise<void>((resolve) => { aborted.onabort = () => resolve(); });
+      await after;
+
+      const again = await db(await open(dir));
+      expect(await read(again.transaction("messages").objectStore("messages").getAllKeys())).toEqual(["a", "c"]);
+    });
+  }
 
   it("an index added by an upgrade to a store that holds messages is built in rows.db, and kept across a restart", async () => {
     const dir = folder();

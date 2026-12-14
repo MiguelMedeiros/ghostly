@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject, type RefObject } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject, type RefObject } from "react";
 import { MENTION_EVERYONE, type GroupMention } from "@ghostly/core";
 import { useI18n } from "../../contexts/I18nContext";
+import { useSheetRoom } from "../../hooks/useSheetRoom";
 import { othersName } from "../../lib/groups";
 import {
   composeMentions, filterCandidates, insertMention, mentionLabel, mentionQueryAt, moveChosen,
@@ -29,6 +30,8 @@ export function useMentionPicker({ mentions, text, setText, textareaRef, caretRe
   const id = useId();
   const [query, setQuery] = useState<MentionQuery | null>(null);
   const [active, setActive] = useState(0);
+  const listRef = useRef<HTMLDivElement>(null);
+  const keyboardMoved = useRef(false);
   const [chosen, setChosen] = useState<ChosenMention[]>(() => kept?.() ?? []);
   const chosenRef = useRef(chosen); chosenRef.current = chosen;
   const chosenNow = useCallback(() => chosenRef.current, []);
@@ -47,6 +50,7 @@ export function useMentionPicker({ mentions, text, setText, textareaRef, caretRe
   const everyone = useMemo<MentionCandidate[]>(() => mentions?.everyone ? [{ key: MENTION_EVERYONE, name: "everyone", tag: t("mentions.everyoneHint") }] : [], [mentions?.everyone, t]);
   const matches = useMemo(() => query && mentions ? filterCandidates([...mentions.candidates, ...everyone], query.query) : [], [query, mentions, everyone]);
   const open = !!query && query.start !== dismissed && matches.length > 0;
+  useSheetRoom(listRef, open);
 
   /** Where the caret is now decides whether a list is open, and for what. */
   const onCaret = useCallback(() => {
@@ -76,6 +80,7 @@ export function useMentionPicker({ mentions, text, setText, textareaRef, caretRe
     if (!open) return false;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
+      keyboardMoved.current = true;
       const step = e.key === "ArrowDown" ? 1 : -1;
       setActive(i => (i + step + matches.length) % matches.length);
       return true;
@@ -96,6 +101,11 @@ export function useMentionPicker({ mentions, text, setText, textareaRef, caretRe
 
   const optionId = (i: number) => `${id}-mention-${i}`;
   const current = Math.min(active, matches.length - 1);
+  useLayoutEffect(() => {
+    if (!open || !keyboardMoved.current) return;
+    keyboardMoved.current = false;
+    document.getElementById(`${id}-mention-${current}`)?.scrollIntoView?.({ block: "nearest" });
+  }, [open, current, id]);
   // The field stays a textbox (what finds it, finds it still); these tie it to the list while it is open.
   const inputProps = mentions ? {
     "aria-autocomplete": "list" as const,
@@ -104,13 +114,13 @@ export function useMentionPicker({ mentions, text, setText, textareaRef, caretRe
   } : {};
 
   const element = open ? (
-    <div id={`${id}-mentions`} role="listbox" aria-label={t("mentions.label")} data-testid="mention-picker"
-      className="absolute bottom-full start-0 end-0 mb-2 z-40 max-h-72 overflow-y-auto rounded-xl border border-border bg-sidebar-bg py-1 shadow-xl animate-fade-in max-w-sm">
+    <div ref={listRef} id={`${id}-mentions`} role="listbox" aria-label={t("mentions.label")} data-testid="mention-picker"
+      className="absolute bottom-full start-0 end-0 mb-2 z-40 max-h-[min(18rem,var(--sheet-room,18rem))] overflow-y-auto rounded-xl border border-border bg-sidebar-bg py-1 shadow-xl animate-fade-in max-w-sm">
       {matches.map((c, i) => (
         <div key={c.key} id={optionId(i)} role="option" aria-selected={i === current} data-testid="mention-option" data-key={c.key}
           // The field keeps the focus: a press chooses without taking it.
           onMouseDown={e => e.preventDefault()} onClick={() => choose(c)} onMouseMove={() => setActive(i)}
-          className={`flex cursor-pointer items-baseline gap-2 px-3 py-2 text-sm max-md:min-h-11 max-md:py-3 ${i === current ? "bg-surface-hover forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[color:Highlight]" : ""}`}>
+          className={`flex cursor-pointer items-baseline gap-2 px-3 py-2 text-sm touch:min-h-11 touch:py-3 ${i === current ? "bg-surface-hover forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[color:Highlight]" : ""}`}>
           {/* Each in its own direction: a Latin name cut keeps its start in Arabic, and the key's end reads "…jzg98o"
               there too, not with the "…" after it. Only a key's end is in the code font: @everyone's tag is words,
               which the code font's fallback on Linux sets letter by letter in Arabic. A member named "You" is quoted

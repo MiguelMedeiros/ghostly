@@ -226,6 +226,11 @@ interface Running {
   name: string;
   slot?: number;
   earlier: boolean;
+  /**
+   * This device took a new secret (`setUpdate`) and the link is under the old one: it only carries the `set-ack` out
+   * until it closes (`SET_ACK_FLUSH_MS`). Not live meanwhile: a ping on it would be cut off by that close.
+   */
+  left?: boolean;
   link: GhostLink;
   /** The devices capability is agreed on the open session. */
   agreed: boolean;
@@ -294,6 +299,12 @@ export const SET_ACK_FLUSH_MS = 1_500;
  */
 export const DEVICE_TURN_HINT = "device-turn";
 export const TURN_HINT_EVERY_MS = 30_000;
+
+/**
+ * How long ago `at`, a turn read of this run, was. One later than now (the device clock went back since) is long ago:
+ * a pace kept on it would hold every hint and closed link off for as long as the clock went back.
+ */
+const sinceRead = (at: number, now: number): number => (at > now ? Infinity : now - at);
 
 const defaultPeerConnection = (): (() => RTCPeerConnection) | undefined =>
   (typeof RTCPeerConnection === "undefined" ? undefined : () => new RTCPeerConnection({ iceServers: RTC_CONFIG.iceServers }));
@@ -462,7 +473,7 @@ export class DeviceLinks implements DeviceLinkEngine {
       // earlier set's, kept to hand that device the new one. Already live, it delivers now: no new session will come.
       const became = want.earlier && !kept.earlier;
       if (kept.earlier !== want.earlier && kept.handoff) { kept.handoff = false; this.handoffLink(kept.key, false); }
-      kept.earlier = want.earlier; kept.slot = want.slot; kept.name = want.name;
+      kept.earlier = want.earlier; kept.slot = want.slot; kept.name = want.name; kept.left = undefined;
       if (became && this.isLive(kept)) void this.linkLive(kept).catch(() => {});
     }
     if (closing.length || wanted.length) this.changed();
@@ -871,7 +882,7 @@ export class DeviceLinks implements DeviceLinkEngine {
    * another device took over.
    */
   private async hinted(): Promise<void> {
-    const wait = this.lastHintRead + TURN_HINT_EVERY_MS - Date.now();
+    const wait = TURN_HINT_EVERY_MS - sinceRead(this.lastHintRead, Date.now());
     if (wait > 0) {
       if (!this.hintDeferred) { this.hintDeferred = true; this.later(wait, () => { this.hintDeferred = false; void this.hinted().catch(() => {}); }); }
       return;
@@ -890,7 +901,7 @@ export class DeviceLinks implements DeviceLinkEngine {
    * most once in `TURN_HINT_EVERY_MS`: a network that drops every link at once costs one read.
    */
   private async linkLost(): Promise<void> {
-    if (!this.options.watchTurn || this.stopped || Date.now() - this.lastLossRead < TURN_HINT_EVERY_MS) return;
+    if (!this.options.watchTurn || this.stopped || sinceRead(this.lastLossRead, Date.now()) < TURN_HINT_EVERY_MS) return;
     this.lastLossRead = Date.now();
     const record = await this.record();
     if (!record || record.state === "active" || record.state === "removed") return;
@@ -938,6 +949,8 @@ export class DeviceLinks implements DeviceLinkEngine {
         await this.ownSetPorts().then((ports) => supersedeOwnTombstone(ports, record, fromBase64Url(frame.tomb as string))).catch(() => false);
       }
       const now = await this.record();
+      for (const old of this.running.values()) if (now && !old.earlier && old.d !== now.d) old.left = true;
+      this.changed();
       if (now) this.host?.show(viewOf(now));
       this.later(SET_ACK_FLUSH_MS, () => void this.refresh().then(() => this.restartHandoff()).then(() => this.checkTurn()).catch(() => {}));
     });
@@ -1073,7 +1086,7 @@ export class DeviceLinks implements DeviceLinkEngine {
   }
 
   private isLive(running: Running): boolean {
-    return running.agreed && running.link.isDataLinkOpen && running.link.supportsDevice(DEVICES_CAPABILITY);
+    return !running.left && running.agreed && running.link.isDataLinkOpen && running.link.supportsDevice(DEVICES_CAPABILITY);
   }
 
   private handoff: DeviceHandoffHandler | null = null;

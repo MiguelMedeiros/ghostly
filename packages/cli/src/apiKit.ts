@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { groupName, INVITE_TAKEN, isZ32Key, MAX_GROUP_NAME_BYTES, MAX_GROUP_NAME_LENGTH, sanitizeDisplayText, type PairedTransport } from "@ghostly/core";
+import { GROUP_ID, groupName, INVITE_TAKEN, isZ32Key, MAX_GROUP_NAME_BYTES, MAX_GROUP_NAME_LENGTH, sanitizeDisplayText, type PairedTransport } from "@ghostly/core";
 import type { GhostlyNode } from "@ghostly/browser/engine/node";
 import { replyRef } from "@ghostly/browser/shared/replies";
 import type { EngineState, GroupView, LinkView, PaymentView, Settings, StoredMessage } from "@ghostly/browser/shared/types";
@@ -381,6 +381,10 @@ export function findGroup(groups: readonly GroupView[], given: string): GroupVie
   if (!ref.trim()) throw new CliError("bad_request", `${shownValue(given)} names no group`);
   const exact = groups.find((group) => group.id === ref);
   if (exact) return exact;
+  // A group's id no group has (one left or forgotten since: a bot kept it from an event) is no group. Its former members
+  // know it, so one could name another group so and take every later command sent by it. Tested as names are read
+  // (cleaned, any case), so a space or an invisible character more is still only an id.
+  if (GROUP_ID.test(cleanName(ref, Infinity) ?? "")) throw new CliError("not_found", `No group ${shownValue(given)} (ghostly group list)`);
   const key = nameKey(ref);
   for (const among of [groups.filter((group) => !invitedOnly(group)), groups.filter(invitedOnly)]) {
     const found = among.filter((group) => namedAs(key, group.name) || group.id.startsWith(ref));
@@ -463,6 +467,9 @@ export async function startNamedChats(ctx: ApiContext, method: string, params: P
   const ofFile = file === undefined ? undefined : links.find((l) => file.startsWith(`${l.id}-in-`) || file.startsWith(`${l.id}-out-`));
   if (ofFile) await (read ? node(ctx).readDeferredChat(ofFile.id) : node(ctx).startDeferredChat(ofFile.id));
   if (read) return;
+  // A group's file named by its id alone (main.ts `groupFileOnly`): the group whose id it starts with.
+  const ofGroup = file === undefined ? undefined : groups.find((g) => file.startsWith(`group-${g.id}-in-`) || file.startsWith(`group-${g.id}-out-`));
+  if (ofGroup) node(ctx).startDeferredGroup(ofGroup.id);
   if (typeof params.group === "string") {
     try { node(ctx).startDeferredGroup(findGroup(groups, params.group).id); } catch { /* the call says so itself */ }
   }
@@ -568,10 +575,14 @@ const TRANSPORT_TITLES: Record<PairedTransport, string> = { "webrtc/1": "WebRTC"
  * "Transport unavailable". Refused instead, saying whose app lacks it (`details.reason`, as a chat's wait says it).
  * This app's lack names the way out, as the contact's does: the transports both apps run, `auto`, and for an Iroh
  * whose relays did not answer, where they are set. It read "This app has no Iroh running", with no next step.
+ * One this app runs whose listener has not started yet, and has not failed to, is offered: the engine starts it for
+ * the choice (`setChatTransport`). A one-shot has just opened the chat, its HyperDHT listening 1 to 6 s later, and
+ * `chat transport <chat> hyperdht` was refused there every time as one this app has no HyperDHT for.
  */
 export function transportOffered(link: LinkView, transport: PairedTransport): void {
-  const mine = (link.deliveryMode === "dht" ? link.runnableTransports : undefined) ?? link.availableTransports;
   const title = TRANSPORT_TITLES[transport], error = link.transportErrors?.[transport];
+  const starts = !error && !!link.runnableTransports?.includes(transport);
+  const mine = (link.deliveryMode === "dht" || starts ? link.runnableTransports : undefined) ?? link.availableTransports;
   if (mine && !mine.includes(transport)) {
     const both = mine.filter((t) => !link.peerTransports?.length || link.peerTransports.includes(t)).map((t) => t.split("/")[0]);
     const choose = both.length ? `choose another (${both.join(", ")}), or auto` : "choose auto";

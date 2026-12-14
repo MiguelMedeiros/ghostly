@@ -203,13 +203,36 @@ describe("GroupConnection: the popover lists every member's edge", () => {
     expect(screen.getByTestId("group-connection-options")).toHaveFocus();
   });
 
+  // At 375 px the popover is a fixed overlay over the messages: a Tab past its end went on to the controls under it.
+  it("closes when Tab takes the focus out of it, leaving the focus where it went", async () => {
+    const view = renderApp(<main tabIndex={-1}><GroupConnection group={active([me, alice(), bob({ state: "waiting" })])} /><button type="button">Next in the header</button></main>);
+    act(() => view.engine.update({ groups: [active([me, alice(), bob({ state: "waiting" })])] }));
+    await view.user.click(screen.getByTestId("group-connection-options"));
+    // A press on the popover's text gives the focus to the page's <main tabIndex={-1}> (App.tsx): it stays open.
+    await view.user.click(screen.getByTestId("group-connection-state"));
+    expect(screen.getByRole("dialog", { name: "Group connection" })).toBeInTheDocument();
+    // Tab goes round its own controls: Retry now is the last of them.
+    screen.getByTestId("group-connection-options").focus();
+    await view.user.tab();
+    expect(screen.getByTestId("group-connection-reconnect")).toHaveFocus();
+    expect(screen.getByRole("dialog", { name: "Group connection" })).toBeInTheDocument();
+    // The focus going nowhere (a press on the page's plain text) is no Tab out of it either.
+    act(() => screen.getByTestId("group-connection-reconnect").blur());
+    expect(screen.getByRole("dialog", { name: "Group connection" })).toBeInTheDocument();
+    screen.getByTestId("group-connection-reconnect").focus();
+    await view.user.tab();
+    expect(screen.getByRole("button", { name: "Next in the header" })).toHaveFocus();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByTestId("group-connection-options")).toHaveAttribute("aria-expanded", "false");
+  });
+
   it("reconnects an edge that is down, and says so when that fails", async () => {
     const { user, engine } = await open(active([me, alice(), bob({ state: "waiting" })]));
     engine.on("connect", () => { throw new Error("You are offline. Go online before reconnecting."); });
     // Only the member who is down can be reconnected.
     expect(screen.getAllByTestId("group-connection-reconnect")).toHaveLength(1);
     // Thumb-sized on a phone; the desktop keeps its 32 px.
-    expect(screen.getByTestId("group-connection-reconnect")).toHaveClass("min-h-8", "max-md:min-h-11");
+    expect(screen.getByTestId("group-connection-reconnect")).toHaveClass("min-h-8", "touch:min-h-11");
     await user.click(screen.getByTestId("group-connection-reconnect"));
     expect(engine.callsTo("connect")).toEqual([{ linkId: "edge-b" }]);
     expect(await screen.findByRole("alert")).toHaveTextContent("Go online before reconnecting");
@@ -342,6 +365,57 @@ describe("GroupConnection: the popover lists every member's edge", () => {
   it("offers no Reconnect while this device is offline", async () => {
     await open(active([me, alice({ state: "waiting" })]), { settings: { online: false } });
     expect(screen.queryByTestId("group-connection-reconnect")).not.toBeInTheDocument();
+  });
+
+  it("resets an open popover and a shared member's Retry now error when switching to another group", async () => {
+    const first = groupView({ id: "group-1", status: "active", epoch: 1, members: [me, alice(), bob({ linkId: "edge-g1-b", state: "waiting" })] });
+    const second = groupView({ id: "group-2", status: "active", epoch: 1, members: [me, alice(), bob({ linkId: "edge-g2-b", state: "waiting" })] });
+    const { user, engine, rerender } = await open(first);
+    engine.on("connect", () => { throw new Error("You are offline. Go online before reconnecting."); });
+    await user.click(screen.getByTestId("group-connection-reconnect"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Go online before reconnecting");
+
+    // Navigating to a second group closes the first group's open popover and clears the first group's Retry now error,
+    // even when the same member (Bob) is also offline in the second group.
+    rerender(<GroupConnection group={second} />);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("group-connection-options"));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("group-connection-error")).not.toBeInTheDocument();
+  });
+
+  it("clears an in-flight Retry now from the previous group so the new group can retry and ignores the stale rejection", async () => {
+    const first = groupView({ id: "group-1", status: "active", epoch: 1, members: [me, alice(), bob({ linkId: "edge-g1-b", state: "waiting" })] });
+    const second = groupView({ id: "group-2", status: "active", epoch: 1, members: [me, bob(), member({ key: CAROL, nick: "Carol", edge: edge({ linkId: "edge-g2-c", state: "waiting", transport: undefined }) })] });
+    const { user, engine, rerender } = await open(first);
+    let rejectFirst!: (reason: Error) => void;
+    let resolveSecond!: () => void;
+    engine.on("connect", (params) => new Promise<void>((resolve, reject) => {
+      if ((params as { linkId: string }).linkId === "edge-g1-b") rejectFirst = reject;
+      else resolveSecond = resolve;
+    }));
+
+    await user.click(screen.getByTestId("group-connection-reconnect"));
+    expect(engine.callsTo("connect")).toEqual([{ linkId: "edge-g1-b" }]);
+
+    // Switch to group-2 while group-1's connect is still pending.
+    rerender(<GroupConnection group={second} />);
+    await user.click(screen.getByTestId("group-connection-options"));
+    const retryCarol = screen.getByTestId("group-connection-reconnect");
+    expect(retryCarol).toHaveTextContent("Retry now");
+    expect(retryCarol).not.toHaveAttribute("aria-disabled");
+
+    await user.click(retryCarol);
+    expect(engine.callsTo("connect")).toEqual([{ linkId: "edge-g1-b" }, { linkId: "edge-g2-c" }]);
+    expect(retryCarol).toHaveTextContent("Trying…");
+
+    // Group-1's stale connect rejects: group-2 shows no error and keeps Carol's retry busy until Carol's own call settles.
+    await act(async () => rejectFirst(new Error("You are offline. Go online before reconnecting.")));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(retryCarol).toHaveTextContent("Trying…");
+
+    await act(async () => resolveSecond());
+    expect(retryCarol).toHaveTextContent("Retry now");
   });
 });
 

@@ -9,6 +9,7 @@ import { AppInstallDialog } from "./AppInstallDialog";
 import { Fingerprint } from "./AppIcon";
 import { AppDescription } from "./AppDescription";
 import { appErrorView, appNothingThere, appStoreErrorView, type AppErrorView } from "../../lib/apps/errors";
+import { appsTold } from "../../lib/apps/installed";
 import { date } from "../../lib/identities";
 import { isolate } from "../../lib/ownStatus";
 
@@ -29,7 +30,7 @@ function hostOf(url: string): string {
   try { return new URL(url).host; } catch { return url; }
 }
 
-export function AddAppDialog({ onClose, onStoreAdded, onInstalled }: { onClose: () => void; onStoreAdded: () => void; onInstalled?: (app: InstalledAppView) => void }) {
+export function AddAppDialog({ onClose, onStoreAdded, onInstalled }: { onClose: () => void; onStoreAdded: (before?: number) => void; onInstalled?: (app: InstalledAppView) => void }) {
   const [app, setApp] = useState<{ url: string; preview: AppPreview } | null>(null);
   // An app found: its install screen takes Add's place, and Add goes, its Back and Escape with it. Left open under the
   // install screen, unseen, a second Back went to Add and closed the install screen while it installed.
@@ -37,7 +38,7 @@ export function AddAppDialog({ onClose, onStoreAdded, onInstalled }: { onClose: 
   return <AddLink onClose={onClose} onStoreAdded={onStoreAdded} onApp={setApp} />;
 }
 
-function AddLink({ onClose, onStoreAdded, onApp: setApp }: { onClose: () => void; onStoreAdded: () => void; onApp: (app: { url: string; preview: AppPreview }) => void }) {
+function AddLink({ onClose, onStoreAdded, onApp: setApp }: { onClose: () => void; onStoreAdded: (before?: number) => void; onApp: (app: { url: string; preview: AppPreview }) => void }) {
   const { t } = useI18n();
   const titleId = useId();
   const fieldId = useId();
@@ -110,7 +111,8 @@ function AddLink({ onClose, onStoreAdded, onApp: setApp }: { onClose: () => void
     if (!store) return;
     focusBack();
     setBusy(true); setError(null);
-    try { await engine.call("appStoreAdd", { url: store.url, key: store.key }); onStoreAdded(); onClose(); }
+    const before = appsTold();
+    try { await engine.call("appStoreAdd", { url: store.url, key: store.key }); onStoreAdded(before); onClose(); }
     catch (e) { setError(appStoreErrorView(e, t)); } finally { setBusy(false); }
   };
 

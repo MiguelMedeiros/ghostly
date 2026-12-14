@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { APPS_CAPABILITY, canonicalJsonBytes, fromBase64Url } from "@ghostly/core";
 import { APPS_ENABLED } from "../src/shared/features";
 import { appsChat } from "./helpers/appsChat";
-import { BUNDLE_URL, FakeNet, PUBLISHER, bundle, keyOf, revocation } from "./appsSupport";
+import { BUNDLE_URL, FakeNet, PUBLISHER, STORE_KEY, STORE_URL, bundle, keyOf, revocation, storeFiles } from "./appsSupport";
 // covers: apps.chat.wire
 
 /**
@@ -99,6 +99,16 @@ describe("apps in the engine (apps/1)", () => {
     await expect(call("appOpen", { linkId: "nope", ref, version: "1.0.0" })).rejects.toThrow("No such chat");
   });
 
+  it("on: a chat stopped on a key change opens no app with the contact, now or once it comes back", async () => {
+    const { server, call, contact, contactGot, id, ref } = await setup({ apps: true });
+    await vi.waitFor(() => expect(contact.supportsApps).toBe(true));
+    server.node["links"].get(id)!.pairing = { status: "error", keyMismatch: true, error: "This chat stopped: your contact's key changed." } as never;
+    await expect(call("appOpen", { linkId: id, ref, version: "1.0.0" })).rejects.toThrow("This chat stopped: your contact's key changed.");
+    expect(await call("appIsOpen", { linkId: id, ref })).toBe(false);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(contactGot).toEqual([]);
+  });
+
   it("on: the contact's app without apps/1 (an older app) gets no frame, and a send says so", async () => {
     const { call, contact, contactGot, id, ref } = await setup({ apps: true, contactApps: false });
     expect(contact.sessionOffers.peer).toContain(APPS_CAPABILITY);
@@ -172,6 +182,19 @@ describe("apps in the engine (apps/1)", () => {
     expect(contactGot.at(-1)).toEqual({ app, o: "close" });
   });
 
+  it("on: an install is told to the pages, so another tab's Apps page and cards show it installed", async () => {
+    const net = new FakeNet();
+    const v1 = await bundle({ sources: [BUNDLE_URL] });
+    net.put(BUNDLE_URL, v1.bytes);
+    const { call, server } = await setup({ apps: true, appFetch: net.fetch, ref: `${keyOf(PUBLISHER)}/chess` });
+    const told: string[] = [];
+    server.attach({ post: message => { if (message.kind !== "response") told.push(message.kind); } });
+    await call("appPreview", { url: BUNDLE_URL });
+    expect(told).not.toContain("apps-checked");
+    await call("appInstall", { digest: v1.digest, grant: ["chat"] });
+    expect(told).toContain("apps-checked");
+  });
+
   it("on: a waiting update installed is told to the pages, so another tab's screen drops its Update", async () => {
     const net = new FakeNet();
     const v1 = await bundle({ sources: [BUNDLE_URL] });
@@ -206,6 +229,24 @@ describe("apps in the engine (apps/1)", () => {
     await expect(call("appUpdateAccept", { ref, sequence: 2, added: ["name"] })).rejects.toThrow(/^revoked/);
     expect((await call("appList", undefined)).find((a) => a.ref === ref)!.pending).toBeUndefined();
     expect(told).toContain("apps-checked");
+  });
+
+  it("on: a store added, read again or removed is told to the pages, so another tab's Apps page reads its stores again", async () => {
+    const net = new FakeNet();
+    await net.putStore(await storeFiles());
+    const { call, server } = await setup({ apps: true, appFetch: net.fetch });
+    const told: string[] = [];
+    server.attach({ post: message => { if (message.kind !== "response") told.push(message.kind); } });
+    const key = keyOf(STORE_KEY);
+    await call("appStoreAdd", { url: STORE_URL });
+    expect(told.filter((kind) => kind === "apps-checked")).toHaveLength(1);
+    await call("appStoreRefresh", { key });
+    expect(told.filter((kind) => kind === "apps-checked")).toHaveLength(2);
+    await call("appStoreRemove", { key });
+    expect(told.filter((kind) => kind === "apps-checked")).toHaveLength(3);
+    // A refused Add changed nothing, and tells nothing.
+    await expect(call("appStoreAdd", { url: "https://raw.githubusercontent.com/nobody/none/HEAD/ghostly-store.json" })).rejects.toThrow();
+    expect(told.filter((kind) => kind === "apps-checked")).toHaveLength(3);
   });
 
   it("on: an app opened while the chat is offline says open once the session is live", async () => {
