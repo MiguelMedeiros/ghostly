@@ -1177,6 +1177,38 @@ describe("RelayPushSubscriber live WebSocket and SSE integration", () => {
     expect(sub.isPushed(late.pubKeyZ32)).toBe(true);
   });
 
+  it("keys watched while the SSE handshake is in flight wait for the stream's next turn too", async () => {
+    vi.useFakeTimers();
+    const ids = Array.from({ length: 40 }, () => createIdentity());
+    const urls: string[] = [];
+    const sub = new RelayPushSubscriber({
+      relays: ["https://sse-slow-handshake.test"],
+      createWebSocket: null,
+      fetch: (async (url, init) => {
+        urls.push(String(url));
+        // On a real network keys keep arriving while the relay answers the stream request.
+        await new Promise((r) => setTimeout(r, 250));
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init?.signal?.addEventListener("abort", () => {
+              try { controller.close(); } catch { /* already closed */ }
+            });
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      }) as typeof fetch,
+    });
+    activeCleanups.push(() => sub.close());
+
+    for (const id of ids) {
+      sub.watch(id.pubKeyZ32, () => {});
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    await vi.advanceTimersByTimeAsync(PUSH_SSE_REOPEN_GAP_MS + 500);
+    expect(urls.length).toBeLessThanOrEqual(3);
+    expect(ids.every((id) => sub.isPushed(id.pubKeyZ32))).toBe(true);
+  });
+
   it("sends default 30s WebSocket pings and reconnects silent half-open WebSockets on pong or idle timeout", async () => {
     vi.useFakeTimers();
     const alice = createIdentity();
