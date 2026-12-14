@@ -4,6 +4,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AGENTS_INTRO, KEY_DOCS, SITE, llmsFull, llmsIndex, wispsOf } from "./llms.mjs";
+import { publishedFiles, publishedLinks } from "./doc-links.mjs";
 
 // The reference index and the published copies come from `npm run sync:references` (CI runs it before `npm test`).
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -15,6 +16,17 @@ test("the sync writes llms.txt and llms-full.txt, as the generator makes them", 
   for (const name of ["llms.txt", "llms-full.txt"]) assert.ok(existsSync(resolve(root, "apps/website/public", name)), `apps/website/public/${name}: run npm run sync:references`);
   assert.equal(read("apps/website/public/llms.txt"), llmsIndex(entries, numbering));
   assert.equal(read("apps/website/public/llms-full.txt"), llmsFull(entries, numbering, read));
+});
+
+test("no published document or llms-full.txt keeps a relative link, which would open from /reference/ or the site's root", () => {
+  // Read from where it is served, `../../packages/core/src/frames.ts` or `wisps/400-chat.md` was a 404.
+  const relativeLinks = (text) => [...text.replace(/^```[\s\S]*?^```/gm, "").replace(/`[^`\n]*`/g, "").matchAll(/\]\(([^)\s]+)/g)]
+    .map((m) => m[1])
+    .filter((url) => !/^(?:[a-z][a-z\d+.-]*:|\/|#)/i.test(url));
+  const dir = resolve(root, "apps/website/public/reference");
+  const found = [...readdirSync(dir).filter((name) => name.endsWith(".md")), "../llms-full.txt"]
+    .flatMap((name) => relativeLinks(read(relative(root, join(dir, name)))).map((url) => `${name}: ${url}`));
+  assert.deepEqual(found, []);
 });
 
 test("llms.txt follows the convention: an H1, a summary, then sections of links", () => {
@@ -40,7 +52,8 @@ test("every WISP is in llms.txt with its title, page and line, and in llms-full.
     assert.ok(index.includes(`- [${wisp.title}](${SITE}/wisps/${wisp.slug}): ${wisp.benefit}`), `${wisp.file} in llms.txt`);
     assert.ok(full.includes(`<!-- Source: ${SITE}/reference/${wisp.file} -->\n\n# ${wisp.title}\n`), `${wisp.file} in llms-full.txt`);
   }
-  for (const path of KEY_DOCS) assert.ok(full.includes(read(path).trim()), `${path} in llms-full.txt`);
+  const published = publishedFiles(entries.map((e) => e.sourcePath), numbering);
+  for (const path of KEY_DOCS) assert.ok(full.includes(publishedLinks(read(path), path, published).trim()), `${path} in llms-full.txt`);
 });
 
 test("llms-full.txt is llms.txt, then the agent guides and the CLI reference before the WISPs", () => {

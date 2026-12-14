@@ -123,13 +123,14 @@ describe("chats", () => {
     // Found in a bug hunt: only the token (`group2/…`) was given, which nobody can tap in a chat; `invite create` gives both.
     const { ctx, node } = fake();
     const token = "group2/g2/entrykey";
-    Object.assign(node, { createGroup: vi.fn(async () => ({ groupId: "g2" })), enableGroupLink: vi.fn(async () => ({ link: token })), disableGroupLink: vi.fn(async () => undefined) });
+    Object.assign(node, { createGroup: vi.fn(async () => ({ groupId: "g2" })), enableGroupLink: vi.fn(async () => ({ link: token })), disableGroupLink: vi.fn(async () => undefined), groupLinkTaken: vi.fn(() => 1) });
     const url = `https://app.ghostly.tools/#/join/${token}`;
     expect(await callApi(ctx, "group.create", { name: "Club", profile: "community" })).toEqual({ group: "g2", link: token, url });
     expect(await callApi(ctx, "group.link", { group: "g1" })).toEqual({ group: "g1", link: token, url });
-    expect(await callApi(ctx, "group.link", { group: "g1", reset: true })).toEqual({ group: "g1", link: token, url });
+    // A new link, or one turned off, says whether an edge took it yet (`group link` waits for one in a one-shot).
+    expect(await callApi(ctx, "group.link", { group: "g1", reset: true })).toEqual({ group: "g1", link: token, url, sent: true, edges: 1 });
     // No link, no address: a private group made without one, a link turned off.
-    expect(await callApi(ctx, "group.link", { group: "g1", on: false })).toEqual({ group: "g1", link: null });
+    expect(await callApi(ctx, "group.link", { group: "g1", on: false })).toEqual({ group: "g1", link: null, sent: true, edges: 1 });
   });
 
   // A group's name has the same refusals: it said "1 to 64 characters on one line" to a name of two invisible ones.
@@ -259,6 +260,28 @@ describe("chats", () => {
     expect(findGroup([room], room.id).id).toBe(room.id);
     expect(() => findGroup([room], `${room.id} `)).toThrow(/No group/);
     expect(() => findGroup([room], "rrr\u200b")).toThrow(/No group/);
+  });
+
+  it("a ref shaped as a group's id is only ever an id: one no group has is no group, not another group's name", () => {
+    // The id of a group left or forgotten (a bot kept it from an event) names nothing: a former co-member knows it and
+    // can name another group so, and every later `group:<id>` would act on that group.
+    const GONE = "Q2xpZW50X0dyb3VwX0lkXz";
+    const theirs = { ...group, id: "t".repeat(22), name: GONE, status: "active" } as unknown as GroupView;
+    const invite = { ...group, id: "i".repeat(22), name: GONE, status: undefined, invitation: {} } as unknown as GroupView;
+    for (const groups of [[theirs], [invite]]) {
+      for (const ref of [GONE, `group:${GONE}`, ` ${GONE} `, `${GONE}\u200b`, GONE.toLowerCase(), `group:${GONE.toUpperCase()}`]) {
+        expect(() => findGroup(groups, ref), ref).toThrow(expect.objectContaining({ code: "not_found" }));
+        expect(() => findChatOrGroup([], groups, ref), ref).toThrow(expect.objectContaining({ code: "not_found" }));
+      }
+      // Its own id still names it.
+      expect(findGroup(groups, groups[0].id)).toBe(groups[0]);
+      expect(findGroup(groups, `group:${groups[0].id}`)).toBe(groups[0]);
+      expect(findChatOrGroup([], groups, `group:${groups[0].id}`)).toEqual({ group: groups[0] });
+    }
+    // A name of another shape, and a prefix of an id, still find it.
+    const named = { ...theirs, name: "Team" } as unknown as GroupView;
+    expect(findGroup([named], "team")).toBe(named);
+    expect(findGroup([named], "group:tttt")).toBe(named);
   });
 
   it("a contact's own name never takes what names a group: the group's id is the group, its name or a prefix is refused", () => {

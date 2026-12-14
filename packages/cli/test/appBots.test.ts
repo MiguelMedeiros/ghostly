@@ -66,6 +66,10 @@ describe("two bots that serve the same app", { timeout: 180_000 }, () => {
       expect(ok(await as(dir, "app", "serve", bundle, "--grant", "chat"))).toMatchObject({ served: { ref: REF, digest: vector.read.digest, granted: ["chat"] } });
       // A one-shot holds nothing open.
       error(await as(dir, "app", "open", "nobody", "chess"), "unavailable", 1);
+      // No daemon runs yet: no contact is offered apps/1, and there is no daemon to restart.
+      const alone = ok(await as(dir, "app", "served"));
+      expect(alone).toMatchObject({ apps: [{ ref: REF }], offered: false });
+      expect(alone).not.toHaveProperty("restart");
       const daemon = new Running(["--home", dir, "daemon"], env);
       running.push(daemon);
       await daemon.waitFor((l) => l.daemon === "ready");

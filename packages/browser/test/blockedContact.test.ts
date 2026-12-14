@@ -59,12 +59,14 @@ vi.mock("@ghostly/core", async (importOriginal) => {
     setTyping = vi.fn();
     setStatus = vi.fn();
     refreshServices = vi.fn(async () => {});
+    request = vi.fn(async () => ({ status: 200, headers: [], body: (async function* () {})(), bytes: async () => new Uint8Array() }));
     confirmPair = vi.fn(async () => {});
     peerAllowsPayment = vi.fn(() => true);
     peerChoosesPayment = vi.fn(() => true);
     allowsPayment = vi.fn(() => true);
     dhtHolds = vi.fn(() => false);
     withdrawDht = vi.fn(async () => {});
+    failAppRange = vi.fn();
     constructor(readonly options: GhostLinkOptions) { links.push(this as never); }
   }
   return { ...actual, GhostLink: RecordedLink };
@@ -96,6 +98,31 @@ beforeEach(async () => {
 afterEach(async () => { for (const node of nodes.splice(0)) await node.shutdown(); vi.restoreAllMocks(); });
 
 describe("a blocked contact", () => {
+  it("is neither served nor told the services shared with it, nor asked by an open view; unblocked, it has them again", async () => {
+    const chat = row(), other = row();
+    const { node, linkOf } = await started(chat, other);
+    const { serviceId } = node.addService({ name: "Notes", target: "http://127.0.0.1:8080" });
+    for (const key of [chat.peerPubKeyZ32!, other.peerPubKeyZ32!]) node.setServiceShared({ serviceId, peerPubKeyZ32: key, shared: true });
+    const served = node.hostedService(serviceId, chat.peerPubKeyZ32!)!;
+    expect(served.revoked.aborted).toBe(false);
+    linkOf(chat.id).refreshServices.mockClear();
+
+    await node.setContactBlocked({ peerPubKeyZ32: chat.peerPubKeyZ32!, blocked: true });
+    expect(served.revoked.aborted).toBe(true);
+    expect(linkOf(chat.id).refreshServices).toHaveBeenCalled();
+    expect(node.advertisedServices(chat.peerPubKeyZ32!).map((s) => s.id)).not.toContain(serviceId);
+    expect(node.hostedService(serviceId, chat.peerPubKeyZ32!)).toBeUndefined();
+    await expect(node.request(chat.peerPubKeyZ32!, "their-app", { method: "GET", path: "/", headers: [] } as never)).rejects.toMatchObject({ code: "blocked" });
+    expect((linkOf(chat.id) as unknown as { request: ReturnType<typeof vi.fn> }).request).not.toHaveBeenCalled();
+    // Someone else's grant is untouched.
+    expect(node.hostedService(serviceId, other.peerPubKeyZ32!)).toBeDefined();
+
+    await node.setContactBlocked({ peerPubKeyZ32: chat.peerPubKeyZ32!, blocked: false });
+    expect(node.advertisedServices(chat.peerPubKeyZ32!).map((s) => s.id)).toContain(serviceId);
+    expect(node.hostedService(serviceId, chat.peerPubKeyZ32!)?.revoked.aborted).toBe(false);
+    await node.request(chat.peerPubKeyZ32!, "their-app", { method: "GET", path: "/", headers: [] } as never);
+  });
+
   it("sends nothing that is kept, notified or rung, in every chat with its key; the chat keeps what it had", async () => {
     const chat = row(), again = row({ peerPubKeyZ32: undefined }), other = row();
     again.peerPubKeyZ32 = chat.peerPubKeyZ32;
@@ -199,6 +226,8 @@ describe("a blocked contact", () => {
     await peer.onAppRangeTask?.({} as never);
     expect(events.onAppFrame).not.toHaveBeenCalled();
     expect(asked).not.toHaveBeenCalled();
+    // Refused, so the place the ask took among its app's frees.
+    expect((linkOf(chat.id) as unknown as { failAppRange: ReturnType<typeof vi.fn> }).failAppRange).toHaveBeenCalledWith({}, "gone");
   });
 
   it("joins no group of mine by accepting an invitation made before the block; unblocked, its accept comes in", async () => {

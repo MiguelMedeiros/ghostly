@@ -309,21 +309,22 @@ function inNoticeOrder<T>(task: () => Promise<T>): Promise<T> {
  * one's (`notice:<id>`), so a click opens it. A chat's next one takes the place of the one before, as a burst's do in a tab,
  * also when the burst's messages are asked for at once.
  */
-function showNotice(body: string, chat?: string, own?: string): Promise<void> {
-  return inNoticeOrder(() => showNoticeNow(body, chat, own));
+function showNotice(body: string, chat?: string, own?: string, sound = false): Promise<void> {
+  return inNoticeOrder(() => showNoticeNow(body, chat, own, sound));
 }
 
 /**
  * `own`: the id the peer gave it (a ringing call's), which it takes back (`unnotify`). It is marked (`ring:<id>`) so a
- * message of its chat gets a notification of its own, as in a tab, and does not take the call's place.
+ * message of its chat gets a notification of its own, as in a tab, and does not take the call's place. `sound`: the
+ * system's, in place of the one a tab would have played; a tab's own notification is silent, as it plays its own.
  */
-async function showNoticeNow(body: string, chat?: string, own?: string): Promise<void> {
+async function showNoticeNow(body: string, chat?: string, own?: string, sound = false): Promise<void> {
   if (!chrome.notifications) return;
   const kept = chat && !own ? await chrome.storage.session.get(null).catch(() => ({}) as Record<string, unknown>) : {};
   const chats = (key: string) => key.startsWith("notice:") && kept[key] === chat && !(`ring:${key.slice("notice:".length)}` in kept);
   const id = own ?? Object.keys(kept).find(chats)?.slice("notice:".length) ?? crypto.randomUUID();
   if (chat) await chrome.storage.session.set({ [`notice:${id}`]: chat, ...(own && { [`ring:${id}`]: true }) });
-  await chrome.notifications.create(id, { type: "basic", iconUrl: chrome.runtime.getURL("icons/128.png"), title: "Ghostly", message: body, silent: true });
+  await chrome.notifications.create(id, { type: "basic", iconUrl: chrome.runtime.getURL("icons/128.png"), title: "Ghostly", message: body, silent: !sound });
 }
 
 /** The peer's notification `id` (a ring's, `showNotice`'s `own`) is over: it leaves the system's list, and its chat with it. */
@@ -391,7 +392,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
   if (message.type === "notify") {
     if (typeof message.body !== "string" || !message.body || (message.chat !== undefined && typeof message.chat !== "string")) return false;
     if (message.id !== undefined && (typeof message.id !== "string" || !NOTICE_ID.test(message.id))) return false;
-    void showNotice(message.body.slice(0, 200), message.chat, message.id).catch(() => {}).then(() => sendResponse(true));
+    void showNotice(message.body.slice(0, 200), message.chat, message.id, message.sound === true).catch(() => {}).then(() => sendResponse(true));
     return true;
   }
   if (message.type === "unnotify") {
@@ -540,6 +541,11 @@ async function viewerAnswer(headers: [string, string][], bodyB64: string, resour
 const LINK_SPACING_MS = 2_000;
 const LINKS_PER_TAB = 20;
 const linksOpened = new Map<number, { count: number; last: number }>();
+/**
+ * Whether the last link went out too short a while ago (`since` ms). One dated after now (the device clock went back
+ * since) is long ago: kept, every link the tab opens would be dropped for as long as the clock went back.
+ */
+const openedJustNow = (since: number) => since >= 0 && since < LINK_SPACING_MS;
 
 /**
  * Where a link the app opens in a new window goes, as on the web and Desktop: a plain http(s) link to another site, in
@@ -567,7 +573,7 @@ async function openOutside(tabId: number, url: unknown, userGesture: unknown): P
   if (userGesture !== true || !link) return;
   const now = Date.now();
   const opened = linksOpened.get(tabId) ?? { count: 0, last: -Infinity };
-  if (opened.count >= LINKS_PER_TAB || now - opened.last < LINK_SPACING_MS) return;
+  if (opened.count >= LINKS_PER_TAB || openedJustNow(now - opened.last)) return;
   // Counted before the read below, so a second ask meanwhile is spaced from this one.
   linksOpened.set(tabId, { count: opened.count + 1, last: now });
   if (!(await bindingOf(tabId))) return;
