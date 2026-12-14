@@ -138,13 +138,6 @@ export async function measureVoice(path: string): Promise<{ voice: VoiceMeasure 
   return voice ? { voice } : { problem: "no sound in it", notSound: true };
 }
 
-/** The whole sound in `path`, in memory. */
-export async function decodeSound(path: string): Promise<Sound> {
-  const collector = new Collector();
-  await streamSound(path, collector);
-  return collector.sound();
-}
-
 /** Decodes the sound in `path` into `sink`, by this module's decoders or else ffmpeg. */
 export async function streamSound(path: string, sink: SoundSink): Promise<void> {
   let own: Error | undefined;
@@ -163,37 +156,40 @@ export async function streamSound(path: string, sink: SoundSink): Promise<void> 
   }
 }
 
-/** The sound in a file this module decodes itself, or null for a kind it leaves to ffmpeg. */
-export async function decodeBytes(bytes: Uint8Array): Promise<Sound | null> {
-  const collector = new Collector();
-  return (await streamBytes(bytes, collector)) ? collector.sound() : null;
-}
-
 type Kind = "wav" | "webm" | "ogg" | "mp3" | null;
+
+/**
+ * An AAC frame in ADTS (a plain .aac): MPEG audio's frame sync with the layer bits 00, which MPEG audio reserves. Read
+ * as an MP3, a 7.3 s note measured 0.3 s of noise the MP3 decoder found in it; ffmpeg reads it.
+ */
+const adts = (bytes: Uint8Array, at = 0) => bytes[at] === 0xff && (bytes[at + 1]! & 0xf6) === 0xf0;
 
 /** The kind of sound a file's first bytes say it is, of those this module decodes itself. */
 function kindOf(head: Uint8Array): Kind {
   if (ascii(head, 0, 4) === "RIFF" && ascii(head, 8, 4) === "WAVE") return "wav";
   if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) return "webm";
   if (ascii(head, 0, 4) === "OggS") return "ogg";
-  if (ascii(head, 0, 3) === "ID3" || (head[0] === 0xff && (head[1]! & 0xe0) === 0xe0)) return "mp3";
+  if (ascii(head, 0, 3) === "ID3" || (head[0] === 0xff && (head[1]! & 0xe0) === 0xe0 && !adts(head))) return "mp3";
   return null;
 }
 
-/** Feeds `sink` the sound of a kind this module decodes itself; false for a kind it leaves to ffmpeg. */
-async function streamBytes(bytes: Uint8Array, sink: SoundSink): Promise<boolean> {
-  const kind = kindOf(bytes);
-  if (kind === "wav") { streamWav(bytes, sink); return true; }
-  if (kind === "mp3") { await streamMp3(slices(bytes, MP3_PIECE), sink); return true; }
-  return kind ? streamOpusOf(kind, bytes, sink) : false;
+/** Where the sound starts after an ID3v2 tag (its size is four 7-bit bytes; a footer adds 10). */
+function afterId3(head: Uint8Array): number {
+  return 10 + (((head[6]! & 0x7f) << 21) | ((head[7]! & 0x7f) << 14) | ((head[8]! & 0x7f) << 7) | (head[9]! & 0x7f)) + (head[5]! & 0x10 ? 10 : 0);
 }
 
-/** As `streamBytes`, reading the file only as far as its decoder goes; a kind left to ffmpeg is not read past its head. */
+/**
+ * Feeds `sink` the sound of a kind this module decodes itself, reading the file only as far as its decoder goes; false
+ * for a kind it leaves to ffmpeg, not read past its head.
+ */
 async function streamFile(path: string, sink: SoundSink): Promise<boolean> {
   const file = await open(path);
   try {
     const { size } = await file.stat();
-    const kind = kindOf(await readAt(file, 0, Math.min(size, 12)));
+    const head = await readAt(file, 0, Math.min(size, 12));
+    let kind = kindOf(head);
+    // An ID3 tag goes before AAC in ADTS too: what follows it says which.
+    if (kind === "mp3" && head.length >= 10 && ascii(head, 0, 3) === "ID3" && adts(await readAt(file, afterId3(head), 2))) kind = null;
     if (kind === "wav") { await streamWavFile(file, size, sink); return true; }
     if (kind === "mp3") { await streamMp3(piecesOf(file, size, MP3_PIECE), sink); return true; }
     if (!kind) return false;
@@ -222,10 +218,6 @@ async function readAt(file: FileHandle, at: number, length: number, into = Buffe
   return into.subarray(0, got);
 }
 
-function* slices(bytes: Uint8Array, piece: number): Generator<Uint8Array> {
-  for (let at = 0; at < bytes.length; at += piece) yield bytes.subarray(at, at + piece);
-}
-
 /** The file in pieces of `piece` bytes, each read into the same buffer once the one before is used. */
 async function* piecesOf(file: FileHandle, size: number, piece: number): AsyncGenerator<Uint8Array> {
   const buffer = Buffer.allocUnsafe(piece);
@@ -249,12 +241,6 @@ function mix(channels: readonly Float32Array[], length: number): Float32Array {
 
 // ---------- WAV ----------
 
-/** PCM (8, 16, 24 or 32 bit) or float (32 or 64 bit) WAV. A data chunk whose size is unknown (a pipe) runs to the end. */
-export function decodeWav(bytes: Uint8Array): Sound {
-  const collector = new Collector();
-  streamWav(bytes, collector);
-  return collector.sound();
-}
 
 /** The channels and rates a WAV's sound may have (ffmpeg's DSD at 705.6 kHz among them). */
 const WAV_MAX_CHANNELS = 255;
@@ -305,17 +291,10 @@ function sampleReader(view: DataView, format: number, bits: number): ((at: numbe
 /** Frames of a channel each pushed at a time: few enough to keep nothing large, many enough for few calls. */
 const PIECE_FRAMES = 4096;
 
-function streamWav(bytes: Uint8Array, sink: SoundSink): void {
-  const header = wavHeader(bytes);
-  if (!header) throw new NotSound("a WAV without sound");
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const read = sampleReader(view, header.format, header.bits);
-  if (!read) throw new Error(`a WAV in a format not read here (${header.format}, ${header.bits} bit)`);
-  sink.start(header.sampleRate);
-  pushWavFrames(view, header.from, Math.min(bytes.length, header.to), header.channels, header.bits / 8, read, sink);
-}
-
-/** As `streamWav`, reading the file a piece of frames at a time until the sink wants no more. */
+/**
+ * PCM (8, 16, 24 or 32 bit) or float (32 or 64 bit) WAV, read a piece of frames at a time until the sink wants no
+ * more. A data chunk whose size is unknown (a pipe) runs to the end.
+ */
 async function streamWavFile(file: FileHandle, size: number, sink: SoundSink): Promise<void> {
   let header: ReturnType<typeof wavHeader> = null;
   for (let length = HEAD_BYTES; !header; length *= 2) {
@@ -503,12 +482,6 @@ export function demuxOgg(bytes: Uint8Array): OpusStream | null {
   return { head, channels: head[9] ?? 1, frames, endGranule };
 }
 
-export async function decodeOpus(stream: OpusStream): Promise<Sound> {
-  const collector = new Collector();
-  await streamOpus(stream, collector);
-  return collector.sound();
-}
-
 /** Opus frames decoded at a time: about 2 s of sound at 20 ms a frame. */
 const OPUS_BATCH = 100;
 
@@ -533,6 +506,8 @@ async function streamOpus(stream: OpusStream, sink: SoundSink): Promise<void> {
       const length = Math.min(decoded.samplesDecoded, left);
       left -= length;
       if (!sink.push(decoded.channelData, length)) return;
+      // The daemon's other work goes on between batches: a 14-minute note decoded in one turn held it 2.2 s.
+      await new Promise((resolve) => setImmediate(resolve));
     }
   } finally {
     decoder.free();
@@ -541,14 +516,11 @@ async function streamOpus(stream: OpusStream, sink: SoundSink): Promise<void> {
 
 // ---------- MP3 ----------
 
-export async function decodeMp3(bytes: Uint8Array): Promise<Sound> {
-  const collector = new Collector();
-  await streamMp3(slices(bytes, MP3_PIECE), collector);
-  return collector.sound();
-}
-
-/** MP3 bytes handed to the decoder at a time: about 16 s of a 128 kbit/s file. */
-const MP3_PIECE = 256 * 1024;
+/**
+ * MP3 bytes handed to the decoder at a time, each in a turn of its own (a read between them): about 1 s of a 128 kbit/s
+ * file, 16 s of a voice note's 8 kbit/s. At 256 KiB, a 8 kbit/s piece was over four minutes, decoded in one turn.
+ */
+const MP3_PIECE = 16 * 1024;
 
 /** The MP3 in `pieces`, decoded one at a time (the decoder copies each in before the next is asked for). */
 async function streamMp3(pieces: Iterable<Uint8Array> | AsyncIterable<Uint8Array>, sink: SoundSink): Promise<void> {

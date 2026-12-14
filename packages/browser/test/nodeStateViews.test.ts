@@ -22,12 +22,12 @@ function engine() {
   const node = new GhostlyNode(events, { automaticWallets: false });
   nodes.push(node);
   /** The next state the engine pushes. */
-  const next = async (): Promise<EngineState> => {
+  const next = async (timeout = 1_000): Promise<EngineState> => {
     const before = events.onState.mock.calls.length;
-    await vi.waitFor(() => expect(events.onState.mock.calls.length).toBeGreaterThan(before));
+    await vi.waitFor(() => expect(events.onState.mock.calls.length).toBeGreaterThan(before), { timeout });
     return events.onState.mock.calls.at(-1)![0] as EngineState;
   };
-  return { node, next };
+  return { node, next, events };
 }
 const view = (state: EngineState, id: string) => state.links.find(link => link.id === id)!;
 
@@ -71,7 +71,7 @@ describe("the state a change of one chat pushes", () => {
     const a = await addChat(node, "Alice"), b = await addChat(node, "Bob");
     node["emitState"]();
     const first = await next();
-    await node["storeMessage"]({ linkId: a.id, id: "peer_1", text: "hi", sender: "peer", timestamp: 1_000, via: "datalink" });
+    await node["storeMessage"]({ linkId: a.id, id: "peer_msg1", text: "hi", sender: "peer", timestamp: 1_000, via: "datalink" });
     const second = await next();
     expect(view(second, a.id).lastMessageAt).toBeGreaterThan(0);
     expect(view(second, b.id)).toBe(view(first, b.id));
@@ -81,6 +81,127 @@ describe("the state a change of one chat pushes", () => {
     expect(third.transfers.f1.transferred).toBe(5);
     expect(view(third, a.id)).toBe(view(second, a.id));
     expect(view(third, b.id)).toBe(view(second, b.id));
+  });
+
+  it("builds only the chat a files/3 transfer moves in for its progress, and no group", async () => {
+    const { node, next } = engine();
+    const a = await addChat(node, "Alice"), b = await addChat(node, "Bob");
+    let built = 0;
+    node["groups"].views = () => { built++; return []; };
+    node["emitState"]();
+    await next();
+    built = 0;
+    const record = { id: "w1", direction: "out", state: "active", confirmed: 0, file: { name: "x.bin", size: 1_000, mime: "application/octet-stream", timestamp: 1_000 } } as never;
+    // A send going on, then its progress (the receiver's acks): 4 states a second for as long as it moves.
+    node["fileDesk"]["changed"](b.id, record, 0, false);
+    const second = await next();
+    built = 0;
+    node["fileDesk"]["changed"](b.id, record, 500, true);
+    const third = await next();
+    expect(Object.values(third.transfers).map(t => t.transferred)).toEqual([500]);
+    expect(view(third, a.id)).toBe(view(second, a.id));
+    // Its own chat's view is built again: it shows the room the contact said it has for files (`peerFileRoom`).
+    expect(view(third, b.id)).not.toBe(view(second, b.id));
+    expect(built).toBe(0);
+  });
+
+  it("builds no chat and no group for a group file's progress", async () => {
+    const { node, next } = engine();
+    const a = await addChat(node, "Alice");
+    let built = 0;
+    node["groups"].views = () => { built++; return []; };
+    node["emitState"]();
+    const first = await next();
+    built = 0;
+    // A file a member sent coming in: its progress, 4 states a second for as long as it moves.
+    node["groups"]["files"]!["show"]({ id: "gf1" } as never, { state: "transferring", transferred: 500, size: 1_000, direction: "in" }, 250);
+    const second = await next();
+    expect(second.transfers.gf1?.transferred).toBe(500);
+    expect(view(second, a.id)).toBe(view(first, a.id));
+    expect(built).toBe(0);
+  });
+
+  it("builds only the chat whose round trip moved, and no group", async () => {
+    const { node, next } = engine();
+    const a = await addChat(node, "Alice"), b = await addChat(node, "Bob");
+    let built = 0;
+    node["groups"].views = () => { built++; return []; };
+    node["emitState"]();
+    const first = await next();
+    built = 0;
+    // A pong on Bob's chat (every 15 s on each live chat) whose round trip moved: in his chat's connection story.
+    node["noteRtt"](node["links"].get(b.id)!, 120);
+    const second = await next();
+    expect(view(second, a.id)).toBe(view(first, a.id));
+    expect(view(second, b.id)).not.toBe(view(first, b.id));
+    expect(built).toBe(0);
+  });
+
+  it("builds no chat and no group for a shared app's request counts", async () => {
+    const { node, next } = engine();
+    const a = await addChat(node, "Alice");
+    let built = 0;
+    node["groups"].views = () => { built++; return []; };
+    node["services"] = [{ id: "s1", name: "Notes", target: "http://localhost:3400", enabled: true, createdAt: 1, sharedWith: [a.peerPubKeyZ32] }];
+    node["emitState"]();
+    const first = await next();
+    built = 0;
+    // A contact's page loading its assets: many requests, one state a second carries their count.
+    for (let i = 0; i < 3; i++) expect(node["hostedService"]("s1", a.peerPubKeyZ32)).toBeDefined();
+    const second = await next(3_000);
+    expect(second.services.find(s => s.id === "s1")?.requests).toBe(3);
+    expect(view(second, a.id)).toBe(view(first, a.id));
+    expect(built).toBe(0);
+  });
+
+  it("builds only the chat a contact offers a files/3 file in, for the state sent at once and the one after it, and no group", async () => {
+    const { node, next, events } = engine();
+    const a = await addChat(node, "Alice"), b = await addChat(node, "Bob");
+    let built = 0;
+    node["groups"].views = () => { built++; return []; };
+    node["emitState"]();
+    const first = await next();
+    built = 0;
+    const record = { id: "w2", direction: "in", state: "active", confirmed: 0, file: { name: "y.jpg", size: 1_000, mime: "image/jpeg", timestamp: 1_000 } } as never;
+    // A contact's new file: its transfer goes to the app at once (`flushState`), and a state follows it; two per file of
+    // an album, and each built every chat's and group's view (45 ms at 2,000 chats) and cost each extension tab a copy.
+    const states = events.onState;
+    const before = states.mock.calls.length;
+    node["fileDesk"]["changed"](b.id, record, 0, false);
+    expect(states.mock.calls.length).toBe(before + 1);
+    const flushed = states.mock.calls.at(-1)![0] as EngineState;
+    const after = await next();
+    for (const state of [flushed, after]) {
+      expect(Object.values(state.transfers)).toHaveLength(1);
+      expect(view(state, a.id)).toBe(view(first, a.id));
+    }
+    expect(view(flushed, b.id)).not.toBe(view(first, b.id));
+    expect(built).toBe(0);
+  });
+
+  it("builds only its chat, and no group, for each step of a files/3 file sent or received that is not its progress", async () => {
+    const { node, next } = engine();
+    const a = await addChat(node, "Alice"), b = await addChat(node, "Bob");
+    let built = 0;
+    node["groups"].views = () => { built++; return []; };
+    node["emitState"]();
+    const first = await next();
+    built = 0;
+    const file = { name: "y.jpg", size: 1_000, mime: "image/jpeg", timestamp: 1_000 };
+    // A file sent goes queued, asked about, under way, done; one received is offered, then done. Each step but its
+    // progress built every chat's and group's view: four states of all of them for each small file sent (~100 ms at
+    // 2,000 chats), and each extension tab a copy of every view.
+    const steps = [
+      ...(["queued", "asking", "active", "done"] as const).map(state => ({ id: "w1", direction: "out", state, confirmed: state === "done" ? 1_000 : 0, file })),
+      ...(["active", "done"] as const).map(state => ({ id: "w2", direction: "in", state, confirmed: state === "done" ? 1_000 : 0, file })),
+    ];
+    for (const record of steps) {
+      node["fileDesk"]["changed"](b.id, record as never, record.confirmed, false);
+      const state = await next();
+      expect(view(state, a.id)).toBe(view(first, a.id));
+      if (record.direction === "out") expect(state.transfers[`${b.id}-out-w1`]?.state).toBe(record.state === "done" ? "done" : "transferring");
+    }
+    expect(built).toBe(0);
   });
 
   it("keeps every group's view for a change of a 1:1 chat's own, and builds them again for a contact's name or a group's change", async () => {
@@ -94,7 +215,7 @@ describe("the state a change of one chat pushes", () => {
     const first = await next();
     built = 0;
     // A message, the contact typing, a delivery mark: nothing a group shows.
-    await node["storeMessage"]({ linkId: a.id, id: "peer_1", text: "hi", sender: "peer", timestamp: 1_000, via: "datalink" });
+    await node["storeMessage"]({ linkId: a.id, id: "peer_msg1", text: "hi", sender: "peer", timestamp: 1_000, via: "datalink" });
     const second = await next();
     expect(built).toBe(0);
     expect(second.groups[0]).toBe(first.groups[0]);

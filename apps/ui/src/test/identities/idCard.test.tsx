@@ -1,6 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { AddIdCardFace, IdCardFace } from "../../components/identities/IdCardFace";
+import { contactBadges } from "../../components/identities/contactBadges";
 import { contactGhostlyCard, ghostlyCard, idCard, idCardTone, machineLine, receivedIdCard, shortKey } from "../../components/identities/idCard";
 import type { Translate } from "../../contexts/I18nContext";
 import { date } from "../../lib/identities";
@@ -97,6 +98,18 @@ describe("what an ID card says", () => {
     const hidden = receivedView({ display: { ...keyserver, name: "‏ ​" }, verified: { subject: "example.org", source: "DNS TXT record", display: { name: "Alice‮", source: "Self-described", fetchedAt: 1 } } });
     expect(receivedIdCard(hidden, now()).name).toBe("Alice");
     expect(receivedIdCard(receivedView({ display: { ...keyserver, name: "​" } }), now()).name).toBeUndefined();
+  });
+
+  it("counts a contact's last days the same on its card and on its mark, in whole days and never in hours", () => {
+    const t = now();
+    // The proof clock draws them again only where a whole day is left, so a count in hours would stay as drawn for hours.
+    for (const [hours, days] of [[48, "2 days"], [47, "2 days"], [30, "2 days"], [24, "1 day"], [12, "1 day"], [1, "1 day"]] as const) {
+      const r = receivedView({ verifiedAt: t - 28 * DAY, checkedAt: t - 3600, expiresAt: t + hours * 3600 });
+      const card = receivedIdCard(r, t);
+      const [mark] = contactBadges([r], { now: t, language: "en" });
+      expect(card).toMatchObject({ status: "expiring", statusLabel: `Expires in ${days}` });
+      expect(mark).toMatchObject({ state: "expiring", stateText: `verified 1 hr. ago, expires in ${days}` });
+    }
   });
 });
 

@@ -11,12 +11,14 @@
  * as the person chooses; a `full` app covers the whole chat, with Back to it, and never sits beside it.
  */
 import { useSyncExternalStore } from "react";
+import { appFingerprint, appRefPublisher } from "@ghostly/core";
 import type { RunningApp } from "./broker";
 import type { AppTakedown } from "./open";
 import type { Translate } from "../../locales/translate";
 import type { InstalledAppView } from "@ghostly/browser/engine/apps";
 import type { OpenAppOptions } from "./open";
 import { MOBILE_QUERY } from "../../hooks/useIsMobile";
+import { isolate } from "../ownStatus";
 
 export interface ChatApp {
   ref: string;
@@ -28,12 +30,14 @@ export interface ChatApp {
   /** Where its manifest says it shows: `full` covers the whole chat, with Back to it, at every width. */
   view: "chat" | "full";
   running: RunningApp;
-  /** Opened with "Run anyway" (a version a store removed): Open again opens it the same way. */
+  /** Opened with "Run anyway" (a version a store removed): this run's alone, Open again asks without it. */
   runAnyway?: boolean;
   /** Stopped by the client, for this reason: the panel says why until the person closes it (WISP 1200 § Takedowns). */
   stopped?: AppTakedown;
   /** It lets the contact's app read a file now (WISP 1200 § A read lane to the contact): the header says so. */
   serving?: boolean;
+  /** Called once it leaves the chat (closed, or another app or Open again in its place): a stopped one's opener lets it go. */
+  release?: () => void;
 }
 
 /** The chat's contact as its header shows them. */
@@ -51,6 +55,11 @@ interface Slot {
 }
 
 const slots = new Map<string, Slot>();
+/**
+ * Who the contact was in each chat whose panel showed, kept once the panel goes: a Desktop app's window outlives its
+ * chat page, and its title still names the contact while the app serves them a file.
+ */
+const contacts = new Map<string, AppContact>();
 const apps = new Map<string, ChatApp>();
 const listeners = new Set<() => void>();
 let sessions: readonly string[] = [];
@@ -66,7 +75,7 @@ function changed() {
  * running there stops. Called again as the contact's name changes.
  */
 export function registerAppSlot(linkId: string, slot: Slot | null): void {
-  if (slot) { slots.set(linkId, slot); return; }
+  if (slot) { slots.set(linkId, slot); contacts.set(linkId, slot.contact); return; }
   slots.delete(linkId);
   const app = apps.get(linkId);
   if (app?.stopped) setChatApp(linkId, null);
@@ -77,9 +86,9 @@ export function appSlot(linkId: string): HTMLElement | undefined {
   return slots.get(linkId)?.box;
 }
 
-/** Who the contact is in `linkId`, as its chat shows them. */
+/** Who the contact is in `linkId`, as its chat shows them, or last showed them once it closed. */
 export function appContact(linkId: string): AppContact | undefined {
-  return slots.get(linkId)?.contact;
+  return contacts.get(linkId);
 }
 
 export function chatApp(linkId: string): ChatApp | undefined {
@@ -87,9 +96,41 @@ export function chatApp(linkId: string): ChatApp | undefined {
 }
 
 export function setChatApp(linkId: string, app: ChatApp | null): void {
+  const was = apps.get(linkId);
   if (app) apps.set(linkId, app);
   else if (!apps.delete(linkId)) return;
+  if (was?.release && was.release !== app?.release) was.release();
   changed();
+}
+
+/**
+ * Each chat's presses, in the order pressed: an Open (`webOpener.ts`), or "Back to <app>" on the one running there
+ * (`ChatAppResume`). An Open counts as the person's choice only once nothing can refuse it any more (`noteChoice`):
+ * one refused (revoked, offline, locked) chose nothing, so an older one still on its way there still opens.
+ */
+const pressed = new Map<string, number>();
+/** The newest press that counted as the person's choice in each chat (`noteChoice`). */
+const choices = new Map<string, number>();
+
+/** An Open pressed in the chat `linkId`: its place in the order pressed, not a choice yet (`noteChoice`). */
+export function pressTurn(linkId: string): number {
+  const turn = (pressed.get(linkId) ?? 0) + 1;
+  pressed.set(linkId, turn);
+  return turn;
+}
+
+/**
+ * The person chose what runs in the chat `linkId` now (`turn`, from `pressTurn`; a new press when not given): an open
+ * pressed before it, still on its way there, starts nothing. Call it only once `isNewestChoice(linkId, turn)`.
+ */
+export function noteChoice(linkId: string, turn = pressTurn(linkId)): number {
+  choices.set(linkId, turn);
+  return turn;
+}
+
+/** Whether no press after `turn` (from `pressTurn`) counted as the person's choice in the chat `linkId` yet. */
+export function isNewestChoice(linkId: string, turn: number): boolean {
+  return (choices.get(linkId) ?? 0) <= turn;
 }
 
 /** Shows or hides the app in `linkId`, or puts it over the whole chat (`wide`). */
@@ -185,9 +226,12 @@ export function takeOpenRequest(linkId: string): OpenRequest | undefined {
 
 /**
  * "Chess with Ana": a panel's name, and a Desktop app window's title; "Chess · sharing a file with Ana" while it serves
- * the contact a file (`serving`). Only the title when opened alone.
+ * the contact a file (`serving`). Opened alone, given its `ref`: "Chess · app by <fingerprint>", as the web's bar says
+ * it, since its title is any words its publisher chose ("Ghostly"). Each name keeps its own direction (an Arabic name in
+ * an English title, "Hunt!" in an Arabic one).
  */
-export function appWithContact(title: string, linkId: string | null, t: Translate, serving = false): string {
+export function appWithContact(title: string, linkId: string | null, t: Translate, serving = false, ref?: string): string {
   const contact = linkId ? appContact(linkId) : undefined;
-  return contact ? t(serving ? "apps.view.withSharing" : "apps.view.with", { title, name: contact.name }) : title;
+  if (contact) return t(serving ? "apps.view.withSharing" : "apps.view.with", { title: isolate(title), name: isolate(contact.name) });
+  return ref ? t("apps.view.aloneTitle", { title: isolate(title), fingerprint: appFingerprint(appRefPublisher(ref)) }) : title;
 }

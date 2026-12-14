@@ -1,5 +1,6 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import { DEFAULT_STORE_KEY } from "@ghostly/browser/engine/appDefaults";
 import type { InstalledAppView } from "@ghostly/browser/engine/apps";
 import { ChatAppPanel, ChatAppResume } from "../../components/apps/ChatAppPanel";
 import { setAppOpener, takedownText, type AppOpener } from "../../lib/apps/open";
@@ -19,6 +20,12 @@ import { windowIs } from "../viewport";
 // A version found revoked or removed while it runs (WISP 1200 § Takedowns): the page stops it and says why.
 vi.mock("../../lib/apps/runnerCheck", () => ({ runnerAvailable: vi.fn(async () => true), runnerPolicy: vi.fn(async () => true), forgetRunnerCheck: () => {}, isRunnerPolicy: () => true }));
 const started: { frame: HTMLIFrameElement; stop: Mock<(reason?: string) => void> }[] = [];
+/** The panel's own status line, the one there is: the chat's keys in its header have their Copy's (Copied) too. */
+const panelSaid = (scope: HTMLElement) => {
+  const [said, ...more] = within(scope).getAllByRole("status").filter((s) => !s.closest("[data-testid=connection-keys]"));
+  expect(more).toEqual([]);
+  return said!;
+};
 vi.mock("../../lib/apps/broker", async (actual) => ({
   ...(await actual<typeof import("../../lib/apps/broker")>()),
   startApp: ({ container, launch, onStop }: { container: HTMLElement; launch: { title: string }; onStop?: (reason: string) => void }) => {
@@ -90,7 +97,7 @@ describe("an app running when its version is taken down", () => {
     expect(started[0]!.stop).toHaveBeenCalled();
     const app = screen.getByTestId("mini-app");
     expect(app).toBeVisible();
-    expect(within(app).getByTestId("mini-app-stopped")).toHaveTextContent("Chess was stopped: its publisher revoked this version");
+    expect(within(app).getByTestId("mini-app-stopped")).toHaveTextContent("\u2068Chess\u2069 was stopped: its publisher revoked this version");
     expect(within(app).queryByRole("iframe")).not.toBeInTheDocument();
     expect(started[0]!.frame.isConnected).toBe(false);
     await user.click(within(app).getByRole("button", { name: "Close" }));
@@ -101,7 +108,7 @@ describe("an app running when its version is taken down", () => {
   it("in a chat: removed by a store stops it, unless the person chose Run anyway", async () => {
     chatPanel();
     await act(() => open(REF, "link-1", { runAnyway: true }));
-    const removed: InstalledAppView["run"] = { status: "removed", by: [{ store: "k", name: "Ghostly", reason: "Malware", at: 1 }] };
+    const removed: InstalledAppView["run"] = { status: "removed", by: [{ store: DEFAULT_STORE_KEY, name: "Ghostly", reason: "Malware", at: 1 }] };
     await checked(removed);
     expect(started[0]!.stop).not.toHaveBeenCalled();
     act(() => chatApp("link-1")!.running.stop());
@@ -109,7 +116,7 @@ describe("an app running when its version is taken down", () => {
     await act(() => open(REF, "link-1"));
     await checked(removed);
     expect(started[1]!.stop).toHaveBeenCalled();
-    expect(screen.getByTestId("mini-app-stopped")).toHaveTextContent("Chess was stopped: Ghostly removed this version");
+    expect(screen.getByTestId("mini-app-stopped")).toHaveTextContent("\u2068Chess\u2069 was stopped: \u2068Ghostly\u2069 removed this version");
   });
 
   it("a version still fine keeps running", async () => {
@@ -148,7 +155,7 @@ describe("an app running when its version is taken down", () => {
     updated([{ digest: "d", run: { status: "revoked" } }]);
     await checked({ status: "ok" });
     expect(started[0]!.stop).toHaveBeenCalled();
-    expect(screen.getByTestId("mini-app-stopped")).toHaveTextContent("Chess was stopped: its publisher revoked this version");
+    expect(screen.getByTestId("mini-app-stopped")).toHaveTextContent("\u2068Chess\u2069 was stopped: its publisher revoked this version");
   });
 
   it("alone: stops it and says why in its place", async () => {
@@ -156,7 +163,7 @@ describe("an app running when its version is taken down", () => {
     await checked({ status: "revoked" });
     expect(started[0]!.stop).toHaveBeenCalled();
     const app = await waitFor(() => screen.getByTestId("mini-app"));
-    expect(within(app).getByTestId("mini-app-stopped")).toHaveTextContent("Chess was stopped: its publisher revoked this version");
+    expect(within(app).getByTestId("mini-app-stopped")).toHaveTextContent("\u2068Chess\u2069 was stopped: its publisher revoked this version");
     within(app).getByRole("button", { name: "Close" }).click();
     expect(screen.queryByTestId("mini-app")).not.toBeInTheDocument();
   });
@@ -164,7 +171,7 @@ describe("an app running when its version is taken down", () => {
 
 // The runner (WISP 1200 § the runner, step 7): an app whose frame loads again is torn down, and its place says it stopped.
 describe("an app that stops on its own", () => {
-  const STOPPED = "Chess stopped working and was closed. If it keeps happening, tell its publisher.";
+  const STOPPED = "\u2068Chess\u2069 stopped working and was closed. If it keeps happening, tell its publisher.";
   beforeEach(() => { vi.spyOn(console, "warn").mockImplementation(() => {}); });
 
   it("in a chat: the panel stays, shown, and says it stopped until it is closed", async () => {
@@ -173,7 +180,7 @@ describe("an app that stops on its own", () => {
     act(() => started[0]!.stop("navigated"));
     const app = screen.getByTestId("mini-app");
     expect(app).toBeVisible();
-    expect(within(app).getByRole("status")).toHaveTextContent(STOPPED);
+    expect(panelSaid(app)).toHaveTextContent(STOPPED);
     expect(started[0]!.frame.isConnected).toBe(false);
     await user.click(within(app).getByRole("button", { name: "Close" }));
     expect(app).not.toBeVisible();
@@ -187,7 +194,7 @@ describe("an app that stops on its own", () => {
       last.frame.focus();
       last.stop(reason);
       const app = screen.getByTestId("mini-app");
-      expect(within(app).getByRole("status"), reason).toHaveTextContent(STOPPED);
+      expect(panelSaid(app), reason).toHaveTextContent(STOPPED);
       const close = within(app).getByRole("button", { name: "Close" });
       expect(app.contains(document.activeElement), reason).toBe(true);
       close.click();
@@ -212,7 +219,7 @@ describe("an app that stops on its own", () => {
 // The watchdog (WISP 1200 § The runner and the broker): an app that held its thread past the bound was stopped by the
 // page. Its place says so, and it may be opened again.
 describe("an app the watchdog stopped", () => {
-  const UNRESPONSIVE = "Chess stopped responding and was closed, so your chats keep working. Open it again, or tell its publisher if it keeps happening.";
+  const UNRESPONSIVE = "\u2068Chess\u2069 stopped responding and was closed, so your chats keep working. Open it again, or tell its publisher if it keeps happening.";
   beforeEach(() => { vi.spyOn(console, "warn").mockImplementation(() => {}); });
   afterEach(() => { setAppOpener(null); });
 
@@ -222,10 +229,10 @@ describe("an app the watchdog stopped", () => {
     await act(() => open(REF, "link-1"));
     act(() => started[0]!.stop("unresponsive"));
     const app = screen.getByTestId("mini-app");
-    expect(within(app).getByRole("status")).toHaveTextContent(UNRESPONSIVE);
+    expect(panelSaid(app)).toHaveTextContent(UNRESPONSIVE);
     await user.click(within(app).getByRole("button", { name: "Open again" }));
     await waitFor(() => expect(started).toHaveLength(2));
-    expect(within(app).getByRole("status")).toBeEmptyDOMElement();
+    expect(panelSaid(app)).toBeEmptyDOMElement();
     expect(within(app).queryByRole("button", { name: "Open again" })).not.toBeInTheDocument();
     expect(app).toContainElement(started[1]!.frame);
     expect(chatApp("link-1")?.stopped).toBeUndefined();
@@ -233,20 +240,40 @@ describe("an app the watchdog stopped", () => {
     await waitFor(() => expect(app.contains(document.activeElement)).toBe(true));
   });
 
-  it("in a chat: one a store removed, run anyway, opens again as it was run, and a removed check leaves it running", async () => {
+  it("in a chat: one the person put over the chat's whole width opens again there, not back beside the chat", async () => {
     setAppOpener(open);
     const { user } = chatPanel();
-    const removed: InstalledAppView["run"] = { status: "removed", by: [{ store: "k", name: "Ghostly", reason: "Malware", at: 1 }] };
-    run = removed;
-    await act(() => open(REF, "link-1", { runAnyway: true }));
-    act(() => started[0]!.stop("unresponsive"));
+    await act(() => open(REF, "link-1"));
     const app = screen.getByTestId("mini-app");
+    await user.click(within(app).getByRole("button", { name: "Full width" }));
+    expect(app).toHaveAttribute("data-place", "wide");
+    act(() => started[0]!.stop("unresponsive"));
     await user.click(within(app).getByRole("button", { name: "Open again" }));
     await waitFor(() => expect(started).toHaveLength(2));
-    expect(anyway).toEqual([true, true]);
+    expect(app).toHaveAttribute("data-place", "wide");
+    expect(chatApp("link-1")?.wide).toBe(true);
+  });
+
+  // Run anyway was the person's for that run, after its details said who removed it and why: Open again starts a new
+  // one, of the version installed by then, which a store may have removed for another reason. It asks as a plain Open.
+  it("in a chat: one a store removed, run anyway, opens again without Run anyway: still removed, it is refused with its store's line", async () => {
+    setAppOpener(open);
+    const { user } = chatPanel();
+    const removed: InstalledAppView["run"] = { status: "removed", by: [{ store: DEFAULT_STORE_KEY, name: "Ghostly", reason: "Malware", at: 1 }] };
+    run = removed;
+    await act(() => open(REF, "link-1", { runAnyway: true }));
     await checked(removed);
-    expect(started[1]!.stop).not.toHaveBeenCalled();
-    expect(within(app).queryByTestId("mini-app-stopped")).not.toBeInTheDocument();
+    expect(started[0]!.stop).not.toHaveBeenCalled();
+    act(() => started[0]!.stop("unresponsive"));
+    const app = screen.getByTestId("mini-app");
+    // The engine refuses a removed version asked without Run anyway.
+    entryWaits = Promise.reject(new Error("removed: Removed by Ghostly: Malware"));
+    entryWaits.catch(() => {});
+    await user.click(within(app).getByRole("button", { name: "Open again" }));
+    await waitFor(() => expect(within(app).queryByRole("alert")).toHaveTextContent("A store you added removed this app."));
+    expect(anyway).toEqual([true, false]);
+    expect(started).toHaveLength(1);
+    expect(panelSaid(app)).toHaveTextContent(UNRESPONSIVE);
   });
 
   it("in a chat: Open again that fails says why under it, in the person's language, and the panel stays", async () => {
@@ -265,7 +292,7 @@ describe("an app the watchdog stopped", () => {
     await act(async () => { fail(new Error("offline: the runner page could not be reached")); await new Promise((r) => setTimeout(r, 10)); });
     expect(within(app).queryByRole("alert")).toHaveTextContent("You are offline.");
     expect(app).toBeVisible();
-    expect(within(app).getByRole("status")).toHaveTextContent(UNRESPONSIVE);
+    expect(panelSaid(app)).toHaveTextContent(UNRESPONSIVE);
     expect(busy).toBe("true");
     expect(again).not.toHaveAttribute("aria-busy");
     expect(app.contains(document.activeElement)).toBe(true);
@@ -294,6 +321,27 @@ describe("an app the watchdog stopped", () => {
     expect(app).not.toBeVisible();
   });
 
+  it("in a chat: Open again that a newer open overtook leaves the focus in the app the person went into", async () => {
+    setAppOpener(open);
+    const { user } = chatPanel();
+    await act(() => open(REF, "link-1"));
+    act(() => started[0]!.stop("unresponsive"));
+    const app = screen.getByTestId("mini-app");
+    let go!: () => void;
+    entryWaits = new Promise((resolve) => { go = resolve; });
+    await user.click(within(app).getByRole("button", { name: "Open again" }));
+    // Opened from the chat's Apps meanwhile, it starts first, and the person goes into its frame.
+    entryWaits = null;
+    await act(() => open(REF, "link-1"));
+    expect(started).toHaveLength(2);
+    act(() => started[1]!.frame.focus());
+    await act(async () => { go(); await new Promise((r) => setTimeout(r, 10)); });
+    expect(started).toHaveLength(2);
+    expect(chatApp("link-1")?.running).toBeDefined();
+    expect(app).toContainElement(started[1]!.frame);
+    expect(started[1]!.frame).toHaveFocus();
+  });
+
   const en = translateWith(locales.en, "en");
   const aloneOpener = () => webOpener({ apps: () => host, nameIn: () => undefined, closeLabel: () => "Close", openAgainLabel: () => "Open again", errorText: (error) => appErrorText(error, en), stoppedLabel: (title, takedown) => takedownText(title, takedown, en) });
 
@@ -311,7 +359,7 @@ describe("an app the watchdog stopped", () => {
     await act(() => new Promise((r) => setTimeout(r, 10)));
     expect(app).toBeInTheDocument();
     expect(within(app).queryByRole("alert")).toHaveTextContent("You are offline.");
-    expect(within(app).getByRole("status")).toHaveTextContent(UNRESPONSIVE);
+    expect(panelSaid(app)).toHaveTextContent(UNRESPONSIVE);
     expect(busy).toBe("true");
     expect(again).not.toHaveAttribute("aria-busy");
     expect(started).toHaveLength(1);
@@ -328,7 +376,7 @@ describe("an app the watchdog stopped", () => {
     await open(REF, null);
     started[0]!.stop("unresponsive");
     const app = screen.getByTestId("mini-app");
-    expect(within(app).getByRole("status")).toHaveTextContent(UNRESPONSIVE);
+    expect(panelSaid(app)).toHaveTextContent(UNRESPONSIVE);
     within(app).getByRole("button", { name: "Open again" }).click();
     await waitFor(() => expect(started).toHaveLength(2));
     expect(document.querySelectorAll("[data-place=alone]")).toHaveLength(1);
@@ -336,18 +384,36 @@ describe("an app the watchdog stopped", () => {
     expect(screen.queryByTestId("mini-app-stopped")).not.toBeInTheDocument();
   });
 
+  // Pressed, it waits for the app's files and the runner: busy for a screen reader only, it looked pressed for nothing
+  // and a press meanwhile did nothing. It dims and shows the wait, as Open again in a chat's panel does.
+  it("alone: Open again shows it is busy while it opens again, as in a chat's panel", async () => {
+    open = aloneOpener();
+    await open(REF, null);
+    started[0]!.stop("unresponsive");
+    let release!: () => void;
+    entryWaits = new Promise<void>((resolve) => { release = resolve; });
+    const again = within(screen.getByTestId("mini-app")).getByRole("button", { name: "Open again" });
+    expect(again).toHaveClass("cursor-pointer", "aria-disabled:cursor-wait", "aria-disabled:opacity-60");
+    again.click();
+    expect(again).toHaveAttribute("aria-disabled", "true");
+    expect(again).toHaveAttribute("aria-busy", "true");
+    release();
+    await waitFor(() => expect(started).toHaveLength(2));
+  });
+
   it("an app stopped for anything else offers no Open again", async () => {
     setAppOpener(open);
     chatPanel();
     await act(() => open(REF, "link-1"));
     act(() => started[0]!.stop("protocol"));
+    expect(screen.getByTestId("mini-app-stopped")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Open again" })).not.toBeInTheDocument();
   });
 });
 
 // An app that kept taking the keyboard by script was stopped by the page (`holdFocus`): its place says why in one line.
 describe("an app stopped for taking the keyboard", () => {
-  const FOCUS = "Chess was stopped: it kept taking the keyboard";
+  const FOCUS = "\u2068Chess\u2069 was stopped: it kept taking the keyboard";
   beforeEach(() => { vi.spyOn(console, "warn").mockImplementation(() => {}); });
   afterEach(() => { setAppOpener(null); });
 
@@ -359,7 +425,7 @@ describe("an app stopped for taking the keyboard", () => {
     act(() => field.focus());
     act(() => started[0]!.stop("focus"));
     const app = screen.getByTestId("mini-app");
-    expect(within(app).getByRole("status")).toHaveTextContent(FOCUS);
+    expect(panelSaid(app)).toHaveTextContent(FOCUS);
     expect(within(app).queryByRole("button", { name: "Open again" })).not.toBeInTheDocument();
     expect(chatApp("link-1")?.stopped).toEqual({ why: "focus" });
     expect(document.activeElement).toBe(field);
@@ -371,7 +437,7 @@ describe("an app stopped for taking the keyboard", () => {
     await open(REF, null);
     started[0]!.stop("focus");
     const app = screen.getByTestId("mini-app");
-    expect(within(app).getByRole("status")).toHaveTextContent(FOCUS);
+    expect(panelSaid(app)).toHaveTextContent(FOCUS);
     expect(within(app).queryByRole("button", { name: "Open again" })).not.toBeInTheDocument();
   });
 
@@ -453,13 +519,13 @@ describe("an app in a chat that stops while the focus is in it", () => {
       chatPanel();
       await act(() => open(REF, "link-1"));
       const app = screen.getByTestId("mini-app");
-      const said = within(app).getByRole("status");
+      const said = panelSaid(app);
       expect(said).toBeEmptyDOMElement();
       act(() => screen.getByRole("textbox", { name: "Message" }).focus());
       if (reason === "revoked") await checked({ status: "revoked" });
       else act(() => started[0]!.stop(reason));
-      expect(within(app).getByRole("status")).toBe(said);
-      expect(said).toHaveTextContent(reason === "revoked" ? "Chess was stopped: its publisher revoked this version" : /^Chess stopped responding/);
+      expect(panelSaid(app)).toBe(said);
+      expect(said).toHaveTextContent(reason === "revoked" ? "\u2068Chess\u2069 was stopped: its publisher revoked this version" : /^\u2068Chess\u2069 stopped responding/);
       expect(said).toHaveTextContent(within(app).getByTestId("mini-app-stopped").textContent!);
     });
   }
@@ -474,12 +540,12 @@ describe("an app opened alone that stops", () => {
     it(`${reason}: why is said in a status line that was there, empty, before it stopped`, async () => {
       await open(REF, null);
       const app = screen.getByTestId("mini-app");
-      const said = within(app).getByRole("status");
+      const said = panelSaid(app);
       expect(said).toBeEmptyDOMElement();
       if (reason === "revoked") await checked({ status: "revoked" });
       else act(() => started[0]!.stop(reason));
-      expect(within(app).getByRole("status")).toBe(said);
-      expect(said).toHaveTextContent(reason === "revoked" ? "Chess was stopped: its publisher revoked this version" : /^Chess stopped responding/);
+      expect(panelSaid(app)).toBe(said);
+      expect(said).toHaveTextContent(reason === "revoked" ? "\u2068Chess\u2069 was stopped: its publisher revoked this version" : /^\u2068Chess\u2069 stopped responding/);
       expect(said).toHaveTextContent(within(app).getByTestId("mini-app-stopped").textContent!);
       expect(document.activeElement).toBe(within(app).getByRole("button", { name: "Close" }));
     });
@@ -520,6 +586,35 @@ describe("an app in a chat the person went Back from, that stops", () => {
     });
   }
 
+  // The person is in the chat, the app behind Back: its way back turning to "Stopped" was drawn only, so a screen reader
+  // heard nothing while the panel's own line is hidden with it. Said politely, in a line there since the way back showed.
+  for (const where of ["phone", "narrow"]) {
+    for (const reason of ["revoked", "unresponsive"]) {
+      it(`${where}, ${reason}: why is said while the person stays in the chat, the focus left there`, async () => {
+        const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) { return where === "narrow" && this.classList.contains("chat-pane") ? 604 : 0; });
+        try {
+          const { user } = chatPanel(where === "phone");
+          await act(() => open(REF, "link-1"));
+          await user.click(within(screen.getByTestId("mini-app")).getByTestId("mini-app-back"));
+          const field = screen.getByRole("textbox", { name: "Message" });
+          await user.click(field);
+          const column = document.querySelector<HTMLElement>(".chat-column")!;
+          const said = panelSaid(column);
+          expect(said).toBeEmptyDOMElement();
+          if (reason === "revoked") await checked({ status: "revoked" });
+          else act(() => started[0]!.stop(reason));
+          expect(panelSaid(column)).toBe(said);
+          expect(said).toHaveTextContent(reason === "revoked" ? "\u2068Chess\u2069 was stopped: its publisher revoked this version" : /^\u2068Chess\u2069 stopped responding and was closed/);
+          expect(document.activeElement).toBe(field);
+          // Not a second name for the way back: it still reads "Back to Chess, Stopped".
+          expect(screen.getByTestId("mini-app-resume")).toHaveAccessibleName(/^Back to Chess ?, Stopped$/);
+        } finally {
+          width.mockRestore();
+        }
+      });
+    }
+  }
+
   // Shown again already stopped, the line comes with its words, which a live region does not read: the focus goes to
   // Back, and Back is described by why, on a phone and with no room beside the chat.
   for (const where of ["phone", "narrow"]) {
@@ -537,7 +632,7 @@ describe("an app in a chat the person went Back from, that stops", () => {
           const back = within(app).getByTestId("mini-app-back");
           expect(document.activeElement).toBe(back);
           expect(back).toHaveAccessibleDescription(within(app).getByTestId("mini-app-stopped").textContent!);
-          expect(back).toHaveAccessibleDescription(reason === "revoked" ? "Chess was stopped: its publisher revoked this version" : /^Chess stopped responding/);
+          expect(back).toHaveAccessibleDescription(reason === "revoked" ? "\u2068Chess\u2069 was stopped: its publisher revoked this version" : /^\u2068Chess\u2069 stopped responding/);
         } finally {
           width.mockRestore();
         }
@@ -552,5 +647,16 @@ describe("an app in a chat the person went Back from, that stops", () => {
     await user.click(within(app).getByTestId("mini-app-back"));
     await user.click(screen.getByTestId("mini-app-resume"));
     expect(within(app).getByTestId("mini-app-back")).not.toHaveAttribute("aria-describedby");
+  });
+});
+
+// The line takes the page's direction: an app's title or a store's name not isolated drew its ending punctuation on its
+// other side in Arabic, and an Arabic title's number before the title in English. Isolated, as the Apps screens' lines are.
+describe("the stopped line's names", () => {
+  it.each([
+    ["ar", "C++", { why: "removed", store: "Hunt!" }, "تم إيقاف \u2068C++\u2069: أزال \u2068Hunt!\u2069 هذا الإصدار"],
+    ["en", "شطرنج 2", { why: "revoked" }, "\u2068شطرنج 2\u2069 was stopped: its publisher revoked this version"],
+  ] as const)("keeps the app's title and the store's name in their own direction (%s)", (lang, title, takedown, line) => {
+    expect(takedownText(title, takedown, translateWith(locales[lang], lang))).toBe(line);
   });
 });

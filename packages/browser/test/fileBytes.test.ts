@@ -102,6 +102,38 @@ describe("files in IndexedDB pieces (no file system)", () => {
     expect(await bytes.blob("chatB-in-3", "")).toBeNull();
   });
 
+  it("keeps a 0-byte file appended or staged so size, blob and digest find it after close", async () => {
+    const bytes = new IdbFileBytes();
+    const emptyDigest = await blobDigest(new Blob([]));
+
+    await bytes.append("chat-in-empty", 0, new Uint8Array(0));
+    await bytes.close("chat-in-empty");
+    expect(await bytes.size("chat-in-empty")).toBe(0);
+    expect(await bytes.digest("chat-in-empty")).toBe(emptyDigest);
+    expect(await bytes.read("chat-in-empty", 0, 16)).toEqual(new Uint8Array(0));
+    const appendedBlob = await bytes.blob("chat-in-empty", "text/plain");
+    expect(appendedBlob?.size).toBe(0);
+    expect(appendedBlob?.type).toBe("text/plain");
+    // Survives restart (fresh instance reads IndexedDB).
+    const afterRestart = new IdbFileBytes();
+    expect(await afterRestart.size("chat-in-empty")).toBe(0);
+    expect((await afterRestart.blob("chat-in-empty", "text/plain"))?.size).toBe(0);
+    await afterRestart.remove("chat-in-empty");
+    expect(await afterRestart.size("chat-in-empty")).toBeNull();
+
+    expect(await bytes.stage("chat-out-empty", new Blob([]))).toBe(emptyDigest);
+    expect(await bytes.size("chat-out-empty")).toBe(0);
+    expect((await bytes.blob("chat-out-empty", "text/plain"))?.size).toBe(0);
+
+    // Writing real bytes after an initial empty append still lands at offset 0.
+    await bytes.append("chat-in-grow", 0, new Uint8Array(0));
+    await bytes.flush("chat-in-grow");
+    await bytes.append("chat-in-grow", 0, pattern(0, 12));
+    await bytes.close("chat-in-grow");
+    expect(await bytes.size("chat-in-grow")).toBe(12);
+    expectBytes(await bytes.read("chat-in-grow", 0, 12), pattern(0, 12));
+  });
+
   it("ids are plain names", () => {
     for (const id of ["../x", "a/b", "", "a.b", "x".repeat(201)]) expect(() => checkFileId(id)).toThrow("Invalid file id");
     expect(checkFileId("abc-in-XYZ_1")).toBe("abc-in-XYZ_1");
@@ -122,6 +154,17 @@ describe("choosing where files go", () => {
     expect(invoke).toHaveBeenCalledWith("file_bytes_remove_where", { space: "ghostly_work", prefix: "" });
     await expect(dropFileSpace("../x")).rejects.toThrow("Invalid profile space");
     registerFileBytes("native", async () => null);
+  });
+
+  it("a Desktop file is linked from another space by name, never by path; the others have no links", async () => {
+    // covers: devices.handoff
+    const invoke = vi.fn(async () => null);
+    const staged = new NativeFileBytes(invoke as unknown as NativeInvoke).forSpace("ghostly_staged");
+    await staged.link("ghostly", "chat-in-v", "chat-in-w");
+    expect(invoke).toHaveBeenCalledWith("file_bytes_link", { space: "ghostly_staged", id: "chat-in-w", fromSpace: "ghostly", fromId: "chat-in-v" });
+    await expect(staged.link("ghostly", "../x", "chat-in-w")).rejects.toThrow("Invalid file id");
+    resetFileBytes();
+    expect((await fileBytes()).link).toBeUndefined();
   });
 });
 
@@ -192,6 +235,21 @@ describe("files on Desktop (Rust commands)", () => {
     expect(invoke).toHaveBeenCalledWith("file_bytes_usage", { space: expect.any(String) });
     expect(await bytes.save("c-out-1", "keep.bin")).toBe(true);
     expect(await bytes.save("c-out-1", "other")).toBe(false);
+  });
+
+  // covers: files.download
+  it("a save names the page's language, so Rust titles the system's Save dialog in it", async () => {
+    const { invoke, bytes } = fakeRust();
+    vi.stubGlobal("document", { documentElement: { lang: "pt" } });
+    try {
+      await bytes.save("c-out-1", "keep.bin");
+      expect(invoke).toHaveBeenLastCalledWith("file_bytes_save", { space: "ghostly", id: "c-out-1", name: "keep.bin", lang: "pt" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    // Where there is no page (a worker, a test in Node), the name of no language: Rust words it in English.
+    await bytes.save("c-out-1", "keep.bin");
+    expect(invoke).toHaveBeenLastCalledWith("file_bytes_save", { space: "ghostly", id: "c-out-1", name: "keep.bin", lang: "" });
   });
 
   it("a received file too large to show is only saved, never read into memory", async () => {

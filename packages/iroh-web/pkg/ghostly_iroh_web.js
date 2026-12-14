@@ -271,32 +271,28 @@ if (!('encodeInto' in cachedTextEncoder)) {
 
 let WASM_VECTOR_LEN = 0;
 
-function __wasm_bindgen_func_elem_3598(arg0, arg1) {
-    wasm.__wasm_bindgen_func_elem_3598(arg0, arg1);
+function __wasm_bindgen_func_elem_1699(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_1699(arg0, arg1, addHeapObject(arg2));
 }
 
-function __wasm_bindgen_func_elem_1646(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_1646(arg0, arg1, addHeapObject(arg2));
+function __wasm_bindgen_func_elem_4228(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_4228(arg0, arg1, addHeapObject(arg2));
 }
 
-function __wasm_bindgen_func_elem_3637(arg0, arg1) {
-    wasm.__wasm_bindgen_func_elem_3637(arg0, arg1);
-}
-
-function __wasm_bindgen_func_elem_4186(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_4186(arg0, arg1, addHeapObject(arg2));
+function __wasm_bindgen_func_elem_3687(arg0, arg1) {
+    wasm.__wasm_bindgen_func_elem_3687(arg0, arg1);
 }
 
 function __wasm_bindgen_func_elem_8961(arg0, arg1, arg2) {
     wasm.__wasm_bindgen_func_elem_8961(arg0, arg1, addHeapObject(arg2));
 }
 
-function __wasm_bindgen_func_elem_8907(arg0, arg1) {
-    wasm.__wasm_bindgen_func_elem_8907(arg0, arg1);
+function __wasm_bindgen_func_elem_3361(arg0, arg1) {
+    wasm.__wasm_bindgen_func_elem_3361(arg0, arg1);
 }
 
-function __wasm_bindgen_func_elem_3298(arg0, arg1) {
-    wasm.__wasm_bindgen_func_elem_3298(arg0, arg1);
+function __wasm_bindgen_func_elem_8906(arg0, arg1) {
+    wasm.__wasm_bindgen_func_elem_8906(arg0, arg1);
 }
 
 function __wasm_bindgen_func_elem_9044(arg0, arg1, arg2, arg3) {
@@ -445,7 +441,7 @@ export class IntoUnderlyingSource {
 if (Symbol.dispose) IntoUnderlyingSource.prototype[Symbol.dispose] = IntoUnderlyingSource.prototype.free;
 
 /**
- * One paired channel: a single bidirectional stream of text frames.
+ * One paired channel: a single bidirectional stream of text frames and binary messages.
  */
 export class IrohConn {
     static __wrap(ptr) {
@@ -466,6 +462,17 @@ export class IrohConn {
         wasm.__wbg_irohconn_free(ptr, 0);
     }
     /**
+     * Sends one binary message, only where the session agreed a capability that needs one (`BINARY`).
+     * @param {Uint8Array} bytes
+     * @returns {Promise<any>}
+     */
+    sendBinary(bytes) {
+        const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_export);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.irohconn_sendBinary(this.__wbg_ptr, ptr0, len0);
+        return takeObject(ret);
+    }
+    /**
      * Round-trip time in milliseconds, as QUIC measures it.
      * @returns {number}
      */
@@ -474,7 +481,8 @@ export class IrohConn {
         return ret;
     }
     /**
-     * The next text frame, or `undefined` once the channel is closed.
+     * The next frame: a string for text, a `Uint8Array` for a binary message, or `undefined` once the channel is
+     * closed.
      * @returns {Promise<any>}
      */
     recv() {
@@ -482,7 +490,7 @@ export class IrohConn {
         return takeObject(ret);
     }
     /**
-     * Sends one text frame. Callers serialise sends; a concurrent call fails.
+     * Sends one text frame. Callers serialise sends (text and binary); a concurrent call fails.
      * @param {string} text
      * @returns {Promise<any>}
      */
@@ -581,7 +589,8 @@ export class IrohNode {
         return takeObject(ret);
     }
     /**
-     * Resolves with the next incoming connection, or `undefined` once closed.
+     * Resolves with the next incoming connection, or `undefined` once closed. Callers serialise accepts; a
+     * concurrent call fails.
      * @returns {Promise<any>}
      */
     accept() {
@@ -1171,9 +1180,14 @@ function __wbg_get_imports() {
         const ret = getObject(arg0).wasClean;
         return ret;
     };
-    imports.wbg.__wbindgen_cast_0edd631f92b0110b = function(arg0, arg1) {
-        // Cast intrinsic for `Closure(Closure { dtor_idx: 1283, function: Function { arguments: [], shim_idx: 1284, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, wasm.__wasm_bindgen_func_elem_3281, __wasm_bindgen_func_elem_3298);
+    imports.wbg.__wbindgen_cast_0a4a0fe0c6d8e86b = function(arg0, arg1) {
+        // Cast intrinsic for `Closure(Closure { dtor_idx: 1285, function: Function { arguments: [], shim_idx: 1288, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+        const ret = makeMutClosure(arg0, arg1, wasm.__wasm_bindgen_func_elem_3358, __wasm_bindgen_func_elem_3361);
+        return addHeapObject(ret);
+    };
+    imports.wbg.__wbindgen_cast_1a48039e2aa761f9 = function(arg0, arg1) {
+        // Cast intrinsic for `Closure(Closure { dtor_idx: 1634, function: Function { arguments: [NamedExternref("MessageEvent")], shim_idx: 1638, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+        const ret = makeMutClosure(arg0, arg1, wasm.__wasm_bindgen_func_elem_4226, __wasm_bindgen_func_elem_4228);
         return addHeapObject(ret);
     };
     imports.wbg.__wbindgen_cast_2241b6af4c4b2941 = function(arg0, arg1) {
@@ -1181,29 +1195,19 @@ function __wbg_get_imports() {
         const ret = getStringFromWasm0(arg0, arg1);
         return addHeapObject(ret);
     };
-    imports.wbg.__wbindgen_cast_4538106662548ce4 = function(arg0, arg1) {
-        // Cast intrinsic for `Closure(Closure { dtor_idx: 182, function: Function { arguments: [NamedExternref("CloseEvent")], shim_idx: 210, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, wasm.__wasm_bindgen_func_elem_1145, __wasm_bindgen_func_elem_1646);
+    imports.wbg.__wbindgen_cast_26ed536f58a88ee0 = function(arg0, arg1) {
+        // Cast intrinsic for `Closure(Closure { dtor_idx: 183, function: Function { arguments: [NamedExternref("CloseEvent")], shim_idx: 216, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+        const ret = makeMutClosure(arg0, arg1, wasm.__wasm_bindgen_func_elem_1608, __wasm_bindgen_func_elem_1699);
         return addHeapObject(ret);
     };
-    imports.wbg.__wbindgen_cast_4c22cf293645a24f = function(arg0, arg1) {
-        // Cast intrinsic for `Closure(Closure { dtor_idx: 1640, function: Function { arguments: [NamedExternref("MessageEvent")], shim_idx: 1644, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, wasm.__wasm_bindgen_func_elem_4157, __wasm_bindgen_func_elem_4186);
+    imports.wbg.__wbindgen_cast_5e6d4fecb181b6b0 = function(arg0, arg1) {
+        // Cast intrinsic for `Closure(Closure { dtor_idx: 1356, function: Function { arguments: [], shim_idx: 1357, ret: Unit, inner_ret: Some(Unit) }, mutable: false }) -> Externref`.
+        const ret = makeClosure(arg0, arg1, wasm.__wasm_bindgen_func_elem_3681, __wasm_bindgen_func_elem_3687);
         return addHeapObject(ret);
     };
-    imports.wbg.__wbindgen_cast_508787dc0eab30af = function(arg0, arg1) {
-        // Cast intrinsic for `Closure(Closure { dtor_idx: 1354, function: Function { arguments: [], shim_idx: 1355, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, wasm.__wasm_bindgen_func_elem_3596, __wasm_bindgen_func_elem_3598);
-        return addHeapObject(ret);
-    };
-    imports.wbg.__wbindgen_cast_5bb0c9521bd53709 = function(arg0, arg1) {
-        // Cast intrinsic for `Closure(Closure { dtor_idx: 1357, function: Function { arguments: [], shim_idx: 1358, ret: Unit, inner_ret: Some(Unit) }, mutable: false }) -> Externref`.
-        const ret = makeClosure(arg0, arg1, wasm.__wasm_bindgen_func_elem_3621, __wasm_bindgen_func_elem_3637);
-        return addHeapObject(ret);
-    };
-    imports.wbg.__wbindgen_cast_a94aa01267934ec1 = function(arg0, arg1) {
-        // Cast intrinsic for `Closure(Closure { dtor_idx: 2727, function: Function { arguments: [Externref], shim_idx: 2728, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, wasm.__wasm_bindgen_func_elem_8951, __wasm_bindgen_func_elem_8961);
+    imports.wbg.__wbindgen_cast_6918c167b187cf7b = function(arg0, arg1) {
+        // Cast intrinsic for `Closure(Closure { dtor_idx: 2687, function: Function { arguments: [], shim_idx: 2688, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+        const ret = makeMutClosure(arg0, arg1, wasm.__wasm_bindgen_func_elem_8904, __wasm_bindgen_func_elem_8906);
         return addHeapObject(ret);
     };
     imports.wbg.__wbindgen_cast_cb9088102bce6b30 = function(arg0, arg1) {
@@ -1211,9 +1215,9 @@ function __wbg_get_imports() {
         const ret = getArrayU8FromWasm0(arg0, arg1);
         return addHeapObject(ret);
     };
-    imports.wbg.__wbindgen_cast_eea14ffc1ab98fca = function(arg0, arg1) {
-        // Cast intrinsic for `Closure(Closure { dtor_idx: 2719, function: Function { arguments: [], shim_idx: 2720, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-        const ret = makeMutClosure(arg0, arg1, wasm.__wasm_bindgen_func_elem_8902, __wasm_bindgen_func_elem_8907);
+    imports.wbg.__wbindgen_cast_ce39057aaf802428 = function(arg0, arg1) {
+        // Cast intrinsic for `Closure(Closure { dtor_idx: 2695, function: Function { arguments: [Externref], shim_idx: 2696, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+        const ret = makeMutClosure(arg0, arg1, wasm.__wasm_bindgen_func_elem_8958, __wasm_bindgen_func_elem_8961);
         return addHeapObject(ret);
     };
     imports.wbg.__wbindgen_object_clone_ref = function(arg0) {

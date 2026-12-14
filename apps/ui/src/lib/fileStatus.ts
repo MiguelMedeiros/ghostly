@@ -27,10 +27,6 @@ const percent = filePercent;
  */
 export const isGroupFile = (file: Pick<ChatFile, "id">): boolean => file.id.startsWith("group-");
 
-/** A group's file this device has not fetched, waiting for its person's Download. */
-export const groupFileOffered = (file: Pick<ChatFile, "id">, transfer: FileTransferState | null): boolean =>
-  isGroupFile(file) && transfer?.state === "transferring" && transfer.direction === "in" && transfer.stage === "asking";
-
 /**
  * Whether a file sent from here that did not go can be sent again: not one the contact declined or the sender
  * cancelled (files/3 says so with `retry`), and only where the platform sends files. Never a group's: it is announced
@@ -106,11 +102,12 @@ export async function fileHeld(platform: Pick<ServicesPlatform, "fileHeld" | "sa
 /**
  * The line under the file's name: how far it got, and what it waits for. `named` is the contact's name, if it has
  * one: without, the line says "your contact", in lower case, as it sits mid-sentence. `missing`: its bytes are not on
- * this device (`left-out`: a light backup left them out).
+ * this device (`left-out`: a light backup left them out). The name is isolated (FSI … PDI): in a line in the page's
+ * direction, "Bob!" read "!Bob" in Arabic.
  */
 export function fileStatus(file: ChatFile, transfer: FileTransferState | null, named: string | undefined, missing: boolean | "left-out", tr: Translate = englishT): string {
   const size = statusSize(file.size, tr);
-  const peerName = named ?? tr("chat.file.yourContact");
+  const peerName = named === undefined ? tr("chat.file.yourContact") : `\u2068${named}\u2069`;
   if (!transfer || transfer.state === "done") return missing === "left-out" ? tr("chat.file.notInBackup") : missing ? tr("chat.file.gone") : size;
   if (transfer.state === "failed") return failedStatus(file, transfer, tr);
   const done = `${percent(transfer)}%`;
@@ -133,7 +130,9 @@ export function fileStatus(file: ChatFile, transfer: FileTransferState | null, n
       if (transfer.wait === "day") return tr("chat.file.daySpent", { size });
       return transfer.transferred > 0 ? tr("chat.file.waitingDone", { done }) : tr("chat.file.waitingSize", { size });
     case "asking": return incoming ? tr("chat.file.askingYou", { size }) : tr("chat.file.askingThem", { name: peerName, size });
-    case "queued": return incoming ? tr("chat.file.queuedHere", { done }) : tr("chat.file.queuedThere", { name: peerName, done });
+    // Either way it waits its turn: the contact answered busy, or this side holds it back behind the contact's 256
+    // unfinished files, never offered (the contact's device knows nothing of it, so the line names nobody).
+    case "queued": return tr("chat.file.queuedHere", { done });
     case "paused": return `${transfer.pausedBy === "peer" ? tr("chat.file.pausedBy", { name: peerName }) : tr("chat.file.paused")} · ${of}`;
     // Sent from here, it arrived: what is left is the contact's check (and too late to cancel).
     case "verifying": return transfer.direction === "out" ? tr("chat.file.verifyingThere", { name: peerName, size }) : tr("chat.file.verifying", { size });
@@ -142,7 +141,8 @@ export function fileStatus(file: ChatFile, transfer: FileTransferState | null, n
   if (transfer.stalled) return tr("chat.file.stalled", { progress: of });
   const parts = [of];
   if (transfer.rate && transfer.rate > 0) {
-    parts.push(`${statusSize(Math.round(transfer.rate), tr)}/s`);
+    // Its "per second" in the app's language: a bare "/s" read "م.ب/s" in Arabic, drawn as "s/… م.ب" right to left.
+    parts.push(tr("chat.file.rate", { size: statusSize(Math.round(transfer.rate), tr) }));
     const left = timeLeft((transfer.size - transfer.transferred) / transfer.rate, tr);
     if (left) parts.push(left);
   }
