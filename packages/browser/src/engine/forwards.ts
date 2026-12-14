@@ -2,6 +2,7 @@ import { NO_PICTURE_METADATA, PICTURE_METADATA_LIMITS, audioMetadataPatches, isS
 import { FileAppender, storedSize } from "../shared/storedFiles";
 import { SMALL_FILE_BYTES, blobDigest, fileBytes, fileBytesOf } from "../shared/fileBytes";
 import { errorLine, fileStore, type StoredFile } from "../shared/idb";
+import { isSystemLine } from "../shared/systemLines";
 import type { MessageFile, StoredMessage } from "../shared/types";
 
 /*
@@ -25,13 +26,16 @@ export interface ForwardResult { to: string; messageIds: string[]; sent: string[
 
 /**
  * Whether a message can be forwarded, and as what. Payments and payment requests (a bearer token or a request is for
- * the chat it was made in), a group's history lines and its payment notes cannot; neither can a message with nothing
- * in it. Identity shares and call lines are not messages here at all.
+ * the chat it was made in), a group's history lines and its payment notes cannot; neither can a line a 1:1 chat's page
+ * draws as the app's own (`isSystemLine`: a refused payment's, stored as the contact's, and a joined line), as the app's
+ * Forward leaves them out (a group's page draws a row in those words as a message), nor a message with nothing in it. Identity shares and call lines are not messages here at all.
  */
 export function forwardKind(message: StoredMessage): "text" | "file" | { refused: string } {
   if (message.sender !== "me" && message.sender !== "peer") return { refused: "This message cannot be forwarded" };
   if (message.paymentId) return { refused: "Payments and payment requests cannot be forwarded" };
-  if (message.event || message.groupPay) return { refused: "This line cannot be forwarded" };
+  if (message.event || message.groupPay || (!message.linkId.startsWith("group:") && isSystemLine(message))) {
+    return { refused: "This line cannot be forwarded" };
+  }
   if (message.file) return "file";
   return message.text.trim() ? "text" : { refused: "This message cannot be forwarded" };
 }

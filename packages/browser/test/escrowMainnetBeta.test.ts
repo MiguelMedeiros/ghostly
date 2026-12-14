@@ -503,10 +503,16 @@ describe("Protected Payments Mainnet (Beta) engine toggle, non-bricking safety, 
     });
     expect(releaseProposed.status).toBe("proposed");
 
-    // Seller co-signs and broadcasts release even with escrowMainnetBeta = false
+    // Seller previews open release proposal and co-signs it even with escrowMainnetBeta = false
+    const sellerReleasePreview = await peers.seller.ops.escrowRelease({
+      id: proposed.escrow.id,
+      linkId: groupLinkId,
+    });
+    expect(sellerReleasePreview.status).toBe("approval_required");
     const releaseDone = await peers.seller.ops.escrowRelease({
       id: proposed.escrow.id,
       linkId: groupLinkId,
+      proposalId: sellerReleasePreview.preview!.proposalId,
       confirmedOwner: true,
     });
     expect(releaseDone.status).toBe("completed");
@@ -627,9 +633,15 @@ describe("Protected Payments Mainnet (Beta) engine toggle, non-bricking safety, 
     });
     expect(ruling.status).toBe("proposed");
 
+    const buyerRefundPreview = await peers.buyer.ops.escrowRefund({
+      id: disputedContract.escrow.id,
+      linkId: groupLinkId,
+    });
+    expect(buyerRefundPreview.status).toBe("approval_required");
     const refunded = await peers.buyer.ops.escrowRefund({
       id: disputedContract.escrow.id,
       linkId: groupLinkId,
+      proposalId: buyerRefundPreview.preview!.proposalId,
       confirmedOwner: true,
     });
     expect(refunded.status).toBe("completed");
