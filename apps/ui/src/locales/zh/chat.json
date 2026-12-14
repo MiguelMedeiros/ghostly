@@ -160,6 +160,8 @@
     "askingMember": "正在向拥有它的成员请求…",
     "askingThem": "等待 {{name}} 接受 · {{size}}",
     "askingYou": "{{size}} · 等待你的答复",
+    "blocked": "你已屏蔽此联系人。解除屏蔽后即可接收 · {{progress}}",
+    "blockedNext": "解除屏蔽后即可接收",
     "busyDone": "忙碌中，稍后重试 · 已完成 {{done}}",
     "busySize": "忙碌中，稍后重试 · {{size}}",
     "cancelled": "已取消",
