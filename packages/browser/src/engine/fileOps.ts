@@ -12,7 +12,7 @@ import type { FileTransferView, MessageFile, MessageReply, StoredMessage } from 
 import { pairedWireReply, receivedPairedReply } from "../shared/replies";
 import { fileWire, pathSnapshot, withSend } from "./messageDetails";
 import { RESEND_POLICY } from "./outbox";
-import { type LiveLink, waitsForLive, sentNow, wireReply, floorOffer, outgoingFileId } from "./nodeTypes";
+import { type LiveLink, waitsForLive, sentNow, wireReply, floorOffer, outgoingFileId, PAYMENT_LINE_ID } from "./nodeTypes";
 import type { GhostlyNode } from "./node";
 
 
@@ -401,6 +401,8 @@ export class FileOps {
     if (await this.node.namesMine(linkId, said.wireId)) return;
     const live = this.node.links.get(linkId);
     if (!live || this.node.deviceOps.blockedChat(live.stored)) return;
+    // An id a payment or request line takes: never a file's (`storeNewMessage`).
+    if (PAYMENT_LINE_ID.test(said.wireId)) return;
     const id = `peer_${said.wireId}`;
     if (live.stored.deletedIds?.includes(id) || live.files.wireIds.has(said.wireId)) return;
     const local = `${linkId}-in-${toBase64Url(randomBytes(12))}`;

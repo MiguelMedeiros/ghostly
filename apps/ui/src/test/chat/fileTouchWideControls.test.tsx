@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
  * A file or a voice message on a touch screen 768 px wide or more (a phone on its side, 874 × 402; a tablet,
  * 1024 × 768): what a thumb presses is 44 px, as on a phone held upright. Sized with `max-md:` alone, a file offer's
  * Accept and Decline took taps on 61 × 24 and 65 × 24 px there, Pause, Resume and Cancel 21 px, the ⓘ beside the
- * status 33 × 33 and the speed pill 42 × 27. `touch:` is `(max-width: 767px), (pointer: coarse)` (index.css).
+ * status 33 × 33 and the speed pill 42 × 27. `touch:` is `(width < 768px), (pointer: coarse)` (index.css).
  * happy-dom lays nothing out, so these pin the classes; the measure is a browser's (e2e `smallTargets`).
  */
 const SRC = join(fileURLToPath(import.meta.url), "../../..");

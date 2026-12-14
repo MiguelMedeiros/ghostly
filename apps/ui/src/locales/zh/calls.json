@@ -80,7 +80,8 @@
     "start": "发起通话",
     "unreachable": "无法连接到群组通话",
     "volumeNote": "只有你听得到这个变化。调到 0 即在你这边静音。",
-    "volumeOf": "{{name}} 的音量"
+    "volumeOf": "{{name}} 的音量",
+    "yourScreen": "你的屏幕"
   },
   "incomingAudio": "语音来电...",
   "incomingVideo": "视频来电...",

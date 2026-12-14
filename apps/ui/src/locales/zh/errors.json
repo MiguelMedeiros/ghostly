@@ -736,6 +736,8 @@
     "pgpRevokedSigning": "此密钥在签名时已被吊销",
     "pgpSeveralSigners": "此签名有多个签名者",
     "pgpSeveralSignersNext": "请只用一个密钥签名。",
+    "pgpSignatureExpired": "此签名已于 {{date}} 过期",
+    "pgpSignatureExpiredNext": "重新签署声明。",
     "pgpSignatureTooLarge": "此签名太大",
     "pgpSignatureTooLargeNext": "只粘贴 gpg --clearsign 的输出。",
     "pgpSignatureTooLargeToShare": "此签名太大，无法分享",
