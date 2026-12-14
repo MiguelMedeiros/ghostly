@@ -64,6 +64,7 @@ test("each timeline says when the chat went live, a quick reconnect stays in the
   // has the drop and the reconnect in its history.
   await bob.page.reload();
   await icon.click();
+  if ((await alice.page.getByTestId("connection-menu").getAttribute("open")) === null) await icon.click();
   // The history is under Details.
   const more = alice.page.getByTestId("connection-details");
   if ((await more.getAttribute("open")) === null) await alice.page.getByTestId("connection-details-summary").click();
