@@ -5,7 +5,7 @@ import { engine } from "@ghostly/browser/platform/engine";
 import { forgetDevice, readDeviceRecord } from "@ghostly/browser/devices/store";
 import { handoffProfileHost } from "@ghostly/browser/devices/handoffHost";
 import { databaseExists } from "@ghostly/browser/backup/database";
-import { LEGACY_JOIN_PREFIX, getStorageProfile, keyOwner } from "./storage";
+import { LEGACY_JOIN_PREFIX, forgetUnsaved, getStorageProfile, keyOwner } from "./storage";
 import { activeProfileId, listProfiles, registryKey } from "./profiles";
 import { keysOfSpace, profileDatabase } from "./profileData";
 import { clearPeek } from "./profilePeek";
@@ -63,15 +63,16 @@ async function clearProfile(profileId: string): Promise<void> {
   clearTimeout(timer);
   if (!stopped) await clearProfileStores().catch(() => {});
   const keysToRemove: string[] = [], ownsKey = keyOwner();
+  // The join flags of older versions are not in the namespace, and each one
+  // carries the session id of a chat that existed; they are the default profile's.
+  const clears = (key: string) => ownsKey(key) || (!getStorageProfile() && key.startsWith(LEGACY_JOIN_PREFIX));
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i);
     if (!key || key === registryKey()) continue;
-    // The join flags of older versions are not in the namespace, and each one
-    // carries the session id of a chat that existed; they are the default profile's.
-    if (ownsKey(key) || (!getStorageProfile() && key.startsWith(LEGACY_JOIN_PREFIX))) {
-      keysToRemove.push(key);
-    }
+    if (clears(key)) keysToRemove.push(key);
   }
+  // What the page held when storage was full goes too: a retry before the reload would store it again.
+  forgetUnsaved(clears);
   keysToRemove.forEach((key) => localStorage.removeItem(key));
   // Its GIF searches are kept in the tab's session, which the reload after the clear keeps.
   forgetGifSearches();

@@ -554,6 +554,16 @@ export function retryUnsaved(): void {
   if (!unsaved.size) tellUnsaved();
 }
 
+/**
+ * Drops what this page holds (`unsaved`) of the keys `owns` takes, as Clear all data removes them: a later
+ * `retryUnsaved` would write them back before the reload.
+ */
+export function forgetUnsaved(owns: (key: string) => boolean): void {
+  const held = unsaved.size > 0;
+  for (const key of [...unsaved.keys()]) if (owns(key)) unsaved.delete(key);
+  if (held && !unsaved.size) tellUnsaved();
+}
+
 /** While this page holds something, room made elsewhere is tried at once (`retryUnsaved`). */
 function watchForRoom(on: boolean): void {
   if (typeof window === "undefined") return;
@@ -1501,8 +1511,11 @@ export function anchorReadMark(session: ChatSession): boolean {
  */
 export function flushEngineUnreadCounts(): void {
   const prefix = getPrefix();
-  for (const [key, { session }] of engineSessions) {
+  for (const key of [...engineSessions.keys()]) {
     if (!key.startsWith(prefix)) continue;
+    // A chat whose record is gone (Clear all data, or deleted in another page) leaves no count behind.
+    const session = loadEngineSession(key);
+    if (!session) continue;
     const unread = getUnreadCount(session);
     const unreadKey = `${prefix}unread_${session.id}`;
     try {
