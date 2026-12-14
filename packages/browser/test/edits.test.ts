@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DhtDelivery, EDIT_BUFFER_MS, nextPinNumber, EDIT_SEND_LIMIT, GhostLink, MAX_EDITS_PER_MESSAGE, REMOVED_TEXT, createIdentity, createLink, createRelayPayload, dhtEditId, identityFromSeedB64, parseRelayPayload, readStatusCard, type GroupEdit, type IncomingMessage, type PairingState, type SignedPacket, type StatusCard, type WireEdit } from "@ghostly/core";
 import { GhostlyNode } from "../src/engine/node";
 import { db } from "../src/engine/db";
+import { fileStore } from "../src/shared/idb";
 import { CARD_RESTORE_GAP_MS, EditBuffer, EditQueue } from "../src/engine/edits";
 import type { GroupEditsHost } from "../src/engine/groupEdits";
 import { QUOTE_SWEEP_MS, quoteSweepTiming, type Removal } from "../src/engine/removals";
@@ -30,7 +31,8 @@ function shortSweeps() {
   cleanup.push(async () => { quoteSweepTiming.ms = QUOTE_SWEEP_MS; });
 }
 
-async function setup(contactOptions: { editSupport?: boolean; pinSupport?: boolean; confirm?: () => boolean } = {}) {
+/** `files2`: the contact sends files over files/2 (it has no files/3) and takes none. */
+async function setup(contactOptions: { editSupport?: boolean; pinSupport?: boolean; confirm?: () => boolean; files2?: boolean } = {}) {
   const net = new FakeNativeNet();
   const invitation = createLink();
   const [mine, theirs] = [createIdentity().seedB64, createIdentity().seedB64];
@@ -56,7 +58,7 @@ async function setup(contactOptions: { editSupport?: boolean; pinSupport?: boole
     editSupport: contactOptions.editSupport ?? true, reactionsSupport: true, pinSupport: contactOptions.pinSupport,
     events: { onPairingState: state => { contactState = state; }, onMessage: message => { contactGot.push(message); },
       onMessageEdit: edit => { contactEdits.push(edit); return contactOptions.confirm?.() ?? true; }, onEditReceipt: (id, e) => { contactReceipts.push([id, e]); },
-      onPinReceipt: n => { contactPinReceipts.push(n); } },
+      onPinReceipt: n => { contactPinReceipts.push(n); }, ...(contactOptions.files2 && { onFileIncoming: () => null }) },
   });
   contact.registerEndpoint(net.endpoint("iroh/1", "contact"));
   cleanup.push(async () => { await contact.stop(false); await node.shutdown(); await db.deleteLink(id); });
@@ -237,6 +239,63 @@ describe("editing my message", () => {
     history.mockRestore();
   });
 
+  it("an id no message goes by is refused as missing, the chat read whole once in a run, not each; a wire id still names mine, of this chat, while it is here", async () => {
+    // Each such edit read the chat's whole history for a wire id, and the CLI read it again to word the refusal: 0.6-2 s
+    // a call at 100,000 messages, with the daemon's other clients waiting. Now once in a run, for the rows that go by
+    // another id than their own.
+    const t = await setup();
+    // As the CLI and the web app host it: the pages hear the rows that changed, not the whole history.
+    Object.assign((t.node as unknown as { events: object }).events, { onMessageChanges: vi.fn() });
+    const sent = await t.node.sendMessage({ linkId: t.id, text: "Working…" });
+    await vi.waitFor(async () => expect((await t.row(sent.messageId!)).delivery).toBe("delivered"));
+    const mine = await t.row(sent.messageId!);
+    expect(await t.contact.sendMessage("theirs", Date.now(), WIRE("T"))).toBeNull();
+    const theirs = await t.peerRow("theirs");
+    // Another chat's message of the same wire id is never this chat's.
+    await db.addMessage({ linkId: "another-chat", id: `me_${WIRE("O")}`, wireId: WIRE("O"), text: "elsewhere", sender: "me", timestamp: 1, via: "datalink" });
+    cleanup.push(() => db.deleteMessage("another-chat", `me_${WIRE("O")}`));
+    // Only the edits' own reads count: the node reads on its own too (a session's look at what waits).
+    const [measuring, read] = [new AsyncLocalStorage<true>(), db.getMessages.bind(db)];
+    let whole = 0;
+    const history = vi.spyOn(db, "getMessages").mockImplementation(linkId => { if (measuring.getStore()) whole++; return read(linkId); });
+    cleanup.push(async () => { history.mockRestore(); });
+    const edit = (messageId: string, text = "Done") => measuring.run(true, () => t.node.editMessage({ linkId: t.id, messageId, text }));
+    const answers = [];
+    for (const unknown of ["me_typo", WIRE("Z"), WIRE("O"), WIRE("Y")]) answers.push(await edit(unknown));
+    expect(whole).toBe(0);
+    expect(answers).toEqual(Array(4).fill({ error: "Only your own text messages can be edited", refused: true, missing: true }));
+    // There, but not mine: refused as before, and said to be there.
+    expect(await edit(theirs.id)).toMatchObject({ refused: true, missing: false });
+    // Mine, by its wire id (what the contact's side and a bot know it by).
+    expect(await edit(mine.wireId!)).toEqual({ error: null, messageId: sent.messageId });
+    expect((await t.row(sent.messageId!)).text).toBe("Done");
+    // A row of mine that goes by another id than `me_` and its wire id, stored after the chat was read: found by it too.
+    const late = { linkId: t.id, id: "me_late", wireId: WIRE("L"), text: "late", sender: "me", timestamp: Date.now(), via: "datalink", delivery: "delivered" } satisfies StoredMessage;
+    await (t.node as unknown as { storeMessage(m: StoredMessage): Promise<void> }).storeMessage(late);
+    expect(await edit(WIRE("L"), "later")).toEqual({ error: null, messageId: "me_late" });
+    expect(whole).toBe(0);
+    // Deleted here: no longer found by either id.
+    t.node.deleteMessage({ linkId: t.id, messageId: sent.messageId! });
+    await vi.waitFor(async () => expect(await db.getMessage(t.id, sent.messageId!)).toBeUndefined());
+    expect(await edit(mine.wireId!)).toMatchObject({ refused: true, missing: true });
+    expect(await edit(sent.messageId!)).toMatchObject({ refused: true, missing: true });
+    expect(whole).toBe(0);
+  });
+
+  it("a row of mine already in the history under another id than its wire id is found by it", async () => {
+    const t = await setup();
+    Object.assign((t.node as unknown as { events: object }).events, { onMessageChanges: vi.fn() });
+    await db.addMessage({ linkId: t.id, id: "me_123", wireId: WIRE("K"), text: "kept", sender: "me", timestamp: 123, via: "datalink", delivery: "delivered" });
+    const [measuring, read] = [new AsyncLocalStorage<true>(), db.getMessages.bind(db)];
+    let whole = 0;
+    const history = vi.spyOn(db, "getMessages").mockImplementation(linkId => { if (measuring.getStore()) whole++; return read(linkId); });
+    cleanup.push(async () => { history.mockRestore(); });
+    const kept = await measuring.run(true, () => t.node.editMessage({ linkId: t.id, messageId: WIRE("K"), text: "kept, edited" }));
+    const never = await measuring.run(true, () => t.node.editMessage({ linkId: t.id, messageId: WIRE("N"), text: "x" }));
+    expect(whole).toBe(0);
+    expect([kept, never]).toEqual([{ error: null, messageId: "me_123" }, { error: "Only your own text messages can be edited", refused: true, missing: true }]);
+  });
+
   it("a backlog of edits on their way costs one read per look, and a confirmation reads its own row alone", async () => {
     // The contact confirms none: every edit stays on its way, ten go per window and the others wait.
     const t = await setup({ confirm: () => false });
@@ -296,7 +355,7 @@ describe("editing my message", () => {
     // 12,002 UTF-8 bytes of mostly control characters: six characters each in the frame's JSON, ~72 K against 60 K.
     const controls = `x${"\u0001".repeat(12_000)}x`;
     expect(await t.node.editMessage({ linkId: t.id, messageId: sent.messageId!, text: controls }))
-      .toEqual({ error: "Message too long once encoded. Shorten it or send it as a file.", refused: true });
+      .toEqual({ error: "Message too long once encoded. Shorten it or send it as a file.", refused: true, missing: false });
     expect(await t.row(sent.messageId!)).toMatchObject({ text: "short" });
     expect((await t.row(sent.messageId!)).edit).toBeUndefined();
     // As many quotes (two characters each) fit, and go; the session that carries them stays.
@@ -558,6 +617,20 @@ describe("the contact's edits", () => {
     expect((await t.row(mine.messageId!)).replyTo).toEqual({ id: WIRE("Q"), snippet: "", from: "peer", messageId: original.id });
   });
 
+  // A file over files/2 is stored under its sender's time, and its removal names it by its wire id: it stayed here.
+  it("a removal of a file that came over files/2 takes it, under its sender's time or an id of its own", async () => {
+    const t = await setup({ files2: true });
+    await vi.waitFor(() => expect(t.contact.supportsFiles).toBe(true));
+    const at = Date.now() - 60_000;
+    // The second at the same time gets `peer_<time>_<wire id>`.
+    for (const c of "QR") await t.contact.sendFile({ id: WIRE(c), name: `${c}.txt`, size: 10, mime: "text/plain", timestamp: at }, (async function* () { yield new TextEncoder().encode("0123456789"); })());
+    await vi.waitFor(async () => expect((await t.messages()).filter(m => m.file).map(m => [m.id, m.wireId])).toEqual([[`peer_${at}`, WIRE("Q")], [`peer_${at}_${WIRE("R")}`, WIRE("R")]]));
+    for (const c of "QR") expect(await t.contact.sendEdit({ id: WIRE(c), e: 1, ts: Date.now(), m: REMOVED_TEXT, rm: true })).toBeNull();
+    await vi.waitFor(() => expect(t.contactReceipts).toEqual([[WIRE("Q"), 1], [WIRE("R"), 1]]));
+    expect((await t.messages()).filter(m => m.file)).toEqual([]);
+    await vi.waitFor(async () => expect(await fileStore.listForLink(t.id)).toEqual([]));
+  });
+
   it("a reply that comes after the contact's removal of its original keeps no line of it; one after a delete here keeps the wire's", async () => {
     const t = await setup();
     for (const c of "QD") expect(await t.contact.sendMessage(`quote ${c}`, Date.now(), WIRE(c))).toBeNull();
@@ -619,6 +692,8 @@ describe("the contact's edits", () => {
     expect(t.view().pin?.id).toBe("");
     await t.restart();
     expect(t.view().pin).toEqual({ id: "", by: "peer", at: expect.any(Number) });
+    // Shown unpinned, so nothing to unpin: no unpin goes for it.
+    expect(await t.node.pinMessage({ linkId: t.id, remove: true })).toEqual({ error: "Nothing is pinned in this chat" });
   });
 
   // The pin was shown unpinned only while its id was among the newest 500 removed, and the id among the newest 500
@@ -666,6 +741,7 @@ describe("the contact's edits", () => {
     const kept = () => (t.node as unknown as { links: Map<string, { stored: StoredLink }> }).links.get(t.id)!.stored.pin;
     await vi.waitFor(() => expect(kept()).toMatchObject({ id: wireId, by: "peer" }));
     expect(t.view().pin).toEqual({ id: "", by: "peer", at: expect.any(Number) });
+    expect(await t.node.pinMessage({ linkId: t.id, remove: true })).toEqual({ error: "Nothing is pinned in this chat" });
   });
 
   it("the pin of a message deleted here first goes when its author deletes it for everyone; deleted here alone it stays", async () => {
@@ -1054,6 +1130,33 @@ describe("EditBuffer", () => {
     expect(buffer.take("l", "x0")).toBeUndefined();
     expect(buffer.take("l", "x39")?.e).toBe(1);
   });
+
+  describe("with no clock given (a 1:1 chat's), the device clock stepped", () => {
+    // The wall clock (Date) is faked and stepped; the monotonic one only moves as time passes.
+    let mono = 0;
+    const pass = (ms: number) => { mono += ms; vi.setSystemTime(Date.now() + ms); };
+    const e = (id: string): WireEdit => ({ id, e: 1, ts: 1, m: id });
+    const held = () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.UTC(2026, 11, 12, 12));
+      vi.spyOn(performance, "now").mockImplementation(() => mono);
+      const buffer = new EditBuffer();
+      buffer.hold("l", e("a")); buffer.hold("l", e("b"));
+      return buffer;
+    };
+    afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+    for (const [name, step] of [["not stepped", 0], ["set back an hour", -3_600_000], ["set forward an hour", 3_600_000]] as const) {
+      it(`keeps a held edit its minute and no longer, the clock ${name}`, () => {
+        const buffer = held();
+        vi.setSystemTime(Date.now() + step);
+        pass(EDIT_BUFFER_MS - 1);
+        expect(buffer.take("l", "a")?.m).toBe("a");
+        pass(1);
+        expect(buffer.take("l", "b")).toBeUndefined();
+      });
+    }
+  });
 });
 
 describe("what an edit keeps", () => {
@@ -1294,12 +1397,15 @@ describe("deleting many of my group messages for everyone", () => {
     vi.spyOn(inner.groups, "removed").mockImplementation(async () => {});
     vi.spyOn(inner.groupEdits.host, "membership").mockReturnValue({ me, members: new Set([me, bob]), community: false });
     const reads = vi.spyOn(db, "getMessages");
-    cleanup.push(async () => { inner.groupEdits.stop(); inner.quoteSweeps?.stop(); reads.mockRestore(); });
+    const replyReads = vi.spyOn(db, "findByReplyTo");
+    cleanup.push(async () => { inner.groupEdits.stop(); inner.quoteSweeps?.stop(); replyReads.mockRestore(); reads.mockRestore(); });
     for (const id of ids) expect(await inner.groupEdits.receive(g, bob, { id, e: 1, ts: 1, m: REMOVED_TEXT, rm: true })).toBe("applied");
-    expect(reads.mock.calls.filter(([linkId]) => linkId === chat)).toHaveLength(1);
-    // The last one's quote still goes, with those gathered meanwhile: one more read.
+    expect(reads.mock.calls.filter(([linkId]) => linkId === chat)).toHaveLength(0);
+    // First sweep runs immediately for the first removal; the remaining 11 removals coalesce into one later sweep.
+    expect(replyReads.mock.calls.filter(([linkId]) => linkId === chat)).toHaveLength(1);
     await vi.waitFor(async () => expect((await db.getMessage(chat, reply))?.replyTo).toMatchObject({ snippet: "", messageId: ids[11] }), { timeout: 15_000, interval: 200 });
-    expect(reads.mock.calls.filter(([linkId]) => linkId === chat)).toHaveLength(2);
+    expect(reads.mock.calls.filter(([linkId]) => linkId === chat)).toHaveLength(0);
+    expect(replyReads.mock.calls.filter(([linkId]) => linkId === chat)).toHaveLength(12);
   }, 30_000);
 
   it("a stop within the sweep's time still clears the quotes of every removal gathered, not only the first", async () => {

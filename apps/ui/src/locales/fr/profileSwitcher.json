@@ -14,6 +14,8 @@
   "standby": "En veille",
   "switchTo": "Passer à {{name}}",
   "switching": "Ouverture de {{name}}…",
+  "switchingFromOtherTab": "Un autre onglet Ghostly a ouvert {{name}}…",
   "title": "Changer de profil",
-  "unread": "{{count}} non lus"
+  "unread": "{{count}} non lus",
+  "unread_one": "{{count}} non lu"
 }

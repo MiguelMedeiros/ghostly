@@ -181,14 +181,19 @@ export function PairingScene({ progress, contact, retry, retrying, retryError, i
         {slowWords && <div className="ps-slow" data-testid="pairing-slow">{slowWords}<PairingDetail detail={detail} testId="pairing-detail" className="ps-detail" /></div>}
       </div>
       {stage === "live" && <p className="ps-slow">{t("pairing.sayHello")}</p>}
-      {reason && <div role="alert" className="ps-failure" data-testid="pairing-failure" onFocus={() => { focusInFailure.current = true; }}
+      {/* The alert holds the failure's words only: Try again sits after it, outside, so pressing it never reads the
+          failure out again. "Trying again…" is said once by a polite status, and a refused retry is its own alert. */}
+      {reason && <div className="ps-failure" data-testid="pairing-failure" onFocus={() => { focusInFailure.current = true; }}
         onBlur={event => { if (event.relatedTarget) focusInFailure.current = false; }}>
-        <div>{words.reason(reason)}<PairingDetail detail={detail} testId="pairing-detail" className="ps-detail" /></div>
+        <div role="alert" data-testid="pairing-failure-alert">
+          <div>{words.reason(reason)}<PairingDetail detail={detail} testId="pairing-detail" className="ps-detail" /></div>
+          {!progress.retryable && !SAYS_WHAT_NEXT.has(reason) && <p className="ps-detail">{t("pairing.newInvite")}</p>}
+        </div>
         {/* `aria-disabled`, not `disabled`, while it runs: a disabled button drops the keyboard focus to the page. */}
-        {progress.retryable ? <button type="button" className="ps-retry" data-testid="pairing-retry" disabled={!progress.linkId} aria-disabled={retrying || undefined} aria-busy={retrying || undefined}
-          onClick={() => { if (!retrying) retry(); }}>{retrying ? t("pairing.retrying") : t("pairing.retry")}</button>
-          : !SAYS_WHAT_NEXT.has(reason) && <p className="ps-detail">{t("pairing.newInvite")}</p>}
-        {retryError && <p className="ps-detail">{retryError}</p>}
+        {progress.retryable && <button type="button" className="ps-retry" data-testid="pairing-retry" disabled={!progress.linkId} aria-disabled={retrying || undefined} aria-busy={retrying || undefined}
+          onClick={() => { if (!retrying) retry(); }}>{retrying ? t("pairing.retrying") : t("pairing.retry")}</button>}
+        {progress.retryable && <div role="status" className="sr-only" data-testid="pairing-retry-status">{retrying ? t("pairing.retrying") : ""}</div>}
+        {retryError && <p role="alert" className="ps-detail">{retryError}</p>}
       </div>}
     </div>
     <ol className="ps-steps" aria-label={t("pairing.steps")} data-testid="pairing-steps">

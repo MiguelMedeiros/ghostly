@@ -1,33 +1,6 @@
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ghostly, home, ok } from "./support/cli";
+import { ghostly, home, localRelay, ok, type LocalRelay } from "./support/cli";
 // covers: headless.cli
-
-/** A Pkarr relay on loopback that counts each request; `holdMs`: how long it holds each PUT, as a slow relay does. */
-async function countingRelay() {
-  const packets = new Map<string, Buffer>();
-  const relay = { url: "", requests: [] as string[], holdMs: 0, close: () => {} };
-  const server = createServer((request, response) => {
-    const chunks: Buffer[] = [];
-    request.on("data", (c: Buffer) => chunks.push(c));
-    request.on("end", () => {
-      relay.requests.push(request.method ?? "?");
-      const key = new URL(request.url ?? "/", "http://relay").pathname.slice(1);
-      if (request.method === "PUT") {
-        packets.set(key, Buffer.concat(chunks));
-        setTimeout(() => response.writeHead(204).end(), relay.holdMs);
-        return;
-      }
-      const packet = packets.get(key);
-      response.writeHead(packet ? 200 : 404).end(packet);
-    });
-  });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  relay.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  relay.close = () => { server.closeAllConnections(); server.close(); };
-  return relay;
-}
 
 /**
  * A one-shot whose change stays on this device (a chat's name, a chat removed, a setting of this device, auto-answer, a
@@ -36,13 +9,13 @@ async function countingRelay() {
  * 3.3 s each with a relay that takes 1.5 s, and the contacts' apps saw this device come online for each rename.
  */
 describe("a one-shot that changes only this device", { timeout: 120_000 }, () => {
-  let relay: Awaited<ReturnType<typeof countingRelay>>;
+  let relay: LocalRelay;
   const dir = home("one-shot-local-writes");
   let env: NodeJS.ProcessEnv;
   let bob: string, carol: string;
 
   beforeAll(async () => {
-    relay = await countingRelay();
+    relay = await localRelay();
     env = { GHOSTLY_PKARR_RELAYS: relay.url };
     bob = ok(await ghostly(["--home", dir, "invite", "create", "--label", "bob"], { env })).chat as string;
     carol = ok(await ghostly(["--home", dir, "invite", "create", "--label", "carol"], { env })).chat as string;
@@ -53,7 +26,7 @@ describe("a one-shot that changes only this device", { timeout: 120_000 }, () =>
     relay.requests.length = 0;
     // An open that went online waits for a PUT, at least 6 s: twice the 3 s a one-shot gets, which leaves a loaded
     // runner's process start room (a 1.5 s bound against a 1.5 s hold failed at 1.7 s with nothing asked of the relay).
-    relay.holdMs = 6_000;
+    relay.delayMs = 6_000;
     const writes = [
       ["chat", "rename", bob, "Bobby"], ["settings", "set", "sendTyping", "false"], ["settings", "set", "autoDownloads", "false"],
       ["settings", "set", "serveFiles", "false"], ["settings", "set", "daemonPresence", "true"], ["call", "auto", "on"], ["call", "auto", "off"], ["call", "auto", "on"],
@@ -80,7 +53,7 @@ describe("a one-shot that changes only this device", { timeout: 120_000 }, () =>
   // The engine hands its state over 50 ms after a change, and the one-shot had closed by then: the rename and the
   // removal were never said, a `listen --cursor` started later got nothing, and the next start took the chats as they were.
   it("says its change as an event, as a daemon does: chat.renamed and chat.removed", async () => {
-    relay.holdMs = 0;
+    relay.delayMs = 0;
     const dave = ok(await ghostly(["--home", dir, "invite", "create", "--label", "dave"], { env })).chat as string;
     const eve = ok(await ghostly(["--home", dir, "invite", "create", "--label", "eve"], { env })).chat as string;
     const since = (ok(await ghostly(["--home", dir, "events", "--since", "0"], { env })) as { lastSeq: number }).lastSeq;
@@ -94,7 +67,7 @@ describe("a one-shot that changes only this device", { timeout: 120_000 }, () =>
 
   it("still goes online for a setting the contacts or the relays see", async () => {
     relay.requests.length = 0;
-    relay.holdMs = 0;
+    relay.delayMs = 0;
     ok(await ghostly(["--home", dir, "settings", "set", "nick", "Bot"], { env }));
     expect(relay.requests).toContain("PUT");
   });
