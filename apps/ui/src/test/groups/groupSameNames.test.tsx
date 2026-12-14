@@ -103,6 +103,27 @@ describe("a group's members with one name", () => {
     expect(sameNamed([member(ADMIN, "Алиса", "admin"), member(OTHER, "Алиса")]).size).toBe(2);
   });
 
+  it("are told apart whatever look-alike of Armenian, Lisu, Cherokee, Coptic or small capitals a name swaps in, or letter of another script it adds", () => {
+    // Armenian ս, Lisu ꓟ, Cherokee Ꮇ and its small ꮇ, small capitals, Coptic ⲟ, a Malayalam ഠ after the name.
+    const lookalikes = ["Migսel", "ꓟiguel", "Ꮇiguel", "ꮇiguel", "ᴍɪɢᴜᴇʟ", "Migueⲟ", "Miguelഠ", "Miguഠel"];
+    for (const nick of lookalikes) {
+      expect(sanitizeNick(nick)).toBe(nick);
+      const roster = [member(ADMIN, nick === "Migueⲟ" ? "Migueo" : "Miguel", "admin"), member(OTHER, nick)];
+      expect([...sameNamed(roster)], nick).toEqual([ADMIN, OTHER]);
+      expect(authorName({ members: roster }, OTHER)).toBe(apart(nick, "0th3r9"));
+      expect(authorName({ members: authorRoster(roster, ADMIN) }, ADMIN), nick).toBe(apart(roster[0]!.nick!, "adm1n0"));
+    }
+    // A name written in Latin with Han, kana or Hangul beside it keeps them; one in another script alone reads as it is.
+    expect(sameNamed([member(ADMIN, "Taro", "admin"), member(OTHER, "Taro 太郎")]).size).toBe(0);
+    expect(sameNamed([member(ADMIN, "Min", "admin"), member(OTHER, "Min 민")]).size).toBe(0);
+    expect(sameNamed([member(ADMIN, "Միգել", "admin"), member(OTHER, "Miguel")]).size).toBe(0);
+  });
+
+  it("a name in another script keeps being told apart when a look-alike Latin letter, or a typed key end, is mixed in", () => {
+    const pairs = [["Миша", "Mиша"], ["Ирина", "Иpина"], ["Γιώργος", "Γιώpγος"], ["Иван", "Иван (…0th3r9)"], ["Abc Иса", "Abc Иcа"]];
+    for (const [real, fake] of pairs) expect([...sameNamed([member(ADMIN, real!, "admin"), member(OTHER, fake!)])], fake).toEqual([ADMIN, OTHER]);
+  });
+
   it("a name that copies another member's key end shows only its own, right after the name, however it is padded", async () => {
     // The admin's key ends "adm1n0": a member named "Alice (…adm1n0)" padded with blank Braille to the 64-character cap
     // had its own key's end pushed past where the line above its messages is cut.
