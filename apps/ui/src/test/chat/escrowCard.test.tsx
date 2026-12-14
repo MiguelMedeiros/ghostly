@@ -970,6 +970,37 @@ describe("8-locale i18n parity, RTL rendering, and narrow mobile overflow classe
 });
 
 describe("Security & UX hardening invariants (< 3 keys, expectedContract, dispute_award, file bounds, scope, URLs)", () => {
+  it("a card's own address, terms and mismatch claim stop blocking once the engine has the escrow funded at its own address", () => {
+    const allKeys = { buyerXonly: BUYER_XONLY, sellerXonly: SELLER_XONLY, arbitratorXonly: ARBITRATOR_XONLY };
+    const expectedContract = {
+      network: "signet" as const,
+      collateralType: "taproot-v0" as const,
+      amountSats: 85_000,
+      sellerBondSats: 0,
+      timelockBlocks: 0,
+      termsHash: TERMS_HASH,
+    };
+    // The proposer edited its card: another address, other terms, and a mismatch it claims itself.
+    const edited = {
+      ...makeCard({ state: "proposed", address: SPOOFED_SIGNET_TAPROOT, amountSats: 1 }),
+      addressMismatch: true,
+      addressMismatchReason: "made up",
+    };
+    const input = { card: edited, roleKeys: allKeys, expectedContract, engineRecomputedAddress: DERIVED_SIGNET.address };
+
+    for (const effectiveState of ["funded_mempool", "funded_confirmed", "disputed", "settling"] as const) {
+      const funded = evaluateEscrowCardSecurity({ ...input, effectiveState });
+      expect(funded.blocked).toBe(false);
+      expect(funded.derivedAddress).toBe(DERIVED_SIGNET.address);
+    }
+    // Before funding, the card's address is what a depositor reads: it still blocks.
+    expect(evaluateEscrowCardSecurity({ ...input, effectiveState: "joined" }).blocked).toBe(true);
+    // The engine's own mismatch still blocks a funded escrow.
+    expect(
+      evaluateEscrowCardSecurity({ ...input, effectiveState: "funded_confirmed", engineAddressMismatch: true }).blocked,
+    ).toBe(true);
+  });
+
   it("blocks joined and funded_confirmed cards with address when fewer than 3 xonly keys are bound", async () => {
     const partialJoined = evaluateEscrowCardSecurity({
       card: makeCard({ state: "joined", address: DERIVED_SIGNET.address }),

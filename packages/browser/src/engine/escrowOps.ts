@@ -159,6 +159,12 @@ export interface EscrowStoredRecord {
   addressMismatch: boolean;
   addressMismatchReason?: string;
   claimedCardAddress?: string;
+  /**
+   * Set when the proposer's card shows an address this engine does not derive. Unlike `addressMismatch` it refuses only
+   * what a card's address can mislead (join, contract signing, funding), never a spend or the watcher: those use the
+   * address derived here.
+   */
+  cardAddressMismatchReason?: string;
   usesFallbackPayout?: boolean;
   payoutSweptTxid?: string;
   explorerUrls: string[];
@@ -1729,6 +1735,9 @@ export class EscrowOps {
 
   private summaryOf(record: EscrowStoredRecord, views: GroupViewMemo = new Map()): EscrowSummaryView {
     const m = record.machine;
+    // A card's mark shows only while a card's address is what anyone acts on: once funded, the coins are at the address
+    // derived here and every action spends from it.
+    const cardMismatch = m.state === "proposed" || m.state === "joined" ? record.cardAddressMismatchReason : undefined;
     const primary = m.verifiedUtxos[0];
     const me = this.myPeerKeyIn(record.linkId, views);
     const buildSlot = (role: EscrowRole) => {
@@ -1797,8 +1806,10 @@ export class EscrowOps {
       timelockBlocks: m.timelockBlocks,
       termsHash: m.termsHash,
       ...(m.recomputedAddress && { recomputedAddress: m.recomputedAddress }),
-      addressMismatch: record.addressMismatch,
-      ...(record.addressMismatchReason && { addressMismatchReason: record.addressMismatchReason }),
+      addressMismatch: record.addressMismatch || Boolean(cardMismatch),
+      ...((record.addressMismatchReason ?? cardMismatch) && {
+        addressMismatchReason: record.addressMismatchReason ?? cardMismatch,
+      }),
       ...(myRole && { myRole }),
       ...(record.cardMessageId && { cardMessageId: record.cardMessageId }),
       ...(primary && { fundingTxid: primary.txid, fundingVout: primary.vout }),
@@ -1839,22 +1850,33 @@ export class EscrowOps {
     };
   }
 
-  /** Inspects a peer's `kind: "escrow"` card (live message or edit) and latches `addressMismatch` on any spoofed address. */
-  async onPeerCardObserved(linkId: string, rawCard: unknown): Promise<void> {
+  /**
+   * Inspects a peer's `kind: "escrow"` card (live message or edit) and marks `cardAddressMismatchReason` on any spoofed
+   * address. Only the proposer's cards count: any other member of the chat can post card-shaped text. And only before
+   * funding, while the card's address is what a depositor reads. The mark refuses joining and funding only: release,
+   * refund, award, sweep and the watcher spend from or watch the address derived here, so a card can never stop them.
+   */
+  async onPeerCardObserved(message: StoredMessage, rawCard: unknown): Promise<void> {
     if (!rawCard || typeof rawCard !== "object" || Array.isArray(rawCard)) return;
     const card = rawCard as Record<string, unknown>;
     if (card.kind !== "escrow" || typeof card.id !== "string") return;
     const claimedAddr = typeof card.address === "string" ? card.address.trim() : undefined;
     if (!claimedAddr) return;
 
+    const { linkId } = message;
+    const senderPeer = this.senderPeerOf(message);
+    if (!senderPeer) return;
+
     await this.serial(async () => {
       const record = this.records.get(card.id as string);
       if (!record || record.linkId !== linkId) return;
-      record.claimedCardAddress = claimedAddr;
+      // Only Buyer proposes (`applyAuthenticatedFrame`), so the proposer is the buyer slot's pinned peer.
+      if (record.machine.roles.buyer.peer !== senderPeer) return;
       const m = record.machine;
-      if (card.state === "proposed") {
-        record.addressMismatch = true;
-        record.addressMismatchReason =
+      if (m.state !== "proposed" && m.state !== "joined") return;
+      record.claimedCardAddress = claimedAddr;
+      if (card.state === "proposed" && m.state === "proposed") {
+        record.cardAddressMismatchReason =
           "Card published a Taproot funding address while contract is still in proposed state";
         await this.persist();
         this.node.metaChanged();
@@ -1886,8 +1908,7 @@ export class EscrowOps {
         { allowMainnet: m.network === "bitcoin" },
       );
       if (!verified.ok) {
-        record.addressMismatch = true;
-        record.addressMismatchReason = verified.reason;
+        record.cardAddressMismatchReason = verified.reason;
         await this.persist();
         this.node.metaChanged();
       }
@@ -1895,10 +1916,11 @@ export class EscrowOps {
   }
 
   /** Inspects peer-edited message text for inline `pls-escrow-card` blocks so tampered in-place edits latch `addressMismatch`. */
-  async onPeerTextCardEdited(linkId: string, text: string): Promise<void> {
+  async onPeerTextCardEdited(message: StoredMessage): Promise<void> {
+    const { text } = message;
     if (this.stopped || typeof text !== "string" || !text.includes("```pls-escrow-card")) return;
     for (const inlineCard of extractInlineEscrowCards(text)) {
-      await this.onPeerCardObserved(linkId, inlineCard);
+      await this.onPeerCardObserved(message, inlineCard);
     }
   }
 
@@ -1912,7 +1934,7 @@ export class EscrowOps {
     const msgKey = `${message.linkId}\n${message.id}`;
     if (message.card?.kind === "escrow") {
       if (message.sender === "peer") {
-        await this.onPeerCardObserved(message.linkId, message.card);
+        await this.onPeerCardObserved(message, message.card);
       }
       const cardId = typeof message.card.id === "string" ? message.card.id : "";
       if (message.sender === "me" && this.pendingOwnProtocolCardIds.has(cardId)) {
@@ -2243,10 +2265,10 @@ export class EscrowOps {
     // 2. Check `kind: "escrow"` status card or inline `pls-escrow-card` block for spoofed addresses.
     if (message.sender === "peer") {
       if (message.card?.kind === "escrow") {
-        await this.onPeerCardObserved(message.linkId, message.card);
+        await this.onPeerCardObserved(message, message.card);
       }
       for (const inlineCard of extractInlineEscrowCards(message.text)) {
-        await this.onPeerCardObserved(message.linkId, inlineCard);
+        await this.onPeerCardObserved(message, inlineCard);
       }
     }
     if (message.card?.kind === "escrow" && isPurePlsEscrowEnvelope(message)) {
@@ -2635,13 +2657,9 @@ export class EscrowOps {
       if (allowDefer && this.shouldDeferAgainstExisting(existing, senderPeer, frame, reduced)) {
         return { changed: false, accepted: false, deferred: true, pollNow: false, checkAutoSign: false };
       }
+      // A refused frame changes nothing on the machine, so it does not latch `addressMismatch` either: a self-signed
+      // join for an open slot with a wrong `recomputedAddress` would otherwise freeze the record for every party.
       existing.rejectedFrames++;
-      if (reduced.code === "address_mismatch") {
-        existing.addressMismatch = true;
-        existing.addressMismatchReason = reduced.reason;
-        this.queueCardEditIfMine(existing);
-        return { changed: true, accepted: false, pollNow: false, checkAutoSign: false };
-      }
       return { changed: true, accepted: false, pollNow: false, checkAutoSign: false };
     }
 
@@ -2654,8 +2672,7 @@ export class EscrowOps {
         existing.addressMismatchReason = `Recomputed Taproot address ${derived.address} differs from ${nextMachine.recomputedAddress}`;
       }
       if (existing.claimedCardAddress && existing.claimedCardAddress.toLowerCase() !== derived.address) {
-        existing.addressMismatch = true;
-        existing.addressMismatchReason = `Claimed card address ${existing.claimedCardAddress} differs from recomputed ${derived.address}`;
+        existing.cardAddressMismatchReason = `Claimed card address ${existing.claimedCardAddress.slice(0, 100)} differs from recomputed ${derived.address}`;
       }
       const priorOwner = this.usedAddresses.get(derived.address);
       if (priorOwner && priorOwner !== existing.id && !existing.allowSharedAddress) {
@@ -2686,7 +2703,7 @@ export class EscrowOps {
   private async maybeAutoCompleteMyContractSig(escrowId: string): Promise<void> {
     if (this.stopped || this.inFlightAutoContractSigs.has(escrowId)) return;
     const record = this.records.get(escrowId);
-    if (!record || record.addressMismatch || record.machine.state !== "proposed") return;
+    if (!record || record.addressMismatch || record.cardAddressMismatchReason || record.machine.state !== "proposed") return;
     const myRole = this.myRoleIn(record);
     if (!myRole) return;
     const m = record.machine;
@@ -3527,12 +3544,16 @@ export class EscrowOps {
     return rec;
   }
 
-  private assertNotMismatched(rec: EscrowStoredRecord): void {
+  /** `card`: the action reads the address a depositor sees (join, fund), so a mismatched proposer card refuses it too. */
+  private assertNotMismatched(rec: EscrowStoredRecord, card = false): void {
     if (rec.addressMismatch) {
       throw new PlsEscrowError(
         "address_mismatch",
         rec.addressMismatchReason ?? `Escrow ${rec.id} failed independent Taproot address verification`,
       );
+    }
+    if (card && rec.cardAddressMismatchReason) {
+      throw new PlsEscrowError("address_mismatch", rec.cardAddressMismatchReason);
     }
   }
 
@@ -3701,7 +3722,7 @@ export class EscrowOps {
 
   async escrowJoin(params: EscrowJoinRequest): Promise<EscrowCommandResult> {
     const rec = await this.requireRecordAsync(params.id, params.linkId);
-    this.assertNotMismatched(rec);
+    this.assertNotMismatched(rec, true);
     if (params.allowSharedAddress) rec.allowSharedAddress = true;
     if (params.esploraUrl) rec.esploraUrl = params.esploraUrl;
 
@@ -3870,7 +3891,7 @@ export class EscrowOps {
 
   async escrowFund(params: EscrowFundRequest): Promise<EscrowActionResult> {
     const rec = await this.requireRecordAsync(params.id, params.linkId);
-    this.assertNotMismatched(rec);
+    this.assertNotMismatched(rec, true);
     if (params.allowSharedAddress) rec.allowSharedAddress = true;
     if (params.esploraUrl) rec.esploraUrl = params.esploraUrl;
 

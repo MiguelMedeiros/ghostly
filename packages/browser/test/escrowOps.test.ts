@@ -326,7 +326,7 @@ function createFourPeerGroupHarness(chain: MockChainState) {
                 ...(card ? { card: structuredClone(card) } : {}),
               };
               if (targetRole !== role && card?.kind === "escrow") {
-                await peers[targetRole].ops.onPeerCardObserved(params.linkId, card);
+                await peers[targetRole].ops.onPeerCardObserved(list[idx], card);
               }
             }
           }
@@ -851,18 +851,196 @@ describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
       code: "address_in_use",
     });
 
-    // Now test `addressMismatch` hard block when a peer publishes a spoofed `kind: "escrow"` card address!
+    // Now test `addressMismatch` hard block when the proposer publishes a spoofed `kind: "escrow"` card address!
     const bogusTaproot = "tb1p0nhum0qksu4ryzq7z03vgvf3hth0j4r8yhtgpcmma8ms704f97wq74qx9k";
-    await peers.seller.ops.onPeerCardObserved(groupLinkId, {
+    const fromBuyer = { id: "card_edit", linkId: groupLinkId, sender: "peer", member: keys.buyer, text: "", timestamp: 1 } as StoredMessage;
+    await peers.seller.ops.onPeerCardObserved(fromBuyer, {
       kind: "escrow",
       id: escrowId,
       address: bogusTaproot,
     });
     const mismatched = await peers.seller.ops.escrowStatus({ id: escrowId });
     expect(mismatched.addressMismatch).toBe(true);
-    await expect(peers.seller.ops.escrowRelease({ id: escrowId })).rejects.toMatchObject({
+    // A card's address is what a depositor reads: funding is refused.
+    await expect(peers.seller.ops.escrowFund({ id: escrowId })).rejects.toMatchObject({
       code: "address_mismatch",
     });
+
+    for (const p of Object.values(peers)) p.ops.stop();
+  });
+
+  it("takes the address check only from the proposer's cards: another member's card-shaped text does not freeze a funded escrow", async () => {
+    const chain: MockChainState = {
+      tipHeight: 850_300,
+      utxosByAddress: new Map(),
+      outspends: new Map(),
+      broadcastedTxs: [],
+      failFirstEndpoint: false,
+      abortedCalls: 0,
+    };
+    const { groupId, groupLinkId, peers } = createFourPeerGroupHarness(chain);
+    const proposed = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Card sender check",
+      network: "mutinynet",
+      amountSats: 40_000,
+      terms: "Only the proposer's card is checked.",
+    });
+    const escrowId = proposed.escrow.id;
+    await peers.seller.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "seller" });
+    await peers.arbitrator.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "arbitrator" });
+    await vi.waitFor(async () => {
+      for (const role of ["buyer", "seller", "arbitrator"] as const) {
+        expect((await peers[role].ops.escrowStatus({ id: escrowId })).state).toBe("joined");
+      }
+    });
+    const lockboxAddr = (await peers.buyer.ops.escrowStatus({ id: escrowId })).recomputedAddress!;
+    const derived = peers.buyer.ops["buildDerivedTree"](peers.buyer.ops["records"].get(escrowId)!.machine)!;
+    const { txHex, txid } = buildFundingTxHex(derived.scriptPubKeyHex, 40_000, 0x31);
+    chain.utxosByAddress.set(lockboxAddr.toLowerCase(), [{ txid, vout: 0, sats: 40_000, confirmations: 2 }]);
+    await peers.buyer.ops.escrowFund({ id: escrowId, txHex });
+    for (const role of ["buyer", "seller", "arbitrator"] as const) await peers[role].ops.pollEscrowNow(escrowId);
+    expect((await peers.buyer.ops.escrowStatus({ id: escrowId })).state).toBe("funded_confirmed");
+
+    const cardText = (card: Record<string, unknown>) => `\`\`\`pls-escrow-card\n${JSON.stringify(card)}\n\`\`\``;
+    const send = (role: "buyer" | "seller" | "attacker", card: Record<string, unknown>) =>
+      (peers[role].ops["node"] as GhostlyNode).sendGroupMessage({ groupId, text: cardText(card) } as never);
+    const mismatched = async () =>
+      Promise.all((["buyer", "seller", "arbitrator"] as const).map(async (r) => (await peers[r].ops.escrowStatus({ id: escrowId })).addressMismatch));
+
+    // A member with no role, then a party that did not propose: neither card latches the check.
+    await send("attacker", { kind: "escrow", id: escrowId, state: "proposed", address: "x" });
+    await send("seller", { kind: "escrow", id: escrowId, state: "funded_confirmed", address: "tb1p" + "q".repeat(58) });
+    expect(await mismatched()).toEqual([false, false, false]);
+    expect((await peers.seller.ops.escrowStatus({ id: escrowId })).state).toBe("funded_confirmed");
+
+    // Once funded, not even the proposer's card stops the others: the arbitrator still rules and the seller still takes the award.
+    await send("buyer", { kind: "escrow", id: escrowId, state: "proposed", address: "x" });
+    expect(await mismatched()).toEqual([false, false, false]);
+    await peers.seller.ops.escrowDispute({ id: escrowId, reason: "Paid, nothing released", evidence: [] });
+    expect((await peers.arbitrator.ops.escrowStatus({ id: escrowId })).state).toBe("disputed");
+    await send("buyer", { kind: "escrow", id: escrowId, state: "proposed", address: "x" });
+    expect(await mismatched()).toEqual([false, false, false]);
+    expect((await peers.arbitrator.ops.escrowArbitrate({ id: escrowId, award: "seller" })).status).toBe("proposed");
+    const awarded = await peers.seller.ops.escrowRelease({ id: escrowId });
+    expect(awarded.status).toBe("completed");
+    expect(awarded.txid).toMatch(/^[0-9a-f]{64}$/);
+
+    for (const p of Object.values(peers)) p.ops.stop();
+  });
+
+  it("the proposer's card in the funding window refuses only funding: the coins confirm, and the award and release still go through", async () => {
+    const chain: MockChainState = {
+      tipHeight: 850_400,
+      utxosByAddress: new Map(),
+      outspends: new Map(),
+      broadcastedTxs: [],
+      failFirstEndpoint: false,
+      abortedCalls: 0,
+    };
+    const { groupId, groupLinkId, peers } = createFourPeerGroupHarness(chain);
+    const proposed = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Funding window",
+      network: "mutinynet",
+      amountSats: 45_000,
+      terms: "A card posted while the coins are on their way.",
+    });
+    const escrowId = proposed.escrow.id;
+    await peers.seller.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "seller" });
+    await peers.arbitrator.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "arbitrator" });
+    await vi.waitFor(async () => {
+      for (const role of ["buyer", "seller", "arbitrator"] as const) {
+        expect((await peers[role].ops.escrowStatus({ id: escrowId })).state).toBe("joined");
+      }
+    });
+
+    // While every client reads `joined`, the buyer posts a card with another address: funding is refused for the others.
+    const node = peers.buyer.ops["node"] as GhostlyNode;
+    await node.sendGroupMessage({
+      groupId,
+      text: `\`\`\`pls-escrow-card\n${JSON.stringify({ kind: "escrow", id: escrowId, state: "joined", address: "x" })}\n\`\`\``,
+    } as never);
+    expect((await peers.seller.ops.escrowStatus({ id: escrowId })).addressMismatch).toBe(true);
+    await expect(peers.seller.ops.escrowFund({ id: escrowId })).rejects.toMatchObject({ code: "address_mismatch" });
+
+    // The buyer's coins land at the lockbox anyway.
+    const lockboxAddr = (await peers.buyer.ops.escrowStatus({ id: escrowId })).recomputedAddress!;
+    const derived = peers.buyer.ops["buildDerivedTree"](peers.buyer.ops["records"].get(escrowId)!.machine)!;
+    const { txHex, txid } = buildFundingTxHex(derived.scriptPubKeyHex, 45_000, 0x41);
+    chain.utxosByAddress.set(lockboxAddr.toLowerCase(), [{ txid, vout: 0, sats: 45_000, confirmations: 0 }]);
+    await peers.buyer.ops.escrowFund({ id: escrowId, txHex });
+
+    // The watchers still run: the coins confirm on every client, and the card no longer shows once funded.
+    chain.utxosByAddress.set(lockboxAddr.toLowerCase(), [{ txid, vout: 0, sats: 45_000, confirmations: 2 }]);
+    for (const role of ["buyer", "seller", "arbitrator"] as const) await peers[role].ops.pollEscrowNow(escrowId);
+    for (const role of ["buyer", "seller", "arbitrator"] as const) {
+      const view = await peers[role].ops.escrowStatus({ id: escrowId });
+      expect(view.state).toBe("funded_confirmed");
+      expect(view.addressMismatch).toBe(false);
+    }
+
+    await peers.seller.ops.escrowDispute({ id: escrowId, reason: "Delivered, not released", evidence: [] });
+    expect((await peers.arbitrator.ops.escrowArbitrate({ id: escrowId, award: "seller" })).status).toBe("proposed");
+    const awarded = await peers.seller.ops.escrowRelease({ id: escrowId });
+    expect(awarded.status).toBe("completed");
+    expect(awarded.txid).toMatch(/^[0-9a-f]{64}$/);
+
+    for (const p of Object.values(peers)) p.ops.stop();
+  });
+
+  it("a join the engine refuses for its address does not freeze the escrow: a member's self-signed join for the open slot with a wrong address leaves it usable", async () => {
+    const chain: MockChainState = {
+      tipHeight: 850_350,
+      utxosByAddress: new Map(),
+      outspends: new Map(),
+      broadcastedTxs: [],
+      failFirstEndpoint: false,
+      abortedCalls: 0,
+    };
+    const { groupLinkId, peers, keys } = createFourPeerGroupHarness(chain);
+    const proposed = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Open seller slot",
+      network: "mutinynet",
+      amountSats: 30_000,
+      terms: "The seller slot is open to the group.",
+      arbitratorPeer: keys.arbitrator,
+    });
+    const escrowId = proposed.escrow.id;
+    await peers.arbitrator.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "arbitrator" });
+
+    // The attacker's join is genuine and self-signed, but says another lockbox address.
+    const attackerNode = peers.attacker.ops["node"] as unknown as { sendGroupMessage: (p: { text: string }) => Promise<unknown> };
+    const realSend = attackerNode.sendGroupMessage;
+    // A valid Taproot address that is not this contract's lockbox: the buyer's payout address.
+    const otherLockbox = proposed.escrow.roles.buyer.payoutAddress!;
+    expect(otherLockbox).toMatch(/^tb1p[0-9a-z]{58}$/);
+    let forged = false;
+    attackerNode.sendGroupMessage = (p) => {
+      const text = p.text.replace(/("recomputedAddress"\s*:\s*")tb1p[0-9a-z]{58}"/, (_m, head: string) => `${head}${otherLockbox}"`);
+      forged ||= text !== p.text;
+      return realSend({ ...p, text });
+    };
+    await peers.attacker.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "seller" });
+    attackerNode.sendGroupMessage = realSend;
+    expect(forged).toBe(true);
+
+    for (const role of ["buyer", "seller", "arbitrator"] as const) {
+      const view = await peers[role].ops.escrowStatus({ id: escrowId });
+      expect(view.rejectedFrames).toBeGreaterThan(0);
+      expect(view.addressMismatch).toBe(false);
+      expect(view.state).toBe("proposed");
+    }
+
+    // The real seller still joins and the contract completes.
+    await peers.seller.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "seller" });
+    await vi.waitFor(async () => {
+      for (const role of ["buyer", "seller", "arbitrator"] as const) {
+        expect((await peers[role].ops.escrowStatus({ id: escrowId })).state).toBe("joined");
+      }
+    });
+    expect((await peers.buyer.ops.escrowStatus({ id: escrowId })).addressMismatch).toBe(false);
 
     for (const p of Object.values(peers)) p.ops.stop();
   });
@@ -2450,7 +2628,7 @@ describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
       failFirstEndpoint: false,
       abortedCalls: 0,
     };
-    const { groupLinkId, peers } = createFourPeerGroupHarness(chain);
+    const { groupLinkId, peers, keys } = createFourPeerGroupHarness(chain);
 
     const proposed = await peers.buyer.ops.escrowPropose({
       linkId: groupLinkId,
@@ -2570,11 +2748,15 @@ describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
         arbitrator: { label: "Arbitrator", signed: true },
       },
     });
-    await peers.buyer.ops.onPeerTextCardEdited(
-      groupLinkId,
-      `[escrow ${escrowId}]\n\`\`\`pls-escrow-card\n${spoofedCardJson}\n\`\`\``,
-    );
-    expect((await peers.buyer.ops.escrowStatus({ id: escrowId })).addressMismatch).toBe(true);
+    await peers.seller.ops.onPeerTextCardEdited({
+      id: "card_edit",
+      linkId: groupLinkId,
+      sender: "peer",
+      member: keys.buyer,
+      text: `[escrow ${escrowId}]\n\`\`\`pls-escrow-card\n${spoofedCardJson}\n\`\`\``,
+      timestamp: 1,
+    } as StoredMessage);
+    expect((await peers.seller.ops.escrowStatus({ id: escrowId })).addressMismatch).toBe(true);
 
     peers.buyer.ops.stop();
     peers.seller.ops.stop();

@@ -231,10 +231,10 @@ export class GroupOps {
         const updated = await this.node.storage.patchMessage(chat, id, change);
         if (updated?.sender === "peer") {
           if (updated.card?.kind === "escrow") {
-            void this.node.escrowOps.onPeerCardObserved(chat, updated.card).catch(() => {});
+            void this.node.escrowOps.onPeerCardObserved(updated, updated.card).catch(() => {});
           }
           if (typeof updated.text === "string" && updated.text.includes("```pls-escrow-card")) {
-            void this.node.escrowOps.onPeerTextCardEdited(chat, updated.text).catch(() => {});
+            void this.node.escrowOps.onPeerTextCardEdited(updated).catch(() => {});
           }
         }
         return updated;

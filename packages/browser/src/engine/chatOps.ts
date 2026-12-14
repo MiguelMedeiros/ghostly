@@ -1460,8 +1460,8 @@ export class ChatOps {
       return { text: next.text, edit: next.edit, preview: next.preview, card: next.card };
     });
     if (updated) {
-      if (edit.sc?.kind === "escrow") void this.node.escrowOps.onPeerCardObserved(linkId, edit.sc).catch(() => {});
-      if (updated.text.includes("```pls-escrow-card")) void this.node.escrowOps.onPeerTextCardEdited(linkId, updated.text).catch(() => {});
+      if (edit.sc?.kind === "escrow") void this.node.escrowOps.onPeerCardObserved(updated, edit.sc).catch(() => {});
+      if (updated.text.includes("```pls-escrow-card")) void this.node.escrowOps.onPeerTextCardEdited(updated).catch(() => {});
       await this.node.messagesChanged(linkId, [message.id]);
     }
   }
