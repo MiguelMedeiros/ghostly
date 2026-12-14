@@ -311,6 +311,7 @@ export async function serveBoltzMutinynet(context: BrowserContext, destination: 
     let m: RegExpExecArray | null;
     const lockupOf = (txid: string) => (double.lockupVisible ? swaps.find((s) => s.lockup.txid === txid) : undefined);
     if (path === "/block-height/0") return answer(route, text(SIGNET_GENESIS));
+    if (path === "/block-height/1") return answer(route, text("000002855893a0a9b24eaffc5efc770558a326fee4fc10c9da22fc19cd2954f9"));
     if (path === "/fee-estimates") return answer(route, json({ "1": 3, "3": 2, "6": 2 }));
     if (path === "/blocks/tip/height") return answer(route, text(String(TIP)));
     if ((m = /^\/address\/([^/]+)\/utxo$/.exec(path))) {

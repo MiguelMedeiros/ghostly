@@ -125,6 +125,123 @@ describe("a shared app whose address this browser has not allowed", () => {
     expect(within(card).queryByRole("alert")).toBeNull();
   });
 
+  // Share on asks for the address as Allow does, and a no there was dropped: the switch stayed off, nothing said.
+  it("says a no to the address Share on asked for, on its card, and the app stays off", async () => {
+    fakeEngine.features = { ...fakeEngine.features, shareLocalServices: true };
+    fakeEngine.localAccessAllowed = async () => false;
+    const asked = vi.spyOn(fakeEngine, "requestLocalAccess").mockResolvedValue(false);
+    const { user } = renderApp(<Services />, { route: "/services" });
+    fakeEngine.update({ services: [{ id: "notes", name: "Notes", target: "localhost:9000", enabled: false, requests: 0, createdAt: 1, sharedWith: ["p".repeat(52)] }] });
+
+    const card = await screen.findByTestId("service-item");
+    await user.click(within(card).getByTestId("service-sharing"));
+
+    expect(asked).toHaveBeenCalledWith("http://localhost/*", "http://localhost:9000");
+    const refused = await within(card).findByRole("alert");
+    expect(refused.textContent).toContain("Ghostly needs your permission to reach that local address");
+    expect(refused.textContent).toContain("Try again, and choose Allow when you're asked.");
+    expect(within(card).getByTestId("service-sharing")).toHaveAttribute("aria-checked", "false");
+    expect(fakeEngine.callsTo("setServiceEnabled")).toEqual([]);
+
+    // Allowed on the second try: the app is on, and the notice goes.
+    asked.mockResolvedValue(true);
+    fakeEngine.localAccessAllowed = async () => true;
+    await user.click(within(card).getByTestId("service-sharing"));
+    fakeEngine.update({ services: [{ id: "notes", name: "Notes", target: "localhost:9000", enabled: true, requests: 0, createdAt: 1, sharedWith: ["p".repeat(52)] }] });
+    await waitFor(() => expect(within(card).queryByRole("alert")).toBeNull());
+  });
+
+  // Share refused, then Allow refused: the two notices stacked on one card with the same words.
+  it("says one no on the card, from the latest ask, when Share and then Allow are refused", async () => {
+    fakeEngine.features = { ...fakeEngine.features, shareLocalServices: true };
+    fakeEngine.localAccessAllowed = async () => false;
+    const asked = vi.spyOn(fakeEngine, "requestLocalAccess").mockResolvedValue(false);
+    const { user } = renderApp(<Services />, { route: "/services" });
+    fakeEngine.update({ services: [{ id: "notes", name: "Notes", target: "localhost:9000", enabled: false, requests: 0, createdAt: 1, sharedWith: ["p".repeat(52)] }] });
+
+    const card = await screen.findByTestId("service-item");
+    await user.click(within(card).getByTestId("service-sharing"));
+    await within(card).findByTestId("service-sharing-problem");
+    await user.click(await within(card).findByTestId("service-allow"));
+
+    await within(card).findByTestId("service-allow-problem");
+    expect(asked).toHaveBeenCalledTimes(2);
+    expect(within(card).getAllByRole("alert")).toHaveLength(1);
+    expect(within(card).queryByTestId("service-sharing-problem")).toBeNull();
+
+    // And back: Share refused again takes the place of Allow's notice.
+    await user.click(within(card).getByTestId("service-sharing"));
+    await within(card).findByTestId("service-sharing-problem");
+    expect(within(card).getAllByRole("alert")).toHaveLength(1);
+    expect(within(card).queryByTestId("service-allow-problem")).toBeNull();
+  });
+
+  // Share refused, then Allow granted: the Allow button went, but the notice still said to choose Allow.
+  it("takes the Share no away once Allow is granted", async () => {
+    fakeEngine.features = { ...fakeEngine.features, shareLocalServices: true };
+    let allowed = false;
+    fakeEngine.localAccessAllowed = async () => allowed;
+    const asked = vi.spyOn(fakeEngine, "requestLocalAccess").mockResolvedValue(false);
+    const { user } = renderApp(<Services />, { route: "/services" });
+    fakeEngine.update({ services: [{ id: "notes", name: "Notes", target: "localhost:9000", enabled: false, requests: 0, createdAt: 1, sharedWith: ["p".repeat(52)] }] });
+
+    const card = await screen.findByTestId("service-item");
+    await user.click(within(card).getByTestId("service-sharing"));
+    await within(card).findByTestId("service-sharing-problem");
+
+    asked.mockImplementation(async () => { allowed = true; return true; });
+    await user.click(await within(card).findByTestId("service-allow"));
+
+    await waitFor(() => expect(within(card).queryByTestId("service-allow")).toBeNull());
+    expect(within(card).getByText("Stopped")).toBeTruthy();
+    expect(within(card).queryByRole("alert")).toBeNull();
+  });
+
+  // The app turned on and later off outside this card (another device, the CLI, site access taken back): the old no
+  // came back, though nobody pressed anything here.
+  it("does not say an old Share no again once the app was turned on and off elsewhere", async () => {
+    fakeEngine.features = { ...fakeEngine.features, shareLocalServices: true };
+    fakeEngine.localAccessAllowed = async () => false;
+    vi.spyOn(fakeEngine, "requestLocalAccess").mockResolvedValue(false);
+    const notes = { id: "notes", name: "Notes", target: "localhost:9000", enabled: false, requests: 0, createdAt: 1, sharedWith: ["p".repeat(52)] };
+    const { user } = renderApp(<Services />, { route: "/services" });
+    fakeEngine.update({ services: [notes] });
+
+    const card = await screen.findByTestId("service-item");
+    await user.click(within(card).getByTestId("service-sharing"));
+    await within(card).findByTestId("service-sharing-problem");
+
+    fakeEngine.update({ services: [{ ...notes, enabled: true }] });
+    await waitFor(() => expect(within(card).getByTestId("service-sharing")).toHaveAttribute("aria-checked", "true"));
+    fakeEngine.update({ services: [notes] });
+    await waitFor(() => expect(within(card).getByTestId("service-sharing")).toHaveAttribute("aria-checked", "false"));
+
+    expect(within(card).queryByTestId("service-sharing-problem")).toBeNull();
+    expect(within(card).queryByRole("alert")).toBeNull();
+  });
+
+  // A turn-off the engine refused was dropped too: the switch stayed on and nothing said why.
+  it("says the engine's own words when it refuses to turn the app off, and the switch stays on", async () => {
+    fakeEngine.features = { ...fakeEngine.features, shareLocalServices: true };
+    fakeEngine.localAccessAllowed = async () => true;
+    fakeEngine.on("setServiceEnabled", () => { throw new Error("Notes is still starting, try again in a moment"); });
+    const { user } = renderApp(<Services />, { route: "/services" });
+    fakeEngine.update({ services: [{ id: "notes", name: "Notes", target: "localhost:9000", enabled: true, requests: 0, createdAt: 1, sharedWith: ["p".repeat(52)] }] });
+
+    const card = await screen.findByTestId("service-item");
+    await user.click(within(card).getByTestId("service-sharing"));
+
+    const refused = await within(card).findByRole("alert");
+    expect(refused.textContent).toContain("Notes is still starting, try again in a moment");
+    expect(fakeEngine.callsTo("setServiceEnabled")).toEqual([{ serviceId: "notes", enabled: false }]);
+    expect(within(card).getByTestId("service-sharing")).toHaveAttribute("aria-checked", "true");
+
+    // Pressed again, the last no goes before the new ask is answered.
+    fakeEngine.on("setServiceEnabled", () => new Promise(() => {}));
+    await user.click(within(card).getByTestId("service-sharing"));
+    await waitFor(() => expect(within(card).queryByRole("alert")).toBeNull());
+  });
+
   it("shows nothing of it where the host does not ask (the web app, Desktop)", async () => {
     fakeEngine.features = { ...fakeEngine.features, shareLocalServices: true };
     renderApp(<Services />, { route: "/services" });

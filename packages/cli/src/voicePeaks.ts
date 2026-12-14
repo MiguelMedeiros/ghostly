@@ -158,13 +158,24 @@ export async function streamSound(path: string, sink: SoundSink): Promise<void> 
 
 type Kind = "wav" | "webm" | "ogg" | "mp3" | null;
 
+/**
+ * An AAC frame in ADTS (a plain .aac): MPEG audio's frame sync with the layer bits 00, which MPEG audio reserves. Read
+ * as an MP3, a 7.3 s note measured 0.3 s of noise the MP3 decoder found in it; ffmpeg reads it.
+ */
+const adts = (bytes: Uint8Array, at = 0) => bytes[at] === 0xff && (bytes[at + 1]! & 0xf6) === 0xf0;
+
 /** The kind of sound a file's first bytes say it is, of those this module decodes itself. */
 function kindOf(head: Uint8Array): Kind {
   if (ascii(head, 0, 4) === "RIFF" && ascii(head, 8, 4) === "WAVE") return "wav";
   if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) return "webm";
   if (ascii(head, 0, 4) === "OggS") return "ogg";
-  if (ascii(head, 0, 3) === "ID3" || (head[0] === 0xff && (head[1]! & 0xe0) === 0xe0)) return "mp3";
+  if (ascii(head, 0, 3) === "ID3" || (head[0] === 0xff && (head[1]! & 0xe0) === 0xe0 && !adts(head))) return "mp3";
   return null;
+}
+
+/** Where the sound starts after an ID3v2 tag (its size is four 7-bit bytes; a footer adds 10). */
+function afterId3(head: Uint8Array): number {
+  return 10 + (((head[6]! & 0x7f) << 21) | ((head[7]! & 0x7f) << 14) | ((head[8]! & 0x7f) << 7) | (head[9]! & 0x7f)) + (head[5]! & 0x10 ? 10 : 0);
 }
 
 /**
@@ -175,7 +186,10 @@ async function streamFile(path: string, sink: SoundSink): Promise<boolean> {
   const file = await open(path);
   try {
     const { size } = await file.stat();
-    const kind = kindOf(await readAt(file, 0, Math.min(size, 12)));
+    const head = await readAt(file, 0, Math.min(size, 12));
+    let kind = kindOf(head);
+    // An ID3 tag goes before AAC in ADTS too: what follows it says which.
+    if (kind === "mp3" && head.length >= 10 && ascii(head, 0, 3) === "ID3" && adts(await readAt(file, afterId3(head), 2))) kind = null;
     if (kind === "wav") { await streamWavFile(file, size, sink); return true; }
     if (kind === "mp3") { await streamMp3(piecesOf(file, size, MP3_PIECE), sink); return true; }
     if (!kind) return false;

@@ -52,14 +52,24 @@ export class PairedCalls {
   private latest: { signal: string; at: number } | null = null;
   /** When this side last said anything about a call, a clear included. */
   private saidAt = 0;
-  /** The contact's latest signal on a session: its kind, when it came, and the time its sender gave it. */
-  private peer: { kind: unknown; at: number; ts: number } | null = null;
+  /** Monotonic order of local (`ownOrder`) and remote (`peer.order`) events, independent of wall-clock steps. */
+  private order = 0;
+  private ownOrder = 0;
+  /** The contact's latest signal on a session: its kind, when it came, the time its sender gave it, and its order. */
+  private peer: { kind: unknown; at: number; ts: number; order: number } | null = null;
 
   constructor(private readonly now: () => number = Date.now) {}
+
+  private clampClock(now: number): void {
+    if (this.saidAt > now) this.saidAt = now;
+    if (this.latest && this.latest.at > now) this.latest.at = now;
+    if (this.peer && this.peer.at > now) this.peer.at = now;
+  }
 
   /** A new signal to send (null clears it). Returns the frame to send now, if any. */
   set(signal: string | null): PairedCallFrame | null {
     this.saidAt = this.now();
+    this.ownOrder = ++this.order;
     if (signal === null) { this.latest = null; return null; }
     if (signal.length > MAX_PAIRED_CALL_SIGNAL) throw new Error("Call signal too large");
     this.latest = { signal, at: this.saidAt };
@@ -76,7 +86,7 @@ export class PairedCalls {
     let ts = NaN;
     try { ts = Number((JSON.parse(signal) as { ts?: unknown }).ts); } catch { /* not a signal the parser took */ }
     if (!Number.isFinite(ts) || (this.peer && ts <= this.peer.ts)) return false;
-    this.peer = { kind: signalKind(signal), at: this.now(), ts };
+    this.peer = { kind: signalKind(signal), at: this.now(), ts, order: ++this.order };
     return true;
   }
 
@@ -86,11 +96,17 @@ export class PairedCalls {
    * the media runs on a connection of its own, so an hour-long call shows nothing else on the session.
    */
   get on(): boolean {
+    const now = this.now();
+    this.clampClock(now);
     const own = { kind: this.latest ? signalKind(this.latest.signal) : "h", at: this.saidAt };
-    const last = this.peer && this.peer.at > own.at ? this.peer : own;
+    const last = this.peer && this.peer.order > this.ownOrder ? this.peer : own;
     // A restart offer (`r`) is only sent on a call that is on.
     if (last.kind === "a" || last.kind === "v" || last.kind === "r") return true;
-    return last.kind === "o" && this.now() - last.at <= CALL_SIGNAL_MAX_AGE_MS;
+    return last.kind === "o" && now - last.at <= CALL_SIGNAL_MAX_AGE_MS;
+  }
+
+  private peerHungUp(): boolean {
+    return !!this.peer && this.peer.order > this.ownOrder && this.peer.kind === "h";
   }
 
   /**
@@ -102,12 +118,14 @@ export class PairedCalls {
    * a call outlasts its offer's freshness.
    */
   hangUp(options: { declineRinging?: boolean } = {}): PairedCallFrame | null {
+    const now = this.now();
+    this.clampClock(now);
     const said = this.said();
-    const ours = said.t === "o" || said.t === "a" || said.t === "v" || said.t === "r";
+    const ours = !this.peerHungUp() && (said.t === "o" || said.t === "a" || said.t === "v" || said.t === "r");
     const peer = this.peer;
-    const ringing = options.declineRinging === true && peer?.kind === "o" && peer.at > this.saidAt && this.now() - peer.at <= CALL_SIGNAL_MAX_AGE_MS ? peer : null;
+    const ringing = options.declineRinging === true && peer?.kind === "o" && peer.order > this.ownOrder && now - peer.at <= CALL_SIGNAL_MAX_AGE_MS ? peer : null;
     if (!ours && !ringing) return null;
-    const ts = Math.max(this.now(), typeof said.ts === "number" ? said.ts + 1 : 0, ringing ? ringing.ts + 1 : 0);
+    const ts = Math.max(now, typeof said.ts === "number" ? said.ts + 1 : 0, ringing ? ringing.ts + 1 : 0);
     return this.set(JSON.stringify({ t: "h", ts }));
   }
 
@@ -119,7 +137,7 @@ export class PairedCalls {
    */
   parting(): PairedCallFrame | null {
     const said = this.said();
-    const ours = said.t === "o" || said.t === "a" || said.t === "v" || said.t === "r";
+    const ours = !this.peerHungUp() && (said.t === "o" || said.t === "a" || said.t === "v" || said.t === "r");
     if (!ours || typeof said.ts !== "number") return null;
     return { t: PAIRED_CALL_FRAME, s: JSON.stringify({ t: "h", ts: said.ts + 1 }) };
   }
@@ -132,7 +150,9 @@ export class PairedCalls {
   /** On a new session that carries calls: the latest signal again, if it is still fresh enough to act on. */
   pending(): PairedCallFrame | null {
     if (!this.latest) return null;
-    if (this.now() - this.latest.at > CALL_SIGNAL_MAX_AGE_MS) { this.latest = null; return null; }
+    const now = this.now();
+    this.clampClock(now);
+    if (now - this.latest.at > CALL_SIGNAL_MAX_AGE_MS) return null;
     return { t: PAIRED_CALL_FRAME, s: this.latest.signal };
   }
 }
