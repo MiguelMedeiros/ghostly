@@ -23,6 +23,12 @@ test("pairs a companion peer over companion-sync/1, stays active on both sides, 
     peer("companion", { localStun: true }),
     peer("contact", { localStun: true }),
   ]);
+  // Each step of the companion link goes to the console, so a trace of a peer that stays disconnected after going online
+  // again names the one that stalled (a dial in its backoff, an offer never read, a handshake that never came).
+  for (const p of [app, companion]) {
+    await p.context.addInitScript(() => { (globalThis as { __ghostlyLinkTrace?: boolean }).__ghostlyLinkTrace = true; });
+    await p.page.evaluate(() => { (globalThis as { __ghostlyLinkTrace?: boolean }).__ghostlyLinkTrace = true; });
+  }
 
   // Pair companion and app via Profile -> Companion sync using ghostly-companion:v1:... pairing codes.
   await companion.page.goto("/#/profile");
@@ -38,6 +44,7 @@ test("pairs a companion peer over companion-sync/1, stays active on both sides, 
   await app.page.getByTestId("companion-input-code").fill(companionCode);
   await app.page.getByTestId("companion-input-name").fill("Home Mini");
   await app.page.getByTestId("companion-pair-submit").click();
+  await app.page.getByTestId("companion-pair-confirm-submit").click();
   await expect(app.page.getByTestId("companion-peer-row")).toContainText("Home Mini");
   await app.page.getByTestId("companion-toggle-secret").click();
   const appCode = ((await app.page.getByTestId("companion-pairing-code").textContent()) ?? "").trim();
@@ -49,6 +56,7 @@ test("pairs a companion peer over companion-sync/1, stays active on both sides, 
   await companion.page.getByTestId("companion-input-code").fill(appCode);
   await companion.page.getByTestId("companion-input-name").fill("Laptop");
   await companion.page.getByTestId("companion-pair-submit").click();
+  await companion.page.getByTestId("companion-pair-confirm-submit").click();
 
   // Both peers connect over companion-sync/1 while remaining active (neither switches to Standby).
   await expect(app.page.getByTestId("companion-peer-status")).toHaveAttribute("data-connected", "true", { timeout: 45_000 });
@@ -90,7 +98,7 @@ test("pairs a companion peer over companion-sync/1, stays active on both sides, 
   await expect(companion.page.getByTestId("companion-peer-status")).toHaveAttribute("data-connected", "true", { timeout: 45_000 });
   await companion.page.getByTestId("companion-sync-peer").click();
   await expect(companion.page.getByTestId("companion-sync-done")).toBeVisible({ timeout: 20_000 });
-  await expect(companion.page.getByTestId("companion-peer-cursors")).toHaveText(/0 pending · [1-9]\d* scopes/);
+  await expect(companion.page.getByTestId("companion-peer-cursors")).toHaveText(/Changes to send: 0 · Synced: [1-9]\d*/);
 
   await companion.page.goto(`/#/chat/${sharedSession.id}`);
   await expect(chat(companion).getByText("missed while offline")).toBeVisible({ timeout: 30_000 });

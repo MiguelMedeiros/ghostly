@@ -78,7 +78,10 @@ export function FirstWallet({ wallet, offers, onNew, onStart, onMade }: {
         <Button data-testid="wallet-first-mainnet" loading={busy === "mainnet" && !retrying} disabled={!!busy} onClick={() => void start("mainnet")}>{busy === "mainnet" && !retrying ? t("wallet.first.creating") : t("wallet.first.startMainnet")}</Button>
       </div>
       <p className="text-xs text-text-muted">{t("wallet.first.networks")}</p>
-      {busy && <Notice testId="wallet-first-progress">{t("wallet.first.progress")}</Notice>}
+      {/* The line is said by a live region there, empty, before the setup starts: one added with its text already in it is
+          often not read. The line on screen is hidden from screen readers, which find the same words in that region. */}
+      <p role="status" data-testid="wallet-first-said" className="sr-only">{busy && t("wallet.first.progress")}</p>
+      {busy && <div aria-hidden="true"><Notice testId="wallet-first-progress">{t("wallet.first.progress")}</Notice></div>}
       {failed.map((f) => (
         <div key={f.type} className="flex flex-wrap items-center gap-2">
           <Notice problem={f.problem} testId={`wallet-first-error-${f.type}`} />

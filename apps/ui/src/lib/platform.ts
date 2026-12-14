@@ -481,6 +481,11 @@ export interface AppsPlatform {
    * installed while it runs does not make it the new version (WISP 1200 § Takedowns). Absent where no engine judges versions.
    */
   running?(digest: string): AppsPlatform;
+  /**
+   * Refused (`stopped`) once the version this platform runs is revoked, or removed unless run anyway, as its storage is:
+   * the broker asks it before the calls the client answers itself (linked files). Absent where no engine judges versions.
+   */
+  runnable?(ref: string): Promise<void>;
   /** One file of an installed app's bundle: a copy the caller owns, which the broker hands to the app (transferred). */
   file(ref: string, path: string): Promise<Uint8Array>;
   /**
@@ -544,6 +549,12 @@ export interface LinkedFilesHost {
    * that goes on `signal`, as pick's). `ask` false (the app is not on screen): nobody is asked, and a later list may ask.
    */
   list(ref: string, title: string, signal?: AbortSignal, ask?: boolean): Promise<MiniAppLinkedFile[]>;
+  /**
+   * The asking part of `list` alone: the person is asked about kept picks as `list` asks (once, a sheet that goes on
+   * `signal`), and it answers once they did. The broker waits for it apart from the app's other reads, then lists
+   * without asking. Absent: `list` asks itself, or asks nothing (Desktop).
+   */
+  askKept?(ref: string, title: string, signal?: AbortSignal): Promise<void>;
   /**
    * One link as `list` gives it (the person is not asked), or null for an id the app does not keep: what `files.serve`
    * reads, so serving one file of a library does not list every file. Absent: the broker finds it in `list`.
@@ -656,7 +667,8 @@ export interface ServicesPlatform {
   transfersRestored?(): boolean;
   /**
    * A transfer the engine shows none of, read from the file's record: a group's file waiting for its person's Download
-   * (the engine keeps no transfer for it). Null for any other file.
+   * (the engine keeps no transfer for it), a 1:1 file that ended failed, declined or cancelled before this run or long
+   * enough ago in it. Null for any other file.
    */
   storedTransfer?(fileId: string): Promise<FileTransferState | null>;
   /** files/3: answers an offer, or pauses, resumes, cancels, sends again or asks again for a transfer. */

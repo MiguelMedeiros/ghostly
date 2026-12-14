@@ -1,13 +1,16 @@
+import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
-import { fileBytesOf, type FileUsage } from "@ghostly/browser/shared/fileBytes";
+import { fileBytesOf, fileSpace, type FileUsage } from "@ghostly/browser/shared/fileBytes";
+import { androidApp } from "./touchOnly";
 
 /**
  * "Storage used" on the Desktop. A browser's `navigator.storage.estimate()` counts every database and file of the
- * site, so the web app shows it; the Desktop keeps a profile's files as real files in its data folder
- * (`files/<space>/`, apps/desktop/src/file_store.rs), which no estimate of the WebView sees. So the Desktop adds up:
+ * site, so the web app shows it; the Desktop keeps messages in native SQLite (`messages/<space>/messages.sqlite`,
+ * apps/desktop/src/message_store.rs) and files as real files in its data folder (`files/<space>/`,
+ * apps/desktop/src/file_store.rs), neither of which any estimate of the WebView sees. So the Desktop adds up:
  *
- * - `app`: the WebView's own storage (IndexedDB, where messages and keys are), as its estimate says, when it says.
- *   That is the app's, every profile on this device together: the WebView cannot tell one profile's share.
+ * - `app`: the WebView's own storage (IndexedDB, where keys and links are), as its estimate says, plus the SQLite
+ *   message stores on disk across every profile on this device.
  * - `local`: the app's small settings (localStorage), counted as before.
  * - `files`: this profile's files, from Rust, and how many.
  * - `staged`: copies staged for a save, from Rust: a backup being made, a file on its way through the save dialog.
@@ -45,6 +48,20 @@ async function webViewUsage(): Promise<number | null> {
   }
 }
 
+/** What every profile's SQLite message store on this computer takes on disk, or null outside Desktop. */
+async function messagesUsage(): Promise<number | null> {
+  if (androidApp()) return null;
+  try {
+    const bytes = await invoke<unknown>("message_store_query", {
+      space: fileSpace(),
+      query: { op: "getDiskUsage" },
+    });
+    return typeof bytes === "number" && Number.isFinite(bytes) && bytes >= 0 ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
 /** What the active profile's files take, or null when Rust could not say. */
 async function filesUsage(): Promise<FileUsage | null> {
   try {
@@ -56,7 +73,8 @@ async function filesUsage(): Promise<FileUsage | null> {
 }
 
 export async function readDesktopStorage(local: number): Promise<DesktopStorage> {
-  const [app, files] = await Promise.all([webViewUsage(), filesUsage()]);
+  const [webView, messages, files] = await Promise.all([webViewUsage(), messagesUsage(), filesUsage()]);
+  const app = webView === null && messages === null ? null : (webView ?? 0) + (messages ?? 0);
   return { app, local, files };
 }
 

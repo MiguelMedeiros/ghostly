@@ -26,6 +26,8 @@ import {
   isZ32Key,
   newDeviceSetSecret,
   randomBytes,
+  readForwarded,
+  sanitizeDisplayText,
   seedSigner,
   toBase64Url,
   utf8Decode,
@@ -272,6 +274,27 @@ export function encodeCompanionPairingCode(params: {
   return `${base}:${toBase64Url(utf8Encode(params.name.trim().slice(0, 64)))}`;
 }
 
+/** The name a paired device shows: the one typed, else the code's, without direction or invisible characters. */
+function pairedName(typed: string | undefined, fromCode: string | undefined): { name?: string } {
+  const name = sanitizeDisplayText(typed?.trim() || fromCode || "", 64);
+  return name ? { name } : {};
+}
+
+/**
+ * The secret carried inside a pairing code: one that does not decode means the code is damaged, not the separate
+ * Shared secret field (which keeps `companion-bad-secret`). A `<hidden>` one still says how to reveal it.
+ */
+function decodeCodeSecret(raw: string): Uint8Array {
+  try {
+    return decodeCompanionSecret32(raw, "deviceSetSecret");
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("companion-bad-secret: ")) {
+      throw Object.assign(new Error("companion-bad-code: Invalid deviceSetSecret in pairing code."), { cause: error });
+    }
+    throw error;
+  }
+}
+
 export function parseCompanionPairingCode(
   raw: string,
   defaultPeerRole: CompanionRole = "companion",
@@ -288,7 +311,7 @@ export function parseCompanionPairingCode(
     if (roleRaw !== "companion" && roleRaw !== "client") {
       throw new Error("companion-bad-code: Invalid role in pairing code.");
     }
-    const secret = decodeCompanionSecret32(secretRaw!, "deviceSetSecret");
+    const secret = decodeCodeSecret(secretRaw!);
     const key = decodeCompanionPublicKey(keyRaw!, "deviceKey");
     let name: string | undefined;
     if (nameB64) {
@@ -323,7 +346,7 @@ export function parseCompanionPairingCode(
       parsed.role === "companion" || parsed.role === "client" ? parsed.role : defaultPeerRole;
     const secret =
       typeof parsed.deviceSetSecret === "string" && parsed.deviceSetSecret.trim()
-        ? decodeCompanionSecret32(parsed.deviceSetSecret, "deviceSetSecret")
+        ? decodeCodeSecret(parsed.deviceSetSecret)
         : undefined;
     const name = typeof parsed.name === "string" && parsed.name.trim() ? parsed.name.trim().slice(0, 64) : undefined;
     return { key, role, ...(secret ? { deviceSetSecret: secret } : {}), ...(name ? { name } : {}) };
@@ -838,7 +861,7 @@ export class CompanionPeerManager {
         deviceId,
         key: peer.key,
         role: peer.role,
-        name: peer.name ?? null,
+        name: (peer.name && sanitizeDisplayText(peer.name, 64)) || null,
         connected,
         ...(this.rePairDeviceIds.has(deviceId) ? { needsRePair: true as const } : {}),
         peerCursors: this.engine!.getPeerCursors(deviceId),
@@ -960,7 +983,7 @@ export class CompanionPeerManager {
       parsedPeer = {
         key: fromCode.key,
         role: params.peerRole ?? fromCode.role,
-        ...(params.name?.trim() ? { name: params.name.trim().slice(0, 64) } : fromCode.name ? { name: fromCode.name } : {}),
+        ...pairedName(params.name, fromCode.name),
       };
       codeSecret = fromCode.deviceSetSecret;
     } else if (params.peerKey !== undefined && params.peerKey.trim()) {
@@ -968,7 +991,7 @@ export class CompanionPeerManager {
       parsedPeer = {
         key: spec.key,
         role: params.peerRole ?? spec.role,
-        ...(params.name?.trim() ? { name: params.name.trim().slice(0, 64) } : spec.name ? { name: spec.name } : {}),
+        ...pairedName(params.name, spec.name),
       };
     }
 
@@ -983,15 +1006,19 @@ export class CompanionPeerManager {
 
     const peerById = new Map<string, PersistedPeerDevice>();
     for (const p of this.peers) peerById.set(deviceKeyZ32(fromBase64Url(p.key)), { ...p });
+    const pairedPeerId = parsedPeer ? deviceKeyZ32(parsedPeer.key) : null;
 
-    if (parsedPeer) {
+    if (parsedPeer && pairedPeerId) {
       if (bytesEqual(parsedPeer.key, signer.publicKey)) {
         explicitSecret?.fill(0);
         throw new Error("companion-self-key: Cannot pair this device with its own companion key.");
       }
-      const peerId = deviceKeyZ32(parsedPeer.key);
-      this.revokedIds.delete(peerId);
-      peerById.set(peerId, {
+      // A device revoked here comes back only when the caller says so: an old code of a lost device is not enough.
+      if (this.revokedIds.has(pairedPeerId) && params.readmitRevoked !== true) {
+        explicitSecret?.fill(0);
+        throw new Error("companion-revoked-device: This device was revoked here. Pair it again only if it is yours.");
+      }
+      peerById.set(pairedPeerId, {
         key: toBase64Url(parsedPeer.key),
         role: parsedPeer.role,
         ...(parsedPeer.name ? { name: parsedPeer.name } : {}),
@@ -1017,6 +1044,13 @@ export class CompanionPeerManager {
 
     const currentSecret = roster.deviceSetSecret;
     const secretChanged = explicitSecret !== undefined && !bytesEqual(explicitSecret, currentSecret);
+    // A code's secret replaces this device set's: every other companion drops out until re-paired. Only when asked to.
+    if (secretChanged && params.replaceSecret !== true && updatedPeers.some((p) => deviceKeyZ32(fromBase64Url(p.key)) !== pairedPeerId)) {
+      explicitSecret.fill(0);
+      currentSecret.fill(0);
+      throw new Error("companion-replaces-secret: This code replaces the shared secret. Your other companions would need to pair again.");
+    }
+    if (pairedPeerId) this.revokedIds.delete(pairedPeerId);
     const secretToUse = explicitSecret ? Uint8Array.from(explicitSecret) : currentSecret;
     if (explicitSecret) {
       explicitSecret.fill(0);
@@ -1053,7 +1087,6 @@ export class CompanionPeerManager {
     secretToUse.fill(0);
     for (const revId of this.revokedIds) roster.revokeDevice(revId);
 
-    const pairedPeerId = parsedPeer ? deviceKeyZ32(parsedPeer.key) : null;
     if (pairedPeerId) this.rePairDeviceIds.delete(pairedPeerId);
     if (secretChanged) {
       for (const p of updatedPeers) {
@@ -2306,6 +2339,7 @@ export class CompanionPeerManager {
     const sentAt =
       typeof item.payload.sentAt === "number" ? Math.floor(item.payload.sentAt) : existing?.sentAt;
     const nick = typeof item.payload.nick === "string" ? item.payload.nick : existing?.nick;
+    const forwarded = readForwarded(item.payload.forwarded) ?? existing?.forwarded;
     const wireId = existing?.wireId ?? (msgId.startsWith("peer_") ? msgId.slice(5) : undefined);
 
     const isEdit = item.kind === "chat.edit" || typeof item.payload.edits === "number";
@@ -2360,6 +2394,7 @@ export class CompanionPeerManager {
       ...(sentAt !== undefined ? { sentAt } : {}),
       ...(nick !== undefined ? { nick } : {}),
       ...(replyTo ? { replyTo } : {}),
+      ...(forwarded !== undefined ? { forwarded } : {}),
       ...(file ? { file } : {}),
       ...(isEdit
         ? {
@@ -2388,6 +2423,7 @@ export class CompanionPeerManager {
       (typeof item.payload.timestamp === "number" ? Math.max(0, Math.floor(item.payload.timestamp)) : item.timestamp);
     const member = typeof item.payload.member === "string" ? item.payload.member : existing?.member;
     const nick = typeof item.payload.nick === "string" ? item.payload.nick : existing?.nick;
+    const forwarded = readForwarded(item.payload.forwarded) ?? existing?.forwarded;
 
     const isEdit = item.kind === "group.edit" || typeof item.payload.edits === "number";
     const mentioned =
@@ -2427,6 +2463,7 @@ export class CompanionPeerManager {
       ...(existing?.heardAt !== undefined ? { heardAt: existing.heardAt } : { heardAt: this.now() }),
       ...(member ? { member } : {}),
       ...(nick ? { nick } : {}),
+      ...(forwarded !== undefined ? { forwarded } : {}),
       ...(mentioned ? { mentioned: true as const, ...(mentionedByEdit ? { mentionedByEdit: true as const } : {}) } : {}),
       ...(isEdit
         ? {
@@ -2642,6 +2679,7 @@ export class CompanionPeerManager {
       ...(typeof msg.sentAt === "number" ? { sentAt: Math.floor(msg.sentAt) } : {}),
       ...(typeof msg.nick === "string" ? { nick: msg.nick } : {}),
       ...(replyToId ? { replyToId } : {}),
+      ...(readForwarded(msg.forwarded) ? { forwarded: msg.forwarded! } : {}),
       ...(msg.file
         ? { file: { id: msg.file.id, name: msg.file.name, size: msg.file.size, mime: msg.file.mime } }
         : {}),
@@ -2657,6 +2695,7 @@ export class CompanionPeerManager {
       ...(editSeq > 0 ? { edits: editSeq } : {}),
       ...(msg.member ? { member: msg.member } : {}),
       ...(msg.nick ? { nick: msg.nick } : {}),
+      ...(readForwarded(msg.forwarded) ? { forwarded: msg.forwarded! } : {}),
       ...(msg.mentioned
         ? { mentioned: true, ...(msg.mentionedByEdit ? { mentionedByEdit: true } : {}) }
         : editSeq > 0

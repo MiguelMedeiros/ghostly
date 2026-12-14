@@ -26,6 +26,8 @@ const PAY_WAIT_MS = 30_000;
 const PAY_TIMEOUT_S = 60;
 const REQUEST_MS = 15_000;
 const INVOICE_EXPIRY_S = 3600;
+/** Past an invoice's expiry, how long a payment LND has not started may still be started (clocks apart, a slow node). */
+const NOT_STARTED_MARGIN_MS = 10 * 60_000;
 const MAX_BODY = 1 << 20;
 
 // -- talking to it -------------------------------------------------------------------
@@ -186,9 +188,12 @@ export class LndLightning implements LightningProvider {
     if (chain?.chain !== "bitcoin") throw new Error(`The node runs on ${chain?.chain ?? "an unknown chain"}, not Bitcoin`);
     const network = NETWORKS[chain.network ?? ""];
     if (!network) throw new Error(`The node runs on ${chain.network ?? "an unknown network"}, which Ghostly does not support`);
-    let balance: number | undefined;
-    if (this.capabilities.balance) balance = sats((await this.call<{ local_balance?: { sat?: string } }>("GET", "/v1/balance/channels")).local_balance?.sat);
-    return { network, alias: info.alias?.slice(0, 64) || undefined, balance };
+    return { network, alias: info.alias?.slice(0, 64) || undefined, balance: this.capabilities.balance ? await this.readBalance() : undefined };
+  }
+
+  /** What the node holds on its side of its channels. */
+  async readBalance() {
+    return sats((await this.call<{ local_balance?: { sat?: string } }>("GET", "/v1/balance/channels")).local_balance?.sat);
   }
 
   async createInvoice(amount: number, memo?: string): Promise<LightningInvoice> {
@@ -243,8 +248,11 @@ export class LndLightning implements LightningProvider {
 
   async paymentStatus(payment: LightningPaymentRef): Promise<LightningPaymentStatus> {
     const now = await this.track(payment.paymentHash);
-    // A payment the node never started is not going anywhere.
-    return now.state === "missing" ? { state: "failed" } : now;
+    if (now.state !== "missing") return now;
+    // A send whose answer was lost may still reach the node and start the payment after this lookup. LND refuses
+    // an expired invoice: only past its expiry (and a margin for the clocks) is a payment it never started final.
+    const expiresAt = decodeBolt11(payment.invoice)?.expiresAt;
+    return expiresAt !== undefined && expiresAt * 1000 + NOT_STARTED_MARGIN_MS < Date.now() ? { state: "failed" } : { state: "pending" };
   }
 
   /** TrackPaymentV2's first message: where the payment stands now. Throws when the node cannot say. */

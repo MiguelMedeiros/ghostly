@@ -129,7 +129,7 @@ describe("ghostly wallet withdraw-onchain CLI", () => {
     });
   });
 
-  it("refuses Mainnet withdrawal without --confirm or --confirm-real, allows --quote-only on Mainnet, and passes confirmedReal when confirmed", async () => {
+  it("refuses Mainnet withdrawal without --confirm-real, allows --quote-only on Mainnet, and passes confirmedReal when confirmed", async () => {
     const { ctx, node } = fakeCliContext();
     const mainnetAddr = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
 
@@ -140,14 +140,14 @@ describe("ghostly wallet withdraw-onchain CLI", () => {
       requiresConfirmation: true,
     });
 
-    // Actual Mainnet withdrawal without --confirm or --confirm-real fails with code `confirm` (exit 5).
+    // Actual Mainnet withdrawal without --confirm-real fails with code `confirm` (exit 5), worded as the other spends.
     const unconfirmedParams = parseWithdrawCommand(["25000", mainnetAddr, "--network", "mainnet"]);
     const err = await callApi(ctx, "wallet.withdrawOnchain", unconfirmedParams).catch((e: unknown) => asCliError(e));
-    expect(err).toMatchObject({ code: "confirm" });
+    expect(err).toMatchObject({ code: "confirm", message: "This withdraws real money (Mainnet): pass --confirm-real to confirm this withdrawal" });
     expect(node.withdrawCashuToOnchain).not.toHaveBeenCalled();
 
-    // Passing --confirm (or --confirm-real) forwards confirmedReal: true.
-    const confirmedParams = parseWithdrawCommand(["25000", mainnetAddr, "--network", "mainnet", "--confirm"]);
+    // Passing --confirm-real forwards confirmedReal: true.
+    const confirmedParams = parseWithdrawCommand(["25000", mainnetAddr, "--network", "mainnet", "--confirm-real"]);
     await callApi(ctx, "wallet.withdrawOnchain", confirmedParams);
     expect(node.withdrawCashuToOnchain).toHaveBeenCalledWith({
       amountSats: 25_000,
@@ -155,6 +155,74 @@ describe("ghostly wallet withdraw-onchain CLI", () => {
       destination: mainnetAddr,
       confirmedReal: true,
     });
+  });
+
+  it("takes only --confirm-real as the Mainnet confirmation: a plain --confirm is no option of this command", () => {
+    const mainnetAddr = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+    let err: unknown;
+    try {
+      parseWithdrawCommand(["25000", mainnetAddr, "--network", "mainnet", "--confirm"]);
+    } catch (e) {
+      err = asCliError(e);
+    }
+    expect(err).toMatchObject({ code: "usage", message: "Unknown option --confirm for ghostly wallet withdraw-onchain (ghostly help wallet withdraw-onchain)" });
+    expect(COMMANDS["wallet withdraw-onchain"].usage).not.toMatch(/--confirm\]/);
+  });
+
+  it("over the socket, confirm: true is no Mainnet confirmation (refused as a key it does not take); confirmReal: true is", async () => {
+    const { ctx, node } = fakeCliContext();
+    const mainnetAddr = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+
+    const err = await callApi(ctx, "wallet.withdrawOnchain", { amount: 25_000, address: mainnetAddr, network: "mainnet", confirm: true })
+      .catch((e: unknown) => asCliError(e));
+    expect(err).toMatchObject({ code: "bad_request", message: 'wallet.withdrawOnchain takes no "confirm": it takes amount, address, mint, network, feeRate, quoteOnly, confirmReal' });
+    expect(node.withdrawCashuToOnchain).not.toHaveBeenCalled();
+
+    await callApi(ctx, "wallet.withdrawOnchain", { amount: 25_000, address: mainnetAddr, network: "mainnet", confirmReal: true });
+    expect(node.withdrawCashuToOnchain).toHaveBeenCalledWith({
+      amountSats: 25_000,
+      network: "mainnet",
+      destination: mainnetAddr,
+      confirmedReal: true,
+    });
+  });
+
+  it("Testnet needs no confirmation; a socket confirm flag there is refused, nothing withdrawn", async () => {
+    const { ctx, node } = fakeCliContext();
+    const addr = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
+    await expect(callApi(ctx, "wallet.withdrawOnchain", { amount: 12_000, address: addr, network: "testnet", confirm: true })).rejects.toMatchObject({ code: "bad_request" });
+    expect(node.withdrawCashuToOnchain).not.toHaveBeenCalled();
+    await callApi(ctx, "wallet.withdrawOnchain", { amount: 12_000, address: addr, network: "testnet" });
+    expect(node.withdrawCashuToOnchain).toHaveBeenCalledWith({ amountSats: 12_000, network: "testnet", destination: addr });
+  });
+
+  it("over the socket, a misspelt quoteOnly is refused naming it and what the method takes: nothing quoted, nothing withdrawn", async () => {
+    const { ctx, node } = fakeCliContext();
+    for (const key of ["quote_only", "quoteonly", "QuoteOnly", "quote-only"]) {
+      const err = await callApi(ctx, "wallet.withdrawOnchain", { amount: 5000, [key]: true }).catch((e: unknown) => asCliError(e));
+      expect(err, key).toMatchObject({
+        code: "bad_request",
+        message: `wallet.withdrawOnchain takes no "${key}": it takes amount, address, mint, network, feeRate, quoteOnly, confirmReal`,
+        details: { unknown: [key], takes: ["amount", "address", "mint", "network", "feeRate", "quoteOnly", "confirmReal"] },
+      });
+    }
+    // A misspelt fee rate or mint too: before, the withdrawal went out at the default rate, from the default mint.
+    await expect(callApi(ctx, "wallet.withdrawOnchain", { amount: 5000, fee_rate: 3 })).rejects.toMatchObject({ code: "bad_request", details: { unknown: ["fee_rate"] } });
+    expect(node.withdrawCashuToOnchain).not.toHaveBeenCalled();
+    expect(node.quoteCashuToOnchain).not.toHaveBeenCalled();
+
+    // Spelt right, it quotes and spends nothing.
+    await expect(callApi(ctx, "wallet.withdrawOnchain", { amount: 5000, quoteOnly: true })).resolves.toMatchObject({ route: "boltz_reverse_swap" });
+    expect(node.quoteCashuToOnchain).toHaveBeenCalledWith({ amountSats: 5000, network: "testnet", destination: "bdk" });
+    expect(node.withdrawCashuToOnchain).not.toHaveBeenCalled();
+  });
+
+  it("every key the CLI command sends is one the method takes: all of its flags at once still quote", async () => {
+    const { ctx, node } = fakeCliContext();
+    const params = parseWithdrawCommand(["25000", "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "--mint", "https://mint.example.com", "--network", "mainnet", "--fee-rate", "4", "--quote-only", "--confirm-real"]);
+    await expect(callApi(ctx, "wallet.withdrawOnchain", params)).resolves.toMatchObject({ network: "mainnet" });
+    expect(node.quoteCashuToOnchain).toHaveBeenCalledTimes(1);
+    expect(node.withdrawCashuToOnchain).not.toHaveBeenCalled();
   });
 
   it("maps CashuOnchainSwapError codes cleanly to CLI error categories", async () => {
@@ -168,5 +236,15 @@ describe("ghostly wallet withdraw-onchain CLI", () => {
       code: "refused",
       message: "Mainnet address cannot be used in Testnet mode",
     });
+  });
+
+  it("refuses a mint that can't pay out on-chain with no swap service: refused, in the engine's words", async () => {
+    const { ctx, node } = fakeCliContext();
+    const words =
+      "This Cashu mint can't pay out to Bitcoin Layer 1 directly (no NUT-05 method=onchain), and no swap service is configured for Bitcoin network \"mutinynet\": use a mint that pays out on-chain, or send over Lightning";
+    node.withdrawCashuToOnchain.mockRejectedValueOnce(new CashuOnchainSwapError("unsupported_onchain_melt", words));
+    const params = parseWithdrawCommand(["10000", "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx"]);
+    const err = await callApi(ctx, "wallet.withdrawOnchain", params).catch((e: unknown) => asCliError(e));
+    expect(err).toMatchObject({ code: "refused", message: words });
   });
 });

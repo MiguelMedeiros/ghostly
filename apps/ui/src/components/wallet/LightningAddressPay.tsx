@@ -86,10 +86,14 @@ export function LightningAddressPay({ wallet, text, via, onDone, dense }: { wall
   /** A payment left pending: its notice takes the keys in the step line's place. */
   const waitLine = useRef<HTMLDivElement>(null);
   const shownStep = useRef(step);
+  /** A pending payment ended while the keys were elsewhere (on Done, say): its line is said by the status, not by focus. */
+  const [sayEnd, setSayEnd] = useState(false);
   useEffect(() => {
     if (shownStep.current === step) return;
+    const was = shownStep.current;
     shownStep.current = step;
     if (!document.activeElement || document.activeElement === document.body) (stepLine.current ?? waitLine.current)?.focus();
+    else if (was === "done:pending") setSayEnd(true);
   }, [step]);
   const primary = `${dense ? "px-3 py-1.5 text-xs" : "px-4 py-2 min-h-10 text-sm"} max-md:min-h-11 rounded-lg font-bold bg-accent forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] text-on-accent hover:bg-accent-hover transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed data-[loading]:opacity-80 data-[loading]:cursor-progress`;
   const quiet = `${dense ? "px-3 py-1.5 text-xs" : "px-4 py-2 min-h-10 text-sm"} max-md:min-h-11 rounded-lg font-bold bg-black/20 hover:bg-black/30 transition-colors cursor-pointer disabled:opacity-40`;
@@ -103,10 +107,13 @@ export function LightningAddressPay({ wallet, text, via, onDone, dense }: { wall
     const failedNext = !byMints || !ended ? undefined : ended.fee > 0
       ? t("wallet.cashu.payFailedFee", { amount: formatAmount(ended.fee, t.language), unit: satsIn(t, real ? "mainnet" : "testnet", ended.fee) })
       : t("wallet.cashu.payFailedBack");
+    const paidLine = t("wallet.lightning.paidTo", { amount: quote ? formatAmount(quote.amount, t.language) : "", unit, to: text });
     return (
       <div className="space-y-1.5" data-testid="lnurl-done">
+        {/* Mounted from the waiting line on, so its end is said once it comes even with the keys on Done. */}
+        <p role="status" className="sr-only" data-testid="lnurl-said">{sayEnd ? shown === "paid" ? paidLine : [t("wallet.cashu.payFailed"), failedNext].filter(Boolean).join(" ") : ""}</p>
         {shown === "paid"
-          ? <p ref={stepLine} tabIndex={-1} className={`${dense ? "text-xs" : "text-sm"} font-semibold text-accent m-0 focus:outline-none`} data-testid="lnurl-paid">{t("wallet.lightning.paidTo", { amount: quote ? formatAmount(quote.amount, t.language) : "", unit, to: text })}</p>
+          ? <p ref={stepLine} tabIndex={-1} className={`${dense ? "text-xs" : "text-sm"} font-semibold text-accent m-0 focus:outline-none`} data-testid="lnurl-paid">{paidLine}</p>
           : <div key={shown} ref={waitLine} tabIndex={-1} className="focus:outline-none">
             {shown === "failed"
               ? <Notice tone="warning" testId="lnurl-failed" className={dense ? "text-xs" : "text-sm"} title={t("wallet.cashu.payFailed")} next={failedNext} />

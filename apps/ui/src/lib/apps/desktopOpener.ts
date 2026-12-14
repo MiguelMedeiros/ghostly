@@ -39,8 +39,8 @@ export interface DesktopOpenerOptions {
   /** The person's name in a chat, for an app granted `name`: what the contact was told, or none (`nameInChat`). */
   nameIn: (linkId: string) => string | undefined;
   /** The app window's title: "Chess with Ana" in a chat (`appWithContact`), "Chess · sharing a file with Ana" while it
-   * serves the contact a file, the app's name alone by default. */
-  windowTitle?: (title: string, linkId: string | null, serving: boolean) => string;
+   * serves the contact a file, "Chess · app by <fingerprint>" alone (`ref`), the app's name alone by default. */
+  windowTitle?: (title: string, linkId: string | null, serving: boolean, ref: string) => string;
   onStop?: (ref: string, reason: AppStopReason) => void;
   view?: AppView;
   startTimeoutMs?: number;
@@ -77,10 +77,12 @@ export function desktopOpener({ apps, invoke, listen, nameIn, windowTitle = (tit
    * web), never a second window, whose close would close the app in the chat for the first one too. */
   const windows = new Map<string, Promise<string>>();
   const early = new Map<string, { at: number; requests: unknown[] }>();
+  const earlyClosed = new Map<string, { at: number; reason: AppStopReason }>();
   void listen<{ label: string; request: unknown }>(APP_REQUEST_EVENT, ({ payload }) => {
     if (!payload || typeof payload.label !== "string") return;
     const broker = brokers.get(payload.label);
     if (broker) return deliver(broker, payload.request);
+    if (earlyClosed.has(payload.label)) return;
     const now = Date.now();
     for (const [label, held] of early) if (now - held.at > EARLY_MS) early.delete(label);
     const held = early.get(payload.label) ?? { at: now, requests: [] };
@@ -94,7 +96,14 @@ export function desktopOpener({ apps, invoke, listen, nameIn, windowTitle = (tit
     if (typeof label !== "string") return;
     const reason: AppStopReason = typeof payload === "object" && payload?.reason === "protocol" ? "protocol" : "stopped";
     early.delete(label);
-    brokers.get(label)?.stop(reason);
+    const broker = brokers.get(label);
+    if (broker) {
+      broker.stop(reason);
+      return;
+    }
+    const now = Date.now();
+    for (const [known, held] of earlyClosed) if (now - held.at > EARLY_MS) earlyClosed.delete(known);
+    earlyClosed.set(label, { at: now, reason });
   });
 
   function deliver(broker: Broker, request: unknown) {
@@ -131,10 +140,12 @@ export function desktopOpener({ apps, invoke, listen, nameIn, windowTitle = (tit
     }
     const opening = invoke<string>("app_open", {
       // A full-screen app's window opens at the Ghostly window's size; a chat app's is smaller, as it sits beside it.
-      request: { app: entry.ref, title: windowTitle(entry.title, linkId, false), entry: entry.entry, internet: entry.permissions.includes("internet"), view: entry.view ?? "chat" },
+      request: { app: entry.ref, title: windowTitle(entry.title, linkId, false, entry.ref), entry: entry.entry, internet: entry.permissions.includes("internet"), view: entry.view ?? "chat" },
     });
     windows.set(place, opening);
     const label = await opening.catch((e: unknown) => { windows.delete(place); throw e; });
+    const closedEarly = earlyClosed.get(label);
+    earlyClosed.delete(label);
     // Its window is there already: locked (over the locked Ghostly window), its chat gone, or taken down, it closes before the app starts in it.
     const closeWindow = () => {
       if (windows.get(place) === opening) windows.delete(place);
@@ -144,6 +155,12 @@ export function desktopOpener({ apps, invoke, listen, nameIn, windowTitle = (tit
     if (locked()) { closeWindow(); throw new Error(LOCKED); }
     if (deleted()) { closeWindow(); throw new Error(CHAT_CLOSED); }
     try { gone(ref, entry.digest, options?.runAnyway === true); } catch (e) { closeWindow(); throw e; }
+    if (closedEarly) {
+      if (windows.get(place) === opening) windows.delete(place);
+      early.delete(label);
+      onStop?.(ref, closedEarly.reason);
+      return;
+    }
     let timer: ReturnType<typeof setTimeout> | null = null;
     // A version found revoked, or removed without Run anyway, while it runs: its window closes (WISP 1200 § Takedowns).
     // Its chat deleted, its window closes too (`stopAppsIn`).
@@ -157,7 +174,7 @@ export function desktopOpener({ apps, invoke, listen, nameIn, windowTitle = (tit
       shown: () => invoke<boolean>("app_focused", { label }).catch(() => false),
       inUse: () => invoke<boolean>("app_focused", { label }).catch(() => false),
       onInput: appInput,
-      serving: (on) => { void invoke("app_title", { label, title: windowTitle(entry.title, linkId, on) }).catch(() => { /* the window went */ }); },
+      serving: (on) => { void invoke("app_title", { label, title: windowTitle(entry.title, linkId, on, entry.ref) }).catch(() => { /* the window went */ }); },
       stopped: (reason) => {
         if (timer) clearTimeout(timer);
         unregister();

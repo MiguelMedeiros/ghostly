@@ -3,8 +3,11 @@ import { IDENTITY_MAX_RECEIVED, type AppFrameEvent } from "@ghostly/core";
 import type { EngineClientSink } from "@ghostly/browser/engine/server";
 import type { EngineEvent, RpcResponse } from "@ghostly/browser/shared/rpc";
 import { parsePayLink } from "@ghostly/browser/shared/payLinks";
+import type { StoredFile } from "@ghostly/browser/shared/idb";
+import { endedFileTransfer } from "@ghostly/browser/shared/storedFiles";
 import type { EngineState, EscrowSummaryView, FileTransferView, GroupView, LinkView, PinView, StoredMessage } from "@ghostly/browser/shared/types";
 import { chatJson, chatMessageJson, groupJson, groupMessageJson, groupPayTwins, type MessageJson } from "./views";
+import { openBlob, sealBlob } from "./runtime/messageStoreSeal";
 import { paymentJson } from "./wallets";
 
 /**
@@ -141,8 +144,50 @@ export class EventHub {
   private db!: IDBDatabase;
   state: EngineState | null = null;
 
-  /** `seenDb`: the IndexedDB database of the seen set (tests give each hub its own). */
-  constructor(private readonly journalPath: string, private readonly now: () => number = Date.now, private readonly seenDb = SEEN_DB) {}
+  /**
+   * `seenDb`: the IndexedDB database of the seen set (tests give each hub its own). `sealKey`: on a sealed profile, the
+   * key each journal line is sealed under (`lineOf`), so no text, name or file name of the history is on disk in the clear.
+   */
+  constructor(private readonly journalPath: string, private readonly now: () => number = Date.now, private readonly seenDb = SEEN_DB, private readonly sealKey: Buffer | null = null) {}
+
+  /**
+   * An event as its journal line has it. Sealed, the line keeps in the clear only its seq and the ids `namedIn` reads,
+   * where `journalAfter` and `forget` look for them in the bytes, and the whole event sealed beside them.
+   */
+  private lineOf(event: GhostlyEvent): string {
+    if (!this.sealKey) return JSON.stringify(event);
+    const ids = (value: Record<string, unknown>) => Object.fromEntries(Object.entries(value).filter(([, id]) => typeof id === "string"));
+    const message = event.message as { id?: unknown; replyTo?: { id?: unknown } } | undefined;
+    const quoted = ids({ id: message?.replyTo?.id }), named = { ...ids({ id: message?.id }), ...(quoted.id ? { replyTo: quoted } : {}) };
+    const sealed = sealBlob(this.sealKey, SEALED_LINE + event.seq, Buffer.from(JSON.stringify(event)));
+    return JSON.stringify({
+      seq: event.seq, ...ids({ chat: event.chat, group: event.group, messageId: event.messageId, replyId: event.replyId }),
+      ...(Object.keys(named).length ? { message: named } : {}), sealed: sealed.toString("base64"),
+    });
+  }
+
+  /** The event a journal line holds (`lineOf`); throws on one that cannot be read, or opened. */
+  private eventOf(line: string): GhostlyEvent {
+    const read = JSON.parse(line) as GhostlyEvent;
+    if (typeof read.sealed !== "string") return read;
+    if (!this.sealKey) throw new Error("A sealed event needs the profile's passphrase");
+    return JSON.parse(openBlob(this.sealKey, SEALED_LINE + read.seq, Buffer.from(read.sealed, "base64"), "A sealed event could not be opened").toString("utf8")) as GhostlyEvent;
+  }
+
+  /**
+   * A journal written in the clear before its profile was sealed: sealed line by line, once (its first event says it).
+   * A line that cannot be read stays as it is.
+   */
+  private sealJournal(): void {
+    const lines = journalTail(this.journalPath).lines.map((line) => {
+      try { return this.lineOf(this.eventOf(line)); } catch { return line; }
+    });
+    const written = Buffer.from(lines.length ? lines.join("\n") + "\n" : "");
+    writeFileSync(this.journalPath + ".tmp", written, { mode: 0o600 });
+    renameSync(this.journalPath + ".tmp", this.journalPath);
+    this.journalLines = lines.length;
+    this.journalBytes = written.length;
+  }
 
   /**
    * Loads the journal's last seq and the seen set; call before `sink` is attached. `seen: false`: the seen set is read
@@ -154,7 +199,7 @@ export class EventHub {
     try {
       const dropped = readDropped(this.journalPath + ".dropped");
       if (existsSync(this.journalPath)) {
-        const { seq, first, lines, size, tail } = journalEnd(this.journalPath);
+        const { seq, first, sealed, lines, size, tail } = journalEnd(this.journalPath);
         this.journalLines = lines;
         this.journalBytes = size;
         this.seq = seq;
@@ -175,6 +220,7 @@ export class EventHub {
           if (lost !== undefined) { this.seq = lost; this.markDropped(Math.max(this.dropped, lost)); }
         }
         if (this.journalBytes > JOURNAL_MAX_BYTES || this.journalLines > JOURNAL_KEEP * 2) this.trimJournal();
+        if (this.sealKey && first !== undefined && !sealed) this.sealJournal();
       } else if (dropped !== undefined) rmSync(this.journalPath + ".dropped", { force: true });
     } catch (error) {
       process.stderr.write(`ghostly: the event journal could not be read, a new one begins: ${error instanceof Error ? error.message : String(error)}\n`);
@@ -254,6 +300,7 @@ export class EventHub {
   baseline(state: EngineState, histories: Map<string, readonly StoredMessage[]>, rest?: { newest: Map<string, readonly StoredMessage[]>; files: (chat: string) => Promise<readonly StoredMessage[]> }): void {
     this.stateChanged(state);
     this.stateKnown = true;
+    this.unsayGone();
     for (const [chat, messages] of histories) this.messages(chat, messages);
     // `rest.newest`: chats and groups in step (`inStep`), only their newest messages read. Nothing in them is news;
     // a file of an older message is looked up when an event needs it (`rest.files` reads the history's file rows then:
@@ -285,6 +332,7 @@ export class EventHub {
     this.chatReads = reads;
     this.stateChanged(state);
     this.stateKnown = true;
+    this.unsayGone();
     this.baselined = true;
     for (const id of [...state.links.map((link) => link.id), ...state.groups.map((group) => `group:${group.id}`)]) this.unread.set(id, reads.files);
   }
@@ -424,7 +472,7 @@ export class EventHub {
     };
     if (existsSync(this.journalPath)) for (const line of journalAfter(this.journalPath, since)) {
       let event: GhostlyEvent;
-      try { event = JSON.parse(line) as GhostlyEvent; } catch { continue; /* torn */ }
+      try { event = this.eventOf(line); } catch { continue; /* torn */ }
       if (event.seq <= before) continue;
       gapTo(event.seq);
       out.push(event);
@@ -500,7 +548,7 @@ export class EventHub {
     try {
       // A mark a full disk refused goes first, as `markDropped` would have it: ahead of the journal.
       if (this.markOwed) this.markDropped(this.dropped);
-      const line = Buffer.from(JSON.stringify(event) + "\n");
+      const line = Buffer.from(this.lineOf(event) + "\n");
       const at = appendWhole(this.journalPath, line);
       written = true;
       if (this.firstNamed && at === this.namedSize) {
@@ -577,10 +625,10 @@ export class EventHub {
         const line = bytes.toString("utf8", from, to);
         let event: GhostlyEvent;
         // A line that names one and cannot be read goes.
-        try { event = JSON.parse(line) as GhostlyEvent; } catch { if (few || names(line)) edits.push({ from, to, line: null }); continue; }
+        try { event = this.eventOf(line); } catch { if (few || names(line)) edits.push({ from, to, line: null }); continue; }
         if (gone(event)) { edits.push({ from, to, line: null }); continue; }
         const written = unquote(event);
-        if (written) edits.push({ from, to, line: JSON.stringify(written) });
+        if (written) edits.push({ from, to, line: this.lineOf(written) });
       }
       if (!edits.length) return;
       // Without a mark, the next start would take the events removed at the journal's start for dropped ones.
@@ -729,6 +777,7 @@ export class EventHub {
       this.chats.delete(id);
       this.received.delete(id);
       this.liveThisRun.delete(id);
+      this.unsay(id);
       if (!quiet) this.emit("chat.removed", `chat.removed:${id}:${this.now()}`, { chat: id, ...(peer ? { peer } : {}) });
     }
     // A chat removed deletes its history here: its events go too, but for its removal.
@@ -787,11 +836,18 @@ export class EventHub {
         const key = `${link.id}:${identity.id}`, shape = identity.status, was = (before?.shown.get(identity.id) ?? before?.gone.get(identity.id))?.status;
         const json = { id: identity.id, provider: identity.provider, subject: identity.subject, status: identity.status, verified: identity.verified, error: identity.error ?? null };
         shown.set(identity.id, json);
+        // Its `identity.received` is told once, across restarts: each proof this side has known is noted (`said`,
+        // `noteProofs`), the ones a quiet start finds too. One an earlier run knew that is not in the list this run began
+        // with left it since, and shared again it is a change of status, as within a run: its first id again was dropped
+        // by a listener that dedupes by id.
+        const noted = this.said(link.id, `identity:${identity.id}`);
         if (quiet || was === shape) continue;
+        const first = was === undefined && !noted;
         // A proof can come back to a status it had (a record removed and restored, a re-share after a withdraw): each
-        // change is a new fact, so its id carries the time and the sequence, as a typing change does.
-        const id = was === undefined ? `identity.received:${key}:${shape}` : `identity.status:${key}:${shape}:${this.now()}:${this.seq + 1}`;
-        this.emit(was === undefined ? "identity.received" : "identity.status", id, { chat: link.id, identity: json });
+        // change is a new fact, so its id carries the time and the sequence, as a typing change does. A first one carries
+        // when the chat was joined: the same invite joined again is the same chat id, and its proof the same proof id.
+        const id = first ? `identity.received:${key}:${shape}:${link.createdAt}` : `identity.status:${key}:${shape}:${this.now()}:${this.seq + 1}`;
+        this.emit(first ? "identity.received" : "identity.status", id, { chat: link.id, identity: json });
       }
       // A newer proof of the same identity replaces the older one, which leaves the chat's list: the engine's timeline
       // says it stopped, withdrawn, and so does its owner's side. One that had ended already (withdrawn, revoked,
@@ -809,6 +865,7 @@ export class EventHub {
       // As many as the engine keeps: the oldest to leave goes first.
       for (const proof of [...gone.keys()].slice(0, Math.max(0, gone.size - IDENTITY_MAX_RECEIVED))) gone.delete(proof);
       if (shown.size || gone.size) this.received.set(link.id, { shown, gone }); else this.received.delete(link.id);
+      this.noteProofs(link.id, [...shown.keys()]);
     }
     for (const [id, transfer] of Object.entries(state.transfers ?? {})) this.transferChanged(id, transfer, state, quiet);
     for (const esc of state.escrows ?? []) this.escrowChanged(esc, quiet);
@@ -933,9 +990,10 @@ export class EventHub {
   /**
    * After the baseline, before the sink is attached: the transfers noted under way that the engine's state no longer
    * shows. A finished file has no transfer there after a restart, only its record (`stored`): one that ended while the
-   * daemon stopped is told now. A record gone (the file deleted) drops its note.
+   * daemon stopped is told now. Nor has a 1:1 file that ended failed, declined or cancelled: its record says how, and
+   * whether it can be sent again (`endedFileTransfer`). A record gone (the file deleted) drops its note.
    */
-  async ended(stored: (fileId: string) => Promise<{ direction?: "in" | "out"; transfer?: FileTransferView } | undefined>): Promise<void> {
+  async ended(stored: (fileId: string) => Promise<Pick<StoredFile, "direction" | "transfer" | "wire3" | "group"> | undefined>): Promise<void> {
     const state = this.state;
     if (!state) return;
     for (const id of [...this.seen.get(UNDERWAY)?.keys() ?? []]) {
@@ -947,7 +1005,7 @@ export class EventHub {
         this.persist(UNDERWAY, [[id, null]]);
         continue;
       }
-      const transfer = record.transfer;
+      const transfer = endedFileTransfer(record) ?? record.transfer;
       if (transfer?.state !== "done" && transfer?.state !== "failed") continue;
       this.transferChanged(id, { ...transfer, ...(record.direction ? { direction: record.direction } : {}) }, state, true);
     }
@@ -1004,6 +1062,56 @@ export class EventHub {
   markSaid(chat: string, what: string): void {
     this.seenOf(`said:${chat}`).set(what, "yes");
     this.persist(`said:${chat}`, [[what, "yes"]]);
+  }
+
+  /**
+   * A chat's notes of the proofs it received (`said`, `identity:<proof>`) as its list now is (`ids`): each proof in it,
+   * and of those that left it, the last `IDENTITY_MAX_RECEIVED` to leave (with when they left; with them, any that left
+   * in the same moment as the last of those), at least as many as the hub keeps of them within a run (`received`'s
+   * `gone`). One of those shared again after a restart is a change of status, as within a run; one that left before
+   * them is told as a first share, as within a run. However many proofs a contact shares, the notes stay bounded. One
+   * write for the whole change.
+   */
+  private noteProofs(chat: string, ids: readonly string[]): void {
+    const key = `said:${chat}`, notes = this.seen.get(key);
+    if (!notes && !ids.length) return;
+    const known = notes ?? this.seenOf(key), here = new Set(ids), at = this.now();
+    const changes: [string, string | null][] = [], left: [string, number][] = [];
+    for (const id of ids) if (known.get(`identity:${id}`) !== "yes") changes.push([`identity:${id}`, "yes"]);
+    for (const [what, note] of known) {
+      if (!what.startsWith("identity:") || here.has(what.slice(9))) continue;
+      // Not marked yet: it left since the last state (or while no hub ran).
+      const since = note.startsWith(LEFT) ? parseInt(note.slice(LEFT.length), 36) : NaN;
+      if (Number.isNaN(since)) changes.push([what, LEFT + at.toString(36)]);
+      left.push([what, Number.isNaN(since) ? at : since]);
+    }
+    // The oldest to leave goes first. Those that left in the same moment as the 16th to leave stay with it (at most a
+    // list, 16, leave in one state): the hub's `gone` keeps one of them by the engine's order, which the notes do not
+    // know, and a restart must not tell the one it kept as a first share.
+    left.sort((a, b) => b[1] - a[1]);
+    const cut = left[IDENTITY_MAX_RECEIVED - 1]?.[1] ?? -Infinity;
+    for (const [what, since] of left) if (since < cut) changes.push([what, null]);
+    if (!changes.length) return;
+    for (const [what, note] of changes) {
+      if (note === null) known.delete(what); else known.set(what, note);
+    }
+    if (!known.size) this.seen.delete(key);
+    this.persist(key, changes);
+  }
+
+  /** Drops what this side said in a chat (`said`): the chat is gone, and one joined again starts over. */
+  private unsay(chat: string): void {
+    const key = `said:${chat}`;
+    if (!this.seen.delete(key)) return;
+    // Its whole range, in one write: a note the store holds and memory does not goes too.
+    this.db.transaction(SEEN, "readwrite", { durability: "relaxed" }).objectStore(SEEN).delete(IDBKeyRange.bound([key], [key, []]));
+  }
+
+  /** At a start: what this side said in the chats removed while no hub ran (`unsay`). */
+  private unsayGone(): void {
+    for (const key of [...this.seen.keys()]) {
+      if (key.startsWith("said:") && !this.chats.has(key.slice(5))) this.unsay(key.slice(5));
+    }
   }
 
   private seenOf(chat: string): Map<string, string> {
@@ -1209,6 +1317,8 @@ const MENTIONS_NOTED = "mentions";
 const AGES_NOTED = "ages";
 /** The seen set's notes of the transfers seen under way whose end was not told yet, by file id. */
 const UNDERWAY = "files:";
+/** What a chat's note of a proof received (`said`, `identity:<proof>`) holds once the proof left its list, then the time. */
+const LEFT = "left@";
 
 /** How `EventHub.perChat` reads a chat's or group's history when it catches it up, as the baseline does. */
 export interface ChatReads {
@@ -1407,7 +1517,7 @@ function seqAt(bytes: Buffer, at: number): number | undefined {
  * What opening needs of the journal: its last seq, its number of lines (as `journalTail` counts them) and its size. The
  * lines are counted by their bytes and only the last whole one is made into text.
  */
-function journalEnd(path: string): { seq: number; first: number | undefined; lines: number; size: number; tail: JournalTail | undefined } {
+function journalEnd(path: string): { seq: number; first: number | undefined; sealed: boolean; lines: number; size: number; tail: JournalTail | undefined } {
   const { bytes, start, size } = journalWindow(path);
   let lines = 0;
   for (let from = start; from < bytes.length;) {
@@ -1416,11 +1526,16 @@ function journalEnd(path: string): { seq: number; first: number | undefined; lin
     if (stop > from) lines++;
     from = stop + 1;
   }
-  let first: number | undefined;
+  let first: number | undefined, sealed = false;
   for (let from = start; from < bytes.length && first === undefined;) {
     const end = bytes.indexOf(0x0a, from);
     const stop = end === -1 ? bytes.length : end;
-    if (stop > from) first = firstSeq([bytes.toString("utf8", from, stop)]);
+    if (stop > from) {
+      const line = bytes.toString("utf8", from, stop);
+      first = firstSeq([line]);
+      // Whether the journal is sealed (`EventHub.lineOf`): its first event says it for all.
+      if (first !== undefined) sealed = typeof (JSON.parse(line) as { sealed?: unknown }).sealed === "string";
+    }
     from = stop + 1;
   }
   let seq = 0, read = -1;
@@ -1437,7 +1552,7 @@ function journalEnd(path: string): { seq: number; first: number | undefined; lin
     // Only the start of a cut line is made into text, for the seq it names.
     tail = { at: size - bytes.length + from, whole: read === from, seq: seqAt(bytes, from) };
   }
-  return { seq, first, lines, size, tail };
+  return { seq, first, sealed, lines, size, tail };
 }
 
 /** The journal's last line when it has no newline: where it begins, whether it is a whole event, and the seq it names. */
@@ -1501,6 +1616,9 @@ function appendWhole(path: string, line: Buffer): number {
   }
   return whole;
 }
+
+/** What a sealed journal line's event is bound to, with its seq (`EventHub.lineOf`). */
+const SEALED_LINE = "ghostly-events/line/1\n";
 
 /**
  * The ids an event is of, as `forget`'s callers tell what is removed: its chat, its group, its message (`messageId`,
