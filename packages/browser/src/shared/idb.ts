@@ -376,7 +376,7 @@ export const PROFILE_STORES = [STORES.links, STORES.messages, STORES.escrowBlock
  * rather than of what stays, on purpose: every other record of that store is a wallet's (seeds, configuration, pending
  * operations), and a wallet record a newer version adds must never be deleted by mistake.
  */
-export const PROFILE_SETTINGS_KEYS = ["profileDid", "identityProofs", "identityRevocations", "identityRevocationsCheckedAt", "identityRevocationsRound", "identityWithdrawnLookups", "nostrSocial", "publicProfiles", "appBuiltIns", "appBundles", "appRevocations", "x401Credentials", "contactLinks", "contactAsks", "savedMessages", "companionSync", "escrowMarketSeed", "escrowApprovals", "escrowProcessedMsgs", "invoicePaidClaims", "groupAdminOff", "escrowReplayOwed", "handoffVerifier", "departedAtStop"] as const;
+export const PROFILE_SETTINGS_KEYS = ["profileDid", "identityProofs", "identityRevocations", "identityRevocationsCheckedAt", "identityRevocationsRound", "identityWithdrawnLookups", "nostrSocial", "publicProfiles", "appBuiltIns", "appBundles", "appRevocations", "x401Credentials", "contactLinks", "contactAsks", "savedMessages", "companionSync", "escrowMarketSeed", "escrowApprovals", "escrowProcessedMsgs", "escrowHeldMsgs", "invoicePaidClaims", "groupAdminOff", "escrowReplayOwed", "handoffVerifier", "departedAtStop"] as const;
 /** The mark this app's goodbye leaves in the settings store for its next start (`GhostlyNode.lastRunDeparted`). */
 export const DEPARTED_KEY = "departedAtStop";
 
@@ -389,6 +389,16 @@ export const GROUP_LIGHT_RANGE = (): IDBKeyRange => IDBKeyRange.bound(groupLight
 /** A community's counter, ahead of its record after a fleeting frame (`CommunitySeq`): the profile's too. */
 export const communitySeqKey = (groupId: string): string => `communitySeq:${groupId}`;
 export const COMMUNITY_SEQ_RANGE = (): IDBKeyRange => IDBKeyRange.bound(communitySeqKey(""), `${communitySeqKey("")}￿`);
+/**
+ * Companion sync's saved state (`engine/companionPeer.ts`), the profile's too: a small row (identity, roster, cursors)
+ * and one row per scope beside it, so a message rewrites its own chat's row and not every chat's. `companionSync` (in
+ * `PROFILE_SETTINGS_KEYS`) is the single record earlier versions kept.
+ */
+export const COMPANION_SYNC_META_KEY = "companionSync:meta";
+export const companionSyncScopeKey = (scope: string): string => `companionSync:scope:${scope}`;
+export const COMPANION_SYNC_SCOPE_RANGE = (): IDBKeyRange => IDBKeyRange.bound(companionSyncScopeKey(""), `${companionSyncScopeKey("")}￿`);
+/** Every row of that state, its small row and the scopes' (not the earlier versions' `companionSync`). */
+export const COMPANION_SYNC_RANGE = (): IDBKeyRange => IDBKeyRange.bound("companionSync:", "companionSync:￿");
 
 /**
  * The fields of the peer's `settings` record that are a wallet's, kept by "Clear all data": the mint list, the first-run
@@ -519,6 +529,7 @@ async function clearStoresOf(db: IDBDatabase): Promise<void> {
     settings.delete(GROUP_LIVE_RANGE());
     settings.delete(GROUP_LIGHT_RANGE());
     settings.delete(COMMUNITY_SEQ_RANGE());
+    settings.delete(COMPANION_SYNC_RANGE());
     const read = settings.get("settings");
     read.onsuccess = () => {
       const record = read.result as Record<string, unknown> | undefined;
