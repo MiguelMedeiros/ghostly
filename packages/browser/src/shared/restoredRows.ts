@@ -1,3 +1,4 @@
+import { readAppRevocation } from "@ghostly/core";
 import { STORES, openDb } from "./idb";
 
 /**
@@ -26,6 +27,61 @@ export function restoredWalletRow(store: string, value: unknown): unknown {
     return intent.review && ["pending", "submitted", "unknown"].includes(intent.review.state ?? "") ? { ...intent, review: { ...intent.review, state: "unknown" } } : value;
   }
   return value;
+}
+
+/** The app stores a restore rewrites (WISP 1200): the installed apps' records and the stores added. */
+export const RESTORED_APP_STORES: readonly string[] = [STORES.apps, STORES.appStores];
+
+/**
+ * One row of an app store as a restore writes it. A store added keeps where it is read and the person's choices, never
+ * an index (nor what was taken of one): nothing in a backup proves its signature, so it is read and checked again. An
+ * installed app keeps only the revocations whose signatures verify. A row of any other store is kept as it is.
+ */
+export function restoredAppRow(store: string, value: unknown): unknown {
+  if (!value || typeof value !== "object") return value;
+  if (store === STORES.appStores) {
+    const { key, url, copyUrl, addedAt, preloaded, removed } = value as Record<string, unknown>;
+    return { key, url, ...(copyUrl !== undefined && { copyUrl }), addedAt, ...(preloaded !== undefined && { preloaded }), ...(removed !== undefined && { removed }) };
+  }
+  if (store === STORES.apps) {
+    const app = value as { ref?: unknown; revocations?: unknown };
+    if (app.revocations === undefined) return value;
+    const { revocations, ...rest } = app;
+    const kept = Array.isArray(revocations) ? revocations.filter((r) => {
+      const read = readAppRevocation(r);
+      return read.ok && read.revocation.statement.app === app.ref;
+    }) : [];
+    return kept.length ? { ...rest, revocations: kept } : rest;
+  }
+  return value;
+}
+
+/**
+ * The same, for a restore that brought the profile's database back whole (the headless CLI's): every row of the app
+ * stores is rewritten as `restoredAppRow` says, in one transaction, before the engine reads any. Doing it twice changes
+ * nothing more.
+ */
+export async function markRestoredApps(): Promise<void> {
+  const db = await openDb();
+  const names = RESTORED_APP_STORES.filter((name) => db.objectStoreNames.contains(name));
+  if (!names.length) return;
+  const tx = db.transaction(names, "readwrite");
+  const done = new Promise<void>((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error ?? new Error("The restored apps could not be read"));
+    tx.onerror = () => reject(tx.error ?? new Error("The restored apps could not be read"));
+  });
+  for (const name of names) {
+    const walk = tx.objectStore(name).openCursor();
+    walk.onsuccess = () => {
+      const cursor = walk.result;
+      if (!cursor) return;
+      const next = restoredAppRow(name, cursor.value);
+      if (next !== cursor.value) cursor.update(next);
+      cursor.continue();
+    };
+  }
+  return done;
 }
 
 /**
@@ -111,6 +167,32 @@ export async function forgetRatchets(): Promise<void> {
     if (!cursor) return;
     const { ratchetState, ...link } = cursor.value as { ratchetState?: unknown };
     if (ratchetState !== undefined) cursor.update(link);
+    cursor.continue();
+  };
+  return done;
+}
+
+/**
+ * A profile's shared services, for a restore that brought the database back whole (the headless CLI's): each one
+ * that was on is turned off. Its target is a loopback address of the machine the backup came from, and here the same
+ * address may answer as another app: the person turns each back on where they know what it reaches, its grants kept.
+ * Doing it twice changes nothing more.
+ */
+export async function turnOffServices(): Promise<void> {
+  const db = await openDb();
+  if (!db.objectStoreNames.contains(STORES.services)) return;
+  const tx = db.transaction([STORES.services], "readwrite");
+  const done = new Promise<void>((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error ?? new Error("The restored services could not be read"));
+    tx.onerror = () => reject(tx.error ?? new Error("The restored services could not be read"));
+  });
+  const walk = tx.objectStore(STORES.services).openCursor();
+  walk.onsuccess = () => {
+    const cursor = walk.result;
+    if (!cursor) return;
+    const service = cursor.value as { enabled?: unknown };
+    if (service && typeof service === "object" && service.enabled !== false) cursor.update({ ...service, enabled: false });
     cursor.continue();
   };
   return done;

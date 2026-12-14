@@ -96,6 +96,8 @@ const SWAP_POLL_MS = 30_000;
 const SWAP_SLOW_POLL_MS = 600_000;
 /** How long a swap whose inputs were given back is still asked about, in case the mint made it after all. */
 const SWAP_WATCH_MS = 3_600_000;
+/** How long a swap asked about now and then waits for its next ask (`askAt`): longer the more times its mint could not say. */
+const swapAskWait = (stuck = 0) => stuck <= 6 ? SWAP_SLOW_POLL_MS : stuck <= 30 ? 3_600_000 : 86_400_000;
 /** How many proofs of tokens refused as spent are remembered. */
 const SPENT_KEPT = 1_000;
 /** The most coins `sendCoins` makes for one token. */
@@ -1704,8 +1706,9 @@ export class CashuWallet {
             else later(SWAP_POLL_MS);
             return;
           }
-          // Asked many times already with no way of knowing: asked again only when its time comes.
-          if (swap.askAt && Date.now() < swap.askAt && !mints) { later(swap.askAt - Date.now()); return; }
+          // Asked many times already with no way of knowing: asked again only when its time comes. A time further off
+          // than its wait was written by a clock since set back (a time sync, a manual change): it has come.
+          if (swap.askAt && Date.now() < swap.askAt && swap.askAt - Date.now() <= swapAskWait(swap.stuck) && !mints) { later(swap.askAt - Date.now()); return; }
           // Found written down with no answer on record: whatever sent it is gone. The mint gets time to finish.
           if (swap.attemptEndedAt === undefined) {
             swap = { ...swap, attemptEndedAt: this.stamp() };
@@ -1724,7 +1727,7 @@ export class CashuWallet {
             if (outcome.slow) {
               // No way of knowing what the mint signed: kept, and asked about less and less often.
               const stuck = (swap.stuck ?? 0) + 1;
-              const wait = stuck <= 6 ? SWAP_SLOW_POLL_MS : stuck <= 30 ? 3_600_000 : 86_400_000;
+              const wait = swapAskWait(stuck);
               await this.putSwap({ ...swap, stuck, askAt: Date.now() + wait } satisfies PendingSwap);
               if (stuck === 1) this.events.onChange();
               later(wait);

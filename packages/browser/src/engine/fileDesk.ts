@@ -22,6 +22,7 @@ import { FileAppender, readStored, removeStored } from "../shared/storedFiles";
 import type { FileTransferView, MessageFile, StoredMessage } from "../shared/types";
 import { receivedPairedReply } from "../shared/replies";
 import { fileWire } from "./messageDetails";
+import { PAYMENT_LINE_ID } from "./nodeTypes";
 
 /** What the desk needs from the peer: the chat's link and bookkeeping, its messages, and the views. */
 export interface FileDeskDeps {
@@ -625,6 +626,8 @@ export class FileDesk {
     if (!again && !said && used.has(file.id)) return { refuse: "invalid" };
     if (!again && !said && await this.deps.messageExists?.(linkId, `peer_${file.id}`)) return { refuse: "invalid" };
     if (!again && !said && await this.deps.namesMine?.(linkId, file.id)) return { refuse: "invalid" };
+    // An id a payment or request line takes: never a file's (`storeNewMessage`).
+    if (!again && PAYMENT_LINE_ID.test(file.id)) return { refuse: "invalid" };
     const room = await (await fileBytes()).room().catch(() => null);
     if (room !== null && file.size > room) return { refuse: "no-room", room };
     // Beside what the files already taken still need: one that fits only without them is asked about.
@@ -1053,7 +1056,7 @@ export class FileDesk {
     if (record.state === "paused") return { ...base, state: "transferring", stage: "paused", pausedBy: record.pausedBy };
     if (!live) return { ...base, state: "transferring", stage: "waiting" };
     // Received: in line behind other files here. Sent: not offered yet, it waits for room in the contact's limit.
-    if (record.state === "queued") return { ...base, state: "transferring", stage: "queued" };
+    if (record.state === "queued") return { ...base, state: "transferring", stage: "queued", ...(record.direction === "out" && { unoffered: true }) };
     if (record.state === "verifying") return { ...base, state: "transferring", stage: "verifying" };
     return { ...base, state: "transferring" };
   }

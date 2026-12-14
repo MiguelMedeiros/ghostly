@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { MAX_GROUP_PICTURE_LENGTH } from "@ghostly/core";
@@ -77,6 +77,18 @@ describe("a group's picture in the app", () => {
     engine.on("setGroupPicture", () => { throw new Error("Only the admin can change the group's picture"); });
     await user.upload(screen.getByTestId("group-picture-input"), new File([new Uint8Array([1])], "a.png", { type: "image/png" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Only the admin can change the group's picture");
+  });
+
+  // A picker closed with nothing picked is a `cancel` on the file field that bubbles: it reached the dialog's own
+  // cancel (Escape) and closed it.
+  it("the picker closed with nothing picked leaves the members open; Escape still closes them", () => {
+    fakeEngine.update({ groups: [admin()] });
+    const onClose = vi.fn();
+    renderApp(<GroupMembersDialog group={admin()} onClose={onClose} />);
+    act(() => { screen.getByTestId("group-picture-input").dispatchEvent(new Event("cancel", { bubbles: true })); });
+    expect(onClose).not.toHaveBeenCalled();
+    act(() => { screen.getByTestId("group-members-dialog").dispatchEvent(new Event("cancel", { cancelable: true })); });
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it("a member sees it and cannot change it", () => {
