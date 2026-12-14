@@ -380,7 +380,7 @@ export const PROFILE_SETTINGS_KEYS = ["profileDid", "identityProofs", "identityR
 /** The mark this app's goodbye leaves in the settings store for its next start (`GhostlyNode.lastRunDeparted`). */
 export const DEPARTED_KEY = "departedAtStop";
 
-/** A private group's small row in the settings store (`GroupLive`, `engine/groupRows.ts`): the profile's too. */
+/** A group's small row in the settings store (`GroupLive`, `engine/groupRows.ts`): the profile's too. */
 export const groupLiveKey = (groupId: string): string => `groupLive:${groupId}`;
 export const GROUP_LIVE_RANGE = (): IDBKeyRange => IDBKeyRange.bound(groupLiveKey(""), `${groupLiveKey("")}￿`);
 /** A private group's pin and deletions for everyone, while its record is behind on them (`GroupLight`): the profile's too. */
