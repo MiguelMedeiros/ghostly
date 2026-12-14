@@ -68,7 +68,8 @@ const keep = (verb: string) => (verb[0] === verb[0].toUpperCase() ? "Keep" : "ke
  */
 const APP_WORDS: [RegExp, (...m: string[]) => string][] = [
   [/press Check/g, () => "finish it with the last step"],
-  [/\b(paste|copy) (it|the [\w ]+?) into Ghostly/gi, (_, verb, what) => `${keep(verb)} ${what} for the last step`],
+  // What is pasted never runs past an "and": Electrum's "copy the Signature and paste it into Ghostly" keeps its copy.
+  [/\b(paste|copy) (it|the (?:(?! and )[\w ])+?) into Ghostly/gi, (_, verb, what) => `${keep(verb)} ${what} for the last step`],
   [/\b(paste) (?=what it prints|the whole signature it prints|the <file>\.sig it writes)/gi, (_, verb) => `${keep(verb)} `],
 ];
 const inCliWords = (text: string) => APP_WORDS.reduce((t, [pattern, words]) => t.replace(pattern, words), text);
@@ -289,8 +290,17 @@ async function completed(ctx: ApiContext, draft: { draftId: string; evidence: un
   }
 }
 
+/**
+ * The proof `identity remove` names, as the chats it is still shared in: a one-shot starts those alone (api.ts
+ * `startOnceFound`). It started every saved chat and group, though the removal tells no other chat and no group holds
+ * a proof: 34 relay requests with 12 chats and 3 groups saved, for a proof shared nowhere that needs none.
+ */
+function removedFrom(ctx: ApiContext, params: Params): string[] {
+  return node(ctx).identities.sharedIn(ownProof(ctx, params));
+}
+
 /** What a one-shot looks up before any chat starts (api.ts `startOnceFound`). */
-export const IDENTITY_LOOKUPS: Record<string, Lookup> = { "identity.remove": ownProof };
+export const IDENTITY_LOOKUPS: Record<string, Lookup> = { "identity.remove": removedFrom };
 
 export const IDENTITY_METHODS: Record<string, Method> = {
   async "identity.providers"() {
@@ -360,10 +370,24 @@ export const IDENTITY_METHODS: Record<string, Method> = {
       subject: checked.subject,
       ...(checked.days ? { validityDays: checked.days } : {}),
     });
-    const statement = identityStatement(binding);
+    // The engine dropped its oldest draft as this one began, refused next or not: this map forgets it too.
     makeRoom();
+    const statement = identityStatement(binding);
+    const steps = signer.instructions(statement);
+    // A tool's steps with nothing to run or sign say why it cannot (a wallet and an address type it does not sign for):
+    // the app shows that beside its picker, the CLI refuses with the signers that can, and keeps no draft.
+    const signs = (i: SignerInstructions) => i.steps.some((s) => s.copy);
+    if (signer.kind === "external-tool" && !signs(steps)) {
+      try { await node(ctx).cancelIdentityProof({ draftId }); } catch { /* already gone */ }
+      const can = p.signers.filter((s) => {
+        if (s.kind !== "external-tool" || s.id === signer.id || !headless(s)) return false;
+        try { return signs(s.instructions(statement)); } catch { return false; }
+      });
+      const reason = inCliWords(steps.steps[0]?.text ?? `${signer.label} cannot make this proof`).replace(/\.$/, "");
+      throw new CliError("unavailable", `${reason}${can.length ? ` (here: --signer ${can.map((s) => s.id).join(" or ")})` : ""}`);
+    }
     drafts.set(draftId, { draftId, provider: p.id, signer: signer.id, binding, createdAt: Date.now() });
-    return { done: false, draft: draftId, provider: p.id, signer: signer.id, statement: statement.text, instructions: instructionsJson(signer, signer.instructions(statement), draftId), expiresInSeconds: IDENTITY_DRAFT_TTL_MS / 1000 };
+    return { done: false, draft: draftId, provider: p.id, signer: signer.id, statement: statement.text, instructions: instructionsJson(signer, steps, draftId), expiresInSeconds: IDENTITY_DRAFT_TTL_MS / 1000 };
   },
 
   /** Finishes a two-step proof: what the tool printed (external-tool), or nothing (publish: the engine looks it up). */
@@ -415,6 +439,12 @@ export const IDENTITY_METHODS: Record<string, Method> = {
     if (proof.expiresAt <= Date.now() / 1000) {
       const at = new Date(proof.expiresAt * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
       throw new CliError("refused", `This proof expired at ${at}, so it is not shown to a contact: ${remakeHint(proof)}`);
+    }
+    // The contact's app said which kinds it verifies: another one it would refuse, so it is refused here, as the app's picker does.
+    const verifies = link.identities?.contactProviders;
+    if (verifies && !verifies.includes(proof.provider)) {
+      const kind = IDENTITY_PROVIDERS.find((p) => p.id === proof.provider)?.label ?? proof.provider;
+      throw new CliError("refused", `Your contact's app cannot verify ${kind} yet, so this proof is not shown to them: share another kind (ghostly identity list)`);
     }
     await node(ctx).shareIdentityProof({ linkId: link.id, id });
     return { chat: link.id, shared: id };

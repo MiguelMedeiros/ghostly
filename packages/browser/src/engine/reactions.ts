@@ -41,9 +41,9 @@ export interface ReactionsHost {
   /** My member key in a private group's chat (none in a community or a 1:1 chat): a new one each time I am invited back. */
   memberKey?(chat: string): string | undefined;
   /**
-   * My highest reaction number in a chat as the chat keeps it (`StoredLink.reactionsLast`, written by the caller of
-   * `mine` with each one): the first reaction of mine in a run reads no history for it. Undefined where none is kept
-   * (a chat from before it was, a group): its history is read once in the run, as before.
+   * My highest reaction number in a chat or group as it keeps it (`StoredLink.reactionsLast`, `StoredGroup.reactionsLast`,
+   * written by the caller of `mine` with each one): the first reaction of mine in a run reads no history for it.
+   * Undefined where none is kept (one from before it was): its history is read once in the run, as before.
    */
   lastMine?(chat: string): number | undefined;
   now?(): number;
@@ -97,11 +97,10 @@ export const reactionNote = note;
 const noteSnippet = (message: StoredMessage) => replySnippet(withoutAppLink(message.text, message.card));
 
 /**
- * What a note's message is where its text is only an English fallback (`ReactionNote.kind`), for the chat list. A
- * group's only: the list holds a 1:1 chat's rows and reads it there, and a 1:1 chat's note is kept on its saved session.
+ * What a note's message is where its text is only an English fallback (`ReactionNote.kind`), for the chat list: a group's,
+ * whose rows the list never holds, and a 1:1 chat's, whose rows past its newest page it holds only once the chat opens.
  */
 function noteKind(message: StoredMessage): ReactionNoteKind | undefined {
-  if (!isGroup(message.linkId)) return undefined;
   const { card, file } = message;
   if (card?.kind === "app") return { app: { ref: card.ref, title: card.title, ...(card.version && { version: card.version }) } };
   if (file?.voice) return { voice: file.voice.duration };
@@ -291,7 +290,7 @@ export class Reactions {
 
   /**
    * A reaction past what a group member's window takes: kept, the highest number per message, `REACTION_LIMITS.held` a
-   * group at most (the oldest go first), and taken when the window has room. The work stays what the window allows.
+   * group at most (the oldest of the member holding the most go first), and taken when the window has room. The work stays what the window allows.
    */
   private hold(chat: string, by: string, reaction: WireReaction, pace: ReactionWindow): ReactionOutcome {
     let group = this.held.get(chat);
@@ -304,10 +303,15 @@ export class Reactions {
     waiting.set(reaction.id, reaction);
     let count = 0;
     for (const member of group.values()) count += member.size;
-    for (const [member, reactions] of group) {
-      if (count <= REACTION_LIMITS.held) break;
-      while (count > REACTION_LIMITS.held && reactions.size) { reactions.delete(reactions.keys().next().value!); count--; }
-      if (!reactions.size && member !== by) group.delete(member);
+    // Past the room, the member holding the most gives its oldest (this one first among equals): one member's
+    // reactions leave the others theirs.
+    while (count > REACTION_LIMITS.held) {
+      let most = by;
+      for (const [member, reactions] of group) if (reactions.size > group.get(most)!.size) most = member;
+      const reactions = group.get(most)!;
+      reactions.delete(reactions.keys().next().value!);
+      count--;
+      if (!reactions.size && most !== by) group.delete(most);
     }
     this.takeLater(chat, by, pace);
     return waiting.has(reaction.id) ? "waiting" : "dropped";

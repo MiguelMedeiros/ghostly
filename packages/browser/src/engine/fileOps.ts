@@ -12,7 +12,7 @@ import type { FileTransferView, MessageFile, MessageReply, StoredMessage } from 
 import { pairedWireReply, receivedPairedReply } from "../shared/replies";
 import { fileWire, pathSnapshot, withSend } from "./messageDetails";
 import { RESEND_POLICY } from "./outbox";
-import { type LiveLink, waitsForLive, sentNow, wireReply, floorOffer, outgoingFileId } from "./nodeTypes";
+import { type LiveLink, waitsForLive, sentNow, wireReply, floorOffer, outgoingFileId, PAYMENT_LINE_ID } from "./nodeTypes";
 import type { GhostlyNode } from "./node";
 
 
@@ -401,6 +401,8 @@ export class FileOps {
     if (await this.node.namesMine(linkId, said.wireId)) return;
     const live = this.node.links.get(linkId);
     if (!live || this.node.deviceOps.blockedChat(live.stored)) return;
+    // An id a payment or request line takes: never a file's (`storeNewMessage`).
+    if (PAYMENT_LINE_ID.test(said.wireId)) return;
     const id = `peer_${said.wireId}`;
     if (live.stored.deletedIds?.includes(id) || live.files.wireIds.has(said.wireId)) return;
     const local = `${linkId}-in-${toBase64Url(randomBytes(12))}`;
@@ -633,12 +635,16 @@ export class FileOps {
   }
 
 
-  fileSettled(fileId: string | undefined, error?: string, linkId?: string): void {
+  /**
+   * A files/2 transfer ended. `direction` is the wire's: its view has none (no files/3 transfer to pause or cancel), so
+   * read from the view, a file received whole never played the "downloaded" sound.
+   */
+  fileSettled(fileId: string | undefined, error?: string, linkId?: string, direction?: "in" | "out"): void {
     if (!fileId) return;
     const transfer = this.transfers.get(fileId);
     if (!transfer) return;
     if (linkId) void this.node.noteFileEnd(linkId, fileId, error);
-    if (linkId && !error && transfer.direction === "in" && transfer.state === "transferring") this.node.cueFeedback({ cue: "downloaded", key: fileId }, this.node.chatOf(linkId));
+    if (linkId && !error && (direction ?? transfer.direction) === "in" && transfer.state === "transferring") this.node.cueFeedback({ cue: "downloaded", key: fileId }, this.node.chatOf(linkId));
     this.transfers.set(fileId, error ? { ...transfer, state: "failed", error } : { ...transfer, state: "done", transferred: transfer.size });
     const state = this.transfers.get(fileId)!;
     void fileStore.updateTransfer(fileId, state).catch(() => {});
