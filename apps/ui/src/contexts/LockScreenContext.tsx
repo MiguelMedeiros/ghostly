@@ -118,6 +118,7 @@ export function LockScreenProvider({ children }: { children: ReactNode }) {
   // brokers would go on answering behind it. So do the windows of contacts' apps (Desktop), which this page serves.
   // A voice message, audio file or video playing pauses, and the system's media controls let go of it: the app stays
   // mounted under the lock (a call goes on), and they would go on playing it aloud and driving it from the lock screen.
+  // A video in picture-in-picture (a message's, a call's camera) leaves it: that window floats over the lock otherwise.
   // The extension's contact's app tabs are served for every tab: one that locks alone (it starts locked, or its own time
   // away is up) leaves them to a tab still unlocked, which this page sees by the lock it holds (`holdUnlocked`).
   const lockedEverywhere = useRef(false);
@@ -129,6 +130,7 @@ export function LockScreenProvider({ children }: { children: ReactNode }) {
     stopRunningApps();
     closeServiceWindows(lockedEverywhere.current ? "profile" : "page");
     pauseForLock();
+    if (document.pictureInPictureElement) void document.exitPictureInPicture().catch(() => {});
   }, [isLocked]);
 
   // Android's app switcher takes its picture of the app before the page hears it is going, so the cover below comes

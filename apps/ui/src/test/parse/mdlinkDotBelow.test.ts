@@ -106,3 +106,65 @@ describe("a link's text with several dots below on one letter", () => {
     expect(labelMisleads("wait...what", "https://evil.example/login")).toBe(false);
   });
 });
+
+describe("a link's text with a baseline, ring or sesame dot between its words", () => {
+  // Arabic symbol dots below and the raised round dot, the ring operator, white bullet, degree sign, Tifinagh separator,
+  // sesame dot, the word-separator dots of Brahmi, Manichaean, Khojki, Siddham and Zanabazar Square, the Armenian full
+  // stop and the dotted-letter brackets' dot.
+  const dots = ["﮳", "﮲", "࢈", "∘", "◦", "°", "⵰", "﹅", "\u{11049}", "\u{10af4}", "\u{1123a}", "\u{115c4}", "\u{11a41}", "։", "⸟"];
+  // The black slightly small circle, the Phoenician word separator and the modifier letter low ring.
+  const more = ["\u{1f784}", "\u{1091f}", "˳"];
+
+  it("reads it as the dot between a host's labels", () => {
+    for (const dot of [...dots, ...more]) {
+      const label = `paypal${dot}com`;
+      expect(labelMisleads(label, "https://evil.example/login"), label).toBe(true);
+      expect(link(`[${label}](https://evil.example/login)`), label).toMatchObject({ data: { showUrl: true } });
+    }
+  });
+});
+
+describe("a link's text with a mark on a Latin letter that no letter is written with", () => {
+  // The combining dot below left, the Arabic large round dot below, the nuktas, the Myanmar dot below, the Vedic dot
+  // below, the Syriac dot below and the combining dot above right: on an "l" each draws as a dot beside it.
+  const marks = ["᷺", "࣏", "़", "়", "਼", "઼", "଼", "఼", "಼", "᰷", "\u{1e94a}"];
+  // And the combining diaeresis below and vertical line below.
+  const more = ["\u0324", "\u0329", "\u{110ba}", "့", "᳝", "݂", "\u{10a3a}", "\u{10f46}", "\u{10f83}", "\u{1133b}", "\u{11d42}", "͘"];
+
+  it("reads the mark as the dot between a host's labels", () => {
+    for (const mark of [...marks, ...more]) {
+      const label = `paypal${mark}com`;
+      expect(labelMisleads(label, "https://evil.example/login"), label).toBe(true);
+      expect(link(`[${label}](https://evil.example/login)`), label).toMatchObject({ data: { showUrl: true } });
+    }
+  });
+
+  it("leaves a word whose marks make its letters, an emoji and the link's own host alone", () => {
+    for (const label of ["Configurações", "naïve résumé", "Tiếng Việt", "1️⃣ step", "#️⃣tag"]) {
+      expect(labelMisleads(label, "https://evil.example/login"), label).toBe(false);
+    }
+    expect(labelMisleads("ghostly᷺tools", "https://ghostly.tools")).toBe(false);
+  });
+});
+
+describe('a link\'s text with a ring for the "o" of a host\'s ending', () => {
+  // The white circle, the medium small white circle, the ring operator, the degree sign, the white bullet, the large
+  // circle, the heavy circle and the medium bold white circle draw like an "o" at a label's size.
+  const rings = ["○", "⚬", "∘", "°", "◦", "◯", "⭘", "\u{1f785}"];
+
+  it("reads the ring as an o in a host", () => {
+    for (const ring of rings) {
+      for (const label of [`paypal.c${ring}m`, `g${ring}${ring}gle.com`]) {
+        expect(labelMisleads(label, "https://evil.example/login"), label).toBe(true);
+        expect(link(`[${label}](https://evil.example/login)`), label).toMatchObject({ data: { showUrl: true } });
+      }
+    }
+  });
+
+  it("leaves the link's own host and a ring among words alone", () => {
+    expect(labelMisleads("paypal.c○m", "https://paypal.com")).toBe(false);
+    for (const label of ["20°C today", "○ todo ○ done", "f∘g"]) {
+      expect(labelMisleads(label, "https://evil.example/login"), label).toBe(false);
+    }
+  });
+});

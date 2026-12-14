@@ -143,7 +143,7 @@ export const UNIT_PROJECTS = [
       "{eslint.config.mjs,tools/eslint/**}": ["eslintRules"],
       // The relays' servers run in their own folder (`spawn(process.execPath, ["server.mjs"], { cwd })`): no import.
       "infra/services/{push-relay,hyperdht-relay}/server.mjs": ["relayListen", "relayLogWriteError", "relaySettings", "relayStop"],
-      "infra/services/pkarr-relay/server.mjs": ["pkarrRelay"],
+      "{infra/services/pkarr-relay/server.mjs,packages/core/test/vectors/turn-record.json}": ["pkarrRelay"],
       "infra/services/hyperdht-relay/README.md": ["hyperdhtRelayLimitLines"],
       "infra/services/hyperdht-relay/{Dockerfile,docker-compose.yml}": ["relaySettings"],
       "apps/desktop/gen/android/app/src/main/AndroidManifest.xml": ["androidConfigChanges", "androidTaskAffinity"],
@@ -152,6 +152,9 @@ export const UNIT_PROJECTS = [
       "apps/web/public/app-frame.html": ["webAppsTestFlag"],
       "e2e/desktop/compat.spec.ts": ["fetchCompatDesktop"],
       "e2e/infra/docker-compose.yml": ["e2eInfra"],
+      // The macOS Desktop gate's test follows what the macOS specs, their setup and support and the voice check import
+      // and name.
+      "{e2e/desktop-macos/**,e2e/playwright.desktop-macos.config.ts,e2e/support/**,e2e/matrix/**,tools/scripts/voice-media/**}": ["ci-changes"],
       "{e2e/infra/sfu-token,e2e/infra/atproto,infra/services/hyperdht-relay,infra/services/pkarr-relay}/{package.json,package-lock.json,Dockerfile}": ["sfuToken"],
       // Named through a list or a parameter, so the by-name guard can't see them.
       "{infra/docker-compose.yml,apps/website/docker-compose.yml}": ["composePorts"],
@@ -668,10 +671,12 @@ export function filesNaming(changed, files, keep, folders = true) {
   const exact = new Set(changed);
   // A file is read only when it holds the name of a changed file or of a folder one is in.
   const words = [...new Set(changed.flatMap((p) => (folders ? p.split("/") : [p.split("/").pop()])))];
+  // The folders a changed file is in, at every depth: one lookup per folder named, not one pass over `changed`.
+  const above = new Set(folders ? changed.flatMap((p) => p.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"))) : []);
   const out = [];
   for (const [path, text] of Object.entries(files)) {
     if (!keep(path) || !words.some((w) => text.includes(w))) continue;
-    if (namedPaths(path, text).some((n) => exact.has(n.path) || (folders && n.dir && changed.some((c) => c.startsWith(`${n.path}/`))))) out.push(path);
+    if (namedPaths(path, text).some((n) => exact.has(n.path) || (n.dir && above.has(n.path)))) out.push(path);
   }
   return out.sort();
 }

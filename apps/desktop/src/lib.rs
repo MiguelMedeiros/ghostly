@@ -485,6 +485,11 @@ pub fn run() {
         .invoke_handler(only_main(commands!()))
         .build(context)
         .expect("error while running tauri application");
+    // Before any window (they are made when the app runs): the folder WebKit keeps the Ghostly window's storage in.
+    #[cfg(target_os = "linux")]
+    if let Ok(dir) = app.path().app_data_dir() {
+        keep_data_private(&dir);
+    }
     // Before any window (they are made when the app runs): the files a contact's app forgotten last time left behind,
     // which WebKit no longer holds open now.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -671,6 +676,17 @@ fn hold_close(window: impl Closing) {
         window.close();
         window.exit();
     });
+}
+
+/// Linux: the app's data folder is the user's alone from the first launch. WebKitGTK keeps the Ghostly window's
+/// storage (IndexedDB, localStorage) in it with the umask's modes, open to every account on a machine whose home
+/// folders others may enter; one folder at 0700 closes everything under it, whatever mode WebKit gives its files.
+/// Best effort.
+#[cfg(target_os = "linux")]
+fn keep_data_private(dir: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
 }
 
 /// A request to quit from outside the app (a logout or a shutdown sends SIGTERM, a terminal Ctrl+C SIGINT, a closed
@@ -1482,6 +1498,27 @@ mod tests {
             after >= Duration::from_millis(DEPART_MS),
             "the app exited {after:?} after the close"
         );
+    }
+
+    /// The app's data folder, where WebKit keeps the Ghostly window's storage, is the user's alone at start: a folder
+    /// a first launch makes and one an older build left at 0755.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_data_folder_is_the_users_alone_from_the_first_launch() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode =
+            |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let root = std::env::temp_dir().join(format!("ghostly-data-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let fresh = root.join("fresh").join("app.ghostly.chat");
+        keep_data_private(&fresh);
+        assert_eq!(mode(&fresh), 0o700);
+        let older = root.join("older").join("app.ghostly.chat");
+        std::fs::create_dir_all(older.join("databases")).unwrap();
+        std::fs::set_permissions(&older, std::fs::Permissions::from_mode(0o755)).unwrap();
+        keep_data_private(&older);
+        assert_eq!(mode(&older), 0o700);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A logout, a shutdown or `kill <pid>` sends SIGTERM: the app is asked to exit (`app.exit`, where the page says

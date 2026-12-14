@@ -2273,7 +2273,6 @@
   "tools/scripts/test/androidSmokeTimeout.test.ts": 2.2,
   "tools/scripts/test/androidTaskAffinity.test.ts": 0,
   "tools/scripts/test/androidWebView.test.ts": 0,
-  "tools/scripts/test/androidWebViewInstall.test.ts": 0,
   "tools/scripts/test/androidWebViewPage.test.ts": 0.5,
   "tools/scripts/test/browserCryptoCopies.test.ts": 0.4,
   "tools/scripts/test/browserUiSideEffects.test.ts": 2.1,
