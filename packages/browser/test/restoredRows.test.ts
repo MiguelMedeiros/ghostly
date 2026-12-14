@@ -1,7 +1,8 @@
 import "fake-indexeddb/auto";
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
+import { seedSigner, signAppRevocation, toZ32 } from "@ghostly/core";
 import { STORES, openDb, transact, wrap } from "../src/shared/idb";
-import { markRestoredWallet, restoredWalletRow } from "../src/shared/restoredRows";
+import { markRestoredApps, markRestoredWallet, restoredAppRow, restoredWalletRow } from "../src/shared/restoredRows";
 // covers: backup.profile.file, headless.backup
 
 const proof = (secret: string, extra: Record<string, unknown> = {}) => ({ mint: "https://mint.example", id: "009a1f293253e41e", amount: 64, secret, C: "02ab", ...extra });
@@ -50,4 +51,44 @@ it("a database that came back whole is marked in place, once or twice the same",
     expect(await all(STORES.melts)).toEqual([{ quote: "melt-1", mint: "https://mint.example", secrets: ["held"], outputs: [], restored: true }]);
     expect(await all(STORES.quotes)).toEqual([{ quote: "q-1", mint: "https://mint.example", amount: 21, paid: true, outputs: [], restored: true }]);
   }
+});
+
+describe("a restored profile's apps", () => {
+  const publisher = seedSigner(new Uint8Array(32).fill(1));
+  const ref = `${toZ32(publisher.publicKey)}/chess`;
+  const index = { ghostlyStore: 1, key: "k", name: "Ghostly Official", kind: "curated", sequence: 999_999, expires: 1, apps: [], removed: [], revoked: [] };
+  const added = { key: "k", url: "https://raw.githubusercontent.com/ghostly/store/HEAD/ghostly-store.json", addedAt: 1, preloaded: true as const };
+  const cached = { ...added, index, digest: "d", fetchedAt: 2, seen: { sequence: 999_999, digest: "d" }, equivocation: { sequence: 1, digest: "e", at: 1 }, problem: "rollback" };
+  async function revocations() {
+    const signed = await signAppRevocation({ ghostlyRevoke: 1, app: ref, upTo: 1 }, publisher);
+    // Its statement changed after it was signed: the signature is no longer its publisher's.
+    return { signed, forged: { ...signed, statement: { ...signed.statement, upTo: 9 } } };
+  }
+
+  it("a store added keeps where it is read and the person's choices, never an index nor what was taken of one", () => {
+    expect(restoredAppRow(STORES.appStores, cached)).toEqual(added);
+    const removed = { ...added, removed: true, copyUrl: "https://raw.githubusercontent.com/ghostly/store/abc/ghostly-store.json" };
+    expect(restoredAppRow(STORES.appStores, { ...removed, seen: { sequence: 999_999, digest: "d" } })).toEqual(removed);
+  });
+
+  it("an installed app keeps only the revocations its publisher signed", async () => {
+    const { signed, forged } = await revocations();
+    expect(restoredAppRow(STORES.apps, { ref, revocations: [signed, forged] })).toEqual({ ref, revocations: [signed] });
+    expect(restoredAppRow(STORES.apps, { ref, revocations: [forged] })).toEqual({ ref });
+    expect(restoredAppRow(STORES.apps, { ref })).toEqual({ ref });
+  });
+
+  it("a database that came back whole is marked in place, once or twice the same", async () => {
+    const { signed, forged } = await revocations();
+    await openDb();
+    await transact([STORES.apps, STORES.appStores], (s) => {
+      s[STORES.apps].put({ ref, revocations: [signed, forged] });
+      s[STORES.appStores].put(cached);
+    });
+    for (let round = 0; round < 2; round++) {
+      await markRestoredApps();
+      expect(await all(STORES.apps)).toEqual([{ ref, revocations: [signed] }]);
+      expect(await all(STORES.appStores)).toEqual([added]);
+    }
+  });
 });

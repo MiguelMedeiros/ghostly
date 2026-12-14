@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { useOutsideDismiss, useTabTrap } from "../hooks/useDismiss";
+import { tabbables, useOutsideDismiss, useTabTrap } from "../hooks/useDismiss";
 import { safeAreaInsets } from "../hooks/useFloatingBox";
 import { useIsMobile } from "../hooks/useIsMobile";
 import type { MenuPoint } from "../lib/contextMenu";
@@ -31,7 +31,8 @@ const openMenus = new Set<{ menu: RefObject<HTMLElement | null>; close: () => vo
  * A dropdown of actions. Every row is one line in every language: the menu is as wide as its longest row
  * (between a floor and the window), and only a row wider than that is cut, with the full text on hover.
  * On a wide screen it drops from its opener and moves over, or up, to stay in the window; on a phone it is a
- * sheet from the bottom with full-width rows, where a row's hint wraps. Outside clicks and Escape close it; the arrow keys, Home and End
+ * sheet from the bottom with full-width rows, where a row's hint wraps. A wide touch screen's rows (a phone on its side,
+ * a tablet) are a thumb's 44 px tall (`md:pointer-coarse`; a phone's sheet keeps its 48). Outside clicks and Escape close it; the arrow keys, Home and End
  * move between the rows that can be used.
  */
 export function Menu(props: MenuProps) {
@@ -216,10 +217,13 @@ function OpenMenu({ open, onClose, anchorRef, testId, id, align: edge = "end", p
     const rows = usable(ref.current);
     // Hung on the page's body, a portal's popover comes last in the Tab order: Tab past its last row went to the top of
     // the page, behind whatever layer it opened from (a whole-window call), the menu still open. It takes the place a
-    // menu beside its button has: Tab goes on from the button, Shift+Tab goes back to it, and the menu closes.
-    if (portal && !phone && (e.key === "Tab" || e.code === "Tab") && rows.length) {
+    // menu beside its button has: Tab goes on from the button, Shift+Tab goes back to it, and the menu closes. Its own
+    // stops, not only its rows: a group call's volume menu is a slider alone, and Shift+Tab from it went to Leave call.
+    const tab = portal && !phone && (e.key === "Tab" || e.code === "Tab");
+    const stops = tab && ref.current ? tabbables(ref.current) : [];
+    if (tab && stops.length) {
       const opener = openedFrom.current;
-      const leaving = e.shiftKey ? document.activeElement === rows[0] : document.activeElement === rows[rows.length - 1];
+      const leaving = e.shiftKey ? document.activeElement === stops[0] : document.activeElement === stops[stops.length - 1];
       if (!leaving || !(opener instanceof HTMLElement) || opener === document.body || !opener.isConnected) return;
       opener.focus({ preventScroll: true });
       if (e.shiftKey) e.preventDefault();
@@ -333,7 +337,7 @@ export function MenuItem({ icon, children, hint, onClick, danger, disabled, busy
     <button type="button" data-testid={testId} data-menu-item onClick={() => { if (!busy) onClick(); }} disabled={disabled} title={title} {...data} {...working(!!busy)}
       {...(checked === undefined ? {} : { role: radio ? "radio" : "checkbox", "aria-checked": checked })}
       onPointerEnter={e => fitTitle(e.currentTarget)} onFocus={e => fitTitle(e.currentTarget)}
-      className={`flex w-full min-w-0 items-center whitespace-nowrap px-3 py-2 text-start text-sm transition-colors enabled:hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:outline-none disabled:cursor-not-allowed data-[loading]:cursor-progress data-[loading]:opacity-80 max-md:min-h-12 max-md:rounded-lg ${hint ? "gap-3" : "gap-2"} ${danger ? "text-danger-ink" : hint ? "text-text-primary" : "text-text-secondary hover:text-text-primary"} ${className}`}>
+      className={`flex w-full min-w-0 items-center whitespace-nowrap px-3 py-2 text-start text-sm transition-colors enabled:hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:outline-none disabled:cursor-not-allowed data-[loading]:cursor-progress data-[loading]:opacity-80 max-md:min-h-12 max-md:rounded-lg md:pointer-coarse:min-h-11 ${hint ? "gap-3" : "gap-2"} ${danger ? "text-danger-ink" : hint ? "text-text-primary" : "text-text-secondary hover:text-text-primary"} ${className}`}>
       {icon && <span aria-hidden="true" data-menu-icon className={`flex shrink-0 ${hint ? "text-accent" : ""}`}>{icon}</span>}
       {hint
         ? <span className="min-w-0"><span data-menu-text className="block truncate">{children}</span><span data-menu-text className={`block ${sheet ? "whitespace-normal break-words" : "truncate"} text-xs text-text-muted`}>{hint}</span></span>

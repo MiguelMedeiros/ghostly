@@ -60,6 +60,19 @@ engine.subscribe(() => {
   if (listed.length) openedViewers.noteUpTo(MAX_SERVICES, ...listed);
 });
 
+/**
+ * The apps of the profile's chats and groups no longer here, gone while no page saw them go (the peer runs with every
+ * page closed, or one closed in between): their tabs close and their origins are cleared once the peer has loaded every
+ * chat (`transfersRestored`), as the web app's `forgetServicesOfChatsGone` does at its start.
+ */
+const stopSweep = engine.subscribe(() => {
+  const state = engine.state;
+  if (!state?.transfersRestored || !pageProfileIsCurrent()) return;
+  stopSweep();
+  const tags = new Set([...state.links, ...(state.edges ?? [])].map((link) => viewerTag(link.myPubKeyZ32)));
+  for (const tag of openedViewers.gone(activeProfileId(), tags)) void extensionHost.forgetServices?.({ tag }).catch(() => {});
+});
+
 // A contact's app tabs close when the profile locks, as Desktop's windows do: the worker serves them, page or not. A
 // tab that locks alone (it started locked, or its own time away was up) leaves them to another tab still unlocked:
 // that one may have opened them, and is in use.

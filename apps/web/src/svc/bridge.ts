@@ -29,6 +29,15 @@ const activeOf = typeof UserActivation === "undefined" ? undefined : describe(Us
 const clock = Date.now;
 const portPost = MessagePort.prototype.postMessage;
 const Observer = MutationObserver;
+const observe = Observer.prototype.observe;
+const disconnect = Observer.prototype.disconnect;
+const addedOf = describe(MutationRecord.prototype, "addedNodes")?.get;
+const countOf = describe(NodeList.prototype, "length")?.get;
+const itemOf = NodeList.prototype.item;
+const kindOf = describe(Node.prototype, "nodeType")?.get;
+const connectedOf = describe(Node.prototype, "isConnected")?.get;
+const removeNode = Element.prototype.remove;
+const shadowOf = Element.prototype.attachShadow;
 
 /**
  * How long a tap or a key in the app's page counts as the person's (a browser's activation lasts about 5 s): a link the
@@ -222,6 +231,58 @@ function guardHere(script: string): void {
   document.head.append(guard);
 }
 
+/** Whether `node` is in this page now, as the browser says (the app's page can give an element a word of its own). */
+function connected(node: Node | null): boolean {
+  try {
+    return !!node && !!connectedOf && apply(connectedOf, node, []) === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Hands `take` each node a change put in the page, last first, read by a browser's getters (a test DOM's record holds a
+ * plain list). Straight from the change's own list: an array of this window's would store and read its items through
+ * `Array.prototype`, which the app's page can give an index of its own.
+ */
+function eachAdded(record: MutationRecord, take: (node: Node) => void): void {
+  if (!addedOf || !countOf) {
+    for (let i = record.addedNodes.length; i-- > 0;) take(record.addedNodes[i]);
+    return;
+  }
+  const added = apply(addedOf, record, []) as NodeList;
+  for (let i = apply(countOf, added, []) as number; i-- > 0;) take(apply(itemOf, added, [i]) as Node);
+}
+
+/**
+ * Keeps this document to this page's own and the app's frame (`app`), from just before that frame is made. The app's
+ * page reaches this document (same origin): a frame it put here would be one of this origin, which it reads by its
+ * index (`window[1]`) from the moment a page commits there, before the guard's first script in it runs, and so would
+ * a script of its own run in this window. So this page runs no script of this origin's from here on (a policy no
+ * element's removal lifts), its body gets a closed shadow root of its own first (it shows the body's children as they
+ * are), so the app's page can hide none of its own there, and each element put in the document but the app's frame is
+ * taken out as the change is delivered, at the end of the task that put it there: a frame before any page of the
+ * contact's loads in it, with whatever it holds. Once the app's frame is gone, nothing is handed on any more (`start`).
+ */
+function keepToTheApp(app: () => HTMLIFrameElement | null): void {
+  try { apply(shadowOf, document.body, [{ mode: "closed" }]).append(document.createElement("slot")); } catch { /* one of this page's own is there already */ }
+  const policy = document.createElement("meta");
+  policy.setAttribute("http-equiv", "Content-Security-Policy");
+  policy.setAttribute("content", "script-src 'none'");
+  document.head.append(policy);
+  if (!kindOf) return;
+  const watching = new Observer((records) => {
+    const frame = app();
+    if (!connected(frame)) { apply(disconnect, watching, []); return; }
+    for (let r = 0; r < records.length; r++) {
+      eachAdded(records[r], (node) => {
+        if (node !== frame && apply(kindOf, node, []) === 1) apply(removeNode, node, []);
+      });
+    }
+  });
+  apply(observe, watching, [document, { childList: true, subtree: true }]);
+}
+
 function start(): void {
   const host = parseServicesHost(__SERVICES_HOST__);
   // Only framed, and only on a contact's app origin: anywhere else (the app's own, opened directly) it does nothing.
@@ -290,6 +351,12 @@ function start(): void {
     if (!appPort) return;
     const reply = event.ports[0];
     if (!reply) return;
+    // The app's frame is gone (not shown, or its page took this document's nodes with it): a frame put here since is
+    // one no look of this page's takes out, and it gets no page of the contact's.
+    if (!connected(app)) {
+      apply(portPost, reply, [{ type: "error", status: 503, text: "This app is open only while Ghostly shows it." }]);
+      return;
+    }
     const body = (event.data as { body?: unknown } | null)?.body;
     apply(portPost, appPort, [event.data, body instanceof ArrayBuffer ? [reply, body] : [reply]]);
   });
@@ -326,6 +393,8 @@ function start(): void {
       // would until then, and it is what guards the app's pages.
       .then((registration) => activeIs(registration, script))
       .then(() => {
+        // The worker is registered and the guards ran: this page needs no more scripts, and the app's may run none here.
+        keepToTheApp(() => app);
         const frame = document.createElement("iframe");
         if (typeof title === "string") frame.title = title;
         frame.setAttribute("allow", SERVICE_FRAME_ALLOW);

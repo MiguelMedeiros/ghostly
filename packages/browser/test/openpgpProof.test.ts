@@ -90,6 +90,16 @@ describe('OpenPGP proof: refused', () => {
     await refuse('subkey-revoked-clearsign', 'subkey-revoked', /subkey that signed .* revoked/);
     await expect(pasted('subkey-revoked-clearsign', 'subkey-revoked', SIGNED + 4 * day)).resolves.toBeTruthy();
   });
+  it('a signature with its own expiry (gpg --default-sig-expire): the proof ends with it, and past it says so', async () => {
+    const sigExpiry = SIGNED + 2 * day;
+    const { evidence, verified } = await pasted('alice-sig-expires-clearsign', 'alice', SIGNED + day);
+    expect(verified.expiresAt).toBe(sigExpiry);
+    await expect(verifyPgpEvidence(evidence, statement, { now: SIGNED + day })).resolves.toMatchObject({ expiresAt: sigExpiry });
+    for (const now of [sigExpiry, SIGNED + 30 * day]) {
+      await refuse('alice-sig-expires-clearsign', 'alice', /^This signature expired on 2026-02-03\. Sign the statement again\.$/, now);
+      await expect(verifyPgpEvidence(evidence, statement, { now })).rejects.toThrow(/^This signature expired on 2026-02-03\./);
+    }
+  });
   it('a signing subkey that expired', () => refuse('subkey-expired-clearsign', 'subkey-expired', /subkey that signed expired on 2026-06-01/, Date.UTC(2026, 6, 1) / 1000));
   it('RSA below 2048 bits, DSA and secp256k1', async () => {
     await refuse('rsa1024-clearsign', 'rsa1024', /RSA 1024.*does not accept/);
