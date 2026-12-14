@@ -123,6 +123,9 @@ interface BrokerOptions {
   serving?: (on: boolean) => void;
   /** The runner answered the watchdog's ping `n` (`{pong: n}` on the port, counted with the requests). */
   pong?: (n: number) => void;
+  /** Its seconds (the rates, the wait after a cancelled pick): a clock the device's time cannot set back. On the wall
+   * clock, set back an hour, no request aged out of its second for that hour: past 50 the app was refused everything,
+   * and past 500 stopped as a flood. */
   now?: () => number;
 }
 
@@ -235,7 +238,8 @@ export function jsonValueOf(value: unknown, depth = 0): MiniAppJson | typeof NOT
 /**
  * At least how many bytes `value` takes as JSON, counted only until it passes `budget`: a string by its length (UTF-8
  * and escapes only add), anything else by its fewest. Binary data (an ArrayBuffer or a view on one) and a value too
- * deep, an object that is not plain, or one that throws as it is read are NOT_JSON. It looks at no more than `budget` members, so a request far over 66 KiB is refused
+ * deep, an object that is not plain, or one that throws as it is read are NOT_JSON. A member JSON leaves out (undefined)
+ * counts 1. It looks at no more than `budget` members, so a request far over 66 KiB is refused
  * without JSON.stringify writing it whole: a 16 MiB Uint8Array took that 1.6 s on the page's thread.
  */
 function jsonBytesAtLeast(value: unknown, budget: number): number | typeof NOT_JSON {
@@ -259,7 +263,9 @@ function jsonBytesAtLeast(value: unknown, budget: number): number | typeof NOT_J
       for (const key in item) {
         if (bytes > budget) break;
         const member = (item as Record<string, unknown>)[key];
-        if (!Object.prototype.hasOwnProperty.call(item, key) || member === undefined) continue;
+        // A member JSON leaves out still costs its step: one object shared by reference (a structured clone keeps it)
+        // with 2000 undefined members, 22000 times in an array, counted nothing and froze the page for 15 s.
+        if (!Object.prototype.hasOwnProperty.call(item, key) || member === undefined) { bytes += 1; continue; }
         bytes += key.length + 2;
         if (!walk(member, depth + 1)) return false;
       }
@@ -344,7 +350,7 @@ function storageKey(value: unknown): string {
   return value as string;
 }
 
-export function createBroker({ host: platform, launch, view, post: postToApp, stopped, byReference = false, shown = () => true, inUse = () => false, onInput, serving: onServing, pong, now = Date.now }: BrokerOptions): Broker {
+export function createBroker({ host: platform, launch, view, post: postToApp, stopped, byReference = false, shown = () => true, inUse = () => false, onInput, serving: onServing, pong, now = () => performance.now() }: BrokerOptions): Broker {
   // Every answer and event alike, on both runners: a lone surrogate becomes U+FFFD (withoutLoneSurrogates).
   const post = (message: unknown, transfer?: Transferable[]) => postToApp(withoutLoneSurrogates(message), transfer);
   const host = platform.running?.(launch.digest) ?? platform;
@@ -366,6 +372,12 @@ export function createBroker({ host: platform, launch, view, post: postToApp, st
   const chatAllowed = !!launch.chat && launch.permissions.includes("chat");
   /** Linked files: only for an app granted `files`, in a client that keeps them. Not a version's: the outer platform's. */
   const linkedFiles = () => (launch.permissions.includes("files") ? platform.linkedFiles ?? null : null);
+  /** The linked files for an app's call, once the engine says the version it runs may still run: else `stopped`, as its storage. */
+  const runningFiles = async () => {
+    const files = linkedFiles();
+    if (files) await host.runnable?.(launch.ref);
+    return files;
+  };
   /** The read lane: only in a chat, for an app granted `chat`, where the engine has it. The version's, as the chat's. */
   const ranges = () => (chatAllowed ? host.ranges ?? null : null);
   /**
@@ -560,7 +572,7 @@ export function createBroker({ host: platform, launch, view, post: postToApp, st
         return {};
       }
       case "files.pick": {
-        const files = linkedFiles();
+        const files = await runningFiles();
         if (!files) return refuse("not-allowed");
         const options = pickOptions(args[0]);
         if (picking || now() < pickAgainAt) refuse("too-fast");
@@ -576,7 +588,7 @@ export function createBroker({ host: platform, launch, view, post: postToApp, st
         }
       }
       case "files.list": {
-        const files = linkedFiles();
+        const files = await runningFiles();
         if (!files) return refuse("not-allowed");
         // Asking the person again about kept picks is a sheet, as a pick's: only for an app on screen.
         const ask = await shown();
@@ -592,7 +604,7 @@ export function createBroker({ host: platform, launch, view, post: postToApp, st
         return { value: await counted(() => files.list(launch.ref, launch.title, alive.signal, ask && !files.askKept), listBytes) as unknown as MiniAppJson };
       }
       case "files.read": {
-        const files = linkedFiles();
+        const files = await runningFiles();
         if (!files) return refuse("not-allowed");
         const id = args[0];
         if (typeof id !== "string" || !LINK_ID.test(id)) refuse("bad-request");
@@ -606,7 +618,7 @@ export function createBroker({ host: platform, launch, view, post: postToApp, st
         return { value: buffer, transfer: [buffer] };
       }
       case "files.serve": {
-        const files = linkedFiles(), lane = ranges();
+        const files = await runningFiles(), lane = ranges();
         if (!files || !lane || !launch.chat) return refuse("not-allowed");
         const id = args[0];
         if (typeof id !== "string" || !LINK_ID.test(id)) refuse("bad-request");
@@ -672,7 +684,7 @@ export function createBroker({ host: platform, launch, view, post: postToApp, st
         return { value: buffer, transfer: [buffer] };
       }
       case "files.forget": {
-        const files = linkedFiles();
+        const files = await runningFiles();
         if (!files) return refuse("not-allowed");
         const id = args[0];
         if (typeof id !== "string" || (id !== "all" && !LINK_ID.test(id))) refuse("bad-request");
@@ -785,10 +797,14 @@ export interface RunningApp {
 /**
  * Whether an app's frame is on screen: in the page, in a tab that shows, and not under anything hidden (a chat kept
  * loaded behind another one, a panel Back hid), nor inert under a layer over it (an app open alone, a dialog): a frame
- * covered that way still counts as visible to `checkVisibility`.
+ * covered that way still counts as visible to `checkVisibility`. The client's own dialogs (the chat's Apps, Forward, a
+ * payment's review) make nothing inert: one that shows, holds no part of the app and is not itself under a layer (another
+ * app open alone, under this one) covers it too, or the app's file sheet came up over it and took the focus from its field.
  */
 export function onScreen(frame: HTMLIFrameElement): boolean {
-  return frame.isConnected && document.visibilityState !== "hidden" && !frame.closest("[inert]") && (frame.checkVisibility?.() ?? true);
+  return frame.isConnected && document.visibilityState !== "hidden" && !frame.closest("[inert]") && (frame.checkVisibility?.() ?? true)
+    && ![...document.querySelectorAll<HTMLElement>("[aria-modal='true'], dialog[open]")]
+      .some((layer) => !layer.contains(frame) && !layer.closest("[inert]") && (layer.checkVisibility?.() ?? true));
 }
 
 export interface AppWatch {

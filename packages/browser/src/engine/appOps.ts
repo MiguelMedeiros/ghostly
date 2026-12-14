@@ -36,7 +36,8 @@ export class AppOps {
       fetchOnline: () => this.node.networkOn,
       isChat: (scope) => { const stored = this.node.links.get(scope)?.stored; return !!stored && !stored.group && !!stored.profile && !!stored.pairedPeerKey; },
       online: () => this.node.networkOn && !this.node.shuttingDown,
-      checked: () => this.node.events.onAppsChecked?.(),
+      // The update check read every store again; an app's files dropped or fetched back changed no store.
+      checked: (_results, stores = false) => this.node.events.onAppsChecked?.({ stores }),
       ...(this.node.options.builtInApp && { readBuiltIn: this.node.options.builtInApp }),
     });
   }
@@ -49,15 +50,35 @@ export class AppOps {
 
   appStorePreview(params: { url: string }): Promise<AppStorePreview> { return this.appStore.previewStore(params); }
 
-  appStoreAdd(params: { url: string; key?: string }): Promise<AppStoreSummary> { return this.appStore.addStore(params); }
+  /**
+   * A store added, removed or read again: the pages are told, as after an update check, so another tab's Apps page reads
+   * its stores again, and its installed apps (a store can list, remove or revoke one; a removed one unpins its apps).
+   */
+  async appStoreAdd(params: { url: string; key?: string }): Promise<AppStoreSummary> {
+    const added = await this.appStore.addStore(params);
+    this.node.events.onAppsChecked?.({ stores: true });
+    return added;
+  }
 
-  appStoreRemove(params: { key: string }): Promise<void> { return this.appStore.removeStore(params); }
+  async appStoreRemove(params: { key: string }): Promise<void> {
+    await this.appStore.removeStore(params);
+    this.node.events.onAppsChecked?.({ stores: true });
+  }
 
-  appStoreRefresh(params: { key?: string } = {}): Promise<AppStoreSummary[]> { return this.appStore.refreshStores(params); }
+  async appStoreRefresh(params: { key?: string } = {}): Promise<AppStoreSummary[]> {
+    const read = await this.appStore.refreshStores(params);
+    this.node.events.onAppsChecked?.({ stores: true });
+    return read;
+  }
 
   appPreview(params: AppSource): Promise<AppPreview> { return this.appStore.preview(params); }
 
-  appInstall(params: { stage?: string; digest: string; grant: string[]; asks?: string[] }): Promise<InstalledAppView> { return this.appStore.install(params); }
+  /** Installs an app; the pages are told, so another tab's Apps page, built-in row and cards show it installed. */
+  async appInstall(params: { stage?: string; digest: string; grant: string[]; asks?: string[] }): Promise<InstalledAppView> {
+    const app = await this.appStore.install(params);
+    this.node.events.onAppsChecked?.({ stores: false });
+    return app;
+  }
 
   /**
    * Installs a waiting update; the pages are told, so another tab's screen drops its Update. Refused too: a refusal may
@@ -67,7 +88,7 @@ export class AppOps {
     try {
       return await this.appStore.acceptUpdate(params);
     } finally {
-      this.node.events.onAppsChecked?.();
+      this.node.events.onAppsChecked?.({ stores: false });
     }
   }
 
@@ -77,7 +98,7 @@ export class AppOps {
   async appUninstall(params: { ref: string }): Promise<void> {
     await this.appStore.uninstall(params);
     this.node.appsCloseOf(params.ref);
-    this.node.events.onAppsChecked?.();
+    this.node.events.onAppsChecked?.({ stores: false });
   }
 
   appRunCheck(params: { ref: string }): Promise<AppRunStatus> { return this.appStore.runCheck(params); }
@@ -85,6 +106,8 @@ export class AppOps {
   appFetchFiles(params: { ref: string }): Promise<AppRunStatus> { return this.appStore.fetchFiles(params); }
 
   appEntry(params: { ref: string; runAnyway?: boolean }): Promise<AppRunEntry> { return this.appStore.entry(params); }
+
+  appRunnable(params: { ref: string; digest?: string }): Promise<void> { return this.appStore.runnable(params); }
 
   appFile(params: { ref: string; path: string; digest?: string }): Promise<Uint8Array> { return this.appStore.file(params); }
 
@@ -134,6 +157,14 @@ export class AppOps {
   }
 
 
+  /** `appChat`, for a call that reaches the contact: none does while the contact is blocked here. */
+  appChatReaching(linkId: string, ref: string): { live: LiveLink; app: string } {
+    const chat = this.appChat(linkId, ref);
+    if (this.node.deviceOps.blockedChat(chat.live.stored)) throw new Error("This contact is blocked");
+    return chat;
+  }
+
+
   /** The chat app id of an app in a paired chat: how the contact's frames name it. */
   appId({ linkId, ref }: { linkId: string; ref: string }): { app: string } {
     return { app: this.appChat(linkId, ref).app };
@@ -152,8 +183,11 @@ export class AppOps {
    * and again on every session that comes back while it stays open.
    */
   async appOpen({ linkId, ref, version, digest }: { linkId: string; ref: string; version: string; digest?: string }): Promise<{ app: string }> {
-    const { live, app } = this.appChat(linkId, ref);
+    const { live, app } = this.appChatReaching(linkId, ref);
     if (!isAppVersion(version)) throw new Error("Not an app version");
+    // A chat stopped on a key change: no app opens with that contact until the person acts (`open` would go once it comes back).
+    const stop = this.node.chatOps.chatStopped(live);
+    if (stop) throw new Error(stop);
     // A version removed or revoked since it started says nothing more to the contact (WISP 1200 § Takedowns).
     // The calls run side by side: a close (or a later open) that came while this one read the store wins.
     const turn = this.appTurn(linkId, app);
@@ -195,7 +229,7 @@ export class AppOps {
 
   /** One data frame of an app open on both sides, on the live session only; nothing is kept to send later. */
   async appSend({ linkId, ref, data, digest }: { linkId: string; ref: string; data: unknown; digest?: string }): Promise<{ error: AppSendError | null }> {
-    const { live, app } = this.appChat(linkId, ref);
+    const { live, app } = this.appChatReaching(linkId, ref);
     if (!live.appsOpen?.has(app)) return { error: "not-open" };
     await this.appChatRunnable(ref, digest);
     return { error: live.link ? live.link.sendAppData(app, data) : "offline" };
@@ -243,7 +277,7 @@ export class AppOps {
 
   /** Lets the contact's app read `file`, one of this side's linked files, while both have the app open on this session. */
   async appServe({ linkId, ref, file, digest }: { linkId: string; ref: string; file: string; digest?: string }): Promise<{ serve: string } | { error: "not-open" | "offline" | "peer-closed" }> {
-    const { live, app } = this.appChat(linkId, ref);
+    const { live, app } = this.appChatReaching(linkId, ref);
     if (typeof file !== "string" || !file) throw new Error("Not a file");
     // A version removed or revoked serves nothing to the contact (WISP 1200 § Takedowns).
     await this.appChatRunnable(ref, digest);
@@ -270,8 +304,10 @@ export class AppOps {
     // The version that served it, stopped since (WISP 1200 § Takedowns): no byte goes, and every serve of that app ends.
     const serving = this.appServing.get(`${linkId} ${app}`);
     const stopped = serving && await this.appChatRunnable(serving.ref, serving.digest).then(() => false, () => true);
-    const link = this.node.links.get(linkId)?.link;
+    const live = this.node.links.get(linkId), link = live?.link;
     if (!link) return;
+    // A contact blocked while the page read its ask gets none of the file.
+    if (this.node.deviceOps.blockedChat(live.stored)) return link.failAppRange(task, "gone");
     if (stopped) {
       link.failAppRange(task, "gone");
       for (const serve of link.appServes(app)) link.unserveAppFile(serve);
@@ -287,7 +323,7 @@ export class AppOps {
 
   /** Reads a range of what the contact's app serves in this chat, or why not. */
   async appRemoteRead({ linkId, ref, serve, offset, length, digest }: { linkId: string; ref: string; serve: string; offset: number; length: number; digest?: string }): Promise<{ bytes: Uint8Array; size: number } | { error: string }> {
-    const { live, app } = this.appChat(linkId, ref);
+    const { live, app } = this.appChatReaching(linkId, ref);
     // A version removed or revoked reads nothing of the contact's either.
     await this.appChatRunnable(ref, digest);
     if (!live.link) return { error: "offline" };
@@ -305,6 +341,26 @@ export class AppOps {
   }
 
 
+  /**
+   * The chat's contact was blocked here: each app open in it closes (its serves end, and a page's answer to an ask sends
+   * nothing), an open still reading the store opens nothing, and the contact's apps read as closed to the pages, as its
+   * frames no longer reach them. Unblocked: the ones the contact has open on this session read as open again.
+   */
+  appsBlocked(linkId: string, live: LiveLink, blocked: boolean): void {
+    if (!this.appsOn) return;
+    if (blocked) {
+      for (const app of [...live.appsOpen?.keys() ?? []]) this.appCloseIn(linkId, live, app);
+      for (const key of this.appTurns.keys()) if (key.startsWith(`${linkId} `)) this.appTurns.set(key, ++this.nextAppTurn);
+      for (const asks of [this.appRanges, this.appRangesStopped]) for (const [key, task] of asks) if (key.startsWith(`${linkId} `)) {
+        asks.delete(key);
+        live.link?.failAppRange(task, "gone");
+      }
+      for (const key of this.appServing.keys()) if (key.startsWith(`${linkId} `)) this.appServing.delete(key);
+    }
+    for (const [app, v] of live.link?.peerApps ?? []) this.node.events.onAppFrame?.(linkId, blocked ? { app, o: "close" } : { app, o: "open", v });
+  }
+
+
   /** An app that went (uninstalled, or a bot no longer serves it) is closed in every chat it was open in, as `appClose` does. */
   appsCloseOf(ref: string): void {
     for (const [linkId, live] of this.node.links) {
@@ -319,6 +375,8 @@ export class AppOps {
   async request(peerPubKeyZ32: string, serviceId: string, request: ClientRequest): Promise<ClientResponse> {
     const live = [...this.node.links.values()].find((l) => l.stored.peerPubKeyZ32 === peerPubKeyZ32);
     if (!live) throw new GhostlyHttpError("unknown-peer", "You have no link to this peer");
+    // A view left open on a contact blocked since asks nothing more of it.
+    if (this.node.settings.blockedContacts?.includes(peerPubKeyZ32)) throw new GhostlyHttpError("blocked", "You blocked this contact");
     if (!live.link) throw new GhostlyHttpError("offline", "Ghostly is offline");
     return live.link.request(serviceId, request);
   }
@@ -417,7 +475,7 @@ export class AppOps {
     return [
       ...LEGACY_SERVICES,
       ...this.node.services
-        .filter((s) => mayReach(s, peerPubKeyZ32))
+        .filter((s) => this.reaches(s, peerPubKeyZ32))
         .map((s): ServiceAd => ({ id: s.id, type: "http", name: s.name, proto: HTTP_SERVICE_PROTO })),
     ];
   }
@@ -431,7 +489,7 @@ export class AppOps {
    */
   hostedService(id: string, peerPubKeyZ32: string): HostedHttpService | undefined {
     const service = this.node.services.find((s) => s.id === id);
-    if (!service || !mayReach(service, peerPubKeyZ32)) return undefined;
+    if (!service || !this.reaches(service, peerPubKeyZ32)) return undefined;
     try {
       const target = parseLocalTarget(service.target);
       this.requestCounts.set(id, (this.requestCounts.get(id) ?? 0) + 1);
@@ -448,11 +506,17 @@ export class AppOps {
   }
 
 
+  /** `mayReach`, and the contact is not blocked: its grants are kept for an unblock, but nothing is served or told to it. */
+  private reaches(service: StoredService, peerPubKeyZ32: string): boolean {
+    return mayReach(service, peerPubKeyZ32) && !this.node.settings.blockedContacts?.includes(peerPubKeyZ32);
+  }
+
+
   servicesChanged(): void {
     // Stopped, removed or unshared: the answers still on their way to that contact are not sent.
     for (const [key, grant] of this.serviceGrants) {
       const service = this.node.services.find((s) => s.id === grant.serviceId);
-      if (service && mayReach(service, grant.peerPubKeyZ32)) continue;
+      if (service && this.reaches(service, grant.peerPubKeyZ32)) continue;
       this.serviceGrants.delete(key);
       grant.revoke.abort();
     }

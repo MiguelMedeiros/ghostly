@@ -2,7 +2,7 @@ import { act, fireEvent, screen } from "@testing-library/react";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { JumpToLatest } from "../../components/chat/JumpToLatest";
 import { memo, useMemo } from "react";
-import { forgetChatScroll, leftOn, NEW_ROW_TOP_PX, useChatScroll, type ScrollRow } from "../../hooks/useChatScroll";
+import { forgetChatScroll, leftOn, NEW_ROW_TOP_PX, revealInChat, useChatScroll, type ScrollRow } from "../../hooks/useChatScroll";
 import { MAX_ROWS, OPEN_ROWS, PAGE_ROWS, revealMessage, useRowWindow } from "../../hooks/useRowWindow";
 import { jumpToMessage } from "../../lib/replies";
 import { renderApp } from "../render";
@@ -645,6 +645,48 @@ describe("the chat timeline's scrolling", () => {
     rerender(<Timeline rows={[...theirs(0, 40), ...theirs(40, 1)]} />);
     expect(topOf("peer_5")).toBe(125);
     expect(pill()).toHaveAttribute("data-count", "1");
+  });
+
+  it("at the bottom, what a person opened inside the last message, above what they pressed (a request's review), shows from its top under the day's date, and stays there", () => {
+    const { rerender } = renderApp(<Timeline rows={theirs(0, 10)} />);
+    expect(list().scrollTop).toBe(200);
+    // The review comes in 80 px down the last row and makes it 600 px tall. It is shown before the resize reaches the
+    // list, which still has the view where it was: there the review is in view, until the view follows the bottom.
+    heights.set("peer_9", 600);
+    const row = list().querySelector<HTMLElement>('[data-message-id="peer_9"]')!;
+    const review = document.createElement("section");
+    Object.defineProperty(review, "getBoundingClientRect", { value: () => new DOMRect(0, row.getBoundingClientRect().top + 80, 400, 400) });
+    row.append(review);
+    expect(review.getBoundingClientRect().top).toBe(330);
+    // The scroll event comes at the next frame, as a browser sends it: with no hand on the list, it is not a hand's.
+    inFrames(() => { act(() => { revealInChat(review); }); });
+    expect(review.getBoundingClientRect().top).toBe(NEW_ROW_TOP_PX);
+    resized();
+    expect(review.getBoundingClientRect().top).toBe(NEW_ROW_TOP_PX);
+    // It stays there: a picture laying out above it, then the contact's next message, counted and not followed.
+    heights.set("peer_2", 120);
+    resized();
+    expect(review.getBoundingClientRect().top).toBe(NEW_ROW_TOP_PX);
+    rerender(<Timeline rows={[...theirs(0, 10), ...theirs(10, 1)]} />);
+    expect(review.getBoundingClientRect().top).toBe(NEW_ROW_TOP_PX);
+    expect(pill()).toHaveAttribute("data-count", "1");
+  });
+
+  it("what a person opened that already shows from its top under the day's date moves nothing", () => {
+    renderApp(<Timeline rows={theirs(0, 10)} />);
+    const into = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+    const review = document.createElement("section");
+    Object.defineProperty(review, "getBoundingClientRect", { value: () => new DOMRect(0, NEW_ROW_TOP_PX, 400, 100) });
+    list().querySelector('[data-message-id="peer_9"]')!.append(review);
+    inFrames(() => { act(() => { revealInChat(review); }); });
+    expect(list().scrollTop).toBe(200);
+    // The chat took it: the browser is not asked to scroll it into view as well.
+    expect(into).not.toHaveBeenCalled();
+    into.mockRestore();
+    // Still at the bottom: the contact's next message is followed.
+    heights.set("peer_9", 100);
+    resized();
+    expect(list().scrollTop).toBe(250);
   });
 
   it("a jump gliding to a message glides all the way while rows on its way lay out, with no leap in one frame", () => {

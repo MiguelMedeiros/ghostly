@@ -3,7 +3,8 @@ import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { fromBase64Url, utf8Encode } from "../src/bytes";
 import { tryDecrypt } from "../src/crypto";
-import { createIdentity, identityFromSeedB64 } from "../src/identity";
+import { x25519 } from "@noble/curves/ed25519.js";
+import { createIdentity, identityFromSeedB64, setSharedSecretFastPath } from "../src/identity";
 import { createLink } from "../src/invite";
 import { DhtDelivery, DHT_EXPIRY_SKEW_MS, DHT_MESSAGE_TTL, emptyDhtDeliveryState, type DhtDeliveryState } from "../src/dhtDelivery";
 import { createRelayPayload, measureRecords, parseRelayPayload, type GhostRecord, type SignedPacket } from "../src/pkarr";
@@ -29,7 +30,7 @@ function setup() {
     message:async m=>{if (failMessage[i]) throw new Error("Message storage unavailable"); messages[i].set(m.id,m.text);},receipt:async id=>{receipts[i](id);},changed:views[i],pollMs:100 });
   return {failMessage,params,packets,saved,credentials,messages,receipts,views,publish,resolve,make};
 }
-afterEach(()=>vi.useRealTimers());
+afterEach(()=>{vi.useRealTimers();setSharedSecretFastPath(null);});
 it("bootstraps a new invite, delivers exact text to a late receiver, receipts and durable replay protection without streams", async()=>{
   vi.useFakeTimers(); const h=setup(); let a=h.make(0), b=h.make(1);
   await a.start(); await vi.advanceTimersByTimeAsync(200);
@@ -146,6 +147,21 @@ it("post-pin text cannot be decrypted using only the invitation secret", async (
   expect(tryDecrypt(packet.records.find(r => r.label === "_dm")!.value, key)).toBeNull();
   await vi.advanceTimersByTimeAsync(4500);
   expect(h.messages[1].get("abcdefghijklmnopqrstuv")).toBe("private after pin");
+  await a.stop(); await b.stop();
+});
+
+it("computes the X25519 secret it shares with its contact once, for both the pinned mailboxes and the envelopes sealed to it", async () => {
+  // ~0.65-0.9 ms by noble at each chat's first mailbox read: 1.3 s of a 2,000-chat CLI start, and twice that before.
+  const asked = new Map<string, number>(), hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
+  setSharedSecretFastPath((secretKey, publicKey) => { asked.set(hex(secretKey), (asked.get(hex(secretKey)) ?? 0) + 1); return x25519.getSharedSecret(secretKey, publicKey); });
+  vi.useFakeTimers(); const h = setup(), a = h.make(0), b = h.make(1);
+  await a.start(); await b.start(); await vi.advanceTimersByTimeAsync(4500);
+  expect(await a.send("one", Date.now(), "aaaaaaaaaaaaaaaaaaaaaa")).toBeNull(); await vi.advanceTimersByTimeAsync(10_000);
+  expect(await b.send("two", Date.now(), "bbbbbbbbbbbbbbbbbbbbbb")).toBeNull(); await vi.advanceTimersByTimeAsync(10_000);
+  expect(await a.send("three", Date.now(), "cccccccccccccccccccccc")).toBeNull(); await vi.advanceTimersByTimeAsync(10_000);
+  expect([h.saved[0].peerPinned, h.saved[1].peerPinned]).toEqual(["seen", "seen"]);
+  expect([h.messages[1].get("cccccccccccccccccccccc"), h.messages[0].get("bbbbbbbbbbbbbbbbbbbbbb")]).toEqual(["three", "two"]);
+  expect([...asked.values()]).toEqual([1, 1]);
   await a.stop(); await b.stop();
 });
 

@@ -722,6 +722,8 @@ export interface EngineApi {
   appFetchFiles(params: { ref: string }): import("../engine/apps").AppRunStatus;
   /** The runner's entry, from the bundle checked again; refused when revoked, and when removed unless `runAnyway`. */
   appEntry(params: { ref: string; runAnyway?: boolean }): import("../engine/apps").AppRunEntry;
+  /** Refused with `stopped` once the version a frame runs (`digest`) is revoked, or removed unless run anyway: as its storage is. */
+  appRunnable(params: { ref: string; digest?: string }): void;
   /** One file of an installed app (`ghostly.file(path)`). */
   appFile(params: { ref: string; path: string; digest?: string }): Uint8Array;
   /** Where that file lies in this device's file storage, for a client that hands its bytes over itself; null where it cannot. */
@@ -848,8 +850,11 @@ export type EngineEvent =
   | { kind: "app-frame"; linkId: string; event: import("@ghostly/core").AppFrameEvent }
   /** The contact's app asks for a range of a file this side's app serves (`appServe`): the page that served it answers. */
   | { kind: "app-range"; linkId: string; range: AppRangeAsk }
-  /** An update check of the installed mini-apps ran (WISP 1200 § Updates, § Takedowns): read them again. */
-  | { kind: "apps-checked" }
+  /**
+   * An update check of the installed mini-apps ran (WISP 1200 § Updates, § Takedowns), or one changed: read them again.
+   * `stores`: whether the stores changed too (read them again then). Absent, from an engine before it: they may have.
+   */
+  | { kind: "apps-checked"; stores?: boolean }
   /**
    * To a client that attached for marks: every history change up to `mark` was sent to it, after its attach and as
    * changes settle. `skipped`, once after its attach: the chats it was sent nothing of, as unchanged since its `since`; each

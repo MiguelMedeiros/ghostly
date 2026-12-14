@@ -1,4 +1,4 @@
-import { AWAITING_PEER_MS, COMMUNITY_LIMITS, DHT_EDIT_FITS, DHT_PACKET_BUDGET, DHT_TEXT_FITS, decodeCommunityLink, decodeGroupEntryLink, ESCROW_LIMITS, GROUP_EDIT_TEXT_BYTES, GROUP_LIMITS, inviteLink, LIMITS, MENTION_EVERYONE, MENTION_LIMITS, normalizeRelayUrl, ownInviteRefusal, parseLinkPreview, relayUrlProblem, replySnippet, STATUS_CARD_LIMITS, statusCardBytes, TYPING_KINDS, type GroupMention, type LinkPreview, type TypingKind } from "@ghostly/core";
+import { AWAITING_PEER_MS, COMMUNITY_LIMITS, DHT_EDIT_FITS, DHT_PACKET_BUDGET, DHT_TEXT_FITS, decodeCommunityLink, decodeGroupEntryLink, ESCROW_LIMITS, GROUP_EDIT_TEXT_BYTES, GROUP_LIMITS, inviteLink, LIMITS, MENTION_EVERYONE, MENTION_LIMITS, normalizeRelayUrl, ownInviteRefusal, parseLinkPreview, PlsEscrowError, relayUrlProblem, replySnippet, STATUS_CARD_LIMITS, statusCardBytes, TYPING_KINDS, type GroupMention, type LinkPreview, type TypingKind } from "@ghostly/core";
 import type { EngineState, GroupView, LinkView, Settings, StoredMessage } from "@ghostly/browser/shared/types";
 import { iceServerProblem, iceServerSetting } from "@ghostly/browser/shared/ice";
 import { shownAddress } from "@ghostly/browser/shared/shownAddress";
@@ -11,7 +11,7 @@ import { DESTRUCTIVE_CALLS, ENGINE_METHODS, ENGINE_PARAMS, ENGINE_READS, READ_PA
 import { asCliError, CliError, shownRelay, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
 import {
-  bool, chatNow, chatOf, chatOrGroup, dhtOnly, findChatOrGroup, findGroup, groupById, groupCalled, groupNameOf, groupOf, groupPrefixed, inCall, inviteTaken, keptForJoin, list, messageOf, noMessage, nobodyJoined, node, notInYet, notInYetError, num, oneOf, oneShotWaits, onlyKeys, settingsOf, sharedGroupIds, shownName, sinceSeq, somebodyJoined, state, str, transportOffered, waitForChat, waitForState,
+  bool, chatNow, chatOf, chatOrGroup, dhtOnly, findChatOrGroup, findGroup, groupById, groupCalled, groupNameOf, groupOf, groupPrefixed, inCall, inviteTaken, keptForJoin, list, messageOf, noMessage, nobodyJoined, node, notInYet, notInYetError, num, oneOf, oneShotWaits, onlyKeys, settingsOf, sharedGroupIds, shownName, sinceSeq, somebodyJoined, startNamedChats as startChats, state, str, transportOffered, waitForChat, waitForState,
   type ApiContext, type CallScope, type Lookup, type Method, type Params, type RefPlace,
 } from "./apiKit";
 import { FILE_METHODS, fileKept, waitForFile } from "./files";
@@ -31,13 +31,14 @@ import { CALL_LOOKUPS, CALL_METHODS } from "./calls/api";
 import { COMPANION_METHODS } from "./companion";
 import { APP_SERVE_METHODS } from "./appServe";
 import { APP_CHAT_METHODS } from "./appChat";
-import { ESCROW_METHODS } from "./escrow";
+import { ESCROW_LOOKUPS, ESCROW_METHODS } from "./escrow";
 import { mintUrlShape, PAYMENT_LOOKUPS, payShape, tokenShape, WALLET_METHODS } from "./wallets";
 import { checkOwnStatus, statusJson } from "./ownStatus";
 import { TRANSPORT_NAMES } from "./words";
 import { chatState, dhtOnlyNote, heldWords, pinWaitsNote, removalWaitsNote, type DhtOnly } from "./waitNotice";
-import { chatDetailsJson, chatJson, chatMessageJson, groupJson, groupMessageJson, groupPayTwins, isLive, messageJson, type MessageJson } from "./views";
+import { chatDetailsJson, chatJson, chatMessageJson, connectionError, groupJson, groupMessageJson, groupPayTwins, isLive, LINK_MAYBE_REPLACED, longKnockNote, maybeReplacedLink, messageJson, type MessageJson } from "./views";
 import { checkTextSize } from "./textSize";
+import { linkFirst } from "./linkFirst";
 
 // ---------- settings ----------
 
@@ -84,7 +85,7 @@ const SETTABLE_KINDS = {
   relays: "strings", irohRelays: "strings", hyperdhtRelay: "string",
   iceServers: "ice", publicProfiles: "boolean", online: "boolean", shareProfile: "boolean", sendTyping: "boolean", nick: "string",
   autoDownloads: "boolean", serveFiles: "boolean", daemonPresence: "boolean",
-  escrowAutoApproveSats: "number", escrowOwnerChat: "string",
+  escrowAutoApproveSats: "number", escrowOwnerChat: "string", escrowMainnetBeta: "boolean",
 } as const satisfies Partial<Record<keyof Settings, "strings" | "string" | "boolean" | "ice" | "number">>;
 export const SETTABLE: Record<string, "strings" | "string" | "boolean" | "ice" | "number"> = SETTABLE_KINDS;
 /**
@@ -103,7 +104,7 @@ const SETTING_DEFAULTS: { [K in Settable as undefined extends Settings[K] ? K : 
   irohRelays: () => [...DEFAULT_IROH_RELAYS], hyperdhtRelay: () => DEFAULT_HYPERDHT_RELAY,
   publicProfiles: () => true, shareProfile: () => true, sendTyping: () => true, autoDownloads: () => true, serveFiles: () => true,
   daemonPresence: () => false,
-  escrowAutoApproveSats: () => 0, escrowOwnerChat: () => "",
+  escrowAutoApproveSats: () => 0, escrowOwnerChat: () => "", escrowMainnetBeta: () => false,
 };
 
 /**
@@ -163,20 +164,21 @@ const codePoints = (text: string, index: number) => [...text.slice(0, index)].le
 const NAME_CHAR = String.raw`[\p{L}\p{M}\p{N}_]`;
 
 /**
- * Where `@name` first stands in `text`, without regard to case, or null. `whole`: only where no name character
- * follows it, so `@Al` is not the start of `@Alice`. The regex's case folding keeps each character's length, so the
- * match is a place in the text as written: one found in `text.toLowerCase()` came a character late after a letter
- * that lowercases longer ("İ").
+ * Where `@name` first stands whole in `text` (no name character after it, so `@Al` is not the start of `@Alice`),
+ * without regard to case, or null. The regex's case folding keeps each character's length, so the match is a place
+ * in the text as written: one found in `text.toLowerCase()` came a character late after a letter that lowercases
+ * longer ("İ").
  */
-function mentionIn(text: string, name: string, whole: boolean): RegExpExecArray | null {
+function mentionIn(text: string, name: string): RegExpExecArray | null {
   const literal = name.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
-  return new RegExp(`@${literal}${whole ? `(?!${NAME_CHAR})` : ""}`, "iu").exec(text);
+  return new RegExp(`@${literal}(?!${NAME_CHAR})`, "iu").exec(text);
 }
 
 /**
  * Mentions for a group message: each ref (a member key, a unique prefix of one, a member's name, or `everyone`) must
- * be written in the text as `@<name>` (or `@<key>`, `@<key prefix>`, `@everyone`); the first such place that stands
- * whole is the mention (with none whole, the first place one starts a longer word, as before). A ref
+ * be written whole in the text as `@<name>` (or `@<key>`, `@<key prefix>`, `@everyone`); the first such place is the
+ * mention. Only the start of a longer word (`@Alice` for `Al`, `@Allan` for `all`) is not written: refused, where
+ * before the mention went on it. A ref
  * more than one member answers to, none does, or this profile itself (`myName`: reads its own name, only for a ref no
  * member answers to) is refused as `group remove` refuses it: before, its own name was "No member", and two members
  * of one name gave no key. `groupRef`: the group as the command named it, for the refusal's hint. A ref given twice is
@@ -200,8 +202,7 @@ export function mentionsFor(text: string, given: readonly string[], group: Group
       key = matches[0].key;
       spelled = [matches[0].nick?.trim(), ref, key, key.slice(0, 8)].filter((s): s is string => !!s);
     }
-    const first = (whole: boolean) => spelled.map((name) => mentionIn(text, name, whole)).find((m) => m !== null);
-    const found = first(true) ?? first(false);
+    const found = spelled.map((name) => mentionIn(text, name)).find((m) => m !== null);
     if (!found) throw new CliError("bad_request", `Write @${spelled[0]} in the text to mention ${ref}`);
     out.push({ k: key, o: codePoints(text, found.index), l: [...found[0]].length });
   }
@@ -327,6 +328,19 @@ const NO_ROOM: Record<string, string> = {
 const JOIN_STOPS = new Set(["replaced", ...Object.keys(NO_ROOM)]);
 /** How long a one-shot `group join` waits to be let in: as long as a one-shot `invite join` waits to pair. */
 const ONE_SHOT_JOIN_S = 60;
+/**
+ * The first pairing's stages that outlast a joiner leaving: the inviter took its knock (its answer, or its own offer), or
+ * the chat is on the DHT, whose first-contact envelope an inviter away takes once it is back (it paired 0.2 s after).
+ */
+const INVITER_ANSWERED = new Set(["answering", "connecting", "live", "on-dht"]);
+/**
+ * Whether a joiner may leave: the inviter answered its knock, or no first pairing is under way (the chat paired before:
+ * the same invite joined again). Not `chat wait --until paired`: a joiner keeps the inviter's key from the invite, so a
+ * one-shot that waited on it left a second after its knock, its goodbye replaced the knock on the relays before the
+ * inviter read it, and the inviter's chat stayed `waiting` for good, even with the inviter online.
+ */
+export const inviterAnswered = (link: LinkView): boolean =>
+  isLive(link) || !link.pairingProgress || INVITER_ANSWERED.has(link.pairingProgress.stage);
 /** A replaced link never lets it in: the next step is a new link, not a daemon. */
 const REPLACED = "This link was replaced or turned off: ask someone in the group for the current link, then ghostly group join <link>";
 
@@ -380,7 +394,10 @@ async function letIn(ctx: ApiContext, groupId: string, link: string, held: Group
   const noRoom = stage ? NO_ROOM[stage] : undefined;
   if (noRoom) return { group: groupId, joined, stage, warning: `${noRoom}${full ? ` (${full.n} of ${full.max} members)` : ""}. Your app goes on knocking only while this profile is running, and gets in when there is room: ${show}` };
   if (stage === "admitted") return { group: groupId, joined, stage, warning: `Not in yet: a member's app let you in, and the group's welcome has not finished arriving. It arrives only while this profile is running: ${show}` };
-  return { group: groupId, joined, stage, warning: `Not in yet: no member's app has let you in. A member's app lets you in only while this profile is running: ${show}` };
+  // A replaced (or turned-off) link reaches nobody and nothing says so (WISP 902/903): the app's 2-minute line names it,
+  // only for a knock out that nobody answers and nobody waits with.
+  const replaced = group.invitation && maybeReplacedLink(group.invitation) ? `. ${LINK_MAYBE_REPLACED}` : "";
+  return { group: groupId, joined, stage, warning: `Not in yet: no member's app has let you in. A member's app lets you in only while this profile is running: ${show}${replaced}` };
 }
 
 /**
@@ -561,6 +578,14 @@ const METHODS: Record<string, Method> = {
       // Settings does (a blank entry is no relay, as a blank line there); an empty list stays the engine's to refuse.
       const unread = key === "relays" ? (value as string[]).find((relay) => relay.trim() && !normalizeRelayUrl(relay)) : undefined;
       if (unread !== undefined) throw relayRefused(new Error(relayUrlProblem(unread) ?? ""), { relays: value });
+      // Checked as each escrow action checks it: a typo was taken with exit 0, and every fund, release, refund, sweep and
+      // arbitrate was refused after that. "" clears it.
+      if (key === "escrowOwnerChat" && (value as string).trim()) {
+        await node(ctx).escrowCheckOwnerChat(value as string).catch((error: unknown) => {
+          if (!(error instanceof PlsEscrowError)) throw error;
+          throw new CliError("bad_request", `escrowOwnerChat ${JSON.stringify(value)} names no 1:1 contact here: ${error.message.replace(/^Refused \(unsafe_owner_chat\): /u, "")}. Give the chat's id, the contact's key or the name you gave the contact (ghostly chat list)`, { reason: "unsafe_owner_chat" });
+        });
+      }
       // The name contacts see: `profile set --name`'s rule.
       if (key === "nick") { patch.nick = checkShownName(value, key); guardText(patch.nick, bool(params, "force"), "nick", "set it"); continue; }
       if (kind === "ice") {
@@ -639,7 +664,12 @@ const METHODS: Record<string, Method> = {
     }
     if (label) await node(ctx).renameLink({ linkId, label });
     showUntilPaired(ctx, linkId);
-    return { chat: linkId };
+    if (ctx.mode !== "one-shot") return { chat: linkId };
+    // A one-shot's knock goes only while it runs, so it waits for the inviter, as a one-shot `group join` waits to be let in.
+    const link = await waitForChat(ctx, linkId, (now) => (now && inviterAnswered(now) ? now : undefined), ONE_SHOT_JOIN_S * 1000, `the inviter's app to answer chat ${linkId}`)
+      .catch((error: unknown) => { if (error instanceof CliError && error.code === "timeout") return undefined; throw error; });
+    const now = link ?? state(ctx).links.find((l) => l.id === linkId);
+    return { chat: linkId, paired: !!link, stage: now?.pairingProgress?.stage ?? null };
   },
 
   async "chat.list"(ctx, params) {
@@ -960,7 +990,7 @@ const METHODS: Record<string, Method> = {
     if (message.sender !== "me") throw noMessage(messageId, place, { whose: "of yours", tail: ": only your own messages are sent again" });
     if (message.delivery === "delivered") throw new CliError("refused", "Nothing to send again: it was delivered");
     await node(ctx).retryMessage({ linkId: link.id, messageId });
-    return { chat: link.id, messageId };
+    return { chat: link.id, messageId, ...keptForJoin(ctx, link.id, "the message") };
   },
   // `--purge` folds the store even when the delete answers no (`foldsAnyway`): a message already gone, another's.
   "chat.delete": foldsAnyway(async (ctx, params) => {
@@ -979,10 +1009,10 @@ const METHODS: Record<string, Method> = {
       const ms = num(params, "timeout", 30, { min: 1, max: 3600 }) * 1000;
       const ref = str(params, "message", true);
       // A group not joined yet holds no message: said as `group send` says it, not "No message … of yours".
-      // Still not_found (exit 3): only the words change here.
+      // Refused, as react and pin: the message is not missing, the way in is.
       const held = target.group ? groupById(ctx, target.id) : undefined;
       const yet = held && notInYet(held, str(params, "chat", true));
-      if (yet) throw new CliError("not_found", yet);
+      if (yet) throw new CliError("refused", yet);
       // Another's message the ref names (by its id or wire id), seen in the same reads that look for mine.
       let theirs: StoredMessage | undefined;
       const message = await messageOf(ctx, target.linkId, ref, (m) => {
@@ -1038,8 +1068,9 @@ const METHODS: Record<string, Method> = {
     const message = await node(ctx).getMessage(link.id, messageId);
     if (!message) throw noMessage(messageId, { group: false, ref: str(params, "chat", true) });
     // A waiting text of mine is cancelled; one the outbox already handed to the link may be out, so the engine deletes it
-    // for everyone instead, and `everyone` says so.
-    const { everyone } = node(ctx).deleteMessage({ linkId: link.id, messageId });
+    // for everyone instead, and `everyone` says so. A one-shot ends with its answer: it waits until the message is gone.
+    const at = { linkId: link.id, messageId };
+    const { everyone } = ctx.mode === "one-shot" ? await node(ctx).deleteMessageNow(at) : node(ctx).deleteMessage(at);
     ctx.companion?.noteMessageDeleted(`chat:${link.id}`, messageId);
     if (purge) await purgeMessage(ctx, message);
     return { chat: link.id, messageId, deleted: messageId, everyone, ...purged };
@@ -1080,8 +1111,13 @@ const METHODS: Record<string, Method> = {
       await declineRingingIn(ctx, link.id);
     } else if (transport !== "auto") transportOffered(link, transport);
     // A choice made during a hold (`chat disconnect --hold`) ends it: its time running out takes nothing back. Refused
-    // once the chat had left DHT only, it ends it too (`chooseTransport`).
-    await chooseTransport(ctx, link.id, () => node(ctx).setChatTransport({ linkId: link.id, transport }));
+    // once the chat had left DHT only, it ends it too (`chooseTransport`). One whose listener the engine started for it
+    // and that failed to (Iroh's relay out of reach) is refused as one this app lacks, with why: the engine said
+    // "Transport unavailable".
+    await chooseTransport(ctx, link.id, () => node(ctx).setChatTransport({ linkId: link.id, transport })).catch((error: unknown) => {
+      if (transport !== "auto" && transport !== "dht") transportOffered(chatNow(ctx, link.id), transport);
+      throw error;
+    });
     return chatDetailsJson(chatNow(ctx, link.id));
   },
   /** Reconnects now; a chat held off its direct link (`chat disconnect --hold`) leaves the hold first. */
@@ -1141,7 +1177,13 @@ const METHODS: Record<string, Method> = {
       const ok = until === "live" ? isLive(now)
         : until === "text" ? now.textDelivery === "stream" || now.textDelivery === "dht" || now.textDelivery === "hold"
         : !!now.peerParticipationKey || !!now.pairingProgress?.peerSeen || now.pairing?.status === "ready" || isLive(now);
-      return ok ? now : undefined;
+      if (ok) return now;
+      // A chat on DHT only by this side's choice never goes live while it stays so: refused as `chat connect` refuses
+      // it, at the start or the moment it turns so. A hold ends by itself: that one is waited for. So is the contact's
+      // choice: read from their last word on the DHT, it may be gone already (both sides back on `auto`, then a wait).
+      const off = until === "live" ? offLive(ctx, now) : undefined;
+      if (off && "refusal" in off && off.refusal.details?.reason === "dht-only") throw off.refusal;
+      return undefined;
     }, ms, `chat ${ref} ${chatState(until).to}`).catch((error: unknown) => { throw until === "live" ? liveNeverCame(ctx, link.id, ref, error) : error; });
     return chatJson(view);
   },
@@ -1188,7 +1230,10 @@ const METHODS: Record<string, Method> = {
     return { autoJoin: ctx.groupAuto.set({ on, from: list(params, "from") }) };
   },
   async "group.get"(ctx, params) {
-    return groupJson(groupOf(ctx, params, "chat show <chat>"), bool(params, "showSecret"));
+    const group = groupOf(ctx, params, "chat show <chat>");
+    // A link join's long knock said on stderr too, as a person reads `group show`; it stays in `invitation.note`.
+    const long = longKnockNote(group);
+    return { ...groupJson(group, bool(params, "showSecret")), ...(long ? { warning: long } : {}) };
   },
   async "group.history"(ctx, params) {
     const group = groupOf(ctx, params, "chat history <chat>");
@@ -1246,7 +1291,7 @@ const METHODS: Record<string, Method> = {
     const linkId = `group:${group.id}`;
     // Not in yet: no message is here to find, and it answered "No message …", as if the id were mistyped.
     const yet = notInYet(group, str(params, "group", true));
-    if (yet) throw new CliError("not_found", yet);
+    if (yet) throw new CliError("refused", yet);
     const before = (await node(ctx).getMessage(linkId, messageId))?.edit?.seq ?? 0;
     const result = await node(ctx).editMessage({ linkId, messageId, text, ...(mentions.length ? { mentions } : {}) });
     if (result.error) throw await editRefused(ctx, linkId, messageId, { group: true, ref: str(params, "group", true) }, result.error, result);
@@ -1383,7 +1428,9 @@ const METHODS: Record<string, Method> = {
     if (method === "getState") return state(ctx);
     // Someone chose the chat on screen: an invite's mark no longer clears it.
     if (method === "setActiveLink") inviteShown.get(ctx)?.();
-    const target = (node(ctx) as unknown as Record<string, (p?: unknown) => unknown>)[method];
+    // A one-shot ends with its answer: its delete waits until the message is gone, as `message delete`'s does.
+    const called = method === "deleteMessage" && ctx.mode === "one-shot" ? "deleteMessageNow" : method;
+    const target = (node(ctx) as unknown as Record<string, (p?: unknown) => unknown>)[called];
     if (typeof target !== "function") throw new CliError("not_found", `The engine has no call ${method}`);
     if ((method === "removeLink" || toDht) && typeof args?.linkId === "string") await declineRingingIn(ctx, args.linkId);
     const removedPeer = method === "removeLink" ? state(ctx).links.find((link) => link.id === args?.linkId)?.peerPubKeyZ32 : undefined;
@@ -1494,6 +1541,8 @@ async function guardEngineSend(ctx: ApiContext, method: string, args: Params): P
   const text = read("text");
   let texts: unknown = [text, read("card"), read("caption"), args.memo, args.comment, args.name, of(args.settings, "nick"), of(args.file, "name"), of(args.file, "mime"), of(args.status, "text"), args.content,
     args.title, args.summary, args.description, args.reason,
+    // A dispute's evidence names, in the signed frame to the other parties; a list past the engine's bound it refuses.
+    ...(method === "escrowDispute" && Array.isArray(args.evidence) && args.evidence.length <= ESCROW_LIMITS.maxEvidence ? args.evidence.map((ev: unknown) => of(ev, "name")) : []),
     ...(args.fields && typeof args.fields === "object" ? Object.values(args.fields) : []),
     // A link preview's card, as the engine carries it with the text (WISP 401 § Link previews).
     ...previewTexts(typeof text === "string" && args.preview !== undefined ? parseLinkPreview(args.preview, text.trim()) : undefined)];
@@ -1793,10 +1842,24 @@ const RESUMING_MS = 5 * 60_000;
  */
 function notLiveYet(ctx: ApiContext, link: LinkView): string {
   const now = node(ctx).chatView(link.id) ?? link;
+  const relays = noRelay(ctx, now);
+  if (relays) return relays;
   if (ctx.mode !== "daemon" || now.liveAttempt) return "the contact did not answer";
   const readOffline = !now.peerOnline && now.peerLastSeenAt > 0;
   if (process.uptime() * 1000 < RESUMING_MS && !readOffline && !ctx.hub.wasLive(link.id)) return "the chat is still resuming after the daemon's start, and no attempt to reach the contact has ended yet";
   return now.peerOnline ? "your contact's app reads online, and no attempt to reach it has ended yet" : "the contact did not answer";
+}
+
+/**
+ * The chat's connection details that no Pkarr relay took (`connectionError`'s "no relay answered", "no relay took it"),
+ * said as why it is not live: nothing reaches the contact until a relay answers again. With every relay down, a timeout
+ * said "the chat is still resuming" or "the contact did not answer", and never pointed at the relays. Only a daemon's
+ * `status` has discovery.health (a one-shot's asks no relay): a one-shot's words pointed there all the same.
+ */
+function noRelay(ctx: ApiContext, link: LinkView): string | undefined {
+  const said = /\b[Nn]o relay (answered|took it)( \([^)]*\))?/.exec(connectionError(link) ?? "");
+  const health = `${ctx.mode === "daemon" ? "" : "with the daemon running, "}ghostly status shows each relay under discovery.health`;
+  return said ? `no Pkarr relay ${said[1]}${said[2] ?? ""}, so this chat's connection details could not go out (${health})` : undefined;
 }
 
 /** What happens after a `chat connect` the contact did not answer: the daemon dials again by itself, a one-shot does not. */
@@ -1927,18 +1990,38 @@ export async function refuseBeforeStart(method: string, params: Params): Promise
 }
 
 /** Each method's lookup of the id it names, the one its handler makes first (main.ts `LOOKED_UP_FIRST`). */
-const LOOKUPS: Record<string, Lookup> = { ...IDENTITY_LOOKUPS, ...SERVICE_LOOKUPS, ...PAYMENT_LOOKUPS, ...CALL_LOOKUPS };
+const LOOKUPS: Record<string, Lookup> = { ...IDENTITY_LOOKUPS, ...SERVICE_LOOKUPS, ...PAYMENT_LOOKUPS, ...CALL_LOOKUPS, ...ESCROW_LOOKUPS };
 
 /**
  * Throws what `method` answers an id that names nothing, with no chat started; else starts every chat and group the
- * run left unstarted (main.ts `LOOKED_UP_FIRST`), as a run that left none would have.
+ * run left unstarted (main.ts `LOOKED_UP_FIRST`), as a run that left none would have. `call hangup <chat>` starts that
+ * chat alone: a call rings in its own chat. It started every saved one to say "No call in chat": with 1,000 chats,
+ * 4.1 s, 5.2 s of CPU and 29 relay requests instead of 0.5 s.
  */
 export async function startOnceFound(ctx: ApiContext, method: string, params: Params): Promise<void> {
-  if (Object.hasOwn(LOOKUPS, method)) LOOKUPS[method](ctx, params);
+  const found: unknown = Object.hasOwn(LOOKUPS, method) ? await LOOKUPS[method](ctx, params) : undefined;
+  if (method === "call.hangup" && typeof found === "string") return node(ctx).startDeferredChat(found);
+  // `identity remove`: the chats its proof is shared in, and no group (identities.ts `removedFrom`).
+  if (method === "identity.remove" && Array.isArray(found)) {
+    for (const linkId of found) await node(ctx).startDeferredChat(linkId as string);
+    return;
+  }
   await node(ctx).startDeferredChats();
 }
 
-export { findChat, findGroup, startNamedChats } from "./apiKit";
+/**
+ * `startNamedChats` (apiKit.ts) on the params as the call takes them, which it returns: a turn's id (`t_…`, turnRefs.ts)
+ * as the id its message is stored under. No row is kept under a turn's own id, so a one-shot `react` or `pin` that named
+ * its message by it only read the chat, left it unstarted and waited out its timeout for a confirmation that could not
+ * come (exit 4), where a daemon confirmed it in a second.
+ */
+export async function startNamedChats(ctx: ApiContext, method: string, params: Params, read = false): Promise<Params> {
+  const named = await withStoredIds(ctx, params);
+  await startChats(ctx, method, named, read);
+  return named;
+}
+
+export { findChat, findGroup } from "./apiKit";
 export { checkOneShotIdentityAdd, identityProvider } from "./identities";
 export type { ApiContext } from "./apiKit";
 export const API_METHODS: readonly string[] = Object.keys(METHODS);
@@ -1952,5 +2035,6 @@ export async function callApi(ctx: ApiContext, method: string, params: unknown =
   if (!run) throw new CliError("not_found", `No method ${method}`);
   if (params === null || typeof params !== "object" || Array.isArray(params)) throw new CliError("bad_request", "params must be an object");
   const named = await withStoredIds(ctx, params as Params);
-  return inCall(call, () => run(ctx, named, call));
+  // A one-shot's `group accept` and `group invite` wait for the 1:1 chat they go over (`linkFirst`).
+  return inCall(call, () => linkFirst(ctx, method, named, () => run(ctx, named, call)));
 }

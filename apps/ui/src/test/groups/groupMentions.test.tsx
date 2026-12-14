@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AttentionEvent } from "@ghostly/browser/shared/rpc";
@@ -11,6 +11,7 @@ import { markGroupRead } from "../../lib/groups";
 import { loadSettings, saveSettings, type Language } from "../../lib/settings";
 import { GroupChat } from "../../pages/GroupChat";
 import { fakeEngine, groupView } from "../fakeEngine";
+import * as floatingBox from "../../hooks/useFloatingBox";
 import { renderApp } from "../render";
 import { windowIs } from "../viewport";
 
@@ -94,12 +95,56 @@ describe("the composer's @", () => {
     expect(options().map(o => o.classList.contains("forced-colors:outline-[color:Highlight]"))).toEqual([false, true]);
   });
 
-  it("gives each member a 44 px row on a phone, and the desktop keeps its rows", async () => {
+  it("gives each member a 44 px row on any touch screen (including >= 768 px phones on their side), and the desktop keeps its rows", async () => {
     const { user } = openGroup(active());
     await user.type(composer(), "@");
     for (const option of options()) {
-      expect(option).toHaveClass("py-2", "max-md:min-h-11", "max-md:py-3");
-      expect(option).not.toHaveClass("min-h-11");
+      expect(option).toHaveClass("py-2", "touch:min-h-11", "touch:py-3");
+      expect(option).not.toHaveClass("min-h-11", "max-md:min-h-11");
+    }
+  });
+
+  it("caps its height to the room above the composer when the mobile keyboard shrinks the viewport, and scrolls the active row into view on ArrowDown/ArrowUp", async () => {
+    class FakeVisualViewport extends EventTarget {
+      width = 874;
+      height = 402;
+    }
+    const vv = new FakeVisualViewport();
+    Object.defineProperty(window, "visualViewport", { configurable: true, value: vv });
+    vi.spyOn(floatingBox, "safeAreaInsets").mockReturnValue({ top: 24, right: 62, bottom: 21, left: 47 });
+    try {
+      const crowd = Array.from({ length: 8 }, (_, i) => member({ key: `m${i}`.padEnd(52, "z"), nick: `Member ${i + 1}` }));
+      const { user } = openGroup(active({ profile: "mesh", isAdmin: true, members: [member({ key: ME, me: true, role: "admin" }), ...crowd] }));
+      await user.type(composer(), "@");
+      const picker = screen.getByTestId("mention-picker");
+      expect(picker).toHaveClass("max-h-[min(18rem,var(--sheet-room,18rem))]");
+
+      const bottom = 148;
+      picker.getBoundingClientRect = () => ({ top: 32, bottom, left: 480, right: 800, width: 320, height: bottom - 32, x: 480, y: 32, toJSON() {} });
+      vv.height = 212;
+      act(() => { vv.dispatchEvent(new Event("resize")); });
+      await act(async () => { await new Promise(r => requestAnimationFrame(r)); });
+      // 148 - (24 + 8) = 116 px available above the composer.
+      expect(picker.style.getPropertyValue("--sheet-room")).toBe("116px");
+
+      const rows = options();
+      expect(rows).toHaveLength(8);
+      for (const row of rows) row.scrollIntoView = vi.fn();
+
+      // Hovering with a mouse does not scroll the list under the pointer.
+      fireEvent.mouseMove(rows[2]!);
+      expect(rows[2]!.scrollIntoView).not.toHaveBeenCalled();
+
+      // Keyboard navigation scrolls the newly active row (including @everyone at the bottom) into view.
+      await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}");
+      expect(selected()!.dataset.key).toBe("*");
+      expect(rows[7]!.scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+
+      await user.keyboard("{ArrowDown}");
+      expect(selected()!.dataset.key).toBe(crowd[0]!.key);
+      expect(rows[0]!.scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+    } finally {
+      Reflect.deleteProperty(window, "visualViewport");
     }
   });
 

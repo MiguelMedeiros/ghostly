@@ -383,8 +383,10 @@ describe("CompanionPeerManager group edits, quote sweeps, reactions, and group p
     companion.pushToClient();
     await node.syncCompanionNow({ timeoutSeconds: 5 });
 
-    // Leave group UNREAD: editing @me out of gm2 rolls lastMentionAt back to gm1's timestamp (2000), then editing gm1 clears it completely.
-    expect(node.getState().groups.find((g) => g.id === groupId)?.lastMentionAt).toBeGreaterThan(3_000);
+    // Leave group UNREAD: editing @me out of gm2 rolls lastMentionAt back to when gm1 came here (synced with gm2, after
+    // its own time 2000), then editing gm1 clears it completely.
+    const mentionBeforeEdit = node.getState().groups.find((g) => g.id === groupId)?.lastMentionAt;
+    expect(mentionBeforeEdit).toBeGreaterThan(3_000);
     expect(
       companion.engine.appendDelta({
         scope: groupScope,
@@ -397,7 +399,9 @@ describe("CompanionPeerManager group edits, quote sweeps, reactions, and group p
     ).toBe(true);
     companion.pushToClient();
     await node.syncCompanionNow({ timeoutSeconds: 5 });
-    expect(node.getState().groups.find((g) => g.id === groupId)?.lastMentionAt).toBe(2_000);
+    const mentionAfterEdit = node.getState().groups.find((g) => g.id === groupId)?.lastMentionAt;
+    expect(mentionAfterEdit).toBeGreaterThan(3_000);
+    expect(mentionAfterEdit).toBeLessThanOrEqual(mentionBeforeEdit!);
 
     // Mark group read up to gm2, then edit @me out of gm1 AND edit newest message gm2: group stays read, readMessageId stays gm2, and lastMentionAt clears.
     const peerAtBeforeEdit = node.getState().groups.find((g) => g.id === groupId)!.lastPeerMessageAt!;
@@ -995,5 +999,113 @@ describe("CompanionPeerManager group edits, quote sweeps, reactions, and group p
       expect(node.groups.pinOf(groupId)).toMatchObject({ id: "", n });
     }
     expect(node.getState().groups.find((g) => g.id === groupId)?.pin?.id ?? "").toBe("");
+  });
+
+  it("carries a forwarded mark both ways for 1:1 and group texts, so my other device still treats the link as someone else's choice", async () => {
+    const pkarr = new MemoryPkarr({ publishMs: 4, visibleAfterMs: 2, readMs: 4 });
+    const native = new NativeWorld();
+    native.latencyMs = 2;
+    native.dialMs = 5;
+    native.dialFailMs = 15;
+    native.hexIds = true;
+
+    const alice = createIdentity();
+    const chatId = "alice-forwarded-sync";
+    await db.putLink({
+      id: chatId,
+      profile: "paired-chat/1",
+      seedB64: createIdentity().seedB64,
+      peerPubKeyZ32: alice.pubKeyZ32,
+      pairedPeerKey: alice.pubKeyZ32,
+      encKeyB64: toBase64Url(randomBytes(32)),
+      createdAt: 1_000,
+      label: "Alice",
+      peerNick: "Alice",
+    });
+
+    const node = makeNode(pkarr, native, "desktop-forwarded");
+    activeNodes.push(node);
+    await node.start();
+    const { groupId } = await node.createGroup({ name: "Mesh Crew", profile: "mesh" });
+    const groupScope = `group:${groupId}` as const;
+    const chatScope = `chat:${chatId}` as const;
+
+    const d = newDeviceSetSecret();
+    const companionSigner = seedSigner(randomBytes(32));
+    const pairedStatus = await node.pairCompanion({
+      peerKey: `companion:${toBase64Url(companionSigner.publicKey)}:Home Pi`,
+      deviceSetSecret: toBase64Url(d),
+      showSecret: true,
+    });
+    const companion = startCompanionSim({
+      pkarr,
+      native,
+      name: "pi-forwarded",
+      deviceSetSecret: d,
+      companionSigner,
+      clientPublicKey: fromBase64Url(pairedStatus.deviceKey!),
+    });
+    activeSims.push(companion);
+    await vi.waitFor(
+      async () => expect((await node.companionStatus()).companions[0]?.connected).toBe(true),
+      { timeout: 10_000, interval: 30 },
+    );
+    await node.syncCompanionNow({ timeoutSeconds: 5 });
+
+    const link = "https://pics.example.net:8443/cat.png";
+
+    // My other device forwarded a contact's link into each chat: the copies arrive here still marked forwarded.
+    const chatIn = "me_forwarded_in";
+    const groupIn = `${alice.pubKeyZ32}:7`;
+    expect(
+      companion.engine.appendDelta({
+        scope: chatScope,
+        itemId: chatIn,
+        revision: 1,
+        kind: "chat.message",
+        timestamp: 2_000,
+        payload: { id: chatIn, from: "me", text: link, timestamp: 2_000, forwarded: 1 },
+      }).ok,
+    ).toBe(true);
+    expect(
+      companion.engine.appendDelta({
+        scope: groupScope,
+        itemId: groupIn,
+        revision: 1,
+        kind: "group.message",
+        timestamp: 2_100,
+        payload: { id: groupIn, from: "me", member: alice.pubKeyZ32, text: link, timestamp: 2_100, forwarded: 2 },
+      }).ok,
+    ).toBe(true);
+    // A bad hop count is dropped, not stored.
+    const chatBad = "me_forwarded_bad";
+    expect(
+      companion.engine.appendDelta({
+        scope: chatScope,
+        itemId: chatBad,
+        revision: 1,
+        kind: "chat.message",
+        timestamp: 2_200,
+        payload: { id: chatBad, from: "me", text: "plain", timestamp: 2_200, forwarded: "1" },
+      }).ok,
+    ).toBe(true);
+    companion.pushToClient();
+    await node.syncCompanionNow({ timeoutSeconds: 5 });
+
+    await vi.waitFor(async () => expect((await db.getMessage(chatId, chatIn))?.forwarded).toBe(1), { timeout: 5_000, interval: 30 });
+    expect((await db.getMessage(groupScope, groupIn))?.forwarded).toBe(2);
+    expect(await db.getMessage(chatId, chatBad)).toBeDefined();
+    expect((await db.getMessage(chatId, chatBad))?.forwarded).toBeUndefined();
+
+    // What I forward on this device goes out to the other one with its mark.
+    const chatOut = "me_forwarded_out";
+    const groupOut = `${alice.pubKeyZ32}:8`;
+    await db.putMessage({ id: chatOut, linkId: chatId, sender: "me", text: link, timestamp: 3_000, forwarded: 1 });
+    await node.messagesChanged(chatId, [chatOut]);
+    await db.putMessage({ id: groupOut, linkId: groupScope, sender: "me", member: alice.pubKeyZ32, text: link, timestamp: 3_100, forwarded: 3 });
+    await node.messagesChanged(groupScope, [groupOut]);
+    await node.syncCompanionNow({ timeoutSeconds: 5 });
+    expect(companion.engine.getItem(chatScope, chatOut)?.payload).toMatchObject({ id: chatOut, from: "me", forwarded: 1 });
+    expect(companion.engine.getItem(groupScope, groupOut)?.payload).toMatchObject({ id: groupOut, from: "me", forwarded: 3 });
   });
 });

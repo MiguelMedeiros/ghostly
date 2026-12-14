@@ -131,6 +131,8 @@ async function setup({ files2 = false, largeFiles = true, reactions = false, edi
     set decide(fn: (size: number) => OfferDecision) { decide = fn; },
     /** The app quits and starts again, the contact dialling it once it is back. */
     async restartApp() { await node.shutdown(); node = makeNode(); await open(); },
+    /** The app quits and starts again, nothing waited for (its chat may be gone): `started` settles once it has. */
+    async quitAndStart() { await node.shutdown(); node = makeNode(); return { node, started: node.start() }; },
     async dropContact() { contact.disconnect(); await vi.waitFor(() => expect(files.live).toBe(false)); void contact.connect(5_000).catch(() => {}); },
   };
 }
@@ -784,18 +786,82 @@ it("a file whose chat was deleted while it was still being prepared leaves no re
   expect(t.node().getState().transfers[file.id], "nor a transfer of a chat not here").toBeUndefined();
   expect(t.arrivals).toEqual([]);
 
-  // Kept as before, refused and there to send again: a file of a chat this run has not (yet) loaded, never deleted here,
-  // and another chat's file named with the deleted chat's id.
-  for (const [linkId, id] of [["files3-unloaded", `files3-unloaded-out-${wireId}`], [t.id, `files3-other-out-${wireId}`]]) {
+  // Kept as before, refused and there to send again: another chat's file named with the deleted chat's id, and a group's
+  // file (filed under `group:<id>`) sent under an id like a chat's, or under the group's own key.
+  const group = "grp1";
+  const kept: [string, string, string][] = [[t.id, `files3-other-out-${wireId}`, t.id], [`group-${group}`, `group-${group}-out-${wireId}`, `group:${group}`],
+    [`group:${group}`, `group-${group}-out-${wireId}`, `group:${group}`]];
+  for (const [linkId, id, filedUnder] of kept) {
     const other = { ...file, id };
     await bytes.stage(id, new Blob([pattern(0, size) as BlobPart]));
-    await fileStore.put({ id, linkId, bytes: bytes.kind, digest, createdAt: timestamp, direction: "out", wireId, metadata: { name: file.name, size, mime: file.mime, timestamp } });
+    await fileStore.put({ id, linkId: filedUnder, bytes: bytes.kind, digest, createdAt: timestamp, direction: "out", wireId, metadata: { name: file.name, size, mime: file.mime, timestamp } });
     await expect(t.node().sendFile({ linkId, file: other, timestamp })).rejects.toThrow("You are offline");
-    expect(await fileStore.get(id), id).toBeDefined();
-    expect(await bytes.size(id), id).toBe(size);
+    expect(await fileStore.get(id), `${linkId} ${id}`).toBeDefined();
+    expect(await bytes.size(id), `${linkId} ${id}`).toBe(size);
     await fileStore.delete(id);
     await bytes.remove(id);
   }
+  // A chat never stored here, once the chats are restored: gone as a deleted one is (it was deleted before this run).
+  const never = `files3-never-out-${wireId}`;
+  await bytes.stage(never, new Blob([pattern(0, size) as BlobPart]));
+  await fileStore.put({ id: never, linkId: "files3-never", bytes: bytes.kind, digest, createdAt: timestamp, direction: "out", wireId, metadata: { name: file.name, size, mime: file.mime, timestamp } });
+  expect(t.node().transfersRestored).toBe(true);
+  await expect(t.node().sendFile({ linkId: "files3-never", file: { ...file, id: never }, timestamp })).rejects.toThrow("You are offline");
+  expect(await fileStore.get(never)).toBeUndefined();
+  expect(await bytes.size(never)).toBeNull();
+}, 60_000);
+
+/** A large file's copy in, ended: its bytes, then its record, as the composer writes them (services.ts `sendFile`). */
+async function copiedIn(linkId: string, wireId: string, size: number, timestamp: number) {
+  const bytes = await fileBytes();
+  const file = { id: `${linkId}-out-${wireId}`, name: `${wireId}.bin`, size, mime: "application/octet-stream" };
+  const digest = await bytes.stage(file.id, new Blob([pattern(0, size) as BlobPart]));
+  await fileStore.put({ id: file.id, linkId, bytes: bytes.kind, digest, createdAt: timestamp, direction: "out", wireId,
+    metadata: { name: file.name, size, mime: file.mime, timestamp } });
+  return { file, bytes };
+}
+
+/**
+ * The same, when the engine starts again between the delete and the copy's end (the extension's engine does on its
+ * own): the new one never saw the delete. Asked while its chats are still being restored, it keeps the copy (the chat
+ * may be one not restored yet); once they are, a chat none of them is goes with its files.
+ */
+it("a file whose chat was deleted before the engine started again leaves no record or bytes once the chats are restored", async () => {
+  const t = await setup();
+  const bytes = await fileBytes();
+  await bytes.stage(`${t.id}-out-sentinel`, new Blob([pattern(0, 1000) as BlobPart]));
+  t.node().removeLink({ linkId: t.id });
+  await vi.waitFor(async () => expect(await bytes.size(`${t.id}-out-sentinel`)).toBeNull());
+  await vi.waitFor(async () => expect((await db.getLinks()).some((l) => l.id === t.id)).toBe(false));
+  // The copy in ends after the delete, and the engine starts again before it is told of it.
+  const size = 2 * 1024 * 1024 + 9, timestamp = Date.now();
+  const { file } = await copiedIn(t.id, "restart-gone", size, timestamp);
+  const { node, started } = await t.quitAndStart();
+  // Still restoring: not known gone, kept and refused as before.
+  expect(node.transfersRestored).toBe(false);
+  await expect(node.sendFile({ linkId: t.id, file, timestamp })).rejects.toThrow("You are offline");
+  expect(await fileStore.get(file.id), "kept while the chats are restored").toBeDefined();
+  expect(await bytes.size(file.id)).toBe(size);
+  await started;
+  expect(node.transfersRestored).toBe(true);
+  await expect(node.sendFile({ linkId: t.id, file, timestamp })).rejects.toThrow("You are offline");
+  expect(await fileStore.get(file.id), "its record is not kept").toBeUndefined();
+  expect(await bytes.size(file.id), "nor its bytes").toBeNull();
+  expect(node.getState().transfers[file.id], "nor a transfer of a chat not here").toBeUndefined();
+  expect(t.arrivals).toEqual([]);
+}, 60_000);
+
+it("a chat deleted and joined again before the engine started again sends its files as any chat: none is refused or removed", async () => {
+  const t = await setup();
+  const row = (await db.getLinks()).find((l) => l.id === t.id)!;
+  t.node().removeLink({ linkId: t.id });
+  await vi.waitFor(async () => expect((await db.getLinks()).some((l) => l.id === t.id)).toBe(false));
+  // The same invite joined again (the same id), then the engine starts again: the chat is stored, so not gone.
+  await db.putLink(row);
+  await t.restartApp();
+  const sent = await put(t, "again-0002", 20_000);
+  await vi.waitFor(() => expect(t.records.get("in:again-0002")?.state).toBe("done"), { timeout: 30_000 });
+  expect(await fileStore.get(sent.id)).toBeDefined();
 }, 60_000);
 
 it("a chat deleted and joined again in the same run sends its files as any chat: none is refused or removed", async () => {

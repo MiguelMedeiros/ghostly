@@ -73,6 +73,14 @@ describe("transport lines: what each change reads as", () => {
     expect(screen.queryByTestId("transport-line-details")).toBeNull();
   });
 
+  it("out of DHT only, says a transport was chosen only when the line names one", () => {
+    // The engine names one only once it applied: a pick refused on the way out leaves the line with the choice kept.
+    const why = (patch: Partial<TransportEntry>) => transportLineDetails(line({ kind: "dht-left", ...patch }), "Ana", () => "14:02").find(r => r.label === "Why")?.value;
+    expect(why({ transport: undefined })).toBe("DHT only ended for both of you. The apps choose the transport again; the live connection comes back when both apps can reach each other.");
+    expect(why({ transport: "iroh/1" })).toContain("You chose Iroh for this chat");
+    expect(transportEventText({ at: 1, kind: "dht-left" }, "Ana")).not.toContain("Iroh");
+  });
+
   it("says how long an outage lasted and what carried text meanwhile", async () => {
     const { user } = renderApp(<TransportLine entry={line({ kind: "back", transport: "iroh/1", from: "webrtc/1", downMs: 6 * 60_000, fallback: "dht" })} contact="Ana" />);
     await user.click(screen.getByRole("button"));

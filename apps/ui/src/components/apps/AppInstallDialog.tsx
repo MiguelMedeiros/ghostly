@@ -15,7 +15,7 @@ import { NAME, SECOND_NAME, withName, withNames } from "./aroundName";
 import { removedLine } from "./removedLine";
 import { stopReason, stoppedSaid } from "./stoppedSaid";
 import { appErrorCode, appErrorRetryable, appErrorText, appErrorView, appUpdateErrorView, type AppErrorView } from "../../lib/apps/errors";
-import { appStopped, refreshInstalledApps, refreshInstalledAppsAfter } from "../../lib/apps/installed";
+import { appStopped, refreshInstalledAppsAfter } from "../../lib/apps/installed";
 import { useTryAgain } from "../../lib/apps/tryAgain";
 import { saveAppData } from "../../lib/apps/exportData";
 import { webKitAppLeak } from "../../lib/apps/flag";
@@ -78,7 +78,7 @@ type BuiltIn = "carried" | "installed";
 function runLine(run: AppRunStatus, t: Translate, next: TranslationKey): ReactNode {
   if (run.status === "revoked") return `${stopReason(run, t)}\n${t(next)}`;
   // A store's own words, one line each, as on the listing.
-  if (run.status === "removed") return run.by.length > 0 && run.by.map((b) => <span key={b.store} className="block">{removedLine(b.name, b.reason, t)}</span>);
+  if (run.status === "removed") return run.by.length > 0 && run.by.map((b) => <span key={b.store} className="block">{removedLine(b.name, b.reason, t, b.store)}</span>);
   if (run.status === "needs-files") return t("apps.app.needsFiles");
   return null;
 }
@@ -220,11 +220,11 @@ function Privacy({ from, internet, carried }: { from?: string; internet: boolean
   );
 }
 
-function Shell({ titleId, describedBy, onClose, children, testId, box }: { titleId: string; describedBy?: string; onClose: () => void; children: ReactNode; testId: string; box?: RefObject<HTMLDivElement | null> }) {
+function Shell({ titleId, describedBy, onClose, children, testId, box, fallback }: { titleId: string; describedBy?: string; onClose: () => void; children: ReactNode; testId: string; box?: RefObject<HTMLDivElement | null>; fallback?: RefObject<HTMLElement | null> }) {
   const backdrop = useBackdropDismiss(onClose);
   const own = useRef<HTMLDivElement>(null);
   const ref = box ?? own;
-  useDialogFocus(ref, onClose);
+  useDialogFocus(ref, onClose, undefined, fallback);
   // Over the whole window: opened from a card in the chat's timeline, whose scrolling box would hold a fixed layer.
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 sm:p-4 animate-fade-in" {...backdrop}>
@@ -285,7 +285,7 @@ function cannotInstall(p: AppPreview): boolean {
  * The install screen for an app to fetch (a pasted URL, a store's listing, a chat card): fetched and checked when it
  * opens, which is when the person pressed Install or chose it, and stored only on Install.
  */
-export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onInstalled, openAfter }: {
+export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onInstalled, openAfter, fallback }: {
   source: AppSource;
   /** Already fetched and checked for this screen (a pasted URL read to see whether it is an app). */
   fetched?: AppPreview;
@@ -297,6 +297,8 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
   onInstalled?: (app: InstalledAppView) => void;
   /** The button says "Install and open" (from a chat card, where installing opens it there). */
   openAfter?: boolean;
+  /** Where the focus goes as the screen closes when the control that opened it is gone (a listing's Install, a row's Open). */
+  fallback?: RefObject<HTMLElement | null>;
 }) {
   const { t } = useI18n();
   const titleId = useId();
@@ -337,6 +339,8 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
   // Why it waits for Try again (what the read again was for): the screen says that, not that it is ready.
   const [staleFor, setStaleFor] = useState<"asks" | "store" | "expired">("asks");
   const [rechecking, setRechecking] = useState(false);
+  // The read again refused for good: its words, which the screen's status says in place of "look at it again".
+  const [refused, setRefused] = useState<string | null>(null);
   const retryButton = useRef<HTMLButtonElement>(null), confirmButton = useRef<HTMLButtonElement>(null);
   // Busy while it reads, its line read out again when it fails again (lib/apps/tryAgain.ts). Once it reads (or fails in
   // a way trying again cannot change), the button goes with its line, and the focus it had goes to Install, or to the
@@ -368,13 +372,24 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
       return null;
     } catch (read) {
       // The read's own failure, said as it is: "look at them again" over the old list had nothing new to look at.
-      setStale(true); setStaleFor(rereadFor.current); setError(appErrorView(read, t));
+      const view = appErrorView(read, t);
+      setError(view);
+      // Refused in a way trying again cannot change (the store no longer lists it, another app at the link, an older
+      // version): Try again was refused the same way at every press. Its line stays, nothing here installs, and the
+      // focus Install or Try again had goes to the screen.
+      if (!appErrorRetryable(read)) {
+        screenOf.current = (retryButton.current ?? confirmButton.current)?.closest<HTMLElement>("[role=dialog]") ?? null;
+        setRefused(view.text);
+        return null;
+      }
+      setStale(true); setStaleFor(rereadFor.current);
       return null;
     }
   };
   const grant = async (shown: AppPreview) => {
     const app = await engine.call("appInstall", { stage: shown.stage, digest: shown.digest, grant: [...shown.manifest.permissions], asks: [...shown.asks] });
-    await forgetLinkedFilesOnGrant(app.ref, shown.asks);
+    // Only what this press granted: one another tab installed first (and picked a folder for since) keeps its links.
+    await forgetLinkedFilesOnGrant(app.ref, app.granted ?? shown.asks);
     return app;
   };
   const install = async () => {
@@ -382,17 +397,19 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
     focusBack();
     setBusy(true); setError(null);
     try {
-      let app: InstalledAppView;
-      try { app = await grant(preview); } catch (e) {
-        // What this screen fetched is held 10 minutes, and 4 screens' worth (a phone left here, other screens since): read
-        // again, the same version asking the same installs as pressed. Else it showed "check it again" with no way to.
-        if (appErrorCode(e) !== "expired") throw e;
-        rereadFor.current = "expired";
-        const again = await recheck();
-        if (!again) return;
-        app = await grant(again);
-      }
-      await refreshInstalledApps();
+      // The engine tells every page of an install (another tab's shows it installed), this one too: that read is the one
+      // awaited, not a second whole list.
+      const app = await refreshInstalledAppsAfter(async (): Promise<InstalledAppView | null> => {
+        try { return await grant(preview); } catch (e) {
+          // What this screen fetched is held 10 minutes, and 4 screens' worth (a phone left here, other screens since): read
+          // again, the same version asking the same installs as pressed. Else it showed "check it again" with no way to.
+          if (appErrorCode(e) !== "expired") throw e;
+          rereadFor.current = "expired";
+          const again = await recheck();
+          return again && grant(again);
+        }
+      });
+      if (!app) return;
       onInstalled?.(app);
       onClose();
     } catch (e) {
@@ -402,6 +419,13 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
       // screen says it now, and the next press takes it as said.
       const code = appErrorCode(e);
       if (code === "permissions-changed" || code === "store-changed") { rereadFor.current = code === "store-changed" ? "store" : "asks"; await recheck(); }
+      // Taken down since the screen read it (a store removed it, its publisher revoked it): read again, its line names
+      // the store and why, and Install goes. Read again as before, or not read, the refusal stays said.
+      else if (code === "removed" || code === "revoked") {
+        const again = await engine.call("appPreview", source).catch(() => null);
+        if (again && cannotInstall(again)) { setPreview(again); setError(null); }
+        else setError(appErrorView(e, t));
+      }
       else setError(appErrorView(e, t));
     } finally { setBusy(false); }
   };
@@ -418,11 +442,24 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
     const active = document.activeElement;
     if (!active || active === document.body || active === confirmButton.current) (stale ? retryButton : confirmButton).current?.focus({ preventScroll: true });
   }, [stale]);
+  // Refused for good, Install and Try again go, and the focus they had with them: the screen takes it.
+  useEffect(() => {
+    const active = document.activeElement;
+    if (refused && (!active || active === document.body)) screenOf.current?.focus({ preventScroll: true });
+  }, [refused]);
   // While Install runs, the screen stays: closed, the install went on all the same, and opened the app after a Cancel.
   const close = () => { if (!busy) onClose(); };
 
   const shownTitle = preview?.manifest.title ?? title ?? t("apps.title");
   const blocked = preview && cannotInstall(preview);
+  // Read again as one that cannot be installed, Install goes, and the focus it had with it: the screen takes it.
+  const box = useRef<HTMLDivElement>(null), wasBlocked = useRef(!!blocked);
+  useEffect(() => {
+    const was = wasBlocked.current;
+    wasBlocked.current = !!blocked;
+    const active = document.activeElement;
+    if (!was && blocked && (!active || active === document.body)) box.current?.focus({ preventScroll: true });
+  }, [blocked]);
   // A version the person has (a newer one, this one, another copy of it) says so after a revocation too: "Look for a
   // newer version from its publisher" was said to someone who has it.
   const kept = preview && HAVE[preview.install];
@@ -433,11 +470,11 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
   // (`stale`) is not ready: it says to look at it again, as a read that worked would (`recheck`), once, and stays said
   // while Try again reads or fails again.
   const saidId = useId();
-  const said = !preview ? !error && t("apps.install.fetching") : blocked ? why
+  const said = !preview ? !error && t("apps.install.fetching") : blocked ? why : refused ? refused
     : stale ? t(staleFor === "expired" ? "apps.errors.expired" : staleFor === "store" ? "apps.errors.storeChanged" : preview.install === "update" ? "apps.errors.permissionsChanged" : "apps.install.asksChanged")
       : t(preview.install === "update" ? "apps.install.readyUpdate" : "apps.install.ready");
   return (
-    <Shell titleId={titleId} describedBy={saidId} onClose={close} testId="app-install">
+    <Shell titleId={titleId} describedBy={saidId} onClose={close} testId="app-install" box={box} fallback={fallback}>
       <p id={saidId} role="status" className="sr-only" data-testid="app-install-said">{said}</p>
       <Head titleId={titleId} title={shownTitle} version={preview?.manifest.version} tagline={preview?.manifest.tagline} icon={preview?.icon} />
       {!preview && !error && <p className="text-sm text-text-muted" data-testid="app-install-checking">{t("apps.install.fetching")}</p>}
@@ -459,10 +496,10 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
         {!preview && error && retryable && (
           <Button data-testid="app-install-read-again" loading={readAgain.busy} onClick={(e) => { screenOf.current = e.currentTarget.closest<HTMLElement>("[role=dialog]"); readAgain.again(); }}>{t("apps.page.tryAgain")}</Button>
         )}
-        {preview && !blocked && stale && (
+        {preview && !blocked && !refused && stale && (
           <Button ref={retryButton} data-testid="app-install-retry" loading={rechecking} onClick={() => void retry()}>{t("apps.page.tryAgain")}</Button>
         )}
-        {preview && !blocked && (
+        {preview && !blocked && !refused && (
           <Button ref={confirmButton} variant="primary" data-testid="app-install-confirm" loading={busy} disabled={stale} onClick={() => void install()}>
             {preview.install === "update" ? t("apps.install.update")
               // A built-in app is already here: the button allows what it asks, it downloads nothing.
@@ -538,6 +575,17 @@ export function InstalledAppDialog({ app, onClose, onOpen, onUninstalled }: {
   // says why as its description, as the focus lands there.
   const status = app.run.status, ran = useRef(status);
   const [toldStop, setToldStop] = useState(false);
+  // An error is of the app as it was: once its run status changes (its files came back from another tab or a chat
+  // card's Open, a check stopped it), the screen says what the app is now. A Fetch files that found no copy stayed
+  // beside the Open that took its place.
+  // The same once a check finds an update waiting where none did: an Update refused because its files were gone or its
+  // store no longer listed it drops the waiting update, and its line stayed beside the Update offered again. Not when one
+  // waiting update takes another's place: Update refused for that says why, beside the one waiting now.
+  const [errorOf, setErrorOf] = useState({ status, waits });
+  if (errorOf.status !== status || errorOf.waits !== waits) {
+    setErrorOf({ status, waits });
+    if (errorOf.status !== status || waits) setError(null);
+  }
   useEffect(() => {
     const was = ran.current;
     ran.current = status;
@@ -608,7 +656,7 @@ export function InstalledAppDialog({ app, onClose, onOpen, onUninstalled }: {
           {app.pending.added.length > 0 && <Permissions asks={app.pending.added} update />}
           {/* Update grants only the update listed here: another one found since is refused, and the list read again shows it. */}
           <div className="flex justify-end">
-            <Button variant="primary" data-testid="app-update-accept" disabled={busy} loading={pending === "update"} onClick={() => void act(async () => { const added = [...app.pending!.added]; await engine.call("appUpdateAccept", { ref: app.ref, sequence: app.pending!.sequence, added }); await forgetLinkedFilesOnGrant(app.ref, added); }, false, "update", appUpdateErrorView)}>{t("apps.install.update")}</Button>
+            <Button variant="primary" data-testid="app-update-accept" disabled={busy} loading={pending === "update"} onClick={() => void act(async () => { const added = [...app.pending!.added]; const now = await engine.call("appUpdateAccept", { ref: app.ref, sequence: app.pending!.sequence, added }); await forgetLinkedFilesOnGrant(app.ref, now.granted ?? added); }, false, "update", appUpdateErrorView)}>{t("apps.install.update")}</Button>
           </div>
         </div>
       )}

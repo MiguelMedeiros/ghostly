@@ -897,6 +897,12 @@ export class PaymentDesk {
       const current = this.current(payment);
       if (current.state === "pending") await this.save({ ...current, state: "settled", token: undefined });
       else if (current.state === "failed" && current.token) await this.save({ ...current, state: "settled", token: undefined, error: undefined });
+      else return undefined;
+      // It paid the request, closed by the contact while this ecash was on its way included, as the payee's copy reads it.
+      const request = current.requestId ? this.payments.get(current.requestId) : undefined;
+      if (request?.kind === "request" && request.direction === "in" && request.linkId === current.linkId && (request.state === "pending" || (request.state === "failed" && request.closed))) {
+        await this.save({ ...request, state: "settled", error: undefined });
+      }
       return undefined;
     }
   }
@@ -1262,9 +1268,11 @@ export class PaymentDesk {
     await this.refusalLine(record.linkId, `peer_${record.createdAt}_refused`, refusedRow({ amount: record.amount, network: record.mint ? mintNetwork(record.mint) : undefined, reason }), record.createdAt);
   }
 
-  async onPaymentResult(linkId: string, said: PaymentResult): Promise<void> {
+  async onPaymentResult(linkId: string, said: PaymentResult, { blocked = false }: { blocked?: boolean } = {}): Promise<void> {
     // The contact's reason, kept only as `contactReason` leaves it: without one the app's own words below are said.
-    const result: PaymentResult = { ...said, error: contactReason(said.error) };
+    // A blocked contact's words are never kept, but its states are: a request it says is paid turns Paid (no second
+    // Pay), one it closed stops being payable, and its refusal of our payment still gives our ecash back.
+    const result: PaymentResult = { ...said, error: blocked ? undefined : contactReason(said.error) };
     const payment = this.find(linkId, result.id);
     if (payment?.target?.method === "fedimint" && payment.linkId === linkId && payment.direction === "out" && payment.kind === "payment") {
       if (payment.state !== "pending") return;

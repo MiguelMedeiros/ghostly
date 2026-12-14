@@ -12,9 +12,9 @@ const ASK_AGAIN_MS = 250;
 
 /**
  * The chats the chat list's search finds by a message this page does not hold: where the engine sent each chat's newest
- * page only (the extension's pages), the engine searches their whole histories (`chatsFound`) and answers which chats,
- * by their session ids. Asking for every whole history instead sent each one across as JSON, on the first letter typed.
- * None where every chat's whole history is here (Web, Desktop): the list finds them all itself.
+ * page only (every host's pages, at attach), the engine searches their whole histories (`chatsFound`) and answers which
+ * chats, by their session ids. Asking for every whole history instead sent each one across as JSON, on the first letter
+ * typed. None where every chat's whole history is here (a short chat, one opened): the list finds them all itself.
  *
  * It asks again while the search stays typed, when a chat it asked about changed (a message edited, deleted or added) and
  * when the chats to ask about are others (the engine's links or a chat's newest page came after the search was typed).
