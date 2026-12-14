@@ -196,6 +196,8 @@ describe("pay and wallet redeem refusals, at a fake test mint", { timeout: 60_00
 
   it("a token of one of the mints is still taken", async () => {
     expect(await callApi(ctx, "wallet.redeem", { token: mint.token(8, TEST_MINT) })).toEqual({ amount: 8, fee: 0 });
+    // The wallet's state shows it a moment after the answer: the next case reads its balance from there.
+    await vi.waitFor(() => expect(node.getState().wallet.networks?.testnet.balance).toBe(10_008), { timeout: 10_000 });
   });
 
   // Found in a bug hunt: the Cashu card threw the mint's refusal again with its words only, so `pay` said `engine`
@@ -206,7 +208,8 @@ describe("pay and wallet redeem refusals, at a fake test mint", { timeout: 60_00
     try {
       expect(await refusal("pay", { target: invoice(10, 6) })).toEqual({ code: "refused", message: "The mint refused this Lightning payment, and no sats left your wallet: it is safe to try again. The mint said: Lightning payment failed" });
     } finally { mint.cfg.melt = "pay"; }
-    expect(node.getState().wallet.networks?.testnet.balance).toBe(before);
+    // The coins set aside for the melt come back after the refusal is answered.
+    await vi.waitFor(() => expect(node.getState().wallet.networks?.testnet.balance).toBe(before), { timeout: 10_000 });
   });
 
   // Found in a bug hunt: the same mint outage was `unavailable` for `wallet receive` and `engine` for `pay` and the faucet.
