@@ -17,7 +17,7 @@ export function GroupLinkAskDialog({ kind, onClose, onConfirm }: { kind: "reset"
   useBackCloses(onClose);
   useQuestionDialog(dialog, cancel);
   return createPortal(<dialog ref={dialog} {...backdrop} onCancel={e => { e.preventDefault(); e.stopPropagation(); onClose(); }} aria-labelledby={`${id}-title`} aria-describedby={`${id}-body`}
-    data-testid="group-link-ask-dialog" data-kind={kind} className="m-auto w-[calc(100%_-_2rem)] max-w-sm rounded-2xl border border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60">
+    data-testid="group-link-ask-dialog" data-kind={kind} className="m-auto w-[calc(100%_-_2_*_max(1rem,env(safe-area-inset-left),env(safe-area-inset-right)))] max-w-sm max-h-[min(90dvh,calc(100dvh_-_2_*_max(0.75rem,env(safe-area-inset-top),env(safe-area-inset-bottom))))] overflow-y-auto rounded-2xl border border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60">
     <h2 id={`${id}-title`} className="text-base font-semibold">{t(kind === "reset" ? "group.link.resetTitle" : "group.link.disableTitle")}</h2>
     <p id={`${id}-body`} className="mt-2 text-sm text-text-muted">{t(kind === "reset" ? "group.link.resetBody" : "group.link.disableBody")}</p>
     <div className="mt-5 flex flex-wrap justify-end gap-2">

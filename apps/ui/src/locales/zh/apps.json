@@ -66,6 +66,7 @@
     "title": "与 {{name}} 一起用的应用"
   },
   "errors": {
+    "callOn": "正在通话中。结束通话后才能打开应用。",
     "damaged": "它在此设备上的文件已损坏。请重新获取文件。",
     "equivocation": "这个链接里是你已有版本的另一个副本。Ghostly 保留了你的版本。",
     "expired": "耗时太久。请重新检查应用。",
@@ -161,6 +162,7 @@
     "unknownPublisher": "未知发布者",
     "unknownPublisherInfo": "任何人都可以用新密钥签名应用。只有你添加的商店才能为其发布者担保。请将密钥与发布者公布的密钥进行比对。",
     "update": "更新",
+    "updateNamed": "更新 {{title}}",
     "webkit": "在此浏览器中，应用仍可能连接其他服务器。",
     "webkitInfo": "Safari 以及 iPhone 和 iPad 上的所有浏览器，都允许应用建立 Ghostly 无法阻止的连接。这些服务器会知道你的 IP 地址。桌面应用会阻止这些连接。"
   },
@@ -194,6 +196,7 @@
     "fromStore": "来自商店",
     "indexed": "索引",
     "installed": "已安装",
+    "installedVersion": "已安装版本 {{version}}",
     "noMatch": "此商店中没有匹配的应用。",
     "notRead": "尚未读取",
     "read": "读取",
@@ -216,6 +219,8 @@
   },
   "title": "应用",
   "view": {
+    "aloneTitle": "{{title}} · 来自 {{fingerprint}} 的应用",
+    "appBy": "来自 {{fingerprint}} 的应用",
     "back": "返回聊天",
     "beside": "显示聊天",
     "full": "全宽",

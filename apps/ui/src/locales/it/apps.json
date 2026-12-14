@@ -66,6 +66,7 @@
     "title": "App con {{name}}"
   },
   "errors": {
+    "callOn": "C'è una chiamata in corso. Chiudila per aprire l'app.",
     "damaged": "I suoi file su questo dispositivo sono danneggiati. Scarica di nuovo i suoi file.",
     "equivocation": "Questo link contiene un'altra copia di una versione che hai. Ghostly ha tenuto la tua.",
     "expired": "Ci è voluto troppo. Controlla di nuovo l'app.",
@@ -162,6 +163,7 @@
     "unknownPublisher": "Editore sconosciuto",
     "unknownPublisherInfo": "Chiunque può firmare un'app con una chiave nuova. Solo uno store che hai aggiunto può garantire il suo editore. Confronta la chiave con quella pubblicata dall'editore.",
     "update": "Aggiorna",
+    "updateNamed": "Aggiorna {{title}}",
     "webkit": "In questo browser, un'app può comunque contattare altri server.",
     "webkitInfo": "Safari e ogni browser su iPhone o iPad lasciano che un'app apra connessioni che Ghostly non può bloccare. Quei server vedono il tuo indirizzo IP. L'app desktop le blocca."
   },
@@ -195,6 +197,7 @@
     "fromStore": "Dallo store",
     "indexed": "Indicizzato",
     "installed": "Installata",
+    "installedVersion": "Versione {{version}} installata",
     "noMatch": "Nessuna app di questo store corrisponde.",
     "notRead": "Non ancora letto",
     "read": "Leggi",
@@ -217,6 +220,8 @@
   },
   "title": "App",
   "view": {
+    "aloneTitle": "{{title}} · app di {{fingerprint}}",
+    "appBy": "App di {{fingerprint}}",
     "back": "Torna alla chat",
     "beside": "Mostra la chat",
     "full": "Larghezza piena",

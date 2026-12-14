@@ -37,7 +37,7 @@ describe("desktop linked files", () => {
     await host.list("key/cinema", "Cinema");
     await host.forget("key/cinema", "all");
     expect(calls).toEqual([
-      ["linked_files_pick", { space: "ghostly_ab", appRef: "key/cinema", title: "Cinema asks to read a folder", folder: true, accept: ["mp4"] }],
+      ["linked_files_pick", { space: "ghostly_ab", appRef: "key/cinema", pick: expect.stringMatching(/^[\w-]{22}$/), title: "Cinema asks to read a folder", folder: true, accept: ["mp4"] }],
       ["linked_files_read", { space: "ghostly_ab", appRef: "key/cinema", id: "a".repeat(22), offset: 5, length: 10 }],
       ["linked_files_list", { space: "ghostly_ab", appRef: "key/cinema" }],
       ["linked_files_forget", { space: "ghostly_ab", appRef: "key/cinema", id: "all" }],
@@ -239,8 +239,11 @@ describe("desktop files.pick when the app stops", () => {
     // The person closes the app's window; the system dialog cannot be taken back and stays on screen.
     closed("app-1");
     await vi.waitFor(() => expect(calls.filter((c) => c.command === "linked_files_pick_cancel")).toEqual([
-      { command: "linked_files_pick_cancel", args: { space: "ghostly_ab", appRef: REF } },
+      { command: "linked_files_pick_cancel", args: { space: "ghostly_ab", appRef: REF, pick: expect.any(String) } },
     ]));
+    // The cancel names the pick it is for: the host may run it first, and that pick then opens no dialog.
+    const picks = calls.filter((c) => c.command === "linked_files_pick").map((c) => c.args.pick);
+    expect(calls.find((c) => c.command === "linked_files_pick_cancel")!.args.pick).toBe(picks[0]);
     await open(REF, "link-ana");
     await run("app-2");
     request("app-2", { id: 1, type: "files.pick", args: [{ folder: true }] });

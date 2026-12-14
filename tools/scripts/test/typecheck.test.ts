@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { TYPECHECKS } from "../affected/select.mjs";
-import { runChecks } from "../typecheck.mjs";
+import { runChecks, withBuildInfo } from "../typecheck.mjs";
 
 const root = join(import.meta.dirname, "..", "..", "..");
 const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).split("\n").filter(Boolean);
@@ -69,5 +69,20 @@ describe("npm run typecheck", () => {
     const quick = (name: string, seconds: number) => ({ name, cmd: [process.execPath, "-e", ""], seconds });
     await runChecks([quick("short", 3), quick("long", 70), quick("mid", 20)], { jobs: 1, cwd: root, log: (l: string) => { const m = /^▶ (\w+)/.exec(l); if (m) order.push(m[1]); } });
     expect(order).toEqual(["long", "mid", "short"]);
+  });
+
+  // CI restores dev's .tsbuildinfo files (--build-info): each tsc keeps its own, and two sharing one would each start
+  // from the other's program.
+  it("with --build-info, runs each tsc incremental with a build info file of its own", () => {
+    const checks = withBuildInfo(TYPECHECKS, "/cache/tsc");
+    for (const [i, check] of checks.entries()) {
+      expect(check.cmd.slice(0, TYPECHECKS[i].cmd.length)).toEqual(TYPECHECKS[i].cmd);
+      expect(check.cmd.slice(TYPECHECKS[i].cmd.length, -1)).toEqual(["--incremental", "--tsBuildInfoFile"]);
+    }
+    const files = checks.map((c: { cmd: string[] }) => c.cmd.at(-1));
+    expect(files).toContain("/cache/tsc/ui-root-tsconfig.tsbuildinfo");
+    expect(files).toContain("/cache/tsc/extension-tests.tsbuildinfo");
+    expect(new Set(files).size).toBe(TYPECHECKS.length);
+    expect(TYPECHECKS[0].cmd).not.toContain("--incremental");
   });
 });
