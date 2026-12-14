@@ -2187,16 +2187,20 @@ export class TransportOps {
   }
 
 
-  /** The chat on screen found every native slot busy: it tries again in a moment, while it stays on screen. */
-  activeSlotRetry: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * A chat on screen found every native slot busy: it tries again in a moment, while it stays on screen. One timer per
+   * chat: two tabs on two chats each count (`setOnScreen`), and one chat's retry no longer takes the other's away.
+   */
+  readonly activeSlotRetries = new Map<string, ReturnType<typeof setTimeout>>();
 
   retryActiveSlot(linkId: string): void {
-    if (this.activeSlotRetry) clearTimeout(this.activeSlotRetry);
+    clearTimeout(this.activeSlotRetries.get(linkId));
+    this.activeSlotRetries.delete(linkId);
     if (this.node.shuttingDown) return;
-    this.activeSlotRetry = setTimeout(() => {
-      this.activeSlotRetry = null;
+    this.activeSlotRetries.set(linkId, setTimeout(() => {
+      this.activeSlotRetries.delete(linkId);
       if (this.node.onScreen.has(linkId) && !this.node.shuttingDown) void this.node.ensureNativeEndpoints(linkId);
-    }, ACTIVE_SLOT_RETRY_MS);
+    }, ACTIVE_SLOT_RETRY_MS));
   }
 
 
@@ -2291,7 +2295,8 @@ export class TransportOps {
 
   stopTimers(): void {
     if (this.relayRetry) { clearTimeout(this.relayRetry); this.relayRetry = null; }
-    if (this.activeSlotRetry) { clearTimeout(this.activeSlotRetry); this.activeSlotRetry = null; }
+    for (const timer of this.activeSlotRetries.values()) clearTimeout(timer);
+    this.activeSlotRetries.clear();
     for (const timer of this.resumeTimers.values()) clearTimeout(timer);
     this.resumeTimers.clear();
     this.resumeLine?.clear();
