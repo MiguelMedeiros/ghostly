@@ -419,6 +419,10 @@ export class ChatOps {
       const groupId = chat.startsWith("group:") ? chat.slice("group:".length) : undefined;
       return groupId && !this.node.groups.isCommunityGroup(groupId) ? this.node.membership(groupId)?.me : undefined;
     },
+    keySince: chat => {
+      const groupId = chat.startsWith("group:") ? chat.slice("group:".length) : undefined;
+      return groupId && this.node.groups.isCommunityGroup(groupId) ? this.node.groups.record(groupId)?.myKeySince : undefined;
+    },
     // A 1:1 chat keeps it on its record, written with `reactionsOut` (`react`); a group on its own, written with each one.
     lastMine: chat => chat.startsWith("group:") ? this.node.groups.record(chat.slice("group:".length))?.reactionsLast : this.node.links.get(chat)?.stored.reactionsLast,
     // A private group keeps it on its record from the join, or from the first read of its history.
