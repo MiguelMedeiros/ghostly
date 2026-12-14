@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEVICE_INVITE_BYTES, DEVICE_INVITE_LIFETIME_S, createChatInvite, createDeviceInvite, deviceInviteExpired, deviceInviteJoinerKeyZ32, deviceInviteJoinerParams, encodeDeviceInvite,
   enrollCancelFrame, enrollCancelReason, enrollDigits, enrollGrantFrame, enrollHelloFrame, enrollMessage, enrollProofFrame, fromBase64Url,
-  identityFromSeed, identityFromSeedB64, readDeviceInvite, readEnrollGrant, readEnrollHello, readInviteCode, seedSigner, toBase64Url, toZ32, utf8Encode,
+  identityFromSeed, identityFromSeedB64, MAX_ICE_SERVERS, MAX_PKARR_RELAYS, readDeviceInvite, readEnrollGrant, readEnrollHello, readInviteCode, seedSigner, toBase64Url, toZ32, utf8Encode,
   verifyEnrollProof, type DeviceInvite,
 } from "../src/index";
 import { readInviteCode as readInviteCode102 } from "./fixtures/invite-1.0.2";
@@ -251,5 +251,14 @@ describe("enroll/1", () => {
     expect(enrollCancelReason(enrollCancelFrame("digits"))).toBe("digits");
     expect(enrollCancelReason({ t: "enroll-cancel", why: "boredom" })).toBe("failed");
     expect(enrollCancelReason({ t: "enroll-done" })).toBeNull();
+  });
+
+  it("a grant holds as many Pkarr relays and ICE servers as Settings takes, and refuses one more", () => {
+    const relays = Array.from({ length: MAX_PKARR_RELAYS }, (_, i) => `https://r${i}.example`);
+    const iceServers = Array.from({ length: MAX_ICE_SERVERS }, (_, i) => ({ urls: `turn:t${i}.example:3478`, username: "u", credential: "c" }));
+    const grant = (network: Parameters<typeof enrollGrantFrame>[0]["network"]) => enrollGrantFrame({ d: seed("D"), set: [{ key: inviter.publicKey, name: "A" }, { key: joiner.publicKey, name: "B" }], turn: 5, rev: 0, network });
+    expect(readEnrollGrant(grant({ relays, iceServers }), inviter.publicKey, joiner.publicKey)?.network).toEqual({ relays, iceServers });
+    expect(readEnrollGrant(grant({ relays: [...relays, "https://more.example"] }), inviter.publicKey, joiner.publicKey)).toBeNull();
+    expect(readEnrollGrant(grant({ iceServers: [...iceServers, { urls: "turn:more.example:3478" }] }), inviter.publicKey, joiner.publicKey)).toBeNull();
   });
 });

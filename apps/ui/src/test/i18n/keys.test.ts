@@ -103,6 +103,7 @@ const ARABIC_COUNT_ALONE = new Set([
   "errors.devices.companionFull", "errors.engine.serviceShareFull", "errors.files.pastLimit", "errors.files.tooLargeForContactNext", "errors.group.full",
   "errors.group.growMore", "errors.group.growNeedsUpdates", "errors.group.hubsPinned", "errors.group.nameNext", "errors.hold.fullBytes",
   "errors.hold.fullItems", "errors.problem.retryIn", "errors.proof.didTooLong", "errors.proof.pgpKeyKindNext",
+  "errors.relays.pkarrAtMost",
   "group.create.communityHint", "group.link.full", "group.link.note",
   "group.link.noteCommunity", "group.members.missing", "group.members.missingOne", "group.readNote", "group.readNoteCommunity",
   "group.readNoteCommunityOff", "groupCallModeration.removed", "lockScreen.tooManyAttempts",
