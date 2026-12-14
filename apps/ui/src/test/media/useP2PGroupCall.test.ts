@@ -1363,20 +1363,25 @@ describe("who is reached", () => {
     expect(a.result.current.status).toBe("failed");
   });
 
-  it("is connected alone, as a call node's room is; fails when nobody who came since could be reached", async () => {
+  it("is connected alone, as a call node's room is, and stays in its call when the first who comes can't be reached; the one who came fails", async () => {
     vi.useFakeTimers();
     const group = new Group();
     const a = group.join("aaa");
     await grantAll();
     expect(a.result.current.status).toBe("connected");
     expect(a.result.current.participants).toEqual([]);
-    group.join("bbb");
+    const b = group.join("bbb");
     await grantAll();
     await until(() => reaching(a, "bbb") === "connecting");
     expect(a.result.current.status).toBe("connected");
+    expect(b.result.current.status).toBe("connecting");
     await tick(REACH_MS);
+    // Their face says so; the one waiting keeps the call they had.
     expect(reaching(a, "bbb")).toBe("failed");
-    expect(a.result.current.status).toBe("failed");
+    expect(a.result.current.status).toBe("connected");
+    // The one who came reached nobody in the call: theirs could not connect.
+    expect(reaching(b, "aaa")).toBe("failed");
+    expect(b.result.current.status).toBe("failed");
   });
 
   it("says a reached member lost only after they stay lost, and keeps the call connected", async () => {

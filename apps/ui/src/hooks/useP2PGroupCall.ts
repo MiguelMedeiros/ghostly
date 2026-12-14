@@ -286,14 +286,15 @@ function reachMoved(s: Session, link: Link): boolean {
 
 /**
  * The call's status from who is reached: `connected` once anyone is (or nobody else is in the call), and it stays so
- * while others come, go or are lost, which their tiles say; `failed` when nobody was ever reached and everyone in the
- * call now could not be.
+ * while others come, go or are lost, which their tiles say; `failed` when the call is still connecting, nobody was
+ * ever reached and everyone in the call now could not be. A call connected alone stays so when whoever comes can't be
+ * reached: the one waiting keeps their call, and that face says "Can't reach".
  */
 function statusOf(s: Session): Session["status"] {
   if (s.status === "failed") return "failed";
   const states = meshPeers(s.port()).map((peer) => reachingOf(s, peer));
   if (states.includes("connected")) s.reached = true;
-  if (!s.reached && states.length && states.every((state) => state === "failed")) s.status = "failed";
+  if (s.status === "connecting" && !s.reached && states.length && states.every((state) => state === "failed")) s.status = "failed";
   else if (s.reached || !states.length) s.status = "connected";
   return s.status;
 }
