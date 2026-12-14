@@ -593,7 +593,8 @@ export function GroupChat() {
   const shareBack = useMemo(() => ({ get current() { return shareRef.current ?? noticeRef.current ?? optionsRef.current; } }), []);
   // On a phone held upright (or in a column as narrow on a touch screen, as Chat.tsx does), Back, the picture, the
   // connection, the call and ⋮ stay in the row and Share link is a row of ⋮, so the name keeps its room even at 150%
-  // browser text size.
+  // browser text size. With a mouse it stays in the row in any column (a chat's header, not a group's, takes the
+  // phone's with a mouse in a column of 20 rem or less: usePhoneHeader's `mouse`).
   const [column, setColumn] = useState<HTMLDivElement | null>(null);
   const phoneHeader = usePhoneHeader(column);
   const { settings } = useSettings();
@@ -844,7 +845,8 @@ export function GroupChat() {
   // by a replaced link), I hold a new one, and the group refuses an edit or a deletion of what I wrote before.
   const underMyKey = (m: StoredMessage) => !group.myKey || m.id.startsWith(`${group.myKey}:`);
   // So does a reaction of mine from before (it stays under the old key): one row with it takes no other of mine.
-  let rejoinedAt = 0;
+  // A community's, only when it let me back in under a new key (`myKeySince`): under the same, the old one is still mine.
+  let rejoinedAt = group.myKeySince ?? 0;
   if (group.profile === "mesh") for (const m of messages) if (m.event === "joined" && !m.member) rejoinedAt = Math.max(rejoinedAt, m.timestamp);
   const reactedBefore = (m: StoredMessage) => !!m.reactions?.me?.e && m.reactions.me.at < rejoinedAt;
   // A line under a key I held before is still mine to read ("You renamed the group"), not to change (`underMyKey`).

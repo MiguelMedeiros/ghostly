@@ -127,6 +127,38 @@ export function clampMainnetSettlementFeeRate(rawEstimate: number | undefined): 
 
 const ESCROW_USED_ADDRESSES_KEY = "escrowUsedAddresses";
 const ESCROW_PROCESSED_MSGS_KEY = "escrowProcessedMsgs";
+/**
+ * The messages whose frames are all held for a frame not read yet, oldest first: left out of the processed list and
+ * read again by the next start (`rereadHeldMessages`), since a plain start reads no history and held frames live in memory.
+ */
+const ESCROW_HELD_MSGS_KEY = "escrowHeldMsgs";
+/** At most this many messages wait with held frames (the oldest is dropped), in memory and in `ESCROW_HELD_MSGS_KEY`. */
+const MAX_HELD_MESSAGES = 512;
+
+/** A message whose frames are all held, and when it was first held (the hold's TTL counts from then, across restarts). */
+interface HeldMessageRef {
+  linkId: string;
+  messageId: string;
+  heldAt: number;
+}
+
+/** `ESCROW_HELD_MSGS_KEY`'s rows that are well formed, the newest `MAX_HELD_MESSAGES`. */
+function storedHeldMessages(raw: unknown): HeldMessageRef[] {
+  if (!Array.isArray(raw)) return [];
+  const out: HeldMessageRef[] = [];
+  for (const item of raw.slice(-MAX_HELD_MESSAGES) as Partial<HeldMessageRef>[]) {
+    if (
+      item &&
+      typeof item.linkId === "string" &&
+      typeof item.messageId === "string" &&
+      typeof item.heldAt === "number" &&
+      Number.isFinite(item.heldAt)
+    ) {
+      out.push({ linkId: item.linkId, messageId: item.messageId, heldAt: Math.min(item.heldAt, Date.now()) });
+    }
+  }
+  return out;
+}
 
 const SECP256K1_ORDER = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
 const BASE_POLL_MS = 15_000;
@@ -1070,9 +1102,22 @@ export class EscrowOps {
     string,
     { messageId: string; senderPeer: string; frame: EscrowWireFrame; queuedAt: number }[]
   >();
+  /**
+   * Messages with held frames, by message key. `applied`: one of its frames has already changed a record, so reading
+   * the message again would refuse that frame as a replay; until then the message is stored in `ESCROW_HELD_MSGS_KEY`
+   * instead of as processed (`persist`), and the next start reads it again and holds it again. `heldAt`: its first hold.
+   */
   private readonly pendingProtocolMessages = new Map<
     string,
-    { linkId: string; messageId: string; remaining: number; failed: boolean; pureEnvelope: boolean }
+    {
+      linkId: string;
+      messageId: string;
+      remaining: number;
+      failed: boolean;
+      pureEnvelope: boolean;
+      applied: boolean;
+      heldAt: number;
+    }
   >();
   private readonly pendingOwnProtocolCardIds = new Set<string>();
   private readonly inFlightAutoContractSigs = new Set<string>();
@@ -1178,6 +1223,7 @@ export class EscrowOps {
   async start(): Promise<void> {
     this.stopped = false;
     this.abortController = new AbortController();
+    let held: HeldMessageRef[] = [];
     await this.serial(async () => {
       try {
         const storedRecords = await wrap<EscrowStoredRecord[] | undefined>(
@@ -1217,6 +1263,10 @@ export class EscrowOps {
             if (typeof k === "string") this.processedMessageKeys.add(k);
           }
         }
+        held = storedHeldMessages(
+          await wrap<unknown>((await store(STORES.settings, "readonly")).get(ESCROW_HELD_MSGS_KEY)),
+        );
+        for (const h of held) this.processedMessageKeys.delete(`${h.linkId}\n${h.messageId}`);
       } catch {
         // Storage unavailable in minimal harnesses; continue with in-memory maps.
       }
@@ -1231,7 +1281,34 @@ export class EscrowOps {
       }
       this.started = true;
     });
+    await this.rereadHeldMessages(held);
     this.scheduleWatcher(250);
+  }
+
+  /**
+   * Reads again, at start, the stored messages whose frames were all held when the state was last stored: a plain start
+   * reads no history, and held frames live only in memory. Each is held again from its first hold's time, so the hold's
+   * TTL runs as without the restart; one refused now is stamped as `onStoredMessage` stamps it. A message no longer
+   * stored is skipped. At most `MAX_HELD_MESSAGES` rows, each read by its id.
+   */
+  private async rereadHeldMessages(held: HeldMessageRef[]): Promise<void> {
+    const storage = this.node.storage;
+    if (held.length === 0 || typeof storage?.getMessage !== "function") return;
+    for (const h of held) {
+      if (this.stopped) return;
+      const row = await storage.getMessage(h.linkId, h.messageId).catch(() => undefined);
+      if (!row) continue;
+      const prevProto = row.escrowProtocol;
+      const res = await this.ingestEscrowFrames(row, h.heldAt);
+      const stamped = row.escrowProtocol;
+      if (res.processed && prevProto === undefined && stamped !== undefined) {
+        await storage
+          .patchMessage?.(row.linkId, row.id, (cur) =>
+            cur.escrowProtocol === undefined ? { escrowProtocol: stamped } : null,
+          )
+          .catch(() => undefined);
+      }
+    }
   }
 
   isAcceptedProtocolMessage(linkId: string, messageId: string): boolean {
@@ -1260,6 +1337,8 @@ export class EscrowOps {
     this.fallbackPayoutAddresses.clear();
     this.fallbackPayoutSeedHex = null;
     this.marketSeedHex = null;
+    // Held frames are dropped here: their messages are read again (and held again) by the next start.
+    for (const h of this.unappliedHeldMessages()) this.processedMessageKeys.delete(`${h.linkId}\n${h.messageId}`);
     this.pendingFramesByEscrow.clear();
     this.pendingProtocolMessages.clear();
     this.inFlightAutoContractSigs.clear();
@@ -1284,12 +1363,15 @@ export class EscrowOps {
       const recordsArr = [...this.records.values()];
       const usedObj = Object.fromEntries(this.usedAddresses.entries());
       const approvalsArr = [...this.approvals.values()].slice(-256);
-      const processedArr = [...this.processedMessageKeys].slice(-4096);
+      const heldArr = this.unappliedHeldMessages();
+      const unapplied = new Set(heldArr.map((h) => `${h.linkId}\n${h.messageId}`));
+      const processedArr = [...this.processedMessageKeys].filter((k) => !unapplied.has(k)).slice(-4096);
       await transact([STORES.settings], (s) => {
         s[STORES.settings].put(recordsArr, ESCROW_RECORDS_KEY);
         s[STORES.settings].put(usedObj, ESCROW_USED_ADDRESSES_KEY);
         s[STORES.settings].put(approvalsArr, ESCROW_APPROVALS_KEY);
         s[STORES.settings].put(processedArr, ESCROW_PROCESSED_MSGS_KEY);
+        s[STORES.settings].put(heldArr, ESCROW_HELD_MSGS_KEY);
       });
     } catch {
       // Non-fatal in transient/closed DB states during shutdown.
@@ -2117,6 +2199,7 @@ export class EscrowOps {
     messageId: string,
     senderPeer: string,
     frame: EscrowWireFrame,
+    queuedAt: number,
     protocolPatches: { linkId: string; messageId: string; accepted: boolean }[],
   ): void {
     const MAX_DEFERRED_ESCROWS = 64;
@@ -2143,7 +2226,14 @@ export class EscrowOps {
         this.failDeferredTracker(linkId, dropped.messageId, protocolPatches);
       }
     }
-    bucket.push({ messageId, senderPeer, frame, queuedAt: Date.now() });
+    bucket.push({ messageId, senderPeer, frame, queuedAt });
+  }
+
+  /** The messages whose held frames have changed nothing yet, oldest first: stored in `ESCROW_HELD_MSGS_KEY`. */
+  private unappliedHeldMessages(): HeldMessageRef[] {
+    return [...this.pendingProtocolMessages.values()]
+      .filter((t) => !t.applied)
+      .map(({ linkId, messageId, heldAt }) => ({ linkId, messageId, heldAt }));
   }
 
   private failDeferredTracker(
@@ -2169,6 +2259,7 @@ export class EscrowOps {
     const key = `${linkId}\n${messageId}`;
     const tracker = this.pendingProtocolMessages.get(key);
     if (!tracker) return;
+    tracker.applied = true;
     tracker.remaining = Math.max(0, tracker.remaining - 1);
     if (tracker.remaining === 0) {
       this.pendingProtocolMessages.delete(key);
@@ -2345,6 +2436,7 @@ export class EscrowOps {
 
   private async ingestEscrowFrames(
     message: StoredMessage,
+    heldAt?: number,
   ): Promise<{ processed: boolean; accepted: boolean; deferred?: boolean }> {
     if (typeof message.text !== "string" || !message.text.includes("```pls-escrow")) {
       return { processed: false, accepted: false };
@@ -2415,6 +2507,7 @@ export class EscrowOps {
     }
 
     let stateChanged = false;
+    let heldNew = false;
     const wellFormedAll = frames.length === rawBodies.length && malformedTargetIds.length === 0;
     let allFramesAccepted = wellFormedAll;
     let anyFrameRejected = !wellFormedAll;
@@ -2460,8 +2553,7 @@ export class EscrowOps {
       }
 
       if (!anyFrameRejected && deferredForMsg.length > 0) {
-        const MAX_DEFERRED_MESSAGES = 512;
-        if (this.pendingProtocolMessages.size >= MAX_DEFERRED_MESSAGES) {
+        if (this.pendingProtocolMessages.size >= MAX_HELD_MESSAGES) {
           const oldestMsgKey = this.pendingProtocolMessages.keys().next().value as string | undefined;
           if (oldestMsgKey !== undefined) {
             const old = this.pendingProtocolMessages.get(oldestMsgKey);
@@ -2471,16 +2563,21 @@ export class EscrowOps {
             }
           }
         }
+        const queuedAt = heldAt ?? Date.now();
         this.pendingProtocolMessages.set(msgKey, {
           linkId: message.linkId,
           messageId: message.id,
           remaining: deferredForMsg.length,
           failed: false,
           pureEnvelope,
+          applied: touchedEscrowIds.size > 0,
+          heldAt: queuedAt,
         });
         for (const df of deferredForMsg) {
-          this.enqueueDeferredFrame(message.linkId, message.id, senderPeer, df, deferredProtocolPatches);
+          this.enqueueDeferredFrame(message.linkId, message.id, senderPeer, df, queuedAt, deferredProtocolPatches);
         }
+        // A new hold is stored at once (`ESCROW_HELD_MSGS_KEY`), so a restart before the next change still reads it again.
+        if (heldAt === undefined) heldNew = true;
       }
 
       for (const escrowId of touchedEscrowIds) {
@@ -2491,7 +2588,7 @@ export class EscrowOps {
         deferredProtocolPatches.push(...drained.protocolPatches);
       }
 
-      if (stateChanged) {
+      if (stateChanged || heldNew) {
         await this.persist();
       }
     });

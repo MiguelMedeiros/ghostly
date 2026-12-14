@@ -196,3 +196,59 @@ describe("the Apps page's reads of the stores", () => {
     await waitFor(() => expect(fakeEngine.callsTo("appStoreList")).toHaveLength(stores + 1));
   });
 });
+
+/**
+ * A tell that changed no store (an app installed, updated or uninstalled, its files fetched or dropped, in any tab) has
+ * the installed apps read again, not every store: each read is every store's listings, cloned to the page. The engine
+ * says which (`stores`); one that says nothing of it is an engine from before, and the stores are read for it, as then.
+ */
+describe("the Apps page's reads of the stores, by what the tell changed", () => {
+  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  const reads = () => ({ stores: fakeEngine.callsTo("appStoreList").length, lists: fakeEngine.callsTo("appList").length });
+
+  it("reads the stores only on a tell that changed them, or one that says nothing of them", async () => {
+    fakeEngine.on("appCheckUpdates", () => []);
+    renderApp(<Apps />, { route: "/apps" });
+    expect(await screen.findAllByTestId("installed-app")).toHaveLength(2);
+    await waitFor(() => expect(fakeEngine.callsTo("appCheckUpdates")).toHaveLength(1));
+    await settle();
+    let was = reads();
+    // An app uninstalled, updated, installed or its files fetched (here or in another tab): no store changed.
+    for (let tell = 0; tell < 3; tell++) {
+      await act(async () => { fakeEngine.emit({ kind: "apps-checked", stores: false }); });
+      await settle();
+      expect(reads()).toEqual({ stores: was.stores, lists: was.lists + 1 });
+      was = reads();
+    }
+    // The update check, or a store added, read again or removed.
+    await act(async () => { fakeEngine.emit({ kind: "apps-checked", stores: true }); });
+    await settle();
+    expect(reads()).toEqual({ stores: was.stores + 1, lists: was.lists + 1 });
+    was = reads();
+    // An engine from before the field.
+    await act(async () => { fakeEngine.emit({ kind: "apps-checked" }); });
+    await settle();
+    expect(reads()).toEqual({ stores: was.stores + 1, lists: was.lists + 1 });
+  });
+
+  it("reads the stores once more for the tells that came while the read they asked was on its way, not once each", async () => {
+    const answers: (() => void)[] = [];
+    fakeEngine.on("appCheckUpdates", () => []).on("appStoreList", () => (fakeEngine.callsTo("appStoreList").length === 1 ? []
+      : new Promise<AppStoreSummary[]>((resolve) => answers.push(() => resolve([])))));
+    renderApp(<Apps />, { route: "/apps" });
+    expect(await screen.findAllByTestId("installed-app")).toHaveLength(2);
+    await waitFor(() => expect(fakeEngine.callsTo("appCheckUpdates")).toHaveLength(1));
+    await settle();
+    await act(async () => { fakeEngine.emit({ kind: "apps-checked", stores: true }); });
+    await waitFor(() => expect(answers).toHaveLength(1));
+    for (let tell = 0; tell < 4; tell++) await act(async () => { fakeEngine.emit({ kind: "apps-checked", stores: true }); });
+    await settle();
+    expect(answers).toHaveLength(1);
+    // The read on its way may have read before what they told: one more, for all of them.
+    await act(async () => { answers[0]!(); });
+    await waitFor(() => expect(answers).toHaveLength(2));
+    await act(async () => { answers[1]!(); });
+    await settle();
+    expect(fakeEngine.callsTo("appStoreList")).toHaveLength(3);
+  });
+});

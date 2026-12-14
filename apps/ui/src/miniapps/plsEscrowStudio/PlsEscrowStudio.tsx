@@ -147,6 +147,8 @@ export function PlsEscrowStudio({
   // Each line said (a status, a failed Copy or send) counted, and the line keyed on it: a second Copy, or the same send
   // failure again, is then a new line, read out again. The same words left in place say nothing to a screen reader.
   const [said, setSaid] = useState(0);
+  // Where Protected Payment, hidden under Developer tools, says what its request comes to (sent, or an invitee's no).
+  const [paymentNotices, setPaymentNotices] = useState<HTMLDivElement | null>(null);
 
   // Market directory sources: seeded BIP-340 demo listings + chat/group message scans + user imports/publications
   const [marketEntries, setMarketEntries] = useState<readonly unknown[]>(() => [...getSeededDemoMarketListings()]);
@@ -564,6 +566,7 @@ export function PlsEscrowStudio({
           onClose={onClose}
           s={s}
           language={language}
+          noticeSlot={mode === "simple" ? null : paymentNotices}
         />
       </div>
       {mode === "advanced" && (
@@ -617,6 +620,9 @@ export function PlsEscrowStudio({
               </p>
             )}
           </div>
+
+          {/* Protected Payment's own notices, outside its hidden body so they are seen and read out here too. */}
+          <div ref={setPaymentNotices} data-testid="pls-studio-payment-notices" className="min-w-0 space-y-3.5" />
 
           {/* 4-View Navigation Tabs. A column holds a tab's longest word (Italian "Controversia", 4.7rem) and its
               padding, about 6rem; sized in rem, a larger text size gives fewer columns: 2x2 on a phone, one column
