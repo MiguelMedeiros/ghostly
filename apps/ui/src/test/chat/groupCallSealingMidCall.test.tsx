@@ -233,4 +233,31 @@ describe("Sealing turned on or off by the admin during a group call", () => {
     expect(screen.getByTestId("group-call")).toBeInTheDocument();
     expect(screen.queryByTestId("group-call-problem")).toBeNull();
   });
+
+  it("turned off: a member who muted joins the unsealed room muted", async () => {
+    canSeal();
+    fakeEngine.on("groupCallKey", () => callKey(1, 5));
+    const view = await inCall(SEALED);
+    await waitFor(() => expect(FakeRoom.rooms[0].localParticipant.isMicrophoneEnabled).toBe(true));
+    await view.user.click(screen.getByTestId("group-call-mic"));
+    expect(FakeRoom.rooms[0].localParticipant.isMicrophoneEnabled).toBe(false);
+
+    adminSets(view, OPEN);
+    await waitFor(() => expect(FakeRoom.rooms[1]?.connect).toHaveBeenCalled());
+    await settle();
+    expect(sealedRooms()).toEqual([true, false]);
+    expect(FakeRoom.rooms[1].localParticipant.setMicrophoneEnabled).not.toHaveBeenCalled();
+    expect(screen.getByTestId("group-call")).toBeInTheDocument();
+  });
+
+  it("turned off: a member with the mic on keeps it on in the unsealed room", async () => {
+    canSeal();
+    fakeEngine.on("groupCallKey", () => callKey(1, 5));
+    const view = await inCall(SEALED);
+    await waitFor(() => expect(FakeRoom.rooms[0].localParticipant.isMicrophoneEnabled).toBe(true));
+
+    adminSets(view, OPEN);
+    await waitFor(() => expect(FakeRoom.rooms[1]?.localParticipant.setMicrophoneEnabled).toHaveBeenCalledWith(true, expect.anything()));
+    expect(sealedRooms()).toEqual([true, false]);
+  });
 });

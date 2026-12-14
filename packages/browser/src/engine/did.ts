@@ -24,6 +24,11 @@ interface StoredProfileDid {
   listed: string[];
   /** The last packet out there (base64url relay payload), re-put unchanged until the document changes. */
   published?: { payload: string; seq: number; at: number };
+  /**
+   * The newest sequence number ever signed, saved before its put: a put that failed here may still be out there, and
+   * `published` (older) must not go out again under it.
+   */
+  signed?: number;
 }
 
 export interface ProfileDidHost {
@@ -273,13 +278,16 @@ export class ProfileDid {
       const packet = encodeDidDhtPacket(this.document());
       let payload: Uint8Array;
       let seq: number;
-      if (previous && this.samePacket(previous.payload)) {
+      const signed = Math.max(this.signedSeq, this.stored.signed ?? 0);
+      if (previous && previous.seq >= signed && this.samePacket(previous.payload)) {
         // Unchanged: the same signed packet again, which a DHT node or relay takes as a refresh, not an update.
         payload = fromBase64Url(previous.payload);
         seq = previous.seq;
       } else {
-        seq = Math.max(Math.floor(Date.now() / 1000), (previous?.seq ?? 0) + 1);
+        // A newer packet signed since `previous` (its put failed here, but a relay may have kept it) is passed too.
+        seq = Math.max(Math.floor(Date.now() / 1000), (previous?.seq ?? 0) + 1, signed + 1);
         payload = signDidDhtPacket(identityFromSeed(await this.unsealed()), packet, seq);
+        await this.save(stored => ({ ...stored!, signed: Math.max(stored!.signed ?? 0, seq) }));
       }
       this.signedSeq = Math.max(this.signedSeq, seq);
       await this.host.publish(toZ32(this.publicKey()), payload);
@@ -303,8 +311,9 @@ export class ProfileDid {
     this.stop();
     const previous = this.stored?.published;
     // Ever published: saved, or signed and still on its way (its save never comes now).
-    if (!this.stored || (!previous && this.signedSeq === 0)) return;
-    const seq = Math.max(Math.floor(Date.now() / 1000), (previous?.seq ?? 0) + 1, this.signedSeq + 1);
+    const signed = Math.max(this.signedSeq, this.stored?.signed ?? 0);
+    if (!this.stored || (!previous && signed === 0)) return;
+    const seq = Math.max(Math.floor(Date.now() / 1000), (previous?.seq ?? 0) + 1, signed + 1);
     const identity = identityFromSeed(fromBase64Url(await openSecret(this.stored.seed, SEED_AT)));
     await this.host.publish(toZ32(this.publicKey()), signDidDhtPacket(identity, encodeDidDhtDeactivated(this.publicKey()), seq));
   }

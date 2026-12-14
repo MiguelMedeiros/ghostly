@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
+import { sanitizeDisplayText } from "@ghostly/core";
 import type { CompanionPeerDeviceView, CompanionStatusView } from "@ghostly/browser/shared/types";
 import { useI18n } from "../../contexts/I18nContext";
 import { useSettings } from "../../contexts/SettingsContext";
@@ -16,6 +17,30 @@ import { DeviceGlyph } from "./DeviceGlyph";
 
 const REFRESH_MS = 5_000;
 type ProtectedAction = "pair" | "reveal" | "copy";
+/** What Save companion asks before it pairs: the device and what it gets, then a replaced secret or a revoked device. */
+type PairConfirm = "pair" | "secret" | "revoked";
+type PairFlags = { replaceSecret?: boolean; readmitRevoked?: boolean };
+
+const CODE_PREFIX = "ghostly-companion:v1:";
+
+/** The name a pasted pairing code carries, to show before pairing; null when it has none or is not a code. */
+function nameInCode(text: string): string | null {
+  try {
+    if (text.startsWith("{")) {
+      const name = (JSON.parse(text) as { name?: unknown }).name;
+      return typeof name === "string" ? sanitizeDisplayText(name, 64) ?? null : null;
+    }
+    // `ghostly-companion:v1:<secret>:<key>:<role>[:<name>]` (engine/companionPeer.ts `encodeCompanionPairingCode`).
+    if (!text.startsWith(CODE_PREFIX)) return null;
+    const parts = text.slice(CODE_PREFIX.length).split(":");
+    const encoded = parts.length === 4 ? parts[3] : undefined;
+    if (!encoded) return null;
+    const bytes = Uint8Array.from(atob(encoded.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+    return sanitizeDisplayText(new TextDecoder().decode(bytes), 64) ?? null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * `takeFocus`: Profile's Pair companion opened it, and that button went with it: the focus goes to the code field once
@@ -39,6 +64,9 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
   const [codeOrKey, setCodeOrKey] = useState("");
   const [sharedSecret, setSharedSecret] = useState("");
   const [peerName, setPeerName] = useState("");
+  // While a confirm step is open the fields are read-only: its answer is for the code it asked about.
+  const [pairConfirm, setPairConfirm] = useState<PairConfirm | null>(null);
+  const pairFlags = useRef<PairFlags>({});
   const [busy, setBusy] = useState(false);
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
@@ -54,21 +82,38 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
   const focusOnLoad = useRef(takeFocus);
   const [landing, setLanding] = useState<string | null>(null);
   useFocusLanding(landing, () => setLanding(null));
-  // Save companion and Cancel close the form, Confirm revoke takes its row: the focus goes to Pair companion.
-  useFocusKept(box, () => box.current?.querySelector<HTMLElement>("[data-testid=companion-pair-open]") ?? null);
+  // Save companion gives way to its confirm step and that step's Cancel back to it; pairing, Cancel and Confirm revoke
+  // close the form or take its row: the focus goes to Pair companion.
+  useFocusKept(box, () => {
+    for (const id of ["companion-pair-confirm-submit", "companion-pair-submit", "companion-pair-open"]) {
+      const el = box.current?.querySelector<HTMLElement>(`[data-testid=${id}]`);
+      if (el) return el;
+    }
+    return null;
+  });
 
   const needsPassword = Boolean(passwordHash && unlockedForHash !== passwordHash);
 
-  const loadStatus = useCallback(async (includeSecret = false) => {
+  // The error a 5 s background refresh put up: the next one that works takes it away. An error an action put up
+  // (pair, sync, toggle, ...) is another object and stays until the person does something else.
+  const refreshError = useRef<Problem | null>(null);
+  const loadStatus = useCallback(async (includeSecret = false, background = false) => {
     try {
       const next = await engine.call("companionStatus", includeSecret ? { showSecret: true } : {});
       setStatus(next);
+      if (background && refreshError.current) {
+        const was = refreshError.current;
+        refreshError.current = null;
+        setError((shown) => (shown === was ? null : shown));
+      }
       if (includeSecret) {
         setRevealedCode(next.pairingCode);
       }
       return next;
     } catch (cause) {
-      setError(problemText(cause, t));
+      const problem = problemText(cause, t);
+      if (background) refreshError.current = problem;
+      setError(problem);
       return null;
     }
   }, [t]);
@@ -92,7 +137,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
     if (!status?.enabled) return;
     // Never refetch secrets on background status polls; keep `revealedCode` in component state until hidden or rotated.
     const timer = setInterval(() => {
-      void loadStatus(false);
+      void loadStatus(false, true);
     }, REFRESH_MS);
     return () => clearInterval(timer);
   }, [status?.enabled, loadStatus]);
@@ -118,6 +163,14 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
     }
   };
 
+  const clearPairForm = () => {
+    setCodeOrKey("");
+    setSharedSecret("");
+    setPeerName("");
+    setPairConfirm(null);
+    pairFlags.current = {};
+  };
+
   const executePair = async () => {
     const trimmed = codeOrKey.trim();
     if (!trimmed) return;
@@ -131,25 +184,45 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
         ...(sharedSecret.trim() ? { deviceSetSecret: sharedSecret.trim() } : {}),
         ...(peerName.trim() ? { name: peerName.trim() } : {}),
         ...(showSecret ? { showSecret: true } : {}),
+        ...pairFlags.current,
       });
       setStatus(next);
       if (showSecret) setRevealedCode(next.pairingCode);
-      setCodeOrKey("");
-      setSharedSecret("");
-      setPeerName("");
+      clearPairForm();
       setPairingOpen(false);
     } catch (cause) {
-      setError(problemText(cause, t));
+      // The engine pairs over what is already paired only once asked: ask, then Save again with the answer.
+      const message = cause instanceof Error ? cause.message : String(cause);
+      const ask: PairConfirm | null = message.startsWith("companion-replaces-secret:")
+        ? "secret"
+        : message.startsWith("companion-revoked-device:") ? "revoked" : null;
+      if (ask) {
+        setPairConfirm(ask);
+        setLanding("[data-testid=companion-pair-confirm-submit]");
+      } else {
+        setPairConfirm(null);
+        setError(problemText(cause, t));
+      }
     } finally {
       setBusy(false);
     }
   };
 
-  const submitPair = async (e: React.FormEvent) => {
+  const submitPair = (e: React.FormEvent) => {
     e.preventDefault();
     if (busy) return;
     if (!codeOrKey.trim()) return;
+    pairFlags.current = {};
+    setError(null);
+    setPairConfirm("pair");
+    setLanding("[data-testid=companion-pair-confirm-submit]");
+  };
+
+  const confirmPair = async () => {
+    if (pairConfirm === "secret") pairFlags.current = { ...pairFlags.current, replaceSecret: true };
+    if (pairConfirm === "revoked") pairFlags.current = { ...pairFlags.current, readmitRevoked: true };
     if (needsPassword) {
+      setPairConfirm(null);
       setLockError(null);
       setPendingAction("pair");
       return;
@@ -250,6 +323,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
     if (showSecret) {
       setShowSecret(false);
       setRevealedCode(null);
+      setStatus((was) => (was ? { ...was, deviceSetSecret: null, pairingCode: null } : was));
       return;
     }
     if (needsPassword) {
@@ -290,6 +364,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
   };
 
   const peers: CompanionPeerDeviceView[] = status?.companions ?? [];
+  const confirmName = pairConfirm === "pair" ? sanitizeDisplayText(peerName.trim(), 64) ?? nameInCode(codeOrKey.trim()) : null;
   const scopeCount = status ? Object.keys(status.scopes).length : 0;
 
   return (
@@ -326,7 +401,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
       {status?.rePairNeeded && status.rePairNeeded.length > 0 && (
         <div className="px-4 py-3">
           <Notice tone="warning" testId="companion-repair-notice">
-            {t("devices.companion.rePairNotice", { devices: status.rePairNeeded.join(", ") })}
+            {t("devices.companion.rePairNotice", { devices: status.rePairNeeded.map((name) => `\u2068${name}\u2069`).join(", ") })}
           </Notice>
         </div>
       )}
@@ -485,6 +560,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
               <input
                 id="companion-code-field"
                 data-testid="companion-input-code"
+                readOnly={pairConfirm !== null}
                 className={`${input} w-full`}
                 placeholder={t("devices.companion.codePlaceholder")}
                 value={codeOrKey}
@@ -502,6 +578,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
                   id="companion-secret-field"
                   type="password"
                   data-testid="companion-input-secret"
+                  readOnly={pairConfirm !== null}
                   className={`${input} w-full`}
                   placeholder={t("devices.companion.secretPlaceholder")}
                   value={sharedSecret}
@@ -516,6 +593,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
                 <input
                   id="companion-name-field"
                   data-testid="companion-input-name"
+                  readOnly={pairConfirm !== null}
                   className={`${input} w-full`}
                   placeholder={t("devices.companion.namePlaceholder")}
                   value={peerName}
@@ -525,24 +603,78 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
               </div>
             </div>
             <p className="text-xs text-text-muted">{t("devices.companion.walletSafetyNote")}</p>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="submit"
-                variant="primary"
-                data-testid="companion-pair-submit"
-                disabled={busy || !codeOrKey.trim()}
-              >
-                {t("devices.companion.pairSubmit")}
-              </Button>
-              <Button
-                type="button"
-                data-testid="companion-pair-cancel"
-                disabled={busy}
-                onClick={() => setPairingOpen(false)}
-              >
-                {t("common.cancel")}
-              </Button>
-            </div>
+            {pairConfirm ? (
+              <div data-testid="companion-pair-confirm" data-step={pairConfirm} className="space-y-3">
+                <Notice
+                  tone="warning"
+                  testId="companion-pair-confirm-notice"
+                  title={
+                    pairConfirm === "pair"
+                      ? confirmName
+                        ? <>{t("devices.companion.confirmPairNamed")} <bdi data-testid="companion-pair-confirm-name">{confirmName}</bdi></>
+                        : t("devices.companion.confirmPairUnnamed")
+                      : pairConfirm === "secret"
+                        ? t("devices.companion.confirmReplaceSecret")
+                        : t("devices.companion.confirmRevoked")
+                  }
+                  next={
+                    pairConfirm === "pair"
+                      ? t("devices.companion.confirmPairBody")
+                      : pairConfirm === "secret"
+                        ? t("devices.companion.confirmReplaceSecretNext")
+                        : t("devices.companion.confirmRevokedNext")
+                  }
+                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant={pairConfirm === "pair" ? "primary" : "danger"}
+                    data-testid="companion-pair-confirm-submit"
+                    disabled={busy}
+                    onClick={() => void confirmPair()}
+                  >
+                    {pairConfirm === "pair"
+                      ? t("devices.companion.confirmPairSubmit")
+                      : pairConfirm === "secret"
+                        ? t("devices.companion.confirmReplaceSecretSubmit")
+                        : t("devices.companion.confirmRevokedSubmit")}
+                  </Button>
+                  <Button
+                    type="button"
+                    data-testid="companion-pair-confirm-cancel"
+                    disabled={busy}
+                    onClick={() => {
+                      setPairConfirm(null);
+                      setLanding("[data-testid=companion-pair-submit]");
+                    }}
+                  >
+                    {t("common.cancel")}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="submit"
+                  variant="primary"
+                  data-testid="companion-pair-submit"
+                  disabled={busy || !codeOrKey.trim()}
+                >
+                  {t("devices.companion.pairSubmit")}
+                </Button>
+                <Button
+                  type="button"
+                  data-testid="companion-pair-cancel"
+                  disabled={busy}
+                  onClick={() => {
+                    clearPairForm();
+                    setPairingOpen(false);
+                  }}
+                >
+                  {t("common.cancel")}
+                </Button>
+              </div>
+            )}
           </form>
         </Block>
       )}

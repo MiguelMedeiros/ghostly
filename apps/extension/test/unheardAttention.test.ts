@@ -37,7 +37,7 @@ beforeEach(async () => {
 let n = 0;
 const event = (fields: Partial<AttentionEvent> = {}): AttentionEvent => ({ id: `message:link-a:m${++n}`, type: "message", at: Date.now(), linkId: "link-a", ...fields });
 
-const created = () => world.callsTo("notifications.create") as [string, { message: string; title: string }][];
+const created = () => world.callsTo("notifications.create") as [string, { message: string; title: string; silent: boolean }][];
 const asked = () => world.callsTo("runtime.sendMessage").filter(([m]) => (m as { type?: string }).type === "notify");
 
 /** The peer hears an event; `shown`: wait until the worker showed it (the first loads the profile's words). */
@@ -64,7 +64,8 @@ describe("a message with no Ghostly tab open", () => {
     await hear({}, true);
     expect(created()).toHaveLength(1);
     const [id, options] = created()[0]!;
-    expect(options).toMatchObject({ title: "Ghostly", message: "New message", silent: true });
+    // No tab played the message's sound: the notification asks for the system's.
+    expect(options).toMatchObject({ title: "Ghostly", message: "New message", silent: false });
     // The peer asked; the worker, which alone has `chrome.notifications`, showed it.
     expect(asked()).toHaveLength(1);
     expect(world.session.get(`notice:${id}`)).toBe(CHAT);
@@ -84,6 +85,18 @@ describe("a message with no Ghostly tab open", () => {
     await hear({ type: "reaction", linkId: "group:g1" }, true);
     expect(world.notices.size).toBe(2);
     expect(created().at(-1)![1].message).not.toBe("Nova mensagem");
+  });
+
+  /** No tab plays a sound for it, so the notification is not silent where a tab's sound would have played. */
+  it("sounds as a tab would have: once a burst, not for a reaction, not with Sounds off", async () => {
+    await hear({}, true);
+    await hear({}, true);
+    // A mention is heard inside a burst of messages, as in a tab.
+    await hear({ linkId: "group:g1", mention: true }, true);
+    await hear({ type: "reaction", linkId: "group:g2" }, true);
+    world.storage.set("ghostly_app_settings", JSON.stringify({ language: "en", notifications: { soundEnabled: false, systemEnabled: true } }));
+    await hear({ linkId: "group:g3" }, true);
+    expect(created().map(([, options]) => options.silent)).toEqual([false, true, false, true, true]);
   });
 
   it("nothing when Settings → Notifications is off", async () => {

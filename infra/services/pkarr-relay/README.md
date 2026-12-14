@@ -64,7 +64,7 @@ Returns `200` while running and `503` while shutting down. Does not expose live 
 Compatible with standard Pkarr relays:
 
 - `GET /:z32` (optional `?policy=NetworkOnly` to bypass the local cache): returns `200 application/octet-stream` with raw signed Pkarr bytes (`<64B signature><8B big-endian timestamp><DNS packet>`), `404` when absent, `400` for an invalid z32 key, `502`/`503` when all upstreams fail or have open circuit breakers.
-- `PUT /:z32`: accepts raw signed Pkarr bytes (84 to 1,072 bytes). Validates key, size, Ed25519 signature, and monotonic timestamp (using a 10-minute future skew cap). Returns `204` on success, `400`/`413` on invalid or oversize input, `409` on stale timestamp, `502`/`503` on upstream failure. Newer packets are cached and fanned out immediately to active push subscribers.
+- `PUT /:z32`: accepts raw signed Pkarr bytes (84 to 1,072 bytes). Validates key, size, Ed25519 signature, and monotonic timestamp (using a 10-minute future skew cap; a sequence below 2020-01-01 in microseconds is a counter, not a time, and is ordered by plain sequence). Returns `204` on success, `400`/`413` on invalid or oversize input, `409` on stale timestamp, `502`/`503` on upstream failure. Newer packets are cached and fanned out immediately to active push subscribers.
 
 ### Batch GET: `POST /batch` and `GET /batch?keys=...`
 
@@ -181,6 +181,7 @@ Every limit in `DEFAULT_LIMITS` can be overridden with `GHOSTLY_RELAY_<SCREAMING
 | `GHOSTLY_RELAY_BURST_BYTES_PER_IP` | `262144` (256 KiB) | Burst per-IP byte budget for inbound and outbound traffic (never reset on reconnect). |
 | `GHOSTLY_RELAY_NEW_KEYS_PER_MINUTE_PER_IP` | `128` | Max unseen (new) keys one IP may introduce per minute via `PUT` or `PUT /batch`. |
 | `GHOSTLY_RELAY_KEY_CHECKS_PER_MINUTE_PER_IP` | `1024` | Max uncached Ed25519 curve checks one IP may trigger per minute across HTTP, WS, and SSE (syntax and key-count caps run before curve math). |
+| `GHOSTLY_RELAY_KEY_CHECKS_PER_MINUTE` | `8192` | Max uncached Ed25519 curve checks per minute over all addresses (about 1 s of one core); past it, uncached keys get `503` + `Retry-After` (a WS `subscribe` gets `rate_limited`) while held and cached keys keep being served. |
 | `GHOSTLY_RELAY_MAX_CACHE_ENTRIES` | `10000` | Max cached packets held in Segmented LRU memory (20% one-shot probation, 80% established protected). |
 | `GHOSTLY_RELAY_MAX_HIGH_WATER_ENTRIES` | `160000` | Max per-key monotonic high-water marks held in Segmented LRU memory (scales to `16x` `maxCacheEntries` when only cache size is overridden). |
 | `GHOSTLY_RELAY_CACHE_TTL_MS` | `300000` (5 min) | Cache TTL before refreshing from upstream (unused in standalone mode, where records stay until SLRU eviction). |

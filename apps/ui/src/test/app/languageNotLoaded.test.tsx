@@ -64,6 +64,44 @@ describe("a language whose file does not load", () => {
     expect(screen.queryByTestId("settings-language-not-loaded")).not.toBeInTheDocument();
   });
 
+  it("gives the focus to the Language select when Try again brings it, not to the page", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { user } = await appWhosePortugueseFails(1);
+    await choosePortuguese(user);
+    const retry = within(await screen.findByTestId("settings-language-not-loaded")).getByRole("button", { name: "Try again" });
+    retry.focus();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("heading", { name: "Aparência" })).toBeInTheDocument();
+    expect(screen.queryByTestId("settings-language-not-loaded")).not.toBeInTheDocument();
+    expect(screen.getByTestId("settings-language")).toHaveFocus();
+  });
+
+  it("gives the focus to the Language select when it comes by itself while Reload has it", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { user } = await appWhosePortugueseFails(2);
+    await choosePortuguese(user);
+    const notice = await screen.findByTestId("settings-language-not-loaded");
+    await user.click(within(notice).getByRole("button", { name: "Try again" }));
+    within(notice).getByRole("button", { name: "Reload" }).focus();
+    act(() => { window.dispatchEvent(new Event("online")); });
+    expect(await screen.findByRole("heading", { name: "Aparência" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("settings-language")).toHaveFocus());
+  });
+
+  it("leaves the focus where the person put it when the language comes by itself", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { user } = await appWhosePortugueseFails(1);
+    await choosePortuguese(user);
+    const notice = await screen.findByTestId("settings-language-not-loaded");
+    within(notice).getByRole("button", { name: "Try again" }).focus();
+    // Tabbed out of the line onto the next control before the network came back.
+    const motion = screen.getByTestId("settings-reduce-motion");
+    motion.focus();
+    act(() => { window.dispatchEvent(new Event("online")); });
+    expect(await screen.findByRole("heading", { name: "Aparência" })).toBeInTheDocument();
+    expect(motion).toHaveFocus();
+  });
+
   it("is asked for again when the network is back", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const { user } = await appWhosePortugueseFails(1);

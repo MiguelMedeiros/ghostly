@@ -227,16 +227,16 @@ for (const language of ["en", "ar"]) {
     }, language);
     await page.reload();
     await expect(page.locator("html")).toHaveAttribute("dir", language === "ar" ? "rtl" : "ltr");
-    for (const [field, address] of [
-      // Over 126 characters: "Use a shorter relay address: <address>".
-      ["network-hyperdht-relay", `wss://${"a".repeat(130)}.example.org`],
-      // "Use an https:// relay address: <address>".
-      ["network-push-relay", `http://${"push".repeat(15)}.example.org/push`],
+    for (const [field, address, shown] of [
+      // Over 126 characters: "Use a shorter relay address: <shown>" (shownAddress caps at 32 characters past the scheme).
+      ["network-hyperdht-relay", `wss://${"a".repeat(130)}.example.org`, `wss://${"a".repeat(32)}…`],
+      // "Use an https:// relay address: <shown>".
+      ["network-push-relay", `http://${"push".repeat(15)}.example.org/push`, `http://${"push".repeat(8)}…`],
     ] as const) {
       await page.getByTestId(field).fill(address);
       await page.getByTestId("network-save").click();
       const error = page.getByTestId("network-error");
-      await expect(error).toContainText(address);
+      await expect(error).toContainText(shown);
       const fits = await error.evaluate((line) => {
         const card = line.parentElement!.getBoundingClientRect();
         const box = line.getBoundingClientRect();

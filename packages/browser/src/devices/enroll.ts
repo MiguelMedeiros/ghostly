@@ -10,6 +10,7 @@ import { distinctDeviceName } from "./rename";
 import { DeviceSetError, deviceIdentity, firstTurn, openTurnKeeper } from "./setup";
 import { createDeviceSigningKey, type DeviceSigningKey } from "./signingKey";
 import { MAX_DEVICES, MAX_UNFINISHED_GRANTS, type DeviceRecord, type DeviceSlot, type UnfinishedGrant } from "./state";
+import { grantedNetwork } from "./network";
 import { amendDevice, enrollDevice, readDeviceRecord } from "./store";
 import { adoptedSet, deviceSetOf, type TurnKeeper } from "./turn";
 
@@ -591,7 +592,7 @@ export class EnrollJoiner extends Enrollment {
       // network settings as the active device has them.
       await enrollDevice(this.options.profile, "standby", {
         d: toBase64Url(grant.d), deviceSet: recordSlots(grant.set), ownSlot: grant.ownSlot, activeSlot: grant.inviterSlot,
-        turn: grant.turn, rev: grant.rev, signingKey: this.key.kind, ...(grant.network ? { network: grant.network } : {}),
+        turn: grant.turn, rev: grant.rev, signingKey: this.key.kind, ...(grant.network ? { network: grantedNetwork(grant.network) } : {}),
       });
       this.committed = true;
       this.crash("joiner:after-write");
