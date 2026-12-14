@@ -29,7 +29,9 @@ async function tabWalk(page: Page, max = 80): Promise<Stop[]> {
       const outlined = (s: CSSStyleDeclaration) => s.outlineStyle !== "none" && parseFloat(s.outlineWidth) >= 1;
       const own = getComputedStyle(el);
       const frame = el.parentElement ? getComputedStyle(el.parentElement) : null;
-      const marked = outlined(own) || own.boxShadow !== "none" || (!!frame && outlined(frame));
+      // A field hidden for its label's sake (`sr-only`) is clipped to nothing, its own mark with it: only its label's shows.
+      const clipped = own.clipPath === "inset(50%)";
+      const marked = (!clipped && (outlined(own) || own.boxShadow !== "none")) || (!!frame && outlined(frame));
       const label = el.getAttribute("data-testid") ?? el.getAttribute("aria-label") ?? el.getAttribute("placeholder") ?? (el.textContent ?? "").trim().slice(0, 30);
       return { name: `${el.tagName.toLowerCase()} "${label}"`, marked, style: `outline ${own.outlineStyle} ${own.outlineWidth}, box-shadow ${own.boxShadow}` };
     });
@@ -68,6 +70,15 @@ test("every Tab stop on the first-run home and in Settings shows the focus, in f
     return { own: own.outlineStyle, frame: frame.outlineStyle, frameWidth: parseFloat(frame.outlineWidth) };
   });
   expect(marks).toEqual({ own: "none", frame: "solid", frameWidth: 2 });
+
+  // Join, from the first-run home: its Open image is a file field hidden in its label, which draws the mark.
+  await page.getByTestId("home-chat-actions").getByRole("button", { name: "Join" }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  const join = await tabWalk(page);
+  expect(join.some(s => s.name.includes("Open image"))).toBe(true);
+  expect.soft(unmarked(join), `Join, forced colors (${join.length} stops)`).toEqual([]);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toBeHidden();
 
   await page.goto("/#/settings");
   await expect(page.getByTestId("settings-reduce-motion")).toBeVisible();

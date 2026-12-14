@@ -33,21 +33,24 @@ it("a run that leaves the saved chats unstarted reads their newest rows at start
   await fileStore.put({ id: file, linkId: "chat-1", blob: new Blob(["hello"]), createdAt: 1, direction: "out", wireId: "w1",
     transfer: { state: "transferring", transferred: 2, size: 5 } });
   const read: string[] = [];
-  const whole = db.getMessages.bind(db);
-  vi.spyOn(db, "getMessages").mockImplementation(async (linkId, ...rest) => {
-    if (linkId.startsWith("chat-")) read.push(linkId);
-    return whole(linkId, ...rest);
+  const whole = vi.spyOn(db, "getMessages");
+  const paged = db.getMessagePage.bind(db);
+  vi.spyOn(db, "getMessagePage").mockImplementation(async (linkId, opts) => {
+    if (linkId.startsWith("chat-") && opts.limit > 1) read.push(linkId);
+    return paged(linkId, opts);
   });
   node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() },
     { transport: fixture as never, automaticWallets: false, nativeTransports: {}, deferChats: true });
   await node.start();
   expect(read).toEqual([]);
+  expect(whole).not.toHaveBeenCalled();
   // The chat list's order is there all the same: each chat's newest message.
   expect(Object.fromEntries(node.getState().links.map(l => [l.id, l.lastMessageAt]))).toEqual({ "chat-0": 1002, "chat-1": 2002, "chat-2": 3002 });
   expect(node.getState().transfers[file]).toBeUndefined();
 
   await Promise.all([node.startDeferredChat("chat-1"), node.startDeferredChat("chat-1")]);
   expect(read).toEqual(["chat-1"]);
+  expect(whole).not.toHaveBeenCalled();
   expect(node.getState().transfers[file]).toMatchObject({ state: "failed", error: "Transfer interrupted. Retry when connected." });
   expect(node.getState().links.find(l => l.id === "chat-1")?.lastMessageAt).toBe(2002);
   // Started once, it is read no more.
@@ -55,20 +58,49 @@ it("a run that leaves the saved chats unstarted reads their newest rows at start
   expect(read).toEqual(["chat-1"]);
 }, 30000);
 
-it("a run that starts the saved chats reads each history at start, as before", async () => {
+it("a run that left the saved chats unstarted starts them all at once when asked, each history window read once", async () => {
+  await db.putSettings({ online: false, nick: "", relays: [], iceServers: [], mints: [], mintsInitialized: true });
+  for (let i = 0; i < 3; i++) {
+    await db.putLink(chat(i));
+    await db.putMessage({ linkId: `chat-${i}`, id: `m-${i}`, text: "hi", sender: "peer", timestamp: 1000 + i, via: "datalink" });
+  }
+  const read: string[] = [];
+  const whole = vi.spyOn(db, "getMessages");
+  const paged = db.getMessagePage.bind(db);
+  vi.spyOn(db, "getMessagePage").mockImplementation(async (linkId, opts) => {
+    if (linkId.startsWith("chat-") && opts.limit > 1) read.push(linkId);
+    return paged(linkId, opts);
+  });
+  node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() },
+    { transport: fixture as never, automaticWallets: false, nativeTransports: {}, deferChats: true });
+  await node.start();
+  // One named first (a one-shot's chat) is not read again.
+  await node.startDeferredChat("chat-0");
+  await node.startDeferredChats();
+  expect([...read].sort()).toEqual(["chat-0", "chat-1", "chat-2"]);
+  // None is left unstarted: naming one reads nothing more.
+  await node.readDeferredChat("chat-2");
+  await node.startDeferredChats();
+  expect(read).toHaveLength(3);
+  expect(whole).not.toHaveBeenCalled();
+}, 30000);
+
+it("a run that starts the saved chats hydrates each history window at start without whole-history scans", async () => {
   await db.putSettings({ online: false, nick: "", relays: [], iceServers: [], mints: [], mintsInitialized: true });
   for (let i = 0; i < 2; i++) {
     await db.putLink(chat(i));
     await db.putMessage({ linkId: `chat-${i}`, id: `m-${i}`, text: "hi", sender: "peer", timestamp: 1000 + i, via: "datalink" });
   }
   const read: string[] = [];
-  const whole = db.getMessages.bind(db);
-  vi.spyOn(db, "getMessages").mockImplementation(async (linkId, ...rest) => {
-    if (linkId.startsWith("chat-")) read.push(linkId);
-    return whole(linkId, ...rest);
+  const whole = vi.spyOn(db, "getMessages");
+  const paged = db.getMessagePage.bind(db);
+  vi.spyOn(db, "getMessagePage").mockImplementation(async (linkId, opts) => {
+    if (linkId.startsWith("chat-") && opts.limit > 1) read.push(linkId);
+    return paged(linkId, opts);
   });
   node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() },
     { transport: fixture as never, automaticWallets: false, nativeTransports: {} });
   await node.start();
   expect(new Set(read)).toEqual(new Set((await db.getLinks()).map(l => l.id)));
+  expect(whole).not.toHaveBeenCalled();
 }, 30000);

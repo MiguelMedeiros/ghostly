@@ -57,6 +57,12 @@ export interface VerifyContext {
   signal: AbortSignal;
   /** The only way `verify` may reach the network. Never call the global `fetch`. */
   fetch: IdentityFetch;
+  /**
+   * Set only for the person's own Check of a proof they are adding (`identities.complete`, in the engine), never for a
+   * contact's check: they may have just edited what the proof names (a did.json entry, a key), so a provider that keeps
+   * what it read for a while reads it again. Set where `verify` runs, which is not always where the add dialog runs.
+   */
+  own?: true;
 }
 
 export interface SubjectSpec {
@@ -80,7 +86,7 @@ export interface SubjectSpec {
 
 export interface SubjectPreview {
   /** Short facts, in order: "Method" → "did:web", "Keys" → "#key-1 (Ed25519)". */
-  facts: readonly { label: string; value: string }[];
+  facts: readonly { label: string; value: string; /** A machine token (a host, URL, key id), not a sentence: shown left to right in any language. */ code?: true }[];
   /** The ids of the signers that apply to this subject; every signer when omitted. */
   signers?: readonly string[];
 }

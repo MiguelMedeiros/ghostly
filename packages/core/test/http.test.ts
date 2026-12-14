@@ -157,6 +157,35 @@ describe("header hygiene", () => {
     ]);
   });
 
+  it("takes a shared sub-path's prefix off a cookie's Path, as off its requests and redirects", () => {
+    // The viewer sees an app shared at `http://127.0.0.1:8888/notes` at `/`: a cookie kept on `/notes` was never sent
+    // back to `/home`, so a login there did not stick.
+    const target = parseLocalTarget("http://127.0.0.1:8888/notes");
+    const cookies = (values: string[]) =>
+      sanitizeResponseHeaders(values.map((value) => ["set-cookie", value]), target, "http://127.0.0.1:8888/notes/login").map(([, value]) => value);
+    expect(cookies([
+      "sid=abc; Path=/notes; HttpOnly",
+      "a=1; path = /notes/; SameSite=Lax",
+      "b=2; Path=/notes/api",
+      "c=3; Path=/; Domain=localhost",
+      "d=4; Path=/other",
+      "e=5; Path=/notesX",
+      "f=6",
+      "g=7; Path=notes",
+    ])).toEqual([
+      "sid=abc; Path=/; HttpOnly",
+      "a=1; Path=/; SameSite=Lax",
+      "b=2; Path=/api",
+      "c=3; Path=/",
+      "d=4; Path=/",
+      "e=5; Path=/",
+      "f=6",
+      "g=7; Path=notes",
+    ]);
+    // At the root nothing is taken off.
+    expect(sanitizeResponseHeaders([["set-cookie", "sid=abc; Path=/notes"]], parseLocalTarget("localhost:3400"))).toEqual([["set-cookie", "sid=abc; Path=/notes"]]);
+  });
+
   it("serves a contact's response headers to a viewer only when they are headers: no CR, LF or NUL, a token name", () => {
     expect(
       viewerResponseHeaders([
@@ -438,6 +467,8 @@ describe("http over the data link", () => {
     const locations: Record<string, string> = {
       "/docs": "http://localhost:3400/docs/",
       "/relative": "next",
+      "/v4": "http://127.0.0.1:3400/login",
+      "/v4-other-port": "http://127.0.0.1:22/",
       "/out": "http://localhost:22/",
       "/far": "https://example.com/",
       "/sneaky": "//example.com/",
@@ -451,7 +482,9 @@ describe("http over the data link", () => {
     expect(redirect.status).toBe(307);
     expect(redirect.headers).toEqual([["location", "/docs/"]]);
     expect((await client.request("atlas", { method: "GET", path: "/relative" })).headers).toEqual([["location", "/next"]]);
-    for (const path of ["/out", "/far", "/sneaky"]) {
+    // An app whose base URL names the other loopback name: the same port on this machine, handed back as a path.
+    expect((await client.request("atlas", { method: "GET", path: "/v4" })).headers).toEqual([["location", "/login"]]);
+    for (const path of ["/v4-other-port", "/out", "/far", "/sneaky"]) {
       const blocked = await client.request("atlas", { method: "GET", path });
       expect(blocked.status, path).toBe(502);
       expect(blocked.headers).toContainEqual(["x-ghostly-error", "redirect-blocked"]);

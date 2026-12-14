@@ -12,6 +12,19 @@ import { jsonOut } from "./jsonOut";
  * that, so such a word is not offered: `instead` is said, an id that names the same thing or where the details hold it.
  */
 export function shellWord(word: string, instead: string): string {
+  return offered(word) ?? instead;
+}
+
+/**
+ * A path the person gave, as one word of a command line the way `shellWord` offers it, or null when it can't be offered.
+ * A relative path that starts with `-` is given as `./-…`, the same file or folder: as typed, the command would read
+ * it as an option (`Unknown option -myapp`). Only for a path: `./` before any other word names something else.
+ */
+export function shellPath(path: string): string | null {
+  return offered(path.startsWith("-") ? `./${path}` : path);
+}
+
+function offered(word: string): string | null {
   if (/^[\w@%+:,./-][\w@%+=:,./-]*$/.test(word)) return word;
-  return word.includes("'") || jsonOut(word) !== `"${word}"` ? instead : `'${word}'`;
+  return word.includes("'") || jsonOut(word) !== `"${word}"` ? null : `'${word}'`;
 }
