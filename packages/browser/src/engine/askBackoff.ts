@@ -13,9 +13,14 @@ export class AskBackoff<K = string> {
 
   constructor(private readonly firstMs: number, private readonly capMs: number) {}
 
-  /** Whether `key` may be asked now: never asked in this run, or its time came. */
+  /**
+   * Whether `key` may be asked now: never asked in this run, or its time came. A time further off than the wait it was
+   * given is a device clock set back (NTP, a manual change): it is due now, not held for the whole step, and `at` says
+   * so from here on.
+   */
   due(key: K, now: number): boolean {
     const pace = this.paces.get(key);
+    if (pace && pace.at - now > pace.wait) pace.at = now;
     return !pace || now >= pace.at;
   }
 
@@ -26,11 +31,12 @@ export class AskBackoff<K = string> {
 
   /**
    * `key` was asked and gave no answer (unreachable, an error, still pending). The next ask waits `firstMs` while
-   * `fast`, else twice the last wait, up to `capMs`. Returns that wait.
+   * `fast`, else twice the last wait, up to `capMs` (or a lower `cap` for this ask, for a key whose answer is close).
+   * Returns that wait.
    */
-  missed(key: K, now: number, fast = false): number {
+  missed(key: K, now: number, fast = false, cap = this.capMs): number {
     const last = this.paces.get(key)?.wait;
-    const wait = fast || last === undefined ? this.firstMs : Math.min(last * 2, this.capMs);
+    const wait = fast || last === undefined ? this.firstMs : Math.min(last * 2, cap, this.capMs);
     this.paces.set(key, { at: now + wait, wait });
     return wait;
   }

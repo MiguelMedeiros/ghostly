@@ -45,6 +45,17 @@ describe("a message arriving in a long chat", () => {
     expect(loadSession("chat-1")!.messages).toHaveLength(COUNT + 2);
   });
 
+  it("is told new from the ids that came, not from a set of every id the chat holds", () => {
+    const held = longChat();
+    const add = vi.spyOn(Set.prototype, "add");
+    addMessages("chat-1", [theirs(COUNT)], false, held);
+    const added = add.mock.calls.length;
+    vi.restoreAllMocks();
+    // It was the chat's 5,000 ids, one by one, for one row.
+    expect(added).toBeLessThan(10);
+    expect(loadSession("chat-1")!.messages).toHaveLength(COUNT + 1);
+  });
+
   it("one that was held up on its way still sorts in among the read ones, and the unread count starts from it", () => {
     const held = longChat();
     const late = theirs(COUNT, T + 10.5 * 1000);
@@ -65,11 +76,9 @@ describe("a message arriving in a long chat", () => {
 // covers: chat.paired.storage
 describe("a contact who rings and hangs up over and over", () => {
   /*
-   * A contact who rang and hung up over and over left two lines a call ("Incoming audio call", "Missed audio call") in
-   * the chat's stored copy, and none ever left: a paired chat's stored copy keeps its last `STORED_MESSAGES` rows of
-   * those the engine keeps, and a call's line is one only the page keeps. 9,000 calls were 18,000 stored rows, 3 M
-   * characters stringified on every later write, past WebKit's quota. A chat keeps its last call lines; older ones go
-   * from this device as a deleted message does, and the unread count stays right.
+   * A contact who rang and hung up over and over adds two page-only lines per call ("Incoming audio call", "Missed
+   * audio call") to the in-memory session. An engine-backed chat stores `messages: []` in localStorage, and in memory
+   * caps call lines at `CALL_LINES`, dropping older ones and keeping the unread count right.
    */
 
   const NOW = 1_800_000_000_000;
@@ -100,15 +109,16 @@ describe("a contact who rings and hangs up over and over", () => {
 
   const storedRows = () => (JSON.parse(localStorage.getItem("ghostly_chat")!) as ChatSession).messages;
 
-  it("leaves the chat's stored copy about as long as any chat's", async () => {
-    const { STORED_MESSAGES, CALL_LINES, loadSession } = await storage();
+  it("keeps zero engine messages in localStorage and caps stored and in-memory call lines at CALL_LINES", async () => {
+    const { CALL_LINES, loadSession } = await storage();
     await rungChat();
-    expect(storedRows().length).toBeLessThanOrEqual(STORED_MESSAGES + CALL_LINES);
-    // The latest lines stay, in the stored copy and in the chat.
+    expect(localStorage.getItem("ghostly_chat")!).not.toContain("message ");
+    expect(storedRows()).toHaveLength(CALL_LINES);
+    // The latest call lines stay in both the stored copy and the in-memory chat.
     const lines = loadSession("chat")!.messages.filter((m) => m.callEvent);
     expect(lines).toHaveLength(CALL_LINES);
     expect(lines[lines.length - 1]!.id).toBe(`system_call_call_missed_${NOW + N + (CALLS - 1) * 10}`);
-    expect(storedRows().filter((m) => m.callEvent)).toEqual(lines);
+    expect(storedRows()).toEqual(lines);
     // Every message the engine keeps is still in the chat.
     expect(loadSession("chat")!.messages.filter((m) => !m.callEvent)).toHaveLength(N);
   });
@@ -122,10 +132,10 @@ describe("a contact who rings and hangs up over and over", () => {
     await ring(CALLS);
     expect(getUnreadCount(loadSession("chat")!)).toBe(1);
 
-    // The page reloads: its stored copy only, until the engine brings back the whole history.
+    // The page reloads: its stored call lines keep the missed-call unread count before and after engine hydration.
     vi.resetModules();
     const again = await storage();
-    again.setEngineMessages("chat", new Set(messages.map((m) => m.id)));
+    again.setEngineMessages("chat", new Set([...messages.map((m) => m.id), "peer_new"]));
     expect(again.getUnreadCount(again.loadSession("chat")!)).toBe(1);
     again.addMessages("chat", messages, true);
     expect(again.getUnreadCount(again.loadSession("chat")!)).toBe(1);
@@ -135,11 +145,161 @@ describe("a contact who rings and hangs up over and over", () => {
 });
 
 // covers: chat.paired.storage
+describe("a long chat read back after a message came", () => {
+  /*
+   * An engine-backed chat stores `messages: []` in localStorage and holds its hydrated history in memory: message
+   * arrivals perform zero `localStorage.setItem` calls and zero older-row merges, while metadata updates written by
+   * another tab (`deletedIds`, `label`) reconcile cleanly into the in-memory session.
+   */
+
+  const NOW = 1_800_000_000_000;
+  const N = 3_000;
+  const storage = () => import("../../lib/storage");
+
+  /** A paired chat of N messages the engine keeps, stored by this page, and a message that came. */
+  async function longChat() {
+    const { addMessage, saveSession, setEngineMessages } = await storage();
+    const history: ChatMessage[] = Array.from({ length: N }, (_, i) => ({ id: `peer_${i}`, text: `message ${i}`, sender: "peer", timestamp: NOW + i }));
+    setEngineMessages("chat", new Set([...history.map((m) => m.id), "peer_new"]));
+    saveSession({ id: "chat", profile: "paired-chat/1", mySeedB64: "seed", peerPubKeyB64: "p".repeat(52), encKeyB64: "enc", messages: history, createdAt: NOW });
+    const writeSpy = vi.spyOn(localStorage, "setItem");
+    try {
+      addMessage("chat", { id: "peer_new", text: "back?", sender: "peer", timestamp: NOW + N });
+      expect(writeSpy).not.toHaveBeenCalled();
+    } finally {
+      writeSpy.mockRestore();
+    }
+    return history;
+  }
+
+  /** Counts each look at the id of an older row during `loadSession`. */
+  function watchOlder(history: ChatMessage[], skipTail: number) {
+    let looks = 0;
+    for (const row of history.slice(0, history.length - skipTail)) {
+      const id = row.id;
+      Object.defineProperty(row, "id", { enumerable: true, get: () => (looks++, id) });
+    }
+    return () => looks;
+  }
+
+  beforeEach(() => {
+    localStorage.clear();
+    vi.resetModules();
+  });
+
+  it("keeps messages out of localStorage and returns the whole in-memory session without scanning older rows", async () => {
+    const { loadSession } = await storage();
+    const history = await longChat();
+    const stored = JSON.parse(localStorage.getItem("ghostly_chat")!) as ChatSession;
+    expect(stored.messages).toEqual([]);
+    const looks = watchOlder(history, 1);
+    const chat = loadSession("chat")!;
+    expect(looks()).toBe(0);
+    expect(chat.older).toBeUndefined();
+    expect(chat.messages).toHaveLength(N + 1);
+    expect(chat.messages.map((m) => m.id)).toEqual([...history.map((m) => m.id), "peer_new"]);
+  });
+
+  it("leaves out an older row deleted since, here or by another page of the app", async () => {
+    const { loadSession } = await storage();
+    await longChat();
+    // Another page deleted one: its stored metadata names it, this page's in-memory rows filter it out.
+    const raw = JSON.parse(localStorage.getItem("ghostly_chat")!) as ChatSession;
+    localStorage.setItem("ghostly_chat", JSON.stringify({ ...raw, deletedIds: ["peer_5"] }));
+    const chat = loadSession("chat")!;
+    expect(chat.messages).toHaveLength(N);
+    expect(chat.messages.some((m) => m.id === "peer_5")).toBe(false);
+    expect(chat.messages[chat.messages.length - 1]!.id).toBe("peer_new");
+  });
+
+  it("reconciles metadata renamed by another page while keeping every in-memory message", async () => {
+    const { loadSession } = await storage();
+    await longChat();
+    const raw = JSON.parse(localStorage.getItem("ghostly_chat")!) as ChatSession;
+    localStorage.setItem("ghostly_chat", JSON.stringify({ ...raw, label: "Team room" }));
+    const chat = loadSession("chat")!;
+    expect(chat.label).toBe("Team room");
+    expect(chat.messages).toHaveLength(N + 1);
+  });
+});
+
+// covers: chat.paired.storage
+describe("a long open chat read back after one of its rows changed", () => {
+  /*
+   * The open chat reads its list through the page's one cache after every save. Engine-backed updates replace only the
+   * changed row in memory with zero localStorage writes or JSON parses, preserving object identity for every unchanged
+   * row; standalone sessions parsed from localStorage likewise preserve unchanged row identity (`keepRows`).
+   */
+
+  const NOW = 1_800_000_000_000;
+  const N = 3_000;
+  const storage = () => import("../../lib/storage");
+
+  beforeEach(() => {
+    localStorage.clear();
+    vi.resetModules();
+  });
+
+  /** A paired chat of N messages the engine keeps, stored and read back as the open chat does. */
+  async function openChat() {
+    const lib = await storage();
+    const history: ChatMessage[] = Array.from({ length: N }, (_, i) => ({ id: `peer_${i}`, text: `message ${i}`, sender: "peer", timestamp: NOW + i }));
+    lib.setEngineMessages("chat", new Set(history.map((m) => m.id)));
+    lib.saveSession({ id: "chat", profile: "paired-chat/1", mySeedB64: "seed", peerPubKeyB64: "p".repeat(52), encKeyB64: "enc", messages: history, createdAt: NOW });
+    return { ...lib, shown: lib.loadShownSession("chat")! };
+  }
+
+  async function change(at: number, row: (m: ChatMessage) => ChatMessage, note?: Partial<ChatSession>) {
+    const { saveSession, forgetShownSession, loadShownSession, sharedRows, sharedTail, shown } = { ...(await openChat()), ...(await import("../../lib/chatRows")) };
+    const messages = shown.messages.slice();
+    messages[at] = row(messages[at]!);
+    saveSession({ ...shown, ...note, messages });
+    forgetShownSession("chat");
+    const after = loadShownSession("chat")!;
+    return { before: shown.messages, after: after.messages, same: sharedRows(shown.messages, after.messages), tail: sharedTail(shown.messages, after.messages) };
+  }
+
+  it("keeps every other row's object after a reaction on an old message and the chat list's note of it", async () => {
+    const { before, after, same, tail } = await change(5, (m) => ({ ...m, reactions: { peer: { e: "👍", n: 1, at: NOW } } }), { lastSyncAt: NOW + N });
+    expect(after).toHaveLength(N);
+    expect(after[5]!.reactions).toBeDefined();
+    expect(same).toBe(5);
+    expect(tail).toBe(N - 6);
+    expect(after[N - 1]).toBe(before[N - 1]);
+  });
+
+  it("keeps every other row's object after a delivery mark on a recent message", async () => {
+    const { after, same, tail } = await change(N - 3, (m) => ({ ...m, delivery: "delivered" }));
+    expect(after[N - 3]!.delivery).toBe("delivered");
+    expect(same).toBe(N - 3);
+    expect(tail).toBe(2);
+  });
+
+  it("in standalone localStorage mode, hands out a new object for a stored row changed in place", async () => {
+    const lib = await storage();
+    const { sharedTail } = await import("../../lib/chatRows");
+    const count = 50;
+    const history: ChatMessage[] = Array.from({ length: count }, (_, i) => ({ id: `peer_${i}`, text: `message ${i}`, sender: "peer", timestamp: NOW + i }));
+    lib.saveSession({ id: "standalone", profile: "paired-chat/1", mySeedB64: "seed", peerPubKeyB64: "p".repeat(52), encKeyB64: "enc", messages: history, createdAt: NOW });
+    const shown = lib.loadShownSession("standalone")!;
+    const before = shown.messages.slice();
+    const mutated = shown.messages.slice();
+    mutated[count - 3] = Object.assign(mutated[count - 3]!, { delivery: "delivered" as const });
+    lib.saveSession({ ...shown, messages: mutated });
+    lib.forgetShownSession("standalone");
+    const after = lib.loadShownSession("standalone")!.messages;
+    expect(after[count - 3]!.delivery).toBe("delivered");
+    expect(after[count - 3]).not.toBe(before[count - 3]);
+    expect(sharedTail(before, after)).toBe(2);
+  });
+});
+
+// covers: chat.paired.storage
 describe("a long chat whose last rows are heavy", () => {
   /*
-   * A paired chat's stored copy kept its last `STORED_MESSAGES` rows whole, though the engine keeps them: a feed's link
-   * thumbnails (~25 K characters each) and an agent's texts edited 20 times rode in it, and every message that came wrote
-   * and parsed megabytes again. The copy stays about as long as any chat's; the chat still has every thumbnail and edit.
+   * A paired chat with 25 KB link thumbnails or 20x-edited messages keeps zero messages in localStorage (`messages: []`,
+   * under 300 characters), performs zero localStorage writes on message arrivals, leaks zero plaintext message text or
+   * thumbnails to localStorage, and still holds every thumbnail and edit in memory.
    */
 
   const NOW = 1_800_000_000_000;
@@ -151,7 +311,6 @@ describe("a long chat whose last rows are heavy", () => {
   function rows(kind: "links" | "edits"): ChatMessage[] {
     return Array.from({ length: N }, (_, i) => {
       const m: ChatMessage = { id: `peer_${i}`, text: `message ${i}`, sender: "peer", timestamp: NOW + i };
-      // 40 thumbnails among the last 200 rows; 25 texts edited 20 times.
       if (kind === "links" && i % 5 === 1) m.preview = { u: `https://news.example/${i}`, t: `Story ${i}`, s: "News", i: THUMB };
       if (kind === "edits" && i % 8 === 1) {
         const version = (k: number) => `Working on #${i}: ${"step ".repeat(240)}${k}`;
@@ -168,9 +327,15 @@ describe("a long chat whose last rows are heavy", () => {
     const { addMessage, saveSession, setEngineMessages } = await storage();
     const history = rows(kind);
     const session: ChatSession = { id: "chat", profile: "paired-chat/1", mySeedB64: "seed", peerPubKeyB64: "p".repeat(52), encKeyB64: "enc", messages: history, createdAt: NOW };
-    setEngineMessages("chat", new Set(history.map((m) => m.id)));
+    setEngineMessages("chat", new Set([...history.map((m) => m.id), "peer_new"]));
     saveSession(session);
-    addMessage("chat", { id: "peer_new", text: "back?", sender: "peer", timestamp: NOW + N });
+    const writeSpy = vi.spyOn(localStorage, "setItem");
+    try {
+      addMessage("chat", { id: "peer_new", text: "back?", sender: "peer", timestamp: NOW + N });
+      expect(writeSpy).not.toHaveBeenCalled();
+    } finally {
+      writeSpy.mockRestore();
+    }
     return history;
   }
 
@@ -179,17 +344,21 @@ describe("a long chat whose last rows are heavy", () => {
     vi.resetModules();
   });
 
-  it.each(["links", "edits"] as const)("keeps its stored copy about as long as any chat's (%s)", async (kind) => {
+  it.each(["links", "edits"] as const)("stores metadata only in localStorage while keeping every heavy row in memory (%s)", async (kind) => {
     const { loadSession } = await storage();
     const history = await arrival(kind);
-    expect(storedRaw().length).toBeLessThan(250_000);
+    expect(storedRaw().length).toBeLessThan(300);
+    expect(storedRaw()).not.toContain("message ");
+    expect(storedRaw()).not.toContain("Working on ");
+    expect(storedRaw()).not.toContain("data:image/jpeg");
     const stored = JSON.parse(storedRaw()) as ChatSession;
-    expect(stored.messages[stored.messages.length - 1]!.id).toBe("peer_new");
-    expect(stored.older! + stored.messages.length).toBe(N + 1);
+    expect(stored.messages).toEqual([]);
+    expect(stored.older).toBeUndefined();
     // This page's chat has every row, heavy parts included.
     const chat = loadSession("chat")!;
     expect(chat.messages).toHaveLength(N + 1);
     expect(chat.messages.slice(0, N)).toEqual(history);
+    expect(chat.messages[N]!.id).toBe("peer_new");
   });
 
   it("shows the thumbnails again once the engine's history is back after a reload", async () => {
@@ -197,11 +366,11 @@ describe("a long chat whose last rows are heavy", () => {
     vi.resetModules();
     const again = await storage();
     again.setEngineMessages("chat", new Set([...history.map((m) => m.id), "peer_new"]));
-    expect(again.loadSession("chat")!.messages.length).toBeLessThan(N + 1);
-    again.addMessages("chat", history, true);
+    expect(again.loadSession("chat")!.messages).toEqual([]);
+    again.addMessages("chat", [...history, { id: "peer_new", text: "back?", sender: "peer", timestamp: NOW + N }], true, undefined, true);
     const chat = again.loadSession("chat")!;
     expect(chat.messages).toHaveLength(N + 1);
     expect(chat.messages.filter((m) => m.preview?.i === THUMB)).toHaveLength(N / 5);
-    expect(storedRaw().length).toBeLessThan(250_000);
+    expect(storedRaw().length).toBeLessThan(300);
   });
 });

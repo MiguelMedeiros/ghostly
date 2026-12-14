@@ -2,16 +2,18 @@ import { describe, expect, it, vi } from "vitest";
 import { act } from "@testing-library/react";
 import { engine } from "@ghostly/browser/platform/engine";
 import type { StoredMessage } from "@ghostly/browser/shared/types";
+import { loadSession } from "../../lib/storage";
 import type { ChatSession } from "../../lib/types";
 import { fakeEngine, linkView } from "../fakeEngine";
 
 // covers: extension.engine
 
 /*
- * The extension's pages share their stored chats, and the peer tells each page a mark once what changed up to it was
- * sent. The page keeps it with the chats, once they hold all of it, and its next connection (a tab reloaded or another
- * opened) comes with it: the peer sends no chat unchanged since. Each tab used to get every chat's newest 400 rows again,
- * 51 MiB of JSON at 300 chats, though the stored chats had them all.
+ * The peer tells each page a mark once what changed up to it was sent. Each page holds its chat history in memory
+ * (`localStorage` stores only lightweight chat metadata with `messages: []`), so the mark is kept in memory per page
+ * once pending message changes are flushed: an in-page drop and reconnect sends the mark so unchanged chats are not
+ * resent, while a newly opened tab starts without a mark and receives its chats' newest pages. Any legacy stored
+ * `ghostly_engine_mark` key in `localStorage` is scrubbed.
  */
 
 // The real sync (the setup stubs it out).
@@ -35,20 +37,23 @@ async function storedChat(id: string) {
   return { linkId, row, history: (n: number) => Array.from({ length: n }, (_, i) => row(i)) };
 }
 
-const storedTexts = (id: string) => (JSON.parse(localStorage.getItem(`ghostly_${id}`)!) as ChatSession).messages.map((m) => m.text);
+const shownTexts = (id: string) => (loadSession(id)?.messages ?? []).map((m) => m.text);
+const storedMessages = (id: string) => (JSON.parse(localStorage.getItem(`ghostly_${id}`)!) as ChatSession).messages;
 
-describe("the peer's mark, kept with the stored chats", () => {
-  it("is kept once what changed before it is in the stored chats, and the next connection comes with it", async () => {
+describe("the peer's mark, kept per page", () => {
+  it("flushes pending changes before keeping the mark in memory, scrubs localStorage, and reconnects with the mark", async () => {
     const { linkId, row, history } = await storedChat("a");
     fakeEngine.newestPage(linkId, history(10));
-    // A message the change tick still holds when the mark comes: it is in the stored chat before the mark is.
+    await act(() => Promise.resolve());
+    expect(storedMessages("a")).toEqual([]);
+    // A message the change tick still holds when the mark comes: it reaches the in-memory chat before the mark is kept.
     fakeEngine.emit({ kind: "message-changes", linkId, messages: [row(10)], deleted: [] });
-    expect(storedTexts("a")).not.toContain("message 10");
+    expect(shownTexts("a")).not.toContain("message 10");
     fakeEngine.emit({ kind: "mark", epoch: "engine-1", mark: 7 });
-    expect(storedTexts("a")).toContain("message 10");
-    expect(JSON.parse(localStorage.getItem(MARK_KEY)!)).toEqual({ epoch: "engine-1", mark: 7 });
+    expect(shownTexts("a")).toContain("message 10");
+    expect(localStorage.getItem(MARK_KEY)).toBeNull();
 
-    // The peer goes away and the page connects again: with the mark.
+    // The peer goes away and this same page connects again: with its in-memory mark.
     fakeEngine.drop();
     await act(() => new Promise((resolve) => setTimeout(resolve, 700)));
     expect(fakeEngine.connectedSince[fakeEngine.connectedSince.length - 1]).toEqual({ epoch: "engine-1", mark: 7 });
@@ -64,15 +69,15 @@ describe("the peer's mark, kept with the stored chats", () => {
     release();
   });
 
-  it("is not kept, and the one stored goes, while localStorage refuses what the page mirrors", async () => {
+  it("scrubs any legacy stored mark and delivers incoming messages in memory even when localStorage is full", async () => {
     const { linkId, history } = await storedChat("c");
     localStorage.setItem(MARK_KEY, JSON.stringify({ epoch: "engine-1", mark: 2 }));
     const full = vi.spyOn(localStorage, "setItem").mockImplementation(() => { throw new DOMException("full", "QuotaExceededError"); });
     try {
-      // Two new messages the stored chat cannot take: the next page must be sent this chat again to have them.
       fakeEngine.newestPage(linkId, history(12));
       await act(() => Promise.resolve());
       expect(localStorage.getItem(MARK_KEY)).toBeNull();
+      expect(shownTexts("c")).toHaveLength(12);
       fakeEngine.emit({ kind: "mark", epoch: "engine-1", mark: 9 });
       expect(localStorage.getItem(MARK_KEY)).toBeNull();
     } finally {

@@ -164,12 +164,24 @@ export function wakeRequest(target: WakeTarget, now = Date.now(), kind: WakeKind
 /** One wake-up per contact per `WAKE_INTERVAL_MS`. Kept in memory: a restart may send one more, never a flood. */
 export class WakeLimiter {
   private readonly last = new Map<string, number>();
+  /** When each contact's last wake-up was taken, as `take` was told: `last` moves when the clock steps back, this does not. */
+  private readonly taken = new Map<string, number>();
+  private latest = -Infinity;
   constructor(private readonly interval = WAKE_INTERVAL_MS) {}
+  private syncClock(now: number): void {
+    if (now < this.latest) {
+      const step = this.latest - now;
+      for (const [key, at] of this.last) this.last.set(key, Math.min(at - step, now));
+    }
+    this.latest = now;
+  }
   /** Whether a wake-up to `contact` may go now; if so, it counts as sent. */
   take(contact: string, now = Date.now()): boolean {
+    this.syncClock(now);
     const before = this.last.get(contact);
     if (before !== undefined && now - before < this.interval) return false;
     this.last.set(contact, now);
+    this.taken.set(contact, now);
     return true;
   }
   /**
@@ -177,12 +189,15 @@ export class WakeLimiter {
    * `retryMs` from now. Nothing changes when another was taken since, or the count started over.
    */
   missed(contact: string, takenAt: number, retryMs = WAKE_RETRY_MS, now = Date.now()): void {
-    if (this.last.get(contact) !== takenAt) return;
+    if (this.taken.get(contact) !== takenAt) return;
+    this.taken.delete(contact);
+    this.syncClock(now);
     this.last.set(contact, now - this.interval + Math.min(retryMs, this.interval));
   }
   /** The contact answered (it is live again): the next time it is away, it may be woken at once. */
   reset(contact: string): void {
     this.last.delete(contact);
+    this.taken.delete(contact);
   }
 }
 

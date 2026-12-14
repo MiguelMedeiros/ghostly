@@ -5,7 +5,7 @@ import { createIdentity } from "../src/identity";
 import {
   GROUP_WAKE_GROUP_LIMIT, GROUP_WAKE_GROUP_WINDOW_MS, GROUP_WAKE_MEMBER_INTERVAL_MS, GroupWakeLimiter, groupWakeFrame, groupWakes, mentionedMembers, parseGroupWakeFrame,
 } from "../src/groupWake";
-import { newWakeToken, type WakeTarget } from "../src/pairedWake";
+import { newWakeToken, WAKE_RETRY_MS, type WakeTarget } from "../src/pairedWake";
 import { generateVapidKeys } from "../src/webPush";
 
 // covers: push.wake.group
@@ -89,5 +89,49 @@ describe("whom a message wakes", () => {
     const later = groupWakes({ group: "g", ...named, limiter: storm, now: GROUP_WAKE_GROUP_WINDOW_MS, target: m => m, reachable: () => false });
     expect(later).toHaveLength(GROUP_WAKE_GROUP_LIMIT);
     expect(later.some(w => first.some(f => f.member === w.member))).toBe(false);
+  });
+
+  it("one that did not reach the push service does not count for its member: the next may go a short pause after it failed", () => {
+    const limiter = new GroupWakeLimiter();
+    const a = key();
+    const t = 1_800_000_000_000;
+    expect(limiter.take("g", a, t)).toBe(true);
+    limiter.missed(a, t, WAKE_RETRY_MS, t + 5000);
+    expect(limiter.take("h", a, t + 5000 + WAKE_RETRY_MS - 1)).toBe(false);
+    expect(limiter.take("h", a, t + 5000 + WAKE_RETRY_MS)).toBe(true);
+    // A miss of an older one, or after the count started over, changes nothing.
+    limiter.missed(a, t, WAKE_RETRY_MS, t + 5000 + WAKE_RETRY_MS);
+    expect(limiter.take("g", a, t + 5000 + 2 * WAKE_RETRY_MS)).toBe(false);
+    limiter.reset(a);
+    limiter.missed(a, t, WAKE_RETRY_MS, t);
+    expect(limiter.take("g", a, t + 1)).toBe(true);
+    // A limit shorter than the pause is never made longer.
+    const short = new GroupWakeLimiter(10_000);
+    expect(short.take("g", a, t)).toBe(true);
+    short.missed(a, t, WAKE_RETRY_MS, t);
+    expect(short.take("g", a, t + 10_000)).toBe(true);
+    // The group's minute still counts it: a push relay that refuses is not asked for every member named.
+    const storm = new GroupWakeLimiter();
+    const members = Array.from({ length: GROUP_WAKE_GROUP_LIMIT + 1 }, key);
+    for (const m of members.slice(0, GROUP_WAKE_GROUP_LIMIT)) { expect(storm.take("g", m, t)).toBe(true); storm.missed(m, t, WAKE_RETRY_MS, t); }
+    expect(storm.take("g", members.at(-1)!, t + WAKE_RETRY_MS)).toBe(false);
+  });
+
+  it("a clock stepped back does not freeze member or per-group mention limits for the length of the step", () => {
+    const limiter = new GroupWakeLimiter();
+    const members = Array.from({ length: 8 }, key);
+    const named = mentioning(...members);
+    let now = 1_800_003_600_000;
+    const first = groupWakes({ group: "g", ...named, limiter, now, target: m => m, reachable: () => false });
+    expect(first).toHaveLength(GROUP_WAKE_GROUP_LIMIT);
+
+    // An NTP step sets the clock back by an hour: the per-group window still enforces the 1-minute cap now,
+    // and frees after 1 minute instead of 61 minutes; woken members free after 5 minutes instead of 65 minutes.
+    now -= 60 * 60_000;
+    expect(groupWakes({ group: "g", ...named, limiter, now, target: m => m, reachable: () => false })).toHaveLength(0);
+    const afterMinute = groupWakes({ group: "g", ...named, limiter, now: now + GROUP_WAKE_GROUP_WINDOW_MS, target: m => m, reachable: () => false });
+    expect(afterMinute).toHaveLength(GROUP_WAKE_GROUP_LIMIT);
+    expect(limiter.take("h", first[0]!.member, now + GROUP_WAKE_MEMBER_INTERVAL_MS - 1)).toBe(false);
+    expect(limiter.take("h", first[0]!.member, now + GROUP_WAKE_MEMBER_INTERVAL_MS)).toBe(true);
   });
 });

@@ -121,6 +121,8 @@ describe("the bridge's frame of the contact's app", () => {
     // covers: settings.network.relay-only
     const guards = () => [...document.head.querySelectorAll("script")].filter((script) => script.textContent === VIEWER_GUARD_SCRIPT);
     for (const relayOnly of [false, undefined, true]) {
+      // The bridge before keeps its page to its own frame for as long as that frame is there.
+      document.body.replaceChildren();
       document.head.replaceChildren();
       vi.resetModules();
       await bridgeFrame(relayOnly);
@@ -164,6 +166,7 @@ describe("the bridge's frame of the contact's app", () => {
 
   it("runs the clipboard guard always, before the app's frame is made: the app's page reaches this window's execCommand", async () => {
     for (const relayOnly of [false, true]) {
+      document.body.replaceChildren();
       document.head.replaceChildren();
       vi.resetModules();
       await bridgeFrame(relayOnly);
@@ -333,6 +336,75 @@ describe("the bridge's frame of the contact's app", () => {
     }
   });
 
+  it("hands on the links of the app's page after it rewrites itself with document.open(), which takes its listeners away", async () => {
+    class FakeActivation { get isActive() { return true; } }
+    vi.stubGlobal("UserActivation", FakeActivation);
+    const activation = new FakeActivation();
+    Object.defineProperty(Navigator.prototype, "userActivation", { get: () => activation, configurable: true });
+    const page = document.implementation.createHTMLDocument();
+    const own = ["URL", "contentType", "readyState"].map((name) => [name, Object.getOwnPropertyDescriptor(Document.prototype, name)] as const);
+    for (const [name, value] of [["URL", () => `https://${LABEL}.svc.ghostly.example/`], ["contentType", () => "text/plain"], ["readyState", () => "interactive"]] as const) {
+      Object.defineProperty(Document.prototype, name, { get: value, configurable: true });
+    }
+    // The page's window, whose listeners `document.open()` takes away as a browser does (HTML's document open steps;
+    // happy-dom takes only the document's).
+    const target = new EventTarget();
+    const listening: Parameters<EventTarget["addEventListener"]>[] = [];
+    const win = Object.assign(target, { open: () => null, document: page }) as unknown as Window;
+    const add = EventTarget.prototype.addEventListener;
+    win.addEventListener = ((...args: Parameters<EventTarget["addEventListener"]>) => { listening.push(args); add.apply(target, args); }) as Window["addEventListener"];
+    const rewrite = page.open as (this: Document) => Document;
+    page.open = function (this: Document) {
+      for (const [type, listener, options] of listening.splice(0)) target.removeEventListener(type, listener, options);
+      return rewrite.call(this);
+    } as unknown as Document["open"];
+    const framed = [vi.spyOn(HTMLIFrameElement.prototype, "contentWindow", "get").mockReturnValue(win), vi.spyOn(HTMLIFrameElement.prototype, "contentDocument", "get").mockReturnValue(page)];
+    // A click on a link to another site in a new window, in the page as the browser hands it to the window.
+    const click = () => {
+      const link = page.createElement("a");
+      link.setAttribute("href", "https://docs.example/guide");
+      link.setAttribute("target", "_blank");
+      page.body.append(link);
+      const event = new MouseEvent("click", { button: 0, cancelable: true });
+      Object.defineProperty(event, "composedPath", { value: () => [link, page.body, page.documentElement, page, win] });
+      win.dispatchEvent(event);
+    };
+    const tap = () => win.dispatchEvent(Object.defineProperty(new Event("pointerdown"), "isTrusted", { value: true }));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await bridgeFrame();
+      const parent = window.parent as unknown as { postMessage: ReturnType<typeof vi.fn> };
+      const handed = () => parent.postMessage.mock.calls.filter(([data]) => (data as { type?: unknown }).type === BRIDGE_OPEN_LINK).length;
+      await vi.waitFor(() => expect(parent.postMessage).toHaveBeenCalledWith({ type: BRIDGE_SHOWN }, APP_ORIGIN));
+      const each = listening.length;
+      tap();
+      click();
+      expect(handed()).toBe(1);
+      // The page writes itself anew, twice: the bridge's listeners are back, once each.
+      for (let i = 0; i < 2; i++) {
+        page.open();
+        page.write("<p>written</p>");
+        page.close();
+        await vi.waitFor(() => expect(listening).toHaveLength(each));
+      }
+      click();
+      expect(handed()).toBe(2);
+      // A tap after the seconds the one before counts: seen again too.
+      vi.setSystemTime(Date.now() + 6_000);
+      tap();
+      click();
+      expect(handed()).toBe(3);
+    } finally {
+      vi.useRealTimers();
+      for (const spy of framed) spy.mockRestore();
+      for (const [name, descriptor] of own) {
+        if (descriptor) Object.defineProperty(Document.prototype, name, descriptor);
+        else delete (Document.prototype as unknown as Record<string, unknown>)[name];
+      }
+      delete (Navigator.prototype as { userActivation?: unknown }).userActivation;
+    }
+  });
+
   it("hands the app's page each link the app opens in a new window, which the view's sandbox would drop with no word", async () => {
     vi.stubGlobal("__SERVICES_HOST__", "https://*.svc.ghostly.example");
     vi.stubGlobal("__SERVICES_APP_ORIGIN__", APP_ORIGIN);
@@ -467,6 +539,10 @@ describe("the bridge's frame of the contact's app", () => {
 
   afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); document.body.replaceChildren(); });
 
+  let workers: EventTarget;
+  /** The app's page's end of the port it handed the bridge. */
+  let appSide: MessagePort;
+
   async function bridgeFrame(): Promise<HTMLIFrameElement> {
     const dom = (window as unknown as { happyDOM?: { setURL(url: string): void; settings: { disableIframePageLoading: boolean; handleDisabledFileLoadingAsSuccess: boolean } } }).happyDOM!;
     Object.assign(dom.settings, { disableIframePageLoading: true, handleDisabledFileLoadingAsSuccess: true });
@@ -475,21 +551,92 @@ describe("the bridge's frame of the contact's app", () => {
     vi.stubGlobal("__SERVICES_HOST__", "https://*.svc.ghostly.example");
     vi.stubGlobal("__SERVICES_APP_ORIGIN__", APP_ORIGIN);
     vi.spyOn(window, "parent", "get").mockReturnValue(parent as unknown as Window);
-    const workers = Object.assign(new EventTarget(), { startMessages: () => {}, register: async (script: string) => ({ active: { scriptURL: script } }) });
+    workers = Object.assign(new EventTarget(), { startMessages: () => {}, register: async (script: string) => ({ active: { scriptURL: script } }) });
     Object.defineProperty(navigator, "serviceWorker", { value: workers, configurable: true });
     // The server's clear of the services host's cookies, before the app is framed.
     vi.stubGlobal("fetch", async () => new Response(null, { status: 204 }));
     runBridgeGuard();
     await import("../../../../web/src/svc/bridge");
     expect(parent.postMessage).toHaveBeenCalled();
-    const { port1 } = new MessageChannel();
+    const { port1, port2 } = new MessageChannel();
+    appSide = port2;
     window.dispatchEvent(new MessageEvent("message", { data: { type: BRIDGE_PORT }, origin: APP_ORIGIN, source: parent as unknown as Window, ports: [port1] }));
     await vi.waitFor(() => expect(document.querySelector("iframe")).not.toBeNull());
     return document.querySelector("iframe")!;
   }
 
+  /** A request of a frame on this origin, as the worker hands it to the bridge: what comes back on its own port. */
+  function request(): unknown[] {
+    const { port1, port2 } = new MessageChannel();
+    const replies: unknown[] = [];
+    port2.onmessage = (event) => replies.push(event.data);
+    workers.dispatchEvent(new MessageEvent("message", { data: { type: "request", method: "GET", path: "/", headers: [], body: null, destination: "iframe", flow: true }, ports: [port1] }));
+    return replies;
+  }
+
   it("writes nothing to the clipboard by itself: no `clipboard-write`", async () => {
     const frame = await bridgeFrame();
     expect((frame.getAttribute("allow") ?? "").split(";").map((feature) => feature.trim())).not.toContain("clipboard-write");
+  });
+
+  // The app's page reaches this page's document (same origin). A frame it put there would be one of this origin that
+  // no guard runs in as a page commits, whose window that page reads by its index and keeps the `execCommand` of.
+  it("takes out whatever else is put in its page before a frame put there loads, and leaves the app no shadow root to hide one in", async () => {
+    const frame = await bridgeFrame();
+    const stray = document.createElement("iframe");
+    stray.src = "/inner";
+    document.body.append(stray);
+    const host = document.createElement("div");
+    host.append(document.createElement("iframe"));
+    document.head.append(host);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect([stray.isConnected, host.isConnected]).toEqual([false, false]);
+    expect(frame.isConnected).toBe(true);
+    expect(document.querySelectorAll("iframe")).toHaveLength(1);
+    // The body has a closed one of this page's own: the app's page can attach none of its own there.
+    expect(() => document.body.attachShadow({ mode: "open" })).toThrow();
+  });
+
+  it("takes out a frame put in its page while the app's page gives this window's arrays an index of its own", async () => {
+    const frame = await bridgeFrame();
+    const stray = document.createElement("div");
+    stray.append(document.createElement("iframe"));
+    // An index no array of this window's stores the frame's holder to (any other value is stored as it would be).
+    Object.defineProperty(Array.prototype, "0", {
+      set(value: unknown) { if (value !== stray) Object.defineProperty(this, "0", { value, writable: true, enumerable: true, configurable: true }); },
+      get() { return undefined; },
+      configurable: true,
+    });
+    try {
+      document.body.append(stray);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    } finally {
+      delete (Array.prototype as unknown as Record<string, unknown>)["0"];
+    }
+    expect(stray.isConnected).toBe(false);
+    expect(frame.isConnected).toBe(true);
+  });
+
+  it("runs no script of this origin's once it frames the app, its own guards and worker before that", async () => {
+    await bridgeFrame();
+    const policies = [...document.head.querySelectorAll("meta[http-equiv='Content-Security-Policy']")];
+    expect(policies.map((meta) => meta.getAttribute("content"))).toContain("script-src 'none'");
+    const guard = [...document.head.querySelectorAll("script")].find((script) => script.textContent === CLIPBOARD_GUARD_SCRIPT)!;
+    expect(guard.compareDocumentPosition(policies[policies.length - 1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("hands nothing on once the app's frame is gone: a frame put in its page since gets no page of the contact's", async () => {
+    // The ports the bridge posts on are this runtime's (the test DOM's own `MessagePort` posts on none of them).
+    vi.stubGlobal("MessagePort", Object.getPrototypeOf(new MessageChannel().port1).constructor);
+    await bridgeFrame();
+    const asked: unknown[] = [];
+    appSide.onmessage = (event) => asked.push(event.data);
+    request();
+    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    // The app's page took this page's nodes with it (`document.open()` on it, say).
+    document.body.replaceChildren();
+    const replies = request();
+    await vi.waitFor(() => expect(replies).toEqual([{ type: "error", status: 503, text: "This app is open only while Ghostly shows it." }]));
+    expect(asked).toHaveLength(1);
   });
 });

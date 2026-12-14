@@ -5,6 +5,8 @@
     "boarding": "أرسل من أي محفظة Bitcoin. بعد التأكيد ينتقل إلى Ark تلقائيًا، ويتطلب ذلك أن يكون Ghostly مفتوحًا.",
     "boardingRegtest": "على خادم regtest محلي، تُسوّى الإيداعات في Ark يدويًا.",
     "expired": "انتهت صلاحية {{amount}} {{unit}} قبل تجديدها. لا تزال ملكك: استردّها لتستخدمها مجددًا.",
+    "expired_one": "انتهت صلاحية {{amount}} {{unit}} قبل تجديده. لا يزال ملكك: استردّه لتستخدمه مجددًا.",
+    "expired_other": "انتهت صلاحية {{amount}} {{unit}} قبل تجديدها. لا تزال ملكك: استردّها لتستخدمها مجددًا.",
     "explorer": "واجهة API لمستكشف Bitcoin",
     "incoming": "{{amount}} {{unit}} في الطريق من إيداع على السلسلة",
     "networkLabel": "شبكة Ark",
@@ -16,8 +18,12 @@
     "renewalRegtest": "متوقف على regtest",
     "small": "انتهت صلاحية {{amount}} {{unit}}، وهي أقل من أن تُسترد وحدها. ستُسترد مع العملات التالية التي تنتهي صلاحيتها.",
     "smallInfo": "ينشئ الاسترداد عملة واحدة، ولا ينشئ خادم Ark عملة أصغر من حده الأدنى. هذه الـ sats لا تزال ملكك.",
+    "small_one": "انتهت صلاحية {{amount}} {{unit}}، وهو أقل من أن يُسترد وحده. سيُسترد مع العملات التالية التي تنتهي صلاحيتها.",
+    "small_other": "انتهت صلاحية {{amount}} {{unit}}، وهي أقل من أن تُسترد وحدها. ستُسترد مع العملات التالية التي تنتهي صلاحيتها.",
     "sweeping": "انتهت صلاحية {{amount}} {{unit}}. يمكنك استردادها بعد أن يكنس خادم Ark دفعتها.",
     "sweepingInfo": "العملات المنتهية لا تزال ملكك. يعيد خادم Ark دفعتها أولًا إلى السلسلة، وغالبًا يستغرق ذلك أكثر من ساعة. بعدها ينقلها «استرداد» إلى دفعة جديدة.",
+    "sweeping_one": "انتهت صلاحية {{amount}} {{unit}}. يمكنك استرداده بعد أن يكنس خادم Ark دفعته.",
+    "sweeping_other": "انتهت صلاحية {{amount}} {{unit}}. يمكنك استردادها بعد أن يكنس خادم Ark دفعتها.",
     "useProvider": "استخدام هذا المزوّد"
   },
   "away": {
@@ -95,7 +101,11 @@
     "networkReal": "بيتكوين حقيقية، على خادم Second",
     "onchain": "{{amount}} {{unit}} على السلسلة، ليست في Ark بعد. نقلها معاملة على السلسلة: تُخصم رسومها.",
     "onchainNote": "أرسل من أي محفظة Bitcoin، ثم انقلها إلى Ark بعد تأكيدها.",
+    "onchain_one": "{{amount}} {{unit}} على السلسلة، ليس في Ark بعد. نقله معاملة على السلسلة: تُخصم رسومها.",
+    "onchain_other": "{{amount}} {{unit}} على السلسلة، ليست في Ark بعد. نقلها معاملة على السلسلة: تُخصم رسومها.",
     "pending": "{{amount}} {{unit}} معلّقة (جولة أو صعود أو دفعة Lightning): ملكك، لكنها غير قابلة للإنفاق بعد",
+    "pending_one": "{{amount}} {{unit}} معلّق (جولة أو صعود أو دفعة Lightning): ملكك، لكنه غير قابل للإنفاق بعد",
+    "pending_other": "{{amount}} {{unit}} معلّقة (جولة أو صعود أو دفعة Lightning): ملكك، لكنها غير قابلة للإنفاق بعد",
     "phraseNote": "تستعيد العبارة ما يحفظه خادم Second لهذه المحفظة، أما سجل المدفوعات فيأتي من ملف النسخة الاحتياطية.",
     "read": "قراءة",
     "renewalHint": "يجدّد العملات القريبة من انتهاء صلاحيتها ما دام Ghostly مفتوحًا",
@@ -139,7 +149,9 @@
       "confirmed_two": "{{sign}}{{amount}} · تأكيدان",
       "unconfirmed": "{{sign}}{{amount}} · غير مؤكدة"
     },
-    "unconfirmed": "{{amount}} {{unit}} غير مؤكدة"
+    "unconfirmed": "{{amount}} {{unit}} غير مؤكدة",
+    "unconfirmed_one": "{{amount}} {{unit}} غير مؤكد",
+    "unconfirmed_other": "{{amount}} {{unit}} غير مؤكدة"
   },
   "cards": {
     "amount": "{{amount}} {{unit}}",
@@ -217,7 +229,10 @@
       "noFee": "بلا رسوم",
       "none": "لا شيء بعد",
       "note": {
+        "notSent": "لم تُرسَل دفعة",
+        "paidRequest": "طلب جهة اتصال مدفوع",
         "paymentFailed": "فشلت دفعة Lightning",
+        "paymentFailedFor": "فشلت الدفعة: {{note}}",
         "requestPaid": "طلب مدفوع عبر Lightning",
         "testCoins": "عملات تجريبية من منفذ السكّ التجريبي"
       }
@@ -229,8 +244,57 @@
     "mints": "دور السك",
     "mintsHint": "دور السك تحفظ الـ sats الخاصة بك. احتفظ فيها بمصروف جيب فقط.",
     "newAmount": "مبلغ جديد",
+    "onchain": {
+      "bdkBadge": "محفظة بيتكوين الخاصة بي",
+      "cashuSpent": "إثباتات Cashu المنفقة",
+      "changeTarget": "تغيير",
+      "confirmWhat": "{{amount}} {{unit}} إلى بيتكوين (الرسوم: {{fee}} {{feeUnit}})",
+      "copyTxid": "نسخ txid",
+      "destinationLabel": "وجهة الطبقة الأولى من بيتكوين",
+      "errorNext": "تحقّق من رصيدك واتصالك بالشبكة ثم حاول مجددًا.",
+      "errorTitle": "تعذّر تجهيز السحب إلى بيتكوين.",
+      "explorerLink": "عرض في المستكشف",
+      "feeAboveCap": "تتجاوز رسوم الشبكة أو دار السك الحد المتاح لهذا السحب.",
+      "heading": "سحب إلى الطبقة الأولى من بيتكوين",
+      "invalidAddress": "ليس عنوان بيتكوين صالحًا على السلسلة.",
+      "minAmount": "الحد الأدنى عبر هذا المسار: {{amount}} {{unit}}.",
+      "mintFeeReserve": "احتياطي رسوم Lightning / الصهر لدى دار السك",
+      "mintNoOnchain": "لا تستطيع دار السك هذه الدفع إلى Bitcoin مباشرة.",
+      "mintNoOnchainNext": "استخدم دار سك تدفع على السلسلة، أو أرسل عبر Lightning.",
+      "netArriving": "الصافي الواصل إلى الطبقة الأولى",
+      "networkMismatchMainnet": "هذا عنوان بيتكوين لشبكة الاختبار. انتقل إلى محفظة Cashu لشبكة الاختبار لدفعه.",
+      "networkMismatchTestnet": "هذا عنوان بيتكوين للشبكة الرئيسية. انتقل إلى محفظة Cashu للشبكة الرئيسية لدفعه.",
+      "noBitcoinWallet": "أعدّ بطاقة محفظة بيتكوين أولًا أو الصق عنوان بيتكوين.",
+      "notEnoughAtOneMint": "لا توجد دار سك واحدة تملك ما يكفي من sats لهذا السحب.",
+      "notEnoughAtOneMintMost": "يُدفع السحب من دار سك واحدة، وأكثر ما تملكه دار سك قادرة على دفعه هو {{amount}} {{unit}}. خفّض المبلغ.",
+      "notEnoughAtOneMintNext": "يُدفع السحب من دار سك واحدة. خفّض المبلغ.",
+      "quoteExpired": "انتهت صلاحية هذا التسعير: الرسوم والأسعار تتغير.",
+      "quoteExpiredNext": "راجِع السحب مجددًا للحصول على تسعير جديد.",
+      "quoting": "جارٍ جلب التسعير…",
+      "recover": "إعادة المحاولة / استرداد",
+      "recovering": "جارٍ الاسترداد…",
+      "reviewQuote": "مراجعة السحب",
+      "routeBoltz": "مبادلة Taproot غير وصائية (Boltz v2)",
+      "routeNut05": "صهر مباشر لدى دار السك (NUT-05)",
+      "sendToMyBitcoin": "الإرسال إلى محفظة بيتكوين الخاصة بي",
+      "settledDone": "بُثّت معاملة السحب إلى الطبقة الأولى من بيتكوين.",
+      "stateClaimed": "تمت المطالبة على الطبقة الأولى",
+      "stateClaiming": "جارٍ بثّ مطالبة الطبقة الأولى…",
+      "stateFailed": "توقّفت المبادلة",
+      "stateFailedRecoverable": "متوقّفة مؤقتًا: جاهزة لإعادة المحاولة أو الاسترداد",
+      "stateLockupSeen": "قُفل عقد HTLC لـ Taproot على السلسلة…",
+      "stateMelting": "جارٍ صهر ecash لدى دار السك…",
+      "stateQuoting": "جارٍ تسعير المسار…",
+      "stateRefunded": "انتهت الصلاحية واستُردّت",
+      "swapAndMinerFee": "رسوم المبادلة ومعدّن الطبقة الأولى (\u2066{{rate}} sat/vB\u2069)",
+      "swapsHeading": "مبادلات الطبقة الأولى",
+      "txidCopied": "نُسخ!",
+      "txidLabel": "مُعرّف معاملة الطبقة الأولى",
+      "withdrawButton": "سحب {{amount}} {{unit}}",
+      "withdrawing": "جارٍ السحب…"
+    },
     "paid": "تم الدفع.",
-    "pastePlaceholder": "الصق فاتورة Lightning أو عنوان Lightning أو رمز ecash",
+    "pastePlaceholder": "الصق فاتورة Lightning أو عنوان بيتكوين أو عنوان Lightning أو رمز ecash",
     "payAmount": "ادفع {{amount}} {{unit}}",
     "payFailed": "فشلت الدفعة: لم يُدفع للمستفيد.",
     "payFailedBack": "ما حُجز لها عاد إلى رصيدك.",
@@ -274,10 +338,13 @@
       "fee": "رسوم دفعة فاشلة",
       "lightningIn": "استُلم عبر Lightning",
       "lightningOut": "دُفع عبر Lightning",
+      "onchainOut": "سُحب إلى بيتكوين",
       "reclaimed": "استُعيدت دفعة"
     },
     "unconfirmed": "{{amount}} {{unit}} غير مؤكدة",
     "unconfirmedInfo": "أخذت دار السك هذه الـ sats في عملية تبديل ولا تستطيع أن تقول ما أعطته مقابلها. تواصل المحفظة السؤال. قد لا تعود.",
+    "unconfirmed_one": "{{amount}} {{unit}} غير مؤكد",
+    "unconfirmed_other": "{{amount}} {{unit}} غير مؤكدة",
     "unreachable": "لا يمكن الوصول إليها الآن",
     "working": "جارٍ العمل…"
   },
@@ -346,6 +413,7 @@
     "kindChat": "{{kind}} · محادثة",
     "leave": "مغادرة",
     "leaveHint": "فقط حين لا يحوي شيئًا ولا توجد دفعة جارية",
+    "left": "غادرت {{name}}.",
     "line": "{{name}} · {{network}}",
     "lineTest": "{{name}} · {{network}} · عملات تجريبية بلا قيمة",
     "lnHint": "اجعل بطاقة Lightning تدفع وتستلم عبر هذا الاتحاد",
@@ -739,7 +807,8 @@
               "bip84": "SegWit الأصلي (BIP84، \u2066bc1q…\u2069)"
             }
           }
-        }
+        },
+        "label": "محفظة BDK"
       },
       "bitcoind": {
         "description": "محفظة على عقدة Bitcoin Core الخاصة بك، عبر RPC الخاص بها. عقدتك تحتفظ بالمفاتيح وتوقّع. تحتاج إلى تطبيق سطح المكتب.",
@@ -766,7 +835,8 @@
         "description": "محفظة Lightning ذاتية الحفظ على Spark، عبر Breez SDK. عبارة استردادها مختومة على هذا الجهاز، وأنت تحتفظ بالـ sats."
       },
       "cashu-mint": {
-        "description": "تُدفع الفواتير إلى رصيد Cashu الخاص بك ومنه. الـ mints تحتفظ بالـ sats."
+        "description": "تُدفع الفواتير إلى رصيد Cashu الخاص بك ومنه. الـ mints تحتفظ بالـ sats.",
+        "label": "دور سك Cashu"
       },
       "core-lightning": {
         "description": "عقدة Core Lightning الخاصة بك، عبر Commando باستخدام rune. عقدتك تحتفظ بالـ sats. لا يصل إليها تطبيق الويب إلا عبر \u2066wss://\u2069.",
@@ -803,7 +873,8 @@
             "help": "منفذ REST الخاص بـ LND (restlisten، و8080 افتراضيًا). في المتصفح يجب أن تسمح العقدة لهذا التطبيق عبر restcors وأن تكون لها شهادة يثق بها المتصفح؛ أما تطبيق سطح المكتب فلا يحتاج إلى أي منهما.",
             "label": "عنوان REST"
           }
-        }
+        },
+        "label": "عقدة LND"
       },
       "nwc": {
         "description": "محفظة تتصل بها عبر NWC URI الخاص بها (Alby Hub، أو خدمة NWC لعقدة، أو محفظة مستضافة). تلك المحفظة تحتفظ بالـ sats وتحدد حد الرسوم الخاص بها: كونها حافظة أم لا يعتمد على المحفظة.",
@@ -815,7 +886,8 @@
         }
       },
       "webln": {
-        "description": "محفظة Lightning في هذا المتصفح (Alby وغيرها). تلك المحفظة تحتفظ بالـ sats وتسألك قبل أن تدفع."
+        "description": "محفظة Lightning في هذا المتصفح (Alby وغيرها). تلك المحفظة تحتفظ بالـ sats وتسألك قبل أن تدفع.",
+        "label": "محفظة المتصفح (WebLN)"
       }
     },
     "reconfigured": "يستخدم {{name}} الآن ذلك الخادم.",
@@ -903,6 +975,8 @@
     "get": "احصل على عملات تجريبية",
     "got": "{{amount}} {{unit}}",
     "gotPending": "{{amount}} {{unit}} في الطريق: تظهر هنا خلال ثوانٍ",
+    "gotPending_one": "{{amount}} {{unit}} في الطريق: يظهر هنا خلال ثوانٍ",
+    "gotPending_other": "{{amount}} {{unit}} في الطريق: تظهر هنا خلال ثوانٍ",
     "open": "افتح الصنبور",
     "openHint": "{{name}}. {{why}}",
     "openHintThen": "{{name}}. {{why}} {{then}}",
@@ -935,7 +1009,9 @@
     "uncounted_other": "{{count}} بطاقة خارج المجموع",
     "uncounted_two": "بطاقتان خارج المجموع",
     "unknown": "تعذّرت قراءته الآن، خارج المجموع",
-    "waiting": "{{amount}} {{unit}} غير قابلة للإنفاق بعد"
+    "waiting": "{{amount}} {{unit}} غير قابلة للإنفاق بعد",
+    "waiting_one": "{{amount}} {{unit}} غير قابل للإنفاق بعد",
+    "waiting_other": "{{amount}} {{unit}} غير قابلة للإنفاق بعد"
   },
   "ui": {
     "amountIn": "المبلغ بـ {{unit}}",
