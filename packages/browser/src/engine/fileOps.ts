@@ -370,14 +370,17 @@ export class FileOps {
   /** The floor stops saying the offer of a file of mine (`withdrawFromFloor`, by its floor id), kept in `leavingFloor` meanwhile. */
   fileLeavesFloor(live: LiveLink, wireId: string): Promise<void> {
     const leaving = this.withdrawFromFloor(live, dhtFileId(wireId));
-    this.leavingFloor.add(leaving);
-    void leaving.finally(() => this.leavingFloor.delete(leaving)).catch(() => {});
+    this.leavingFloor.set(wireId, leaving);
+    void leaving.finally(() => { if (this.leavingFloor.get(wireId) === leaving) this.leavingFloor.delete(wireId); }).catch(() => {});
     return leaving;
   }
 
 
-  /** Floor withdraws of files deleted here still on their way (`forgetMessage` does not wait for them), which a one-shot's delete awaits. */
-  readonly leavingFloor = new Set<Promise<void>>();
+  /**
+   * Floor withdraws of files deleted here still on their way (`forgetMessage` does not wait for them), by the file's wire
+   * id: a one-shot's delete awaits them, and a delete for everyone the one of its file.
+   */
+  readonly leavingFloor = new Map<string, Promise<void>>();
 
 
   /** A file of mine said on the floor is withdrawn: its id saved with the chat (`withdrawnFiles`, the newest 64). */
