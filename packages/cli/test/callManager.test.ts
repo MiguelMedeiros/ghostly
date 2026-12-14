@@ -39,7 +39,7 @@ type IceServers = { urls: string; username?: string; credential?: string }[];
 /** `builds`: the engine states the side's manager built whole (`getState`, a view of every chat). */
 interface Side { calls: CallManager; events: { type: string; [k: string]: unknown }[]; signals: (string | null)[]; link: Partial<LinkView>; builds: number }
 
-function pairOfManagers(stacks: { a?: () => Promise<CallStack | string>; b?: () => Promise<CallStack | string>; now?: () => number; nowB?: () => number; delay?: number; maxRedials?: number; stall?: { afterMs: number; endMs: number }; iceServersB?: IceServers; relayOnlyB?: boolean; earlyAnswerMs?: number; callPaceMs?: number; quickRedialMs?: number; otherChatB?: boolean; checkingRedialMs?: number } = {}): { a: Side; b: Side } {
+function pairOfManagers(stacks: { a?: () => Promise<CallStack | string>; b?: () => Promise<CallStack | string>; now?: () => number; nowB?: () => number; delay?: number; maxRedials?: number; stall?: { afterMs: number; endMs: number }; iceServersB?: IceServers; relayOnlyB?: boolean; earlyAnswerMs?: number; callPaceMs?: number; quickRedialMs?: number; otherChatB?: boolean; chatsB?: string[]; checkingRedialMs?: number } = {}): { a: Side; b: Side } {
   // Each side's clock: the same one unless `nowB` gives the second side its own.
   const nowA = stacks.now ?? Date.now, nowB = stacks.nowB ?? nowA;
   const make = (chat: string): Side => {
@@ -49,6 +49,8 @@ function pairOfManagers(stacks: { a?: () => Promise<CallStack | string>; b?: () 
   const a = make("chat-ab"), b = make("chat-ba");
   // `otherChatB`: the second side has a chat with someone else too, which auto-answer may name in place of this one.
   const other = { id: "chat-bc", profile: "paired-chat/1", callsUnavailable: null, label: "to chat-bc" };
+  // `chatsB`: more chats on the second side, whose calls the tests ring by hand.
+  const chatsB = (stacks.chatsB ?? []).map((id) => ({ id, profile: "paired-chat/1", callsUnavailable: null, label: `to ${id}` }));
   const engine = (me: Side, other: () => Side, heardAt: () => number, iceServers: IceServers = [], relayOnly = false, more: unknown[] = []): CallEngine => {
     const state = () => ({ links: [me.link, ...more], settings: { iceServers, ...(relayOnly ? { relayOnly } : {}) } }) as unknown as EngineState;
     return {
@@ -61,7 +63,7 @@ function pairOfManagers(stacks: { a?: () => Promise<CallStack | string>; b?: () 
     };
   };
   a.calls = new CallManager({ engine: engine(a, () => b, nowB), emit: (type, _id, fields) => a.events.push({ type, ...fields }), profileDir: tmp(), stack: stacks.a, now: stacks.now, maxRedials: stacks.maxRedials, stall: stacks.stall, callPaceMs: stacks.callPaceMs, quickRedialMs: stacks.quickRedialMs, checkingRedialMs: stacks.checkingRedialMs });
-  b.calls = new CallManager({ engine: engine(b, () => a, nowA, stacks.iceServersB, stacks.relayOnlyB, stacks.otherChatB ? [other] : []), emit: (type, _id, fields) => b.events.push({ type, ...fields }), profileDir: tmp(), stack: stacks.b, now: stacks.nowB ?? stacks.now, maxRedials: stacks.maxRedials, earlyAnswerMs: stacks.earlyAnswerMs, quickRedialMs: stacks.quickRedialMs });
+  b.calls = new CallManager({ engine: engine(b, () => a, nowA, stacks.iceServersB, stacks.relayOnlyB, [...(stacks.otherChatB ? [other] : []), ...chatsB]), emit: (type, _id, fields) => b.events.push({ type, ...fields }), profileDir: tmp(), stack: stacks.b, now: stacks.nowB ?? stacks.now, maxRedials: stacks.maxRedials, earlyAnswerMs: stacks.earlyAnswerMs, quickRedialMs: stacks.quickRedialMs });
   return { a, b };
 }
 
@@ -1316,7 +1318,7 @@ describe("two call managers", { timeout: 60_000 }, () => {
       await withEnv({ GHOSTLY_STUN: "0" }, async () => {
         const counted = countingStack();
         // None held back (`QUICK_REDIAL_MS`): every call rings, so each wants its early answer.
-        const { a, b } = pairOfManagers({ b: counted, quickRedialMs: 0, iceServersB: [{ urls: `stun:127.0.0.1:${silent.address().port}` }] });
+        const { a, b } = pairOfManagers({ b: counted, quickRedialMs: 0, chatsB: Array.from({ length: 10 }, (_, c) => `chat-${c}`), iceServersB: [{ urls: `stun:127.0.0.1:${silent.address().port}` }] });
         await a.calls.start("chat-ab", {});
         await until(() => b.events.find((e) => e.type === "call.incoming"));
         const offer = JSON.parse(signalsOf(a, "o")[0]!) as { ts: number };
