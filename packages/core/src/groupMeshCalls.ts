@@ -462,7 +462,7 @@ export class GroupCallP2PBoard {
   }
 
   /** This app left the call, or the group: nobody is in it any more. */
-  clear(): void { this.active.clear(); this.seqs.clear(); this.buckets.clear(); this.joinsHeard.clear(); this.firstIn.clear(); this.self = null; this.lastNow = null; this.stopWaiting(); }
+  clear(): void { this.active.clear(); this.seqs.clear(); this.buckets.clear(); this.joinsHeard.clear(); this.firstIn.clear(); this.self = null; this.stopWaiting(); }
 
   /** Who is in the call now, in the order this app heard them join, then by key. */
   participants(): P2PCallParticipant[] {
