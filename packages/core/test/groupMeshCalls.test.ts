@@ -757,4 +757,156 @@ describe("GroupCallP2PBoard: no ninth ends the wait or starts it again", () => {
       expect([...w.calls()]).toEqual([JSON.stringify(after)]);
     }
   });
+
+  it("evicting a crossing joiner forgets its earlier place so a surviving member waiting on media does not yield to its in-flight heartbeat", () => {
+    let now = 1_000_000;
+    const b = new GroupCallP2PBoard(() => now);
+    const [a, me, c, ...six] = Array.from({ length: 9 }, key).sort();
+    for (const k of six) expect(b.receive(k, presence("join", 1, `s-${k.slice(0, 8)}`)) ).toBe("ok");
+    now += P2P_CALL_CROSSING_MS + 1_000;
+    for (const k of six) expect(b.receive(k, presence("heartbeat", 2, `s-${k.slice(0, 8)}`)) ).toBe("ok");
+
+    // me sees c join (7 in call), then me joins (8 in call, microphone prompt still open so held === false),
+    // then crossing joiner a arrives and evicts c (a < me < c).
+    expect(b.receive(c, presence("join", 1, "session-c"))).toBe("ok");
+    now += 500;
+    expect(b.join(me)).toBe(true);
+    now += 500;
+    expect(b.receive(a, presence("join", 1, "session-a"))).toBe("ok");
+    expect(b.participants().map((p) => p.member)).not.toContain(c);
+
+    // c's in-flight heartbeat from before c heard a's join arrives: refused as full, and must not arm a yield wait on me.
+    now += 100;
+    expect(b.receive(c, presence("heartbeat", 2, "session-c"))).toBe("full");
+    now += P2P_CALL_YIELD_WAIT_MS + 500;
+    expect(b.receive(six[0], presence("heartbeat", 3, `s-${six[0].slice(0, 8)}`))).toBe("ok");
+    expect(b.joined).toBe(true);
+    expect(b.participants().map((p) => p.member).sort()).toEqual([a, ...six].sort());
+  });
+
+  it("keeps expiry, crossing windows and participant join order intact when the device clock steps backward", () => {
+    let now = 5_000_000;
+    const b = new GroupCallP2PBoard(() => now);
+    const [late, ...eight] = Array.from({ length: 9 }, key).sort();
+    // All 8 settled members (sorting after `late`) have been in the call past the crossing window.
+    const [me, ...seven] = eight;
+    for (const k of seven) {
+      expect(b.receive(k, presence("join", 1, `s-${k.slice(0, 8)}`))).toBe("ok");
+      now += 100;
+    }
+    expect(b.join(me)).toBe(true);
+    const orderBefore = b.participants().map((p) => p.member);
+    now += P2P_CALL_CROSSING_MS + 5_000;
+    for (const k of seven) expect(b.receive(k, presence("heartbeat", 2, `s-${k.slice(0, 8)}`))).toBe("ok");
+
+    // Device clock steps back by an hour (NTP): settled members must NOT become crossing joins again,
+    // and a silent peer still expires after P2P_CALL_TTL_MS instead of an hour.
+    now -= 60 * 60_000;
+    expect(b.receive(late, presence("join", 1, "session-late"))).toBe("full");
+    expect(b.joined).toBe(true);
+    expect(b.participants().map((p) => p.member)).toEqual(orderBefore);
+
+    // Keep 6 peers alive for 20 s + 11 s while seven[0] goes silent: seven[0] expires on time.
+    now += 20_000;
+    for (const k of seven.slice(1)) expect(b.receive(k, presence("heartbeat", 3, `s-${k.slice(0, 8)}`))).toBe("ok");
+    now += 11_000;
+    expect(b.expire()).toBe(true);
+    expect(b.participants().map((p) => p.member)).toEqual(orderBefore.slice(1));
+  });
+
+  it("joinsHeard: an evicted crossing loser that comes back by heartbeat is not a crossing join again", () => {
+    const s = (k: string) => `s-${k.slice(0, 8)}`;
+    let now = 1_000_000;
+    const b = new GroupCallP2PBoard(() => now);
+    const [a, me, z, c, ...six] = Array.from({ length: 10 }, key).sort();
+    for (const k of six) b.receive(k, presence("join", 1, s(k)));
+    now += P2P_CALL_CROSSING_MS + 1_000;
+    for (const k of six) b.receive(k, presence("heartbeat", 2, s(k)));
+    expect(b.receive(c, presence("join", 1, s(c)))).toBe("ok");
+    now += 500;
+    expect(b.join(me)).toBe(true);
+    now += 500;
+    expect(b.receive(a, presence("join", 1, s(a)))).toBe("ok");
+    expect(b.participants().map((p) => p.member)).not.toContain(c);
+    now += 100;
+    expect(b.receive(six[0], presence("leave", 3, s(six[0])))).toBe("ok");
+    expect(b.receive(c, presence("heartbeat", 2, s(c)))).toBe("ok");
+    now += 100;
+    expect(b.receive(z, presence("join", 1, s(z)))).toBe("full");
+    expect(b.participants().map((p) => p.member)).toContain(c);
+  });
+
+  it("bucket: a member that spent its burst refills after a backward step", () => {
+    const HOUR = 60 * 60_000;
+    let now = 5_000_000;
+    const b = new GroupCallP2PBoard(() => now);
+    const m = key();
+    for (let i = 1; i <= P2P_CALL_RATE_BURST; i++) expect(b.receive(m, presence(i === 1 ? "join" : "heartbeat", i, "x"))).toBe("ok");
+    expect(b.receive(m, presence("heartbeat", 100, "x"))).toBe("limited");
+    now -= HOUR;
+    b.expire();
+    now += 2_000;
+    expect(b.receive(m, presence("heartbeat", 101, "x"))).toBe("ok");
+  });
+
+  it("firstIn: a member this app had in the call before a backward step still counts as ahead", () => {
+    const s = (k: string) => `s-${k.slice(0, 8)}`;
+    const HOUR = 60 * 60_000;
+    let now = 5_000_000;
+    const b = new GroupCallP2PBoard(() => now);
+    const keys = Array.from({ length: 9 }, key).sort();
+    const [g, f, me, ...six] = keys;
+    b.receive(f, presence("join", 1, s(f)));
+    for (const k of six) b.receive(k, presence("join", 1, s(k)));
+    now += P2P_CALL_CROSSING_MS + 1_000;
+    for (const k of six) b.receive(k, presence("heartbeat", 2, s(k)));
+    expect(b.participants().map((p) => p.member)).not.toContain(f);
+    now -= HOUR;
+    expect(b.join(me, "heartbeat")).toBe(true);
+    expect(b.receive(g, presence("join", 1, s(g)))).toBe("ok");
+    expect(b.receive(f, presence("heartbeat", 2, s(f)))).toBe("full");
+    now += P2P_CALL_YIELD_WAIT_MS + 500;
+    expect(b.receive(f, presence("heartbeat", 3, s(f)))).toBe("ok");
+    expect(b.joined).toBe(false);
+  });
+
+  it("ahead: the ninth heard first before a backward step gets the place", () => {
+    const s = (k: string) => `s-${k.slice(0, 8)}`;
+    const HOUR = 60 * 60_000;
+    let now = 5_000_000;
+    const b = new GroupCallP2PBoard(() => now);
+    const [me, x, y, ...seven] = Array.from({ length: 10 }, key);
+    for (const k of seven) b.receive(k, presence("join", 1, s(k)));
+    now += P2P_CALL_CROSSING_MS + 1_000;
+    for (const k of seven) b.receive(k, presence("heartbeat", 2, s(k)));
+    expect(b.join(me, "heartbeat")).toBe(true);
+    expect(b.receive(x, presence("heartbeat", 1, s(x)))).toBe("full");
+    now -= HOUR;
+    b.expire();
+    now += 1_000;
+    expect(b.receive(y, presence("heartbeat", 1, s(y)))).toBe("full");
+    now += P2P_CALL_YIELD_WAIT_MS;
+    b.receive(x, presence("heartbeat", 2, s(x)));
+    expect(b.joined).toBe(false);
+    expect(b.participants().map((p) => p.member)).toContain(x);
+    expect(b.participants().map((p) => p.member)).not.toContain(y);
+  });
+
+  it("waitSince: the yield wait still ends 10 s on after a backward step", () => {
+    const s = (k: string) => `s-${k.slice(0, 8)}`;
+    const HOUR = 60 * 60_000;
+    let now = 5_000_000;
+    const b = new GroupCallP2PBoard(() => now);
+    const [me, x, ...seven] = Array.from({ length: 9 }, key);
+    for (const k of seven) b.receive(k, presence("join", 1, s(k)));
+    now += P2P_CALL_CROSSING_MS + 1_000;
+    for (const k of seven) b.receive(k, presence("heartbeat", 2, s(k)));
+    expect(b.join(me, "heartbeat")).toBe(true);
+    expect(b.receive(x, presence("heartbeat", 1, s(x)))).toBe("full");
+    now -= HOUR;
+    b.expire();
+    now += P2P_CALL_YIELD_WAIT_MS + 500;
+    expect(b.receive(x, presence("heartbeat", 2, s(x)))).toBe("ok");
+    expect(b.joined).toBe(false);
+  });
 });
