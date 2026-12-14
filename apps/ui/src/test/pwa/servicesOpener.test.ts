@@ -168,7 +168,8 @@ describe("opening a contact's app", () => {
       const { port, replies, closed } = recorder();
       await serve(port, { type: "request", method: "POST", path: "/api", headers: [["content-type", "text/plain"], ["cookie", "forged=1"]], body: new TextEncoder().encode("hi").buffer },
         async (request) => { sent.push(request); return answer(200, [["content-type", "text/plain"], ["set-cookie", "theme=dark; Path=/"], ["x-bad", "a\r\nb"]], ["he", "llo"]); }, jar, words);
-      expect(sent[0]).toMatchObject({ method: "POST", path: "/api", headers: [["content-type", "text/plain"], ["cookie", "sid=abc"]] });
+      // Handed on as it comes and let go when the page stops: an event stream may stay open through quiet spells.
+      expect(sent[0]).toMatchObject({ method: "POST", path: "/api", headers: [["content-type", "text/plain"], ["cookie", "sid=abc"]], stream: true });
       expect(new TextDecoder().decode(sent[0]!.body!)).toBe("hi");
       // A viewer's headers: no cookie, none a header could not carry. The guards and Ghostly's policy are the worker's.
       expect(replies[0]).toEqual({ type: "head", status: 200, headers: [["content-type", "text/plain"]] });

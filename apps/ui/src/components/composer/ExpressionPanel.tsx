@@ -166,8 +166,10 @@ export function ExpressionPanel({ boundsRef, dismissRef, onEmoji, onGif, onClose
   const panel = { id: panelId(tab), role: "tabpanel", "aria-labelledby": tabId(tab) } as const;
   return createPortal(<>
     {phone && <div className="sheet-backdrop" />}
+    {/* As a phone's sheet it runs the screen's whole width: on a phone on its side its emoji, tabs and search keep clear
+        of the side cutouts, as the other sheets do (physical left/right: in Arabic the inline end is the left edge). */}
     <div ref={ref} role="dialog" aria-label={t("composer.expressions")} data-testid="expression-panel" data-tab={tab}
-      className={`expression-panel ${phone ? "sheet expression-sheet" : "expression-popover"}`} data-compact={compact || undefined}
+      className={`expression-panel ${phone ? "sheet expression-sheet pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]" : "expression-popover"}`} data-compact={compact || undefined}
       style={position ?? { visibility: "hidden" }}>
       {tab === "emoji"
         ? <EmojiTab key="emoji" onPick={onEmoji} autoFocus={(switched || focusOnOpen) && !phone && placed} panel={panel} />
