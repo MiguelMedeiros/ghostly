@@ -1,4 +1,5 @@
 import { dialableIrohRelay, fromBase64Url, irohDescriptor, irohRelayUrl, relayHostname, relayUrl, relayUrlTooLong, type BoundChannel, type FrameChannel, type NativeBinding, type NativeEndpoint } from "@ghostly/core";
+import { shownAddress } from "../shared/shownAddress";
 
 /**
  * Iroh (WISP 102) in a browser: the same QUIC/TLS session and binding as the
@@ -47,10 +48,11 @@ const BROWSER_SPELLING = "plain";
 /**
  * Why a relay URL cannot be used, or null. TLS, except on this machine (a local `iroh-relay --dev`): a page
  * may not open plain WebSockets elsewhere, and the relay's operator would see traffic metadata in the clear.
- * Nor a host no DNS name has (`relayHostname`, as a Pkarr relay's): a comma, `!$&'()*+;=`.
+ * Nor a host no DNS name has (`relayHostname`, as a Pkarr relay's): a comma, `!$&'()*+;=`. The address is said
+ * without its credentials (`shownAddress`): `updateSettings` hands this back as it is.
  */
 export function irohRelayProblem(value: string): string | null {
-  return savedIrohRelayProblem(value) ?? (relayHostname(new URL(value).hostname) ? null : `Not a relay address: ${value}`);
+  return savedIrohRelayProblem(value) ?? (relayHostname(new URL(value).hostname) ? null : `Not a relay address: ${shownAddress(value)}`);
 }
 
 /**
@@ -59,15 +61,15 @@ export function irohRelayProblem(value: string): string | null {
  */
 export function savedIrohRelayProblem(value: string): string | null {
   let url: URL;
-  try { url = new URL(value); } catch { return `Not a relay address: ${value}`; }
+  try { url = new URL(value); } catch { return `Not a relay address: ${shownAddress(value)}`; }
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) return `Use an https:// relay address: ${value}`;
-  if (url.username || url.password || url.search || url.hash) return `Not a relay address: ${value}`;
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) return `Use an https:// relay address: ${shownAddress(value)}`;
+  if (url.username || url.password || url.search || url.hash) return `Not a relay address: ${shownAddress(value)}`;
   // Nor one a contact would drop with the whole descriptor (`relayUrl`: past 120 characters, a loopback path past 100),
   // leaving this profile unreached over Iroh without a word. Checked as Iroh names it: parsed, in its longer spelling.
   // One refused for its length alone is a relay address all the same: what to do is said instead.
   const named = new URL(irohRelayUrl(value)).href;
-  if (value.length > 256 || !relayUrl(named)) return relayUrlTooLong(named) ? `Use a shorter relay address: ${value}` : `Not a relay address: ${value}`;
+  if (value.length > 256 || !relayUrl(named)) return relayUrlTooLong(named) ? `Use a shorter relay address: ${shownAddress(value)}` : `Not a relay address: ${shownAddress(value)}`;
   return null;
 }
 

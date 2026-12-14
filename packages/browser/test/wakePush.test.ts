@@ -895,6 +895,29 @@ describe("private groups: a mention wakes a member whose app is closed", () => {
     expect(peerWake()).toEqual(target);
   });
 
+  it("the same target said again on an edge is not written again, and never draws the group again", async () => {
+    const node = engine();
+    const edge = await addEdge(node, "g", memberKey(), edgeLink());
+    const { target } = contactTarget();
+    const w = { e: target.endpoint, p: target.p256dh, a: target.auth, vp: target.vapid.publicKey, vk: target.vapid.privateKey, k: target.token };
+    const writes = vi.spyOn(node["storage"], "patchLink");
+    const drawn = vi.spyOn(node as never as { chatChanged(linkId: string): void }, "chatChanged");
+    const wakeWrites = () => writes.mock.calls.filter(([id, patch]) => id === edge.id && "peerWake" in patch).length;
+    node["receiveGroupWake"](edge.id, { t: "group-wake", g: "g", w });
+    // The same target held with its members in another order (a row read back) is still the same.
+    const live = node["links"].get(edge.id)!;
+    live.stored = { ...live.stored, peerWake: Object.fromEntries(Object.entries(live.stored.peerWake!).reverse()) as never };
+    node["receiveGroupWake"](edge.id, { t: "group-wake", g: "g", w });
+    expect(wakeWrites()).toBe(1);
+    node["receiveGroupWake"](edge.id, { t: "group-wake", g: "g", w: { ...w, k: newWakeToken() } });
+    expect(wakeWrites()).toBe(2);
+    node["receiveGroupWake"](edge.id, { t: "group-wake", g: "g", w: null });
+    node["receiveGroupWake"](edge.id, { t: "group-wake", g: "g", w: null });
+    expect(wakeWrites()).toBe(3);
+    expect(node["links"].get(edge.id)!.stored.peerWake).toBeUndefined();
+    expect(drawn).not.toHaveBeenCalledWith(edge.id);
+  });
+
   it("a message naming an away member wakes it with its token and nothing else; no mention, a live member or a muted group wakes nobody", async () => {
     const pushSend = vi.fn(async () => 201);
     const node = engine({ pushSend });
@@ -924,6 +947,35 @@ describe("private groups: a mention wakes a member whose app is closed", () => {
     // A second mention within 5 minutes is not a second push.
     await node.sendGroupMessage({ groupId: "g", ...mentioning(away) });
     expect(pushSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("a mention's wake-up that did not reach the push service does not hold the next mention's back past a short pause", async () => {
+    let status = 503;
+    const pushSend = vi.fn(async () => status);
+    const t = Date.now();
+    const now = vi.spyOn(Date, "now").mockReturnValue(t);
+    const node = engine({ pushSend });
+    const away = memberKey();
+    await addEdge(node, "g", away, edgeLink({ isDataLinkOpen: false, groupsSupport: false }), { peerWake: contactTarget().target });
+    sender(node);
+    await node.sendGroupMessage({ groupId: "g", ...mentioning(away) });
+    await vi.waitFor(() => expect(pushSend).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    status = 201;
+    // At once: the push service is not asked again yet.
+    now.mockReturnValue(t + 50);
+    await node.sendGroupMessage({ groupId: "g", ...mentioning(away) });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(pushSend).toHaveBeenCalledTimes(1);
+    // A little later, the next mention's own wake-up goes.
+    now.mockReturnValue(t + WAKE_RETRY_MS);
+    await node.sendGroupMessage({ groupId: "g", ...mentioning(away) });
+    await vi.waitFor(() => expect(pushSend).toHaveBeenCalledTimes(2));
+    // That one went out: the 5-minute limit holds from it.
+    now.mockReturnValue(t + 4 * 60_000);
+    await node.sendGroupMessage({ groupId: "g", ...mentioning(away) });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(pushSend).toHaveBeenCalledTimes(2);
   });
 
   it("a message naming sixteen away members wakes four; a failed send, a community or this app offline wakes nobody", async () => {
