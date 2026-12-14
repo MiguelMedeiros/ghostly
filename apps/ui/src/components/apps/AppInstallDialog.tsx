@@ -660,7 +660,8 @@ export function InstalledAppDialog({ app, onClose, onOpen, onUninstalled }: {
           {/* Update grants only the update listed here: another one found since is refused, and the list read again shows it. */}
           <div className="flex justify-end">
             <Button variant="primary" data-testid="app-update-accept" disabled={busy} loading={pending === "update"} onClick={() => void act(async () => {
-              const added = [...app.pending!.added], version = app.pending!.version;              await engine.call("appUpdateAccept", { ref: app.ref, sequence: app.pending!.sequence, added });
+              const added = [...app.pending!.added], version = app.pending!.version;
+              await engine.call("appUpdateAccept", { ref: app.ref, sequence: app.pending!.sequence, added });
               await forgetLinkedFilesOnGrant(app.ref, added);
               const line = t("apps.app.updated", { title: `\u2068${app.title}\u2069`, version: `\u2066${version}\u2069` });
               // The list read again while it ran (another tab, a check): the section went already, and the focus with it.
