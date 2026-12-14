@@ -93,16 +93,19 @@ export function othersName(name: string, t: Translate = english): string {
   return MY_WORD_FORMS.has(form) || form === wordForm(t("group.member.you")) || form === wordForm(t("chat.reply.you")) ? t("common.quotedName", { name }) : name;
 }
 
-/** `sameNamed` of a roster already read: a page names many of its rows, each by the same roster. */
-const sameNamedOf = new WeakMap<readonly object[], ReadonlySet<string>>();
+/** `sameNamed` of a roster already read, with the name of mine it was read with: a page names many of its rows, each by the same roster. */
+const sameNamedOf = new WeakMap<readonly object[], { myName: string; keys: ReadonlySet<string> }>();
+
+/** My name as the engine gives it to the other members: a member who takes it is told apart from me (`sameNamed`). */
+const myNick = () => engine.state?.settings.nick ?? "";
 
 /**
  * The keys of a roster whose name another key there shows too. Names are what each member says it is called, and
  * nothing makes them unique: anyone with a community's link can take its admin's. `myName`: mine, as the others see it.
  */
-export function sameNamed(members: readonly Pick<GroupMemberView, "key" | "me" | "nick">[], myName = ""): ReadonlySet<string> {
-  const known = myName ? undefined : sameNamedOf.get(members);
-  if (known) return known;
+export function sameNamed(members: readonly Pick<GroupMemberView, "key" | "me" | "nick">[], myName = myNick()): ReadonlySet<string> {
+  const known = sameNamedOf.get(members);
+  if (known?.myName === myName) return known.keys;
   const byName = new Map<string, Set<string>>();
   for (const m of members) {
     const nick = m.me ? myName : m.nick;
@@ -110,7 +113,7 @@ export function sameNamed(members: readonly Pick<GroupMemberView, "key" | "me" |
     if (form) byName.set(form, (byName.get(form) ?? new Set()).add(m.key));
   }
   const keys = new Set([...byName.values()].filter(same => same.size > 1).flatMap(same => [...same]));
-  if (!myName) sameNamedOf.set(members, keys);
+  sameNamedOf.set(members, { myName, keys });
   return keys;
 }
 
@@ -175,8 +178,8 @@ export function authorRoster<M extends Pick<GroupMemberView, "key" | "me" | "nic
   const author = members.find(m => m.key === key);
   const name = author ? !author.me && author.nick : formerNames?.[key];
   if (!name) return author ? [author] : [];
-  const form = knownNameForm(name);
-  return members.filter(m => m.key === key || (!m.me && m.nick && knownNameForm(m.nick) === form));
+  const form = knownNameForm(name), myName = myNick();
+  return members.filter(m => m.key === key || (m.me ? !!myName && knownNameForm(myName) === form : !!m.nick && knownNameForm(m.nick) === form));
 }
 
 /** `sameNameForm` of names already read: `authorRoster` reads a whole roster's on every engine state. */
@@ -198,8 +201,11 @@ function knownNameForm(nick: string): string {
  */
 export function formerName(group: FormerNamesOf, key: string, name: string): string {
   if (group.profile !== "community") return name;
-  const form = sameNameForm(name);
-  return group.members.some(m => !m.me && m.key !== key && m.nick && sameNameForm(m.nick) === form) ? withKeyEnd(name, key) : name;
+  const form = sameNameForm(name), myName = myNick();
+  return group.members.some(m => {
+    const nick = m.me ? myName : m.nick;
+    return m.key !== key && !!nick && sameNameForm(nick) === form;
+  }) ? withKeyEnd(name, key) : name;
 }
 
 /**

@@ -221,6 +221,48 @@ describe("a group's members with one name", () => {
     expect(lines.map(l => !!within(l).queryByTestId("group-event-admin"))).toEqual([false, false, true]);
   });
 
+  it("a mention reads as the member's name does: a name of more than one word another member shares keeps its key's end, a member named \"You\" is quoted", async () => {
+    const YOU = "you".padEnd(46, "y") + "y0um3m";
+    openChat({ profile: "community", members: [member(ME, undefined, "member", true), member(ADMIN, "Miguel Medeiros", "admin"), member(OTHER, "Miguel Medeiros"), member(YOU, "You")] }, [
+      { ...said("g1", OTHER, "Send the deposit to @Miguel Medeiros please", 0), mentions: [{ k: OTHER, o: 20, l: 16 }] },
+      { ...said("g2", ADMIN, "Ask @You now", 1), mentions: [{ k: YOU, o: 4, l: 4 }] },
+    ]);
+    const chips = await screen.findAllByTestId("mention");
+    expect(chips.map(c => [c.dataset.key, c.textContent])).toEqual([[OTHER, `@${apart("Miguel Medeiros", "0th3r9")}`], [YOU, "@“You”"]]);
+  });
+
+  it("a mention of a member who shares a name keeps their key's end however its text is written: a no-break or zero-width space, a doubled space, a look-alike letter", async () => {
+    const LOOK = "look".padEnd(46, "y") + "l00k4l";
+    const to = (id: string, key: string, written: string, at: number): StoredMessage =>
+      ({ ...said(id, ADMIN, `Ask @${written} now`, at), mentions: [{ k: key, o: 4, l: [...written].length + 1 }] });
+    openChat({ profile: "community", members: [member(ME, undefined, "member", true), member(ADMIN, "Miguel Medeiros", "admin"), member(OTHER, "Miguel Medeiros"), member(LOOK, "Miguel Mеdeiros")] }, [
+      to("g1", OTHER, "Miguel Medeiros", 0),
+      to("g2", OTHER, "Miguel Medei​ros", 1),
+      to("g3", OTHER, "Miguel  Medeiros", 2),
+      to("g4", OTHER, "Miguel Mеdeiros", 3),
+      to("g5", LOOK, "Miguel Medeiros", 4),
+    ]);
+    const chips = await screen.findAllByTestId("mention");
+    expect(chips.map(c => [c.dataset.key, c.textContent])).toEqual([
+      [OTHER, `@${apart("Miguel Medeiros", "0th3r9")}`],
+      [OTHER, `@${apart("Miguel Medeiros", "0th3r9")}`],
+      [OTHER, `@${apart("Miguel Medeiros", "0th3r9")}`],
+      [OTHER, `@${apart("Miguel Mеdeiros", "0th3r9")}`],
+      [LOOK, `@${apart("Miguel Medeiros", "l00k4l")}`],
+    ]);
+  });
+
+  it("a member who takes my name is told apart wherever the roster names them, not only in the chat's bubbles", () => {
+    // The name the engine gives the other members is mine: no caller has to pass it.
+    fakeEngine.update({ settings: { online: true, nick: "Miguel", relays: [], iceServers: [], mints: [], mintsInitialized: true } });
+    const roster = [member(ME, undefined, "member", true), member(ADMIN, "Alice", "admin"), member(OTHER, "miguel")];
+    expect(memberName(roster[2]!, undefined, sameNamed(roster))).toBe(apart("miguel", "0th3r9"));
+    expect(authorName({ members: roster }, OTHER)).toBe(apart("miguel", "0th3r9"));
+    expect(authorName({ members: authorRoster(roster, OTHER) }, OTHER)).toBe(apart("miguel", "0th3r9"));
+    expect(formerName({ profile: "community", members: roster }, GONE, "Miguel")).toBe(apart("Miguel", "g0n3ab"));
+    expect(sameNamed(roster).has(ADMIN)).toBe(false);
+  });
+
   it("in a community, a member who took a former member's name reads apart from what the former member wrote", async () => {
     openChat({ profile: "community", formerNames: { [GONE]: "Carol" }, members: [member(ME, undefined, "member", true), member(ADMIN, "Alice", "admin"), member(OTHER, "Carol")] }, [
       said("g1", GONE, "carol before", 0), line("e1", GONE, "left", "Carol left", 1), said("g2", OTHER, "carol now", 2),
