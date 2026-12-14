@@ -64,7 +64,7 @@
     "openInInspector": "فحص شجرة السكربت",
     "enterKeysPrompt": "أدخل المفاتيح العامة x-only للمشتري والبائع والمحكّم أعلاه لاشتقاق عنوان العقد.",
     "sampleKeyWarning": "مفاتيح تجريبية نشطة: يمكن لأي شخص إنفاق هذا العنوان. لا تموّله؛ تم تعطيل النسخ والإرسال.",
-    "mainnetBlockedNext": "أدخل عنوان tb1... لشبكة Signet أو Mutinynet أو Testnet4.",
+    "mainnetBlockedNext": "أدخل عنوان \u2066tb1...\u2069 لشبكة Signet أو Mutinynet أو Testnet4.",
     "validationErrorTitle": "تحتاج حقول العقد إلى مراجعة.",
     "validationErrorNext": "تحقّق من مبالغ الضمان والمفاتيح وعناوين السداد أعلاه."
   },

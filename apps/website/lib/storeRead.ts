@@ -4,7 +4,8 @@ import { toBase64Url } from "./store-core/bytes";
 import { APP_ICON_PATH, APP_PERMISSIONS, appViewOf, isAppUrl, readAppBundle, type AppBundle, type AppPermission, type AppViewMode } from "./store-core/appBundle";
 import { readCanonicalJson } from "./store-core/canonicalJson";
 import {
-  APP_STATEMENT_LIMITS, appFingerprint, appRef, appRefPublisher, appRevocationId, readAppRevocationShape, readAppRevocations, type SignedAppRevocation,
+  APP_STATEMENT_LIMITS, appFingerprint, appRef, appRefPublisher, appRevocationId, appRevocationsFileEntries, readAppRevocationShape, readAppRevocations,
+  type SignedAppRevocation,
 } from "./store-core/appStatements";
 import { APPS_RELEASE, versionAtLeast } from "./appsGate";
 
@@ -66,6 +67,8 @@ export interface StoreBytes {
   sig: Uint8Array;
   bundles: Record<string, Uint8Array>;
   revocations?: Record<string, Uint8Array>;
+  /** The `ghostly-revoke.json` URLs the build did not read or keep: a listing that reads one is not listed. */
+  revocationsUnread?: readonly string[];
 }
 
 export interface StoreApp {
@@ -143,6 +146,20 @@ function revokedBy(revocations: SignedAppRevocation[], ref: string, digest: stri
 }
 
 /**
+ * Whether the index itself leaves a listing out, as the app does: a version it removed, or one its own `revoked`
+ * revokes. Such a listing takes no place among the `STORE_LIMITS.apps` a page lists; scripts/sync-store.mjs asks the
+ * same of the index it reads unchecked, so the build reads the bundles of the live listings up to that cap.
+ */
+export function leftOutByIndex(
+  index: { removed: readonly { ref: string; digest: string }[]; revoked: SignedAppRevocation[] },
+  listing: { ref: string; digest: string; sequence: number },
+): "removed" | "revoked" | undefined {
+  if (index.removed.some((r) => r.ref === listing.ref && r.digest === listing.digest)) return "removed";
+  if (revokedBy(index.revoked, listing.ref, listing.digest, listing.sequence)) return "revoked";
+  return undefined;
+}
+
+/**
  * The signature checks the publishers' `ghostly-revoke.json` files may take in one read of the store, each a
  * millisecond or so of the server's one thread: one publisher's (a full file the app accepts) and all of them. Past
  * either, a file not checked yet is not checked, and the listing that needs it is left out.
@@ -160,27 +177,33 @@ interface RevocationReads {
   all: number;
 }
 
-/** The signatures a file would have checked: its distinct revocations not verified yet, up to the first that is not one. */
+/**
+ * The signatures a file would have checked: its distinct revocations not verified yet, up to the first that is not one.
+ * Read entry by entry as `readAppRevocations` reads it, so a file it refuses late (past 4096 entries, a broken tail)
+ * counts the entries it verifies before that; one refused takes at least one.
+ */
 function checksOf(bytes: Uint8Array, checked: ReadonlySet<string>): number {
-  const read = readCanonicalJson(bytes);
-  if (!read.ok || !Array.isArray(read.value) || read.value.length > APP_STATEMENT_LIMITS.revocations) return 0;
   const ids = new Set<string>();
-  for (const entry of read.value) {
-    const one = readAppRevocationShape(entry);
-    if (!one.ok) break;
+  const entries = appRevocationsFileEntries(bytes);
+  let next = entries.next();
+  for (; !next.done; next = entries.next()) {
+    const read = readCanonicalJson(next.value);
+    const one = read.ok ? readAppRevocationShape(read.value) : read;
+    if (!one.ok) return Math.max(1, ids.size);
     const id = appRevocationId(one.revocation);
     if (!checked.has(id)) ids.add(id);
   }
-  return ids.size;
+  return next.value ? Math.max(1, ids.size) : ids.size;
 }
 
 /**
  * Whether the publisher's own `ghostly-revoke.json` revokes this version, read where the app reads it before Install:
  * beside each URL of the listing and each `sources` URL of the verified manifest, on the app's hosts. Each file is read
  * with core's `readAppRevocations`, as the app reads it: one entry that does not verify refuses the whole file, and a
- * file that is missing, refused or over the app's bound revokes nothing. `reads` keeps each file's answer for the read,
- * by its URL and by the SHA-256 of its bytes as the app keeps them: the same file at many URLs (a signature check per
- * entry, up to 4096) is checked once, not once per URL that serves it. `checked` holds each revocation that verified, so
+ * file that is not there or refused revokes nothing. One the build did not read or keep (`unread`), or over the app's
+ * bound, may revoke it: "unchecked". `reads` keeps each file's answer for the read, by its URL and by the SHA-256 of
+ * its bytes as the app keeps them: the same file at many URLs (a signature check per entry, up to 4096) is checked
+ * once, not once per URL that serves it. `checked` holds each revocation that verified, so
  * the same entries in another order (other bytes) are not checked again either. A file over what is left of
  * `REVOCATION_CHECKS` is not checked: "unchecked", and that bound is spent, so the publisher's next files wait no more.
  */
@@ -188,17 +211,23 @@ function publisherRevoked(
   listing: { ref: string; digest: string; sequence: number; urls: string[] },
   sources: readonly string[] | undefined,
   revocations: Record<string, Uint8Array>,
+  unread: ReadonlySet<string>,
   reads: RevocationReads,
 ): "revoked" | "unchecked" | undefined {
   const { files, checked, spent } = reads;
   const publisher = appRefPublisher(listing.ref);
   const urls = [...listing.urls.slice(0, STORE_LIMITS.urls), ...(sources ?? [])].filter(isStoreFetchUrl);
-  for (const url of new Set(urls.map((u) => besideUrl(u, "ghostly-revoke.json")))) {
+  const besides = new Set(urls.map((u) => besideUrl(u, "ghostly-revoke.json")));
+  // A file the build could not read, or not keep, may revoke this version: it is not listed as if none did.
+  for (const url of besides) {
+    if (unread.has(url) || (revocations[url]?.length ?? 0) > STORE_LIMITS.revocationsBytes) return "unchecked";
+  }
+  for (const url of besides) {
     let held = files.get(url);
     if (held === undefined) {
       const bytes = revocations[url];
       held = [];
-      if (bytes !== undefined && bytes.length <= STORE_LIMITS.revocationsBytes) {
+      if (bytes !== undefined) {
         const id = toBase64Url(sha256(bytes));
         const known = files.get(id);
         if (known !== undefined) held = known;
@@ -281,18 +310,16 @@ export function readStore(bytes: StoreBytes, now: number, key: string): StoreVie
   const apps: StoreApp[] = [];
   const skipped: { ref: string; reason: string }[] = [];
   const revocationReads: RevocationReads = { files: new Map(), checked: new Set(), spent: new Map(), all: 0 };
+  const unread = new Set(bytes.revocationsUnread ?? []);
   for (const listing of index.apps) {
     const skip = (reason: string) => skipped.push({ ref: listing.ref, reason });
     if (apps.length >= STORE_LIMITS.apps) {
       skip("over-limit");
       continue;
     }
-    if (index.removed.some((r) => r.ref === listing.ref && r.digest === listing.digest)) {
-      skip("removed");
-      continue;
-    }
-    if (revokedBy(index.revoked, listing.ref, listing.digest, listing.sequence)) {
-      skip("revoked");
+    const leftOut = leftOutByIndex(index, listing);
+    if (leftOut) {
+      skip(leftOut);
       continue;
     }
     const found = listedBundle(listing, bytes.bundles);
@@ -302,7 +329,7 @@ export function readStore(bytes: StoreBytes, now: number, key: string): StoreVie
     }
     const { url, link, bundle } = found;
     const { manifest, digest, files } = bundle;
-    const revoked = publisherRevoked(listing, manifest.sources, bytes.revocations ?? {}, revocationReads);
+    const revoked = publisherRevoked(listing, manifest.sources, bytes.revocations ?? {}, unread, revocationReads);
     if (revoked) {
       skip(revoked === "revoked" ? "revoked" : "revocations-unchecked");
       continue;

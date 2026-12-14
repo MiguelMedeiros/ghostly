@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { irohRelayUrl, normalizeRelayUrl, relayUrlProblem } from "@ghostly/core";
+import { shownAddress } from "@ghostly/browser/shared/shownAddress";
 import { iceServerProblem } from "@ghostly/browser/shared/ice";
 import { hyperdhtRelayProblem } from "@ghostly/browser/shared/hyperdhtRelay";
 import { pushRelayProblem } from "@ghostly/browser/shared/pushRelay";
@@ -60,8 +61,9 @@ function pushRelayRefusedKey(refused: { http: number; text?: string }): Translat
 function refusedField(message: string, irohRelays: readonly string[]): FieldName | undefined {
   if (/^Enter at least one relay address/.test(message)) return "relays";
   if (/Iroh relays$/.test(message)) return "iroh";
+  // The refusal quotes the address as `shownAddress` says it (no login, cut at 32 characters).
   const address = /: (\S+)$/.exec(message)?.[1];
-  if (address && irohRelays.includes(address)) return "iroh";
+  if (address && irohRelays.some((url) => shownAddress(url) === address)) return "iroh";
   if (/needs a TURN server/.test(message)) return "turnUrl";
   return undefined;
 }

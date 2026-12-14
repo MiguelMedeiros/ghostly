@@ -19,18 +19,26 @@ const SLOW_MS = Number(process.env.E2E_SLOW_RELAY_MS ?? 8_000);
  * The bound is over the same pairing with both relays fast, made in the same test: a busy machine (the e2e loop on One,
  * two workers on four cores) slows both, and a fixed 9 s failed there with nothing wrong. A pairing that waits for the
  * slow relay costs about `SLOW_MS` more than that; hedged reads cost a second or two. Half of `SLOW_MS` lies between.
+ *
+ * The fast pairing is made before and after the slowed one and the bound is over the slower of the two: one quick
+ * sample alone (5.6 s against 6.5 to 8.3 s in other runs of the e2e loop) put the bound under a slowed pairing of 10.1 s
+ * that the load, not the slow relay, had slowed.
  */
 const MARGIN_MS = Number(process.env.E2E_SLOW_RELAY_MARGIN_MS ?? SLOW_MS / 2);
 
 test("a slow relay does not slow a pairing down: reads take the other relay's answer", {
   tag: ["@feature:core.relay-client"],
 }, async ({ peer }) => {
-  // Both relays fast first: what a pairing takes on this machine, now.
-  const [fastAlice, fastBob] = await Promise.all([peer("fast-alice"), peer("fast-bob")]);
-  const fastStarted = Date.now();
-  await pair(fastAlice, fastBob);
-  const fastMs = Date.now() - fastStarted;
-  await Promise.all([fastAlice.context.close(), fastBob.context.close()]);
+  // Both relays fast: what a pairing takes on this machine, now.
+  const pairFast = async (name: string) => {
+    const [fastAlice, fastBob] = await Promise.all([peer(`${name}-alice`), peer(`${name}-bob`)]);
+    const fastStarted = Date.now();
+    await pair(fastAlice, fastBob);
+    const fastMs = Date.now() - fastStarted;
+    await Promise.all([fastAlice.context.close(), fastBob.context.close()]);
+    return fastMs;
+  };
+  const fastBeforeMs = await pairFast("fast-before");
 
   const [alice, bob] = await Promise.all([peer("slow-alice"), peer("slow-bob")]);
   let slowed = 0;
@@ -45,10 +53,14 @@ test("a slow relay does not slow a pairing down: reads take the other relay's an
   const started = Date.now();
   await pair(alice, bob);
   const tookMs = Date.now() - started;
-  console.log(`[relay-slow] slow relay ${SLOW_MS} ms: paired in ${tookMs} ms (${slowed} requests to the slow relay); both fast: ${fastMs} ms`);
   expect(slowed).toBeGreaterThan(0);
-  expect(tookMs).toBeLessThan(fastMs + MARGIN_MS);
 
   await say(alice, "past the slow relay");
   await expect(chat(bob).getByText("past the slow relay")).toBeVisible({ timeout: 20_000 });
+  await Promise.all([alice.context.close(), bob.context.close()]);
+
+  const fastAfterMs = await pairFast("fast-after");
+  const fastMs = Math.max(fastBeforeMs, fastAfterMs);
+  console.log(`[relay-slow] slow relay ${SLOW_MS} ms: paired in ${tookMs} ms (${slowed} requests to the slow relay); both fast: ${fastBeforeMs} ms before, ${fastAfterMs} ms after`);
+  expect(tookMs).toBeLessThan(fastMs + MARGIN_MS);
 });
