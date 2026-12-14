@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { EngineState } from "@ghostly/browser/shared/types";
 import { callApi, type ApiContext } from "../src/api";
+import { error, ghostly, home, hyperdhtTestnet, localRelay, ok, Running } from "./support/cli";
 // covers: headless.engine-passthrough
 
 /**
@@ -46,5 +47,33 @@ describe("engine.call over the socket and secrets", () => {
     const ctx = fake();
     expect(await callApi(ctx, "engine.call", { method: "walletReceiveLightning", params: { amount: 10 } })).toMatchObject({ quote: "<hidden>" });
     expect(await callApi(ctx, "engine.call", { method: "walletReceiveLightning", params: { amount: 10 }, showSecret: true })).toMatchObject({ quote: "quote-secret" });
+  });
+});
+
+/**
+ * `ghostly engine <call> --show-secret` through a running daemon: the CLI passes `showSecret` on in its `engine.call`,
+ * so the daemon answers what was asked for. Without it the daemon refused its own client's `--show-secret`.
+ */
+describe("ghostly engine --show-secret through a daemon", { timeout: 120_000 }, () => {
+  it("answers exportLinks with the chat's seed, and refuses it (exit 5) without --show-secret", async () => {
+    const relay = await localRelay();
+    const dht = await hyperdhtTestnet();
+    const env = { GHOSTLY_HYPERDHT_BOOTSTRAP: dht.bootstrap, GHOSTLY_PKARR_RELAYS: relay.url };
+    const dir = home("engine-show-secret");
+    ok(await ghostly(["--home", dir, "settings", "set", "relays", JSON.stringify([relay.url])], { env }));
+    ok(await ghostly(["--home", dir, "invite", "create", "--label", "bob"], { env }));
+    const daemon = new Running(["--home", dir, "daemon"], env);
+    try {
+      await daemon.waitFor((l) => l.daemon === "ready");
+      expect(ok(await ghostly(["--home", dir, "status"], { env }))).toMatchObject({ mode: "daemon" });
+      expect(error(await ghostly(["--home", dir, "engine", "exportLinks"], { env }), "confirm", 5).message).toContain("--show-secret");
+      const links = ok(await ghostly(["--home", dir, "engine", "exportLinks", "--show-secret"], { env })) as unknown as { label?: string; seedB64?: string }[];
+      expect(links).toEqual([expect.objectContaining({ label: "bob", seedB64: expect.any(String) })]);
+      expect(links[0].seedB64).not.toBe("<hidden>");
+    } finally {
+      await daemon.stop();
+      await dht.destroy();
+      relay.server.close();
+    }
   });
 });
