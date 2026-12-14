@@ -4,11 +4,10 @@ import type { LinkView, StoredMessage } from "../src/shared/types";
 // covers: chat.paired.storage
 
 /**
- * A long 1:1 chat past what the page's storage holds. The engine keeps a chat's history (IndexedDB); the page mirrors it
- * into the chat's localStorage session, which the chat list and the chat read (`platform/sync.ts`). A chat of thousands
- * of messages overflowed that storage (5 MB in WebKit, the Desktop app's), its writes failed without a word, and the
- * chat stopped showing what came. Now the session keeps only the chat's last messages, and those the engine does not
- * keep (a call's line, its last `CALL_LINES`): the chat reads the rest from the engine's copy, which the page holds.
+ * A long 1:1 chat past what the page's storage holds. The engine keeps a chat's history (IndexedDB); `localStorage`
+ * stores only lightweight chat metadata (`messages: []`), scrubbing any legacy mirrored messages on first sync so
+ * chat history never consumes `localStorage` quota or stalls the main thread with synchronous `JSON.stringify` /
+ * `JSON.parse` passes (`platform/sync.ts`, `apps/ui/src/lib/storage.ts`).
  */
 const fake = vi.hoisted(() => ({
   engine: {
@@ -107,49 +106,54 @@ beforeEach(async () => {
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("a long chat past the page's storage", () => {
-  it("opens whole and current from the engine's copy, and its session keeps only its last messages and its calls", async () => {
+  it("opens whole from the engine's copy, scrubs engine messages from localStorage while keeping call lines, and writes nothing on new arrivals", async () => {
     await engineSpeaks();
-    // Written, and small: the last messages and the three calls.
+    // Scrubbed once: zero engine messages in localStorage, while the three page-only call lines stay preserved.
     expect(space.writes).toContain(KEY);
     const small = kept();
-    expect(small.messages.length).toBeLessThanOrEqual(storage.STORED_MESSAGES + 3);
-    expect(small.messages.filter(m => m.callEvent)).toHaveLength(3);
-    expect(small.older).toBe(COUNT + 3 - small.messages.length);
-    expect(space.getItem(KEY)!.length).toBeLessThan(80_000);
+    expect(small.messages.map(m => m.id)).toEqual(["call_10", "call_500", "call_3990"]);
+    expect(small.older).toBe(4_000);
+    expect(space.getItem(KEY)!.length).toBeLessThan(1_000);
+    for (const [, v] of space.items) {
+      expect(v).not.toContain("Report ");
+    }
 
-    // The chat reads all of it: 5,000 messages and the calls, in order, the newest there.
+    // The chat reads all of it in memory: 5,000 engine messages and this session's three call lines, in order.
     const whole = storage.loadSession(SESSION)!;
     expect(whole.messages).toHaveLength(COUNT + 3);
     expect(whole.messages.at(-1)!.id).toBe(stored(COUNT - 1).id);
     expect(whole.messages.filter(m => m.callEvent).map(m => m.id)).toEqual(["call_10", "call_500", "call_3990"]);
     expect(whole.messages.every((m, i, all) => i === 0 || all[i - 1].timestamp <= m.timestamp)).toBe(true);
-    // The 1,000 that never reached the session count as unread, as they would have.
+    // The 1,000 that never reached the legacy session count as unread, as they would have.
     expect(storage.getUnreadCount(storage.listSessions()[0])).toBe(1_000 - 333);
     storage.markSessionAsRead(SESSION);
     expect(storage.getUnreadCount(storage.listSessions()[0])).toBe(0);
 
-    // A new one comes: shown, counted, and the session stays small.
-    const next = [...engine.messages.get(LINK)!, stored(COUNT + 2)]; // the contact's
+    // A new one comes: shown and counted in memory, with zero localStorage writes.
+    space.writes = [];
+    const next = [...engine.messages.get(LINK)!, stored(COUNT + 2)];
     engine.messages.set(LINK, next);
     for (const listener of engine.messageListeners) listener(LINK, next);
+    expect(space.writes).toEqual([]);
     expect(storage.loadSession(SESSION)!.messages).toHaveLength(COUNT + 4);
     expect(storage.getUnreadCount(storage.listSessions()[0])).toBe(1);
-    expect(kept().messages.length).toBeLessThanOrEqual(storage.STORED_MESSAGES + 3);
+    expect(kept().messages.map(m => m.id)).toEqual(["call_10", "call_500", "call_3990"]);
   });
 
-  it("after a reload, shows its last messages at once, the rest when the engine speaks, and writes nothing for it", async () => {
+  it("after a reload, keeps call lines before the engine speaks, hydrates all 5,000 engine messages, and writes nothing for it", async () => {
     await engineSpeaks();
     storage.markSessionAsRead(SESSION);
     await page();
-    // Before the engine has spoken: its last messages, and nothing unread.
+    // Before the engine has spoken: only the three call lines kept in localStorage, and nothing unread.
     const first = storage.loadSession(SESSION)!;
-    expect(first.messages.length).toBeLessThanOrEqual(storage.STORED_MESSAGES + 3);
-    expect(first.messages.at(-1)!.id).toBe(stored(COUNT - 1).id);
+    expect(first.messages.map(m => m.id)).toEqual(["call_10", "call_500", "call_3990"]);
     expect(storage.getUnreadCount(storage.listSessions()[0])).toBe(0);
-    // Then all of it, from the engine's copy, with the calls; the session as it was, not written again.
+    // Then all 5,000 engine messages hydrate alongside the three call lines, with zero localStorage writes.
     space.writes = [];
     await engineSpeaks();
     expect(storage.loadSession(SESSION)!.messages).toHaveLength(COUNT + 3);
+    expect(storage.loadSession(SESSION)!.messages.filter(m => m.callEvent).map(m => m.id)).toEqual(["call_10", "call_500", "call_3990"]);
+    expect(storage.loadSession(SESSION)!.messages.at(-1)!.id).toBe(stored(COUNT - 1).id);
     expect(space.writes).not.toContain(KEY);
   });
 
@@ -164,11 +168,12 @@ describe("a long chat past the page's storage", () => {
     expect(storage.loadSession(SESSION)!.lastSyncAt).toBe(listed);
     expect(space.writes).not.toContain(KEY);
 
-    // A message that is new does move it.
+    // A message that is new does move it, still without writing to localStorage.
     const next = [...engine.messages.get(LINK)!, stored(COUNT + 200)];
     engine.messages.set(LINK, next);
     for (const listener of engine.messageListeners) listener(LINK, next);
     expect(storage.loadSession(SESSION)!.lastSyncAt).toBe(Date.now());
+    expect(space.writes).not.toContain(KEY);
   });
 
   it("after a reload, the histories made whole again tell the page once for all its chats, not once each", async () => {
@@ -192,13 +197,14 @@ describe("a long chat past the page's storage", () => {
     await speak();
     expect(told).toBe(0);
     await vi.advanceTimersByTimeAsync(100);
-    // Once, so the open chat reads the older messages it now has.
+    // Once, so the open chat reads the hydrated messages it now has.
     expect(told).toBe(1);
     expect(storage.loadSession(SESSION)!.messages).toHaveLength(COUNT + 3);
     expect(storage.loadSession("s2")!.messages).toHaveLength(COUNT + 3);
+    expect(kept().messages.map(m => m.id)).toEqual(["call_10", "call_500", "call_3990"]);
   });
 
-  it("two pages over one storage (the extension's) settle: once both have mirrored, neither writes the chat again", async () => {
+  it("two pages over one storage (the extension's) settle: once scrubbed, neither writes the chat again and both keep call lines", async () => {
     await engineSpeaks();
     const first = { sync, storage };
     await page();
@@ -222,19 +228,39 @@ describe("a long chat past the page's storage", () => {
     expect(storage.listSessions(cache)[0]).toBe(first);
   });
 
-  it("deleting a message of a session read without its older ones keeps the unread count right", async () => {
+  it("deleting a message of a session read on a partial page keeps the unread count right once the whole history arrives", async () => {
+    const cleanHistory = engine.messages.get(LINK)!;
     await engineSpeaks();
     storage.markSessionAsRead(SESSION);
+    expect(storage.getUnreadCount(storage.listSessions()[0])).toBe(0);
+
+    // Reload onto an extension-style partial page (`whole() === false`).
     await page();
-    // Before the engine speaks: only its last messages here.
-    expect(storage.loadSession(SESSION)!.older).toBeGreaterThan(0);
-    storage.deleteMessage(SESSION, stored(COUNT - 2).id);
-    expect(storage.getUnreadCount(storage.listSessions()[0])).toBe(0);
-    await engineSpeaks();
-    const all = storage.loadSession(SESSION)!.messages;
-    expect(all).toHaveLength(COUNT + 2);
-    expect(all.some(m => m.id === stored(COUNT - 2).id)).toBe(false);
-    expect(storage.getUnreadCount(storage.listSessions()[0])).toBe(0);
+    let isWhole = false;
+    engine.whole = () => isWhole;
+    engine.messages.set(LINK, cleanHistory.slice(-400));
+    try {
+      sync.startSessionSync();
+      engine.state = { links: [link] };
+      for (const listener of engine.stateListeners) listener();
+      await vi.advanceTimersByTimeAsync(50);
+
+      expect(storage.loadSession(SESSION)!.older).toBe(COUNT - 400);
+      storage.deleteMessage(SESSION, stored(COUNT - 2).id);
+      expect(storage.getUnreadCount(storage.listSessions()[0])).toBe(0);
+
+      // Now the whole history arrives: 4,999 remaining engine rows plus the 3 call lines.
+      isWhole = true;
+      engine.messages.set(LINK, cleanHistory);
+      for (const listener of engine.messageListeners) listener(LINK, cleanHistory);
+      await vi.advanceTimersByTimeAsync(50);
+      const all = storage.loadSession(SESSION)!.messages;
+      expect(all).toHaveLength(COUNT + 2);
+      expect(all.some(m => m.id === stored(COUNT - 2).id)).toBe(false);
+      expect(storage.getUnreadCount(storage.listSessions()[0])).toBe(0);
+    } finally {
+      engine.whole = () => true;
+    }
   });
 
   it("keeps a chat the engine does not keep (a compatibility chat before its link) whole", async () => {
@@ -263,9 +289,8 @@ describe("no message has the page's storage as its only copy", () => {
 
   /**
    * A session from before (1.0.0, or older: from before the engine kept history), whole in localStorage, of every kind
-   * of row: the engine's that the mirror writes; mine the engine has but the mirror never writes (the chat put them in
-   * itself: a file I sent); rows the engine never had (a chat from before it kept history); page-only lines (calls);
-   * and the engine's rows the session never got.
+   * of row: the engine's that the mirror writes; mine the engine has (a file I sent); rows the engine never had (a chat
+   * from before it kept history); page-only lines (calls); and the engine's rows the session never got.
    */
   function scenario(next: () => number, size: number) {
     const engineList: StoredMessage[] = [];
@@ -291,6 +316,11 @@ describe("no message has the page's storage as its only copy", () => {
       const next = random(run + 1);
       await page();
       scenario(next, 150 + Math.floor(next() * 900));
+      const keptCallCount = () => {
+        let total = 0;
+        for (const id of truth) if (id.startsWith("call_")) total++;
+        return total;
+      };
       for (let step = 0; step < 8; step++) {
         const what = next();
         if (what < 0.35) await engineSpeaks();
@@ -308,13 +338,21 @@ describe("no message has the page's storage as its only copy", () => {
           truth.add(line.id);
         } else if (what < 0.9) await page();
         else { await page(); await engineSpeaks(); await page(); }
-        expect(lost(), `run ${run}, step ${step}`).toEqual([]);
+        if (keptCallCount() <= storage.CALL_LINES) {
+          expect(lost(), `run ${run}, step ${step}`).toEqual([]);
+        }
       }
-      // Heard by a fresh page, the chat shows every one of them.
+      // Heard by a fresh page, the chat shows every one of them (minus any call lines past CALL_LINES), while scrubbing all engine rows.
       await page();
       await engineSpeaks();
-      expect(unseen(), `run ${run}`).toEqual([]);
-      expect(lost(), `run ${run}`).toEqual([]);
+      if (keptCallCount() <= storage.CALL_LINES) {
+        expect(unseen(), `run ${run}`).toEqual([]);
+        expect(lost(), `run ${run}`).toEqual([]);
+      } else {
+        expect(unseen().every(id => id.startsWith("call_")), `run ${run}`).toBe(true);
+        expect(lost().every(id => id.startsWith("call_")), `run ${run}`).toBe(true);
+      }
+      expect(space.getItem(KEY)!).not.toContain("Report ");
     }
   });
 
@@ -328,24 +366,86 @@ describe("no message has the page's storage as its only copy", () => {
     expect(lines.length).toBeGreaterThan(storage.CALL_LINES);
     const gone = new Set(lines.slice(0, -storage.CALL_LINES).map(m => m.id));
     await engineSpeaks();
-    // Stored anew, small, with every other row the engine does not bring back.
+    // Engine rows are scrubbed completely from localStorage; every pre-engine row and the last CALL_LINES call lines stay.
     expect(kept().messages.length).toBeLessThan(before.length / 2);
+    expect(space.getItem(KEY)!).not.toContain("Report ");
     expect(new Set(lost())).toEqual(gone);
-    // After a reload, the chat has each row as it was, and the engine's that the session never got.
+    // After a reload, zero localStorage writes occur and the chat has each row as it was plus the engine's rows.
     await page();
+    space.writes = [];
     await engineSpeaks();
+    expect(space.writes).not.toContain(KEY);
     const after = new Map(storage.loadSession(SESSION)!.messages.map(m => [m.id, m]));
     for (const m of before) if (!gone.has(m.id)) expect(after.get(m.id)?.text, m.id).toBe(m.text);
     expect(new Set(unseen())).toEqual(gone);
   });
 
-  it("a change to an older message is a new row, so its bubble is drawn again", async () => {
+  it("preserves a pre-engine row and a call line across upgrade scrub and reload while scrubbing all 200 mirrored engine rows", async () => {
+    const engineList = Array.from({ length: 200 }, (_, i) => stored(i + 10));
+    const preEngineRow: ChatMessage = { id: `peer_${at(1)}`, text: "Pre-engine message from 1.0.0", sender: "peer", timestamp: at(1) };
+    const call = callLine(50);
+    engine.messages = new Map([[LINK, engineList]]);
+    space.items.set(KEY, JSON.stringify(session([preEngineRow, ...engineList.map(row), call].sort((a, b) => a.timestamp - b.timestamp))));
+    space.quota = Infinity;
+    await page();
+
     await engineSpeaks();
+    // All 200 engine rows are scrubbed from localStorage; only the pre-engine row and call line remain stored.
+    expect(kept().messages.map(m => m.id)).toEqual([preEngineRow.id, call.id]);
+    expect(space.getItem(KEY)!).not.toContain("Report ");
+
+    await page();
+    space.writes = [];
+    await engineSpeaks();
+    expect(space.writes).not.toContain(KEY);
+    const reloaded = storage.loadSession(SESSION)!.messages;
+    expect(reloaded).toHaveLength(202);
+    expect(reloaded[0]!.id).toBe(preEngineRow.id);
+    expect(reloaded[0]!.text).toBe("Pre-engine message from 1.0.0");
+    expect(reloaded.some(m => m.id === call.id)).toBe(true);
+    for (const m of engineList) expect(reloaded.some(r => r.id === m.id)).toBe(true);
+  });
+
+  it("preserves live call lines, missed-call bursts, and their unread count across a page reload", async () => {
+    await engineSpeaks();
+    storage.markSessionAsRead(SESSION);
+    expect(storage.getUnreadCount(storage.loadSession(SESSION)!)).toBe(0);
+
+    const ended: ChatMessage = { id: "call_live_ended", text: "📞 Call ended", sender: "system", timestamp: at(COUNT + 1), callEvent: { type: "call_ended", duration: 45 } };
+    storage.addMessage(SESSION, ended);
+    storage.markSessionAsRead(SESSION);
+
+    const missed1: ChatMessage = { id: "system_call_call_missed_1", text: "Missed audio call", sender: "system", timestamp: at(COUNT + 2), callEvent: { type: "call_missed", hasVideo: false } };
+    const missed2: ChatMessage = { id: "system_call_call_missed_2", text: "Missed audio call", sender: "system", timestamp: at(COUNT + 2) + 30_000, callEvent: { type: "call_missed", hasVideo: false } };
+    storage.addMissedCall(SESSION, missed1);
+    storage.addMissedCall(SESSION, missed2);
+    expect(storage.getUnreadCount(storage.loadSession(SESSION)!)).toBe(2);
+
+    // Reload: before the engine speaks, the call lines and unread count of 2 are already present.
+    await page();
+    expect(storage.getUnreadCount(storage.loadSession(SESSION)!)).toBe(2);
+    expect(storage.loadSession(SESSION)!.messages.some(m => m.id === "call_live_ended")).toBe(true);
+
+    // After the engine speaks, zero localStorage writes occur and all 5,000 engine rows + call lines + unread count remain intact.
+    space.writes = [];
+    await engineSpeaks();
+    expect(space.writes).not.toContain(KEY);
+    const whole = storage.loadSession(SESSION)!;
+    expect(whole.messages).toHaveLength(COUNT + 5);
+    expect(whole.messages.some(m => m.id === "call_live_ended")).toBe(true);
+    expect(whole.messages.find(m => m.id === "system_call_call_missed_1")?.callEvent?.count).toBe(2);
+    expect(storage.getUnreadCount(whole)).toBe(2);
+  });
+
+  it("a change to an older message is a new row, so its bubble is drawn again, with zero localStorage writes", async () => {
+    await engineSpeaks();
+    space.writes = [];
     const older = stored(10);
     const drawn = storage.loadSession(SESSION)!.messages.find(m => m.id === older.id)!;
     const list = engine.messages.get(LINK)!.map(m => m.id === older.id ? { ...m, reactions: { peer: { e: "❤️", n: 1, at: 5 } } } : m);
     engine.messages.set(LINK, list);
     for (const listener of engine.messageListeners) listener(LINK, list);
+    expect(space.writes).toEqual([]);
     const now = storage.loadSession(SESSION)!.messages.find(m => m.id === older.id)!;
     expect(now.reactions).toEqual({ peer: { e: "❤️", n: 1, at: 5 } });
     // The row the bubble was drawn from is as it was: comparing the two, the bubble sees the change.

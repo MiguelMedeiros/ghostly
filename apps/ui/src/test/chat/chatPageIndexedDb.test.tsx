@@ -172,7 +172,7 @@ describe("a chat's Tech Info", () => {
       // panel's other buttons on a phone.
       const copies = screen.getAllByTitle("Click to copy");
       expect(copies.length).toBeGreaterThan(0);
-      for (const copy of copies) expect(copy.className.split(/\s+/)).toContain(copy.dataset.testid?.startsWith("connection-key-") ? "max-md:min-h-[44px]" : "max-md:min-h-6");
+      for (const copy of copies) expect(copy.className.split(/\s+/)).toContain(copy.dataset.testid?.startsWith("connection-key-") ? "touch:min-h-[44px]" : "max-md:min-h-6");
     });
   });
 });

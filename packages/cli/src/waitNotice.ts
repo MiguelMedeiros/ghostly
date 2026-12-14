@@ -114,6 +114,8 @@ function oneShotWait(method: string, params: Record<string, unknown>): string | 
     case "task.update": case "routine.update": return group ? undefined : "confirmed";
     case "chat.react": return "confirmed";
     case "group.react": return "sent";
+    // A community's link replaced or turned off (groupAdmin.ts); a private group's answers at once.
+    case "group.link": return params.reset === true || params.on === false ? "sent" : undefined;
     case "chat.pin": return group ? "sent" : "confirmed";
     case "chat.delete": return params.everyone !== true ? undefined : group ? "sent" : "confirmed";
     default: return undefined;
@@ -134,6 +136,7 @@ function waitOf(method: string, params: Record<string, unknown>, mode: "daemon" 
  */
 export function waitsFor(method: string, params: Record<string, unknown>): number | undefined {
   if (method === "chat.wait") return 60;
+  if (method === "companion.sync") return 15;
   // A file send to a group (`group:<id>`) waits for an edge, 30 s as `group send` does; one named otherwise only the
   // engine tells from a chat, and this bound is the longer.
   if (method === "file.send" && params.wait === "sent" && typeof params.chat === "string" && params.chat.startsWith("group:")) return 30;
@@ -201,6 +204,10 @@ export function waitNotice(method: string, given: Record<string, unknown>, mode:
   if (method === "chat.wait") {
     const chat = word(params.chat) ?? "the chat", state = chatState(word(params.until) ?? "live");
     return { waiting: `waiting for chat ${chat} ${state.to} (${upTo})`, stopped: `chat ${chat} ${state.not}` };
+  }
+  if (method === "companion.sync") {
+    const peer = word(params.device) ?? "enrolled sibling devices";
+    return { waiting: `waiting for companion sync with ${peer} (${upTo})`, stopped: `companion sync with ${peer} stopped before finishing` };
   }
   if (method === "file.wait" || method === "file.save") {
     const file = word(params.file) ?? "the file";

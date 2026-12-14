@@ -32,6 +32,9 @@ export function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
 type NativeToBase64 = (this: Uint8Array, options?: { alphabet?: "base64" | "base64url"; omitPadding?: boolean }) => string;
 /** `Uint8Array.prototype.toBase64` (Node 25+, Chrome 140+, Firefox 133+, Safari 18.2+): ~200x the JS below. */
 const nativeToBase64 = (Uint8Array.prototype as { toBase64?: NativeToBase64 }).toBase64;
+type NativeFromBase64 = (str: string, options?: { alphabet?: "base64" | "base64url" }) => Uint8Array;
+/** `Uint8Array.fromBase64`, same runtimes: ~15x the atob loop below on a shared app's or a file's 16 KiB chunks. */
+const nativeFromBase64 = (Uint8Array as { fromBase64?: NativeFromBase64 }).fromBase64;
 
 const tableOf = (chars: string) => Uint8Array.from(chars, (c) => c.charCodeAt(0));
 const BASE64_TABLE = tableOf("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
@@ -67,21 +70,43 @@ export function toBase64(bytes: Uint8Array): string {
   return nativeToBase64 ? nativeToBase64.call(bytes) : encodeBase64(bytes, BASE64_TABLE, true);
 }
 
-export function fromBase64(str: string): Uint8Array {
+/**
+ * The native decoder where it takes the text; anything it refuses (the other alphabet in a base64url text, a
+ * dangling "=") goes through atob as before, so what decodes and what throws do not change.
+ */
+function nativeDecode(str: string, alphabet: "base64" | "base64url"): Uint8Array | undefined {
+  if (!nativeFromBase64) return undefined;
+  try {
+    return nativeFromBase64(str, { alphabet });
+  } catch {
+    return undefined;
+  }
+}
+
+function decodeBase64(str: string): Uint8Array {
   const binary = atob(str);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;
 }
 
+export function fromBase64(str: string): Uint8Array {
+  return nativeDecode(str, "base64") ?? decodeBase64(str);
+}
+
 export function toBase64Url(bytes: Uint8Array): string {
   return nativeToBase64 ? nativeToBase64.call(bytes, { alphabet: "base64url", omitPadding: true }) : encodeBase64(bytes, BASE64URL_TABLE, false);
 }
 
+/** Spaces atob skips, but only after the "=" below counted them: such a text keeps the old path (and its refusal). */
+const ASCII_SPACE = /[\t\n\f\r ]/;
+
 export function fromBase64Url(str: string): Uint8Array {
+  const native = ASCII_SPACE.test(str) ? undefined : nativeDecode(str, "base64url");
+  if (native) return native;
   let b = str.replace(/-/g, "+").replace(/_/g, "/");
   while (b.length % 4) b += "=";
-  return fromBase64(b);
+  return decodeBase64(b);
 }
 
 const Z32_ALPHABET = "ybndrfg8ejkmcpqxot1uwisza345h769";
@@ -136,4 +161,77 @@ export function randomBytes(length: number): Uint8Array {
   const bytes = new Uint8Array(length);
   crypto.getRandomValues(bytes);
   return bytes;
+}
+
+export const APP_BUNDLE_MAGIC = "GHOSTLYAPP1";
+
+/** A z-base32 Ed25519 public key: 52 characters that decode to 32 bytes and encode back to the same text. */
+export function isAppKey(value: unknown): value is string {
+  if (typeof value !== "string" || !/^[ybndrfg8ejkmcpqxot1uwisza345h769]{52}$/.test(value)) return false;
+  const bytes = fromZ32(value);
+  return bytes.length === 32 && toZ32(bytes) === value;
+}
+
+/** A SHA-256 in base64url without padding: 43 characters that decode to 32 bytes and encode back to the same text. */
+export function isAppHash(value: unknown): value is string {
+  if (typeof value !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(value)) return false;
+  return toBase64Url(fromBase64Url(value)) === value;
+}
+
+/** An app reference, `<publisher key>/<name>`. */
+export const APP_NAME = /^[a-z][a-z0-9-]{0,31}$/;
+export function isAppRef(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const slash = value.indexOf("/");
+  return slash === 52 && isAppKey(value.slice(0, 52)) && APP_NAME.test(value.slice(53));
+}
+export function appRef(publisher: string, name: string): string {
+  return `${publisher}/${name}`;
+}
+/** The publisher key of a reference. */
+export function appRefPublisher(ref: string): string {
+  return ref.slice(0, 52);
+}
+
+/**
+ * The publisher fingerprint people see: the first 16 z-base32 characters of the key (80 bits), in four groups.
+ */
+export function appFingerprint(key: string): string {
+  return (key.slice(0, 16).match(/.{1,4}/g) ?? []).join(" ");
+}
+
+/**
+ * Lets the thread go for one turn: what waits (input, drawing, timers, port messages, IndexedDB answers) runs, then the
+ * caller goes on. A message to itself, queued behind the page's other tasks. Never `scheduler.yield()`: in Chromium its
+ * continuation outranks every normal task, so a paced read of 4096 revocations held the page's timers, its apps' broker
+ * ports and IndexedDB for the whole 1.8 s. Never `setTimeout(0)` but as the last resort: from the fifth nested timer on
+ * the browser waits at least 4 ms (HTML's clamp), which made that read take 60% longer than the work, and a hidden tab
+ * runs timers once a second.
+ */
+export function yieldThread(): Promise<void> {
+  if (typeof MessageChannel === "function") {
+    return new Promise((resolve) => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => {
+        channel.port1.close();
+        resolve();
+      };
+      channel.port2.postMessage(null);
+    });
+  }
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/**
+ * A pause for a loop of short steps: `await pause()` after each step lets the thread go once `sliceMs` of work has
+ * run since the last time, and answers at once otherwise.
+ */
+export function pacer(sliceMs: number): () => Promise<void> | undefined {
+  let since = performance.now();
+  return () => {
+    if (performance.now() - since < sliceMs) return undefined;
+    return yieldThread().then(() => {
+      since = performance.now();
+    });
+  };
 }

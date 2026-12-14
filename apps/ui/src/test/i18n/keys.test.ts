@@ -85,29 +85,49 @@ describe("every locale has the same keys as English", () => {
 });
 
 /**
- * Arabic strings with `{{count}}` that need no `<key>_<category>` forms: the number stands alone or beside an adjective
- * ("عرض المزيد ({{count}})", "{{count}} نشطة"), the noun counts another number, or the count is a fixed cap of 32 or
- * 256, which takes the 11-99 form the string is written in ("حتى {{count}} عضوًا").
+ * Arabic counted strings that need no `<key>_<category>` forms: the number stands alone, beside an adjective or a unit
+ * written short ("عرض المزيد ({{count}})", "{{count}} نشطة", "{{n}} ك.ب"), the noun counts another number, or the
+ * count is a fixed cap that takes the form the string is written in: 32, 64, 256 or 512 the 11-99 one ("حتى {{count}}
+ * عضوًا"), 8 hubs, 8 in a call without a node and 5 devices the 3-10 one ("{{max}} أعضاء").
  */
 const ARABIC_COUNT_ALONE = new Set([
-  "apps.files.askAgainMore", "apps.store.showMore", "calls.timeline.audioMissedMany", "calls.timeline.videoMissedMany",
+  "apps.files.askAgainMore", "apps.store.showMore", "calls.group.p2p.info", "calls.group.p2p.joinCount", "calls.timeline.audioMissedMany", "calls.timeline.videoMissedMany",
   "cards.board.showMore", "cards.board.showOlder", "cards.panel.activeCount", "cards.panel.buttonCount", "cards.panel.failedCount",
-  "cards.panel.finishedCount", "chat.announce.rowMoved", "chat.file.comingList", "chat.forward.partial", "chat.forward.pick", "chat.forward.selected",
+  "cards.panel.finishedCount", "chat.announce.rowMoved", "chat.file.comingList", "chat.file.leftHours", "chat.file.leftMinutes",
+  "chat.forward.partial", "chat.forward.pick", "chat.forward.selected",
   "chat.hold.quota", "chat.jump.count", "chat.listTime.days", "chat.listTime.hours", "chat.listTime.minutes",
-  "composer.bytesLeft", "composer.charactersLeft", "composer.identityShared", "composer.sendCount", "composer.servicesShared", "connection.history.showAll",
-  "connection.history.title", "errors.files.pastLimit", "errors.group.growMore", "group.create.communityHint", "group.link.full", "group.link.note",
+  "common.size.b", "common.size.gb", "common.size.kb", "common.size.mb", "common.size.tb",
+  "composer.bytesLeft", "composer.charactersLeft", "composer.identityShared", "composer.sendCount", "composer.servicesShared",
+  "connection.duration.hours", "connection.duration.minutes", "connection.duration.seconds", "connection.history.showAll",
+  "connection.history.title", "connection.ms", "devices.fork.olderNumbered", "devices.section.answered",
+  "errors.devices.companionFull", "errors.engine.serviceShareFull", "errors.files.pastLimit", "errors.files.tooLargeForContactNext", "errors.group.full",
+  "errors.group.growMore", "errors.group.growNeedsUpdates", "errors.group.hubsPinned", "errors.group.nameNext", "errors.hold.fullBytes",
+  "errors.hold.fullItems", "errors.problem.retryIn", "errors.proof.didTooLong", "errors.proof.pgpKeyKindNext",
+  "group.create.communityHint", "group.link.full", "group.link.note",
   "group.link.noteCommunity", "group.members.missing", "group.members.missingOne", "group.readNote", "group.readNoteCommunity",
-  "group.readNoteCommunityOff", "groupCallModeration.removed",
-  "messageDetails.value.edits", "profileSwitcher.unread", "pwa.sharePastLimit", "saved.rowLabel", "secretGuard.sat",
+  "group.readNoteCommunityOff", "groupCallModeration.removed", "lockScreen.tooManyAttempts",
+  "messageDetails.unit.kbits", "messageDetails.unit.milliseconds", "messageDetails.unit.seconds",
+  "messageDetails.value.edits", "pairing.attempt", "payments.invoice.expiresHours", "payments.invoice.expiresMinutes",
+  "payments.invoice.expiresSeconds", "profileSwitcher.unread", "pwa.sharePastLimit", "saved.rowLabel", "secretGuard.sat",
   "secretGuard.sats", "settings.storageParts.files", "sidebar.folder.unreadCount",
   "sidebar.rail.unreadCount", "wallet.fedimint.facts.guardianList", "wallet.fedimint.restoreFailed", "wallet.remove.pending",
   "wallet.source.available",
 ]);
 
+/**
+ * The places a string's only number is handed in, besides `{{count}}`: translate.ts `pluralForm` counts by it too. Not
+ * `{{amount}}` or `{{fee}}`: most strings get them written with their unit ("1,000 sats", "5 minutes"), no number to it.
+ */
+const NUMBER_PLACES = ["{{max}}", "{{n}}", "{{minutes}}", "{{hours}}", "{{seconds}}", "{{s}}", "{{ms}}", "{{have}}", "{{blocks}}"];
+
 describe("Arabic counted strings", () => {
   const ar = flatten(LOCALES.ar);
   const hasForms = (key: string) => [...ar.keys()].some((k) => pluralBase(k) === key);
-  const counted = [...ar].filter(([key, value]) => !pluralBase(key) && typeof value === "string" && value.includes("{{count}}")).map(([key]) => key);
+  const countedBy = (text: string) => {
+    const places = placeholders(text);
+    return places.includes("{{count}}") || (places.length === 1 && NUMBER_PLACES.includes(places[0]!));
+  };
+  const counted = [...ar].filter(([key, value]) => !pluralBase(key) && typeof value === "string" && countedBy(value)).map(([key]) => key);
 
   it("give a counted noun its forms for 2 and 11+, not the 3-10 form for every count (translate.ts pluralForm)", () => {
     // "2 محادثات" and "15 محادثات" read as "2 chats" said wrong: two is "محادثتان", 11-99 "15 محادثة".
@@ -138,6 +158,14 @@ describe("Arabic counted strings", () => {
     ["payments.invoice.expiresDays", { n: 14 }, "تنتهي خلال 14 يومًا"],
     ["connection.duration.days", { n: 30 }, "30 يومًا"],
     ["chat.voice.limit", { minutes: 15 }, "الحد الأقصى للرسائل الصوتية 15 دقيقة"],
+    // The engine's caps (groupCommits.ts LEGACY_GROUP_MEMBERS, pairedEdits.ts and statusCards.ts edits), as errorText.ts hands them.
+    ["errors.group.legacyAppNext", { max: "8" }, "يقبل مجموعات من 8 أعضاء كحد أقصى."],
+    ["errors.chat.editTooManyNext", { max: "100" }, "تقبل الرسالة 100 تعديل كحد أقصى."],
+    ["errors.chat.editTooManyNext", { max: "5000" }, "تقبل الرسالة 5000 تعديل كحد أقصى."],
+    // The USDT review's note, at the engine's 2 confirmations (usdt.ts CONFIRMATIONS).
+    ["payments.review.note.usdt", { blocks: 2 }, "يُدفع الغاز بشكل منفصل بـ ETH وقد يتجاوز قيمة دفعة صغيرة. يتأكد بعد كتلتين."],
+    ["payments.review.note.usdtTest", { blocks: 2 }, "رمز اختبار محلي، وليس USDT صادرًا عن Tether. يُدفع الغاز بشكل منفصل بـ ETH وقد يتجاوز قيمة دفعة صغيرة. يتأكد بعد كتلتين."],
+    ["payments.review.note.usdt", { blocks: 12 }, "يُدفع الغاز بشكل منفصل بـ ETH وقد يتجاوز قيمة دفعة صغيرة. يتأكد بعد 12 كتلة."],
   ] as const)("%s says %o as a person reads it", (key, params, want) => {
     expect(t(key, params)).toBe(want);
   });

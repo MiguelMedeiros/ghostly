@@ -212,6 +212,8 @@ describe("a file in a private group", () => {
     await alice.remove(erin.myKey);
     await net.settle();
     expect(carol.couldRead(erin.myKey, id, 4)).toBe(false);
+    // Under the same key: an admin's app from before, which let a former key in again.
+    alice.hadMember = () => false;
     await net.admit(alice, erinSeed);
     expect(carol.couldRead(erin.myKey, id, 3)).toBe(false);
   });
@@ -301,5 +303,6 @@ describe("a file in a community", () => {
     expect(alice.couldRead(carol.myKey, `${bob.myKey}:${at}:1`)).toBe(false);
     // Looking the old roster up does not widen whom a frame may come from.
     expect(alice.isRecentMember(carol.myKey)).toBe(false);
-  });
+    // 130 commits, each signed and sealed to the members: 2-3 s alone, past 5 s on a loaded runner.
+  }, 30_000);
 });

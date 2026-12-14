@@ -78,3 +78,16 @@ describe("a Segmented choice, by keyboard", () => {
     expect(OPTIONS.map(o => radio(o.label).tabIndex)).toEqual([-1, 0, -1]);
   });
 });
+
+/**
+ * An option kept its words on one line: on a phone at a larger text size a long one (PLS Escrow Studio's "2-of-3 + CSV
+ * Recovery (taproot-csv-v1)") ran past the screen, and the sheet under it scrolled sideways. Wider than its row, it wraps
+ * them, as the shared Button does; one that fits keeps its line (e2e/web/segmented-wraps.spec.ts measures it).
+ */
+it("an option's words wrap once it is as wide as its row", () => {
+  const { radio } = open();
+  for (const option of OPTIONS) {
+    expect(radio(option.label)).not.toHaveClass("whitespace-nowrap");
+    expect(radio(option.label)).toHaveClass("max-w-full", "break-words");
+  }
+});

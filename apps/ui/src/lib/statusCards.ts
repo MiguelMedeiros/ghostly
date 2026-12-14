@@ -1,8 +1,9 @@
-import { ACTIVE_TASK_STATUSES, taskProgress, usageLeft, type AppCard, type RoutineCard, type RunResult, type StatusCard, type TaskCard, type TaskStatus, type UsageCard } from "@ghostly/core";
+import { ACTIVE_TASK_STATUSES, cardLinkHost, taskProgress, usageLeft, type AppCard, type EscrowCard, type RoutineCard, type RunResult, type StatusCard, type TaskCard, type TaskStatus, type UsageCard } from "@ghostly/core";
 import type { Translate } from "../contexts/I18nContext";
 import { installedApps } from "./apps/installed";
-import { sharedRows } from "./chatRows";
+import { sharedRows, sharedTail } from "./chatRows";
 import { isolate } from "./ownStatus";
+import { labelMisleads, shownUrl } from "./parse";
 
 /*
  * The status cards of a chat or group, as its Tasks panel lists them (WISP 405 · Status Cards): the newest message of
@@ -126,6 +127,15 @@ export function routineStacksReader<R, M extends { id: string; card?: StatusCard
   return rows => {
     if (rows === list) return stacks;
     let from = sharedRows(list, rows);
+    // Rows that changed in their places, none of them a routine card before or after: the runs are the ones found before.
+    const end = rows.length === list.length ? list.length - sharedTail(list, rows) : -1;
+    const routine = (row: R) => messageOf(row)?.card?.kind === "routine";
+    let alike = end >= 0;
+    for (let i = from; alike && i < end; i++) alike = !routine(rows[i]!) && !routine(list[i]!);
+    if (alike) {
+      list = rows;
+      return stacks;
+    }
     const last = from ? messageOf(rows[from - 1]!) : undefined;
     if (last?.card?.kind === "routine") {
       while (from > 0) {
@@ -211,14 +221,14 @@ export function untilIn(language: string): (at: number, now?: number) => string 
 }
 
 /**
- * A card a message shows as, instead of its text: a task, a routine or a bot's usage (WISP 405 § Usage). A message with
- * buttons shows its text.
+ * A card a message shows as, instead of its text: a task, a routine, a bot's usage (WISP 405 § Usage) or a 2-of-3
+ * Taproot escrow (WISP 208). A message with buttons shows its text.
  */
-export type ShownCard = TaskCard | RoutineCard | UsageCard;
+export type ShownCard = TaskCard | RoutineCard | UsageCard | EscrowCard;
 
 /** Whether a message shows as its card: a kind this app draws. Anything else shows the message's text. */
 export function showsCard(card: StatusCard | undefined): card is ShownCard {
-  return card?.kind === "task" || card?.kind === "routine" || card?.kind === "usage";
+  return card?.kind === "task" || card?.kind === "routine" || card?.kind === "usage" || card?.kind === "escrow";
 }
 
 /** A card the Tasks panel and board follow: a task or a routine. A bot's usage is its chat's meter instead. */
@@ -271,6 +281,7 @@ export function taskElapsed(card: TaskCard, now: number, end?: number): TaskElap
 
 /** What a screen reader says of a card as a whole: "Task: Fix relay rotation, Running, 67%", "Routine: Nightly, Paused". */
 export function cardLabel(t: Translate, card: ShownCard): string {
+  if (card.kind === "escrow") return `🔒 ${isolate(card.title)} · ${card.amountSats.toLocaleString("en-US")} sats`;
   if (card.kind === "usage") return t("cards.usage.label", { name: card.label ?? t("cards.usage.title"), left: usageLeft(card) });
   if (card.kind === "routine") return t("cards.routine.label", { name: card.name, state: t(`cards.routine.state.${card.state}`) });
   const progress = taskProgress(card);
@@ -283,8 +294,18 @@ export function cardLabel(t: Translate, card: ShownCard): string {
  * name, or a usage's label and percent left ("📊 Claude · 62%").
  */
 export function cardLine(card: ShownCard): string {
+  if (card.kind === "escrow") return `🔒 ${card.title}`;
   if (card.kind === "usage") return `📊 ${card.label ? `${card.label} · ` : ""}${usageLeft(card)}%`;
   return card.kind === "task" ? card.title : `↻ ${card.name}`;
+}
+
+/**
+ * A card link's text: its label, or its host when it has none. A label that reads as another address than the link's
+ * (`labelMisleads`) is not shown: the address is, as a chat's `[text](url)` shows it.
+ */
+export function cardLinkText(link: { url: string; label?: string }): string {
+  if (link.label === undefined) return cardLinkHost(link.url);
+  return labelMisleads(link.label, link.url) ? shownUrl(link.url) : link.label;
 }
 
 /**
@@ -312,3 +333,9 @@ export function appCardLine(card: StatusCard | Pick<AppCard, "kind" | "ref" | "t
   const { title, version } = installed?.find((app) => app.ref === card.ref) ?? card;
   return `🧩 ${t("apps.card.label", { title: version ? `${isolate(title)} ${isolate(version)}` : isolate(title) })}`;
 }
+
+export {
+  isHiddenPlsEscrowProtocolMessage,
+  isPurePlsEscrowEnvelope,
+  plsEscrowPreviewLine,
+} from "@ghostly/browser/shared/plsEscrowFilter";

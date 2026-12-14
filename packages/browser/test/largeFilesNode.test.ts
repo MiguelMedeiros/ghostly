@@ -131,6 +131,8 @@ async function setup({ files2 = false, largeFiles = true, reactions = false, edi
     set decide(fn: (size: number) => OfferDecision) { decide = fn; },
     /** The app quits and starts again, the contact dialling it once it is back. */
     async restartApp() { await node.shutdown(); node = makeNode(); await open(); },
+    /** The app quits and starts again, nothing waited for (its chat may be gone): `started` settles once it has. */
+    async quitAndStart() { await node.shutdown(); node = makeNode(); return { node, started: node.start() }; },
     async dropContact() { contact.disconnect(); await vi.waitFor(() => expect(files.live).toBe(false)); void contact.connect(5_000).catch(() => {}); },
   };
 }
@@ -146,7 +148,8 @@ it("the app has an offered file's transfer before the message that shows it: a f
   t.offer("small-0001", 20_000);
   await vi.waitFor(() => expect(order).toContain("message"));
   expect(order[0]).toBe("transfer");
-});
+  // The setup alone may wait 10 s for the contact, and the file's first test also pays the worker's first node start.
+}, 60_000);
 
 it("a large file waits for the person, shows the room here, and is stored whole once accepted", async () => {
   const t = await setup();
@@ -359,6 +362,43 @@ it("sends a file to a contact with files/3, and cancels one on both sides", asyn
   await vi.waitFor(() => expect(t.node().getState().transfers[cancelled.id]).toMatchObject({ stage: "asking" }));
   t.node().fileAction({ linkId: t.id, fileId: cancelled.id, action: "cancel" });
   await vi.waitFor(() => expect(t.records.get("in:send-0002")).toMatchObject({ state: "cancelled", error: "Cancelled by the sender" }));
+}, 60_000);
+
+it("a file sent to a contact I blocked goes whole; the contact's own offer is still left unanswered", async () => {
+  const t = await setup();
+  await t.node().setContactBlocked({ peerPubKeyZ32: t.node().getState().links.find((l) => l.id === t.id)!.peerPubKeyZ32!, blocked: true });
+  // The contact's answers to it (taken, bytes confirmed, checked) reach this side: it stayed "transferring" for good.
+  const sent = await put(t, "send-0009", 2000);
+  await vi.waitFor(() => expect(t.node().getState().transfers[sent.id]).toMatchObject({ state: "done", direction: "out", transferred: 2000 }), { timeout: 20_000 });
+  await vi.waitFor(() => expect(t.records.get("in:send-0009")?.state).toBe("done"));
+  // The contact's file is neither taken nor declined, and nothing of it is written.
+  t.offer("theirs-001", 2000);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  expect(t.records.get("out:theirs-001")?.state).toBe("offered");
+  expect(await t.incoming("theirs-001")).toBeNull();
+  expect((await fileStore.listForLink(t.id)).filter((f) => f.direction === "in")).toEqual([]);
+}, 60_000);
+
+it("a file arriving from a contact I block is asked for no more: its bytes are not pulled here to be dropped", async () => {
+  const idleMs = FILE_LIMITS.idleMs;
+  // A quiet spell of a second, not 30: the receiver's nudge (`pf-accept` from where it stands) comes after one.
+  Object.assign(FILE_LIMITS, { idleMs: 1_000 });
+  cleanup.push(async () => { Object.assign(FILE_LIMITS, { idleMs }); });
+  const t = await setup();
+  let hold = false;
+  const send = t.contact.sendFilesFrame.bind(t.contact);
+  t.contact.sendFilesFrame = (frame) => (hold && frame.t === "pf-data" ? true : send(frame));
+  t.offer("theirs-002", 10 * 1024 * 1024);
+  await vi.waitFor(async () => expect((await t.incoming("theirs-002"))?.transfer?.transferred ?? 0).toBeGreaterThan(1024 * 1024), { timeout: 20_000 });
+  hold = true;
+  await t.node().setContactBlocked({ peerPubKeyZ32: t.node().getState().links.find((l) => l.id === t.id)!.peerPubKeyZ32!, blocked: true });
+  const asked: unknown[] = [];
+  const handle = t.files.handle.bind(t.files);
+  t.files.handle = (frame) => { if (frame.t === "pf-accept" && frame.id === "theirs-002") asked.push(frame.offset); return handle(frame); };
+  hold = false;
+  // Asked for again, the contact sent its bytes every quiet spell, and this side dropped each one (`onFilesFrame`).
+  await new Promise((resolve) => setTimeout(resolve, 3_500));
+  expect(asked).toEqual([]);
 }, 60_000);
 
 it("deleting the chat while files move ends them on the contact's side too, before its session stops", async () => {
@@ -694,6 +734,145 @@ it("Cancel sending on a waiting file once its offer reached the contact: gone he
   expect(await row()).toBeUndefined();
 }, 60_000);
 
+/**
+ * A large file is copied into this device's storage before the engine is told of it (services.ts `sendFile`): its bubble
+ * reads Preparing, and its ⋮'s Delete says sending stops and the contact won't get it. Deleted then, its message id is
+ * noted deleted here, but the engine's send that comes once the copy ends stored no row and still offered the file to the
+ * contact, and its copy stayed here.
+ */
+for (const live of [true, false]) {
+  it(`a file deleted while it was still being prepared never goes to the contact${live ? "" : " who is away"}, and its copy goes`, async () => {
+    const t = await setup();
+    if (!live) { t.contact.disconnect(); await vi.waitFor(() => expect(t.files.live).toBe(false)); }
+    const timestamp = Date.now(), wireId = live ? "prep-del-01" : "prep-del-02";
+    // Deleted while its copy is still being made: the engine has no row of it yet.
+    await t.node().deleteMessage({ linkId: t.id, messageId: `me_${timestamp}` });
+    const file = await put(t, wireId, 2 * 1024 * 1024 + 9, timestamp);
+    // A file sent after it: once it is done there, whatever was going to happen to the first has happened.
+    if (!live) void t.contact.connect(5_000).catch(() => {});
+    const after = await put(t, `after-${wireId}`, 20_000, timestamp + 1);
+    await vi.waitFor(() => expect(t.records.get(`in:after-${wireId}`)?.state).toBe("done"), { timeout: 30_000 });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(t.arrivals, "the contact is offered only the file sent after it").toEqual([`file after-${wireId}`]);
+    expect(t.records.get(`in:${wireId}`)).toBeUndefined();
+    expect((await db.getMessages(t.id)).map((m) => m.file?.id).filter(Boolean)).toEqual([after.id]);
+    expect(t.node().getState().transfers[file.id]).toBeUndefined();
+    expect(await fileStore.get(file.id), "its copy is not kept").toBeUndefined();
+  }, 60_000);
+}
+
+/**
+ * The twin of the above for the whole chat: deleted while a large file is still being copied in, the chat's files went
+ * with it, but the copy went on and its record was written after, under the chat's id. The send was then refused ("You
+ * are offline") and the record and its bytes stayed here for good, a deleted chat's file nothing names or removes.
+ */
+it("a file whose chat was deleted while it was still being prepared leaves no record or bytes here", async () => {
+  const t = await setup();
+  const bytes = await fileBytes();
+  // One of the chat's own copies: once it is gone, the chat's delete has swept its files, and what is staged after is
+  // removed by the send's refusal alone.
+  await bytes.stage(`${t.id}-out-sentinel`, new Blob([pattern(0, 1000) as BlobPart]));
+  t.node().removeLink({ linkId: t.id });
+  await vi.waitFor(async () => expect(await bytes.size(`${t.id}-out-sentinel`)).toBeNull());
+  const wireId = "prep-gone-1", size = 2 * 1024 * 1024 + 9, timestamp = Date.now();
+  const file = { id: `${t.id}-out-${wireId}`, name: `${wireId}.bin`, size, mime: "application/octet-stream" };
+  // As the composer's copy in ends (services.ts `sendFile`): the bytes, then the record, then the engine is told.
+  const digest = await bytes.stage(file.id, new Blob([pattern(0, size) as BlobPart]));
+  await fileStore.put({ id: file.id, linkId: t.id, bytes: bytes.kind, digest, createdAt: timestamp, direction: "out", wireId,
+    metadata: { name: file.name, size, mime: file.mime, timestamp } });
+  await expect(t.node().sendFile({ linkId: t.id, file, timestamp })).rejects.toThrow("You are offline");
+  expect(await fileStore.get(file.id), "its record is not kept").toBeUndefined();
+  expect(await bytes.size(file.id), "nor its bytes").toBeNull();
+  expect(t.node().getState().transfers[file.id], "nor a transfer of a chat not here").toBeUndefined();
+  expect(t.arrivals).toEqual([]);
+
+  // Kept as before, refused and there to send again: another chat's file named with the deleted chat's id, and a group's
+  // file (filed under `group:<id>`) sent under an id like a chat's, or under the group's own key.
+  const group = "grp1";
+  const kept: [string, string, string][] = [[t.id, `files3-other-out-${wireId}`, t.id], [`group-${group}`, `group-${group}-out-${wireId}`, `group:${group}`],
+    [`group:${group}`, `group-${group}-out-${wireId}`, `group:${group}`]];
+  for (const [linkId, id, filedUnder] of kept) {
+    const other = { ...file, id };
+    await bytes.stage(id, new Blob([pattern(0, size) as BlobPart]));
+    await fileStore.put({ id, linkId: filedUnder, bytes: bytes.kind, digest, createdAt: timestamp, direction: "out", wireId, metadata: { name: file.name, size, mime: file.mime, timestamp } });
+    await expect(t.node().sendFile({ linkId, file: other, timestamp })).rejects.toThrow("You are offline");
+    expect(await fileStore.get(id), `${linkId} ${id}`).toBeDefined();
+    expect(await bytes.size(id), `${linkId} ${id}`).toBe(size);
+    await fileStore.delete(id);
+    await bytes.remove(id);
+  }
+  // A chat never stored here, once the chats are restored: gone as a deleted one is (it was deleted before this run).
+  const never = `files3-never-out-${wireId}`;
+  await bytes.stage(never, new Blob([pattern(0, size) as BlobPart]));
+  await fileStore.put({ id: never, linkId: "files3-never", bytes: bytes.kind, digest, createdAt: timestamp, direction: "out", wireId, metadata: { name: file.name, size, mime: file.mime, timestamp } });
+  expect(t.node().transfersRestored).toBe(true);
+  await expect(t.node().sendFile({ linkId: "files3-never", file: { ...file, id: never }, timestamp })).rejects.toThrow("You are offline");
+  expect(await fileStore.get(never)).toBeUndefined();
+  expect(await bytes.size(never)).toBeNull();
+}, 60_000);
+
+/** A large file's copy in, ended: its bytes, then its record, as the composer writes them (services.ts `sendFile`). */
+async function copiedIn(linkId: string, wireId: string, size: number, timestamp: number) {
+  const bytes = await fileBytes();
+  const file = { id: `${linkId}-out-${wireId}`, name: `${wireId}.bin`, size, mime: "application/octet-stream" };
+  const digest = await bytes.stage(file.id, new Blob([pattern(0, size) as BlobPart]));
+  await fileStore.put({ id: file.id, linkId, bytes: bytes.kind, digest, createdAt: timestamp, direction: "out", wireId,
+    metadata: { name: file.name, size, mime: file.mime, timestamp } });
+  return { file, bytes };
+}
+
+/**
+ * The same, when the engine starts again between the delete and the copy's end (the extension's engine does on its
+ * own): the new one never saw the delete. Asked while its chats are still being restored, it keeps the copy (the chat
+ * may be one not restored yet); once they are, a chat none of them is goes with its files.
+ */
+it("a file whose chat was deleted before the engine started again leaves no record or bytes once the chats are restored", async () => {
+  const t = await setup();
+  const bytes = await fileBytes();
+  await bytes.stage(`${t.id}-out-sentinel`, new Blob([pattern(0, 1000) as BlobPart]));
+  t.node().removeLink({ linkId: t.id });
+  await vi.waitFor(async () => expect(await bytes.size(`${t.id}-out-sentinel`)).toBeNull());
+  await vi.waitFor(async () => expect((await db.getLinks()).some((l) => l.id === t.id)).toBe(false));
+  // The copy in ends after the delete, and the engine starts again before it is told of it.
+  const size = 2 * 1024 * 1024 + 9, timestamp = Date.now();
+  const { file } = await copiedIn(t.id, "restart-gone", size, timestamp);
+  const { node, started } = await t.quitAndStart();
+  // Still restoring: not known gone, kept and refused as before.
+  expect(node.transfersRestored).toBe(false);
+  await expect(node.sendFile({ linkId: t.id, file, timestamp })).rejects.toThrow("You are offline");
+  expect(await fileStore.get(file.id), "kept while the chats are restored").toBeDefined();
+  expect(await bytes.size(file.id)).toBe(size);
+  await started;
+  expect(node.transfersRestored).toBe(true);
+  await expect(node.sendFile({ linkId: t.id, file, timestamp })).rejects.toThrow("You are offline");
+  expect(await fileStore.get(file.id), "its record is not kept").toBeUndefined();
+  expect(await bytes.size(file.id), "nor its bytes").toBeNull();
+  expect(node.getState().transfers[file.id], "nor a transfer of a chat not here").toBeUndefined();
+  expect(t.arrivals).toEqual([]);
+}, 60_000);
+
+it("a chat deleted and joined again before the engine started again sends its files as any chat: none is refused or removed", async () => {
+  const t = await setup();
+  const row = (await db.getLinks()).find((l) => l.id === t.id)!;
+  t.node().removeLink({ linkId: t.id });
+  await vi.waitFor(async () => expect((await db.getLinks()).some((l) => l.id === t.id)).toBe(false));
+  // The same invite joined again (the same id), then the engine starts again: the chat is stored, so not gone.
+  await db.putLink(row);
+  await t.restartApp();
+  const sent = await put(t, "again-0002", 20_000);
+  await vi.waitFor(() => expect(t.records.get("in:again-0002")?.state).toBe("done"), { timeout: 30_000 });
+  expect(await fileStore.get(sent.id)).toBeDefined();
+}, 60_000);
+
+it("a chat deleted and joined again in the same run sends its files as any chat: none is refused or removed", async () => {
+  const t = await setup();
+  // The same id joined again after a delete in this run (`removeLink` counts it in `removedChats`).
+  t.node().removedChats.set(t.id, 1);
+  const sent = await put(t, "again-0001", 20_000);
+  await vi.waitFor(() => expect(t.records.get("in:again-0001")?.state).toBe("done"), { timeout: 30_000 });
+  expect(await fileStore.get(sent.id)).toBeDefined();
+}, 60_000);
+
 it("a received file is placed where its offer came: a text that comes right after it goes below it", async () => {
   const t = await setup();
   t.offer("placed-001", 20_000);
@@ -703,7 +882,7 @@ it("a received file is placed where its offer came: a text that comes right afte
   expect(rows.map((m) => (m.file ? "file" : m.text))).toEqual(["file", "after the file"]);
   // The time its sender says is kept beside its place, as a text's is.
   expect(rows[0].sentAt).toBeTypeOf("number");
-});
+}, 60_000);
 
 /**
  * A file the contact said on the DHT floor while away (WISP 403 § Files): its bubble is in its place at once, waiting

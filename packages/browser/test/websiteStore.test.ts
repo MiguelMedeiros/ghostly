@@ -215,6 +215,8 @@ describe("the site reads a store as the app does", () => {
       fragment: [`${RAW}/o/HEAD/pub/fragment/app.ghostlyapp#x`],
       folder: [`${RAW}/o/HEAD/pub/folder/bundle`],
       plain: [`${RAW}/o/HEAD/pub/plain/app.ghostlyapp`],
+      // Short as written, past the app's 512 characters once percent-encoded: Apps, Add reads the encoded `href`.
+      long: [`${RAW}/o/HEAD/pub/${"é".repeat(80)}/app.ghostlyapp`],
       // The jsDelivr copy is read first but carries a query: the raw one that holds the same version is the link.
       either: [`${PINNED}/either.ghostlyapp?v=1`, `${RAW}/o/HEAD/pub/either/app.ghostlyapp`],
     }).map(async ([name, urls]) => {
@@ -229,9 +231,11 @@ describe("the site reads a store as the app does", () => {
     // Every app is still shown, from the URL it verified from; only the link block is left out.
     expect(view.apps.map((x) => [x.name, x.link ?? null])).toEqual([
       ["query", null], ["fragment", null], ["folder", null],
-      ["plain", `${RAW}/o/HEAD/pub/plain/app.ghostlyapp`], ["either", `${RAW}/o/HEAD/pub/either/app.ghostlyapp`],
+      ["plain", `${RAW}/o/HEAD/pub/plain/app.ghostlyapp`], ["long", null], ["either", `${RAW}/o/HEAD/pub/either/app.ghostlyapp`],
     ]);
     expect(view.apps.find((x) => x.name === "either")?.url).toBe(`${PINNED}/either.ghostlyapp?v=1`);
+    const long = view.apps.find((x) => x.name === "long")!.url;
+    expect([long.length <= 512, new URL(long).href.length > 512, appPasteUrl(long, "app.ghostlyapp")]).toEqual([true, true, null]);
     // The app's own paste rule reads each offered link as it is.
     for (const { link } of view.apps) if (link) expect(appPasteUrl(link, "app.ghostlyapp")).toBe(link);
     // The fixture's apps keep theirs.

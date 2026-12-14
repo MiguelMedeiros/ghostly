@@ -25,9 +25,9 @@ const OLD = `${BEFORE}:1:0`, NOW = `${ME}:3:0`;
 const old = stored({ id: OLD, text: "heron note 8812" });
 const now = stored({ id: NOW, text: "egret note 4471", timestamp: 1_700_000_001_000 });
 
-function openGroup(rows: StoredMessage[]) {
+function openGroup(rows: StoredMessage[], patch: Partial<GroupView> = {}) {
   fakeEngine.on("groupMessages", () => rows).on("updateSettings", () => undefined);
-  fakeEngine.update({ groups: [group()] });
+  fakeEngine.update({ groups: [{ ...group(), ...patch }] });
   return renderApp(<Routes>
     <Route path="/" element={<p>Chat list</p>} />
     <Route path="/group/:groupId" element={<GroupChat />} />
@@ -73,5 +73,21 @@ describe("my lines in a private group written under the key I had before I was i
     await user.keyboard("{ArrowUp}");
     expect(screen.queryByTestId("composer-edit")).not.toBeInTheDocument();
     expect(screen.getByRole("textbox")).toHaveValue("");
+  });
+
+  it("in a community, let back in by a replaced link under a new key: offer no Edit or Delete for everyone either", async () => {
+    // Every member drops an edit of a line whose id names another key than the signer's: it showed as done here alone.
+    const oldLine = stored({ id: `${BEFORE}:1:00000000000000aa:0`, text: "heron note 8812" });
+    const nowLine = stored({ id: `${ME}:3:00000000000000bb:0`, text: "egret note 4471", timestamp: 1_700_000_001_000 });
+    const { user } = openGroup([oldLine, nowLine], { profile: "community" });
+    await screen.findByText("heron note 8812");
+    await user.click(within(row(oldLine.id)!).getByTestId("message-options"));
+    expect(screen.getByTestId("message-reply")).toBeInTheDocument();
+    expect(screen.queryByTestId("message-edit")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("message-delete-everyone")).not.toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    await user.click(within(row(nowLine.id)!).getByTestId("message-options"));
+    expect(screen.getByTestId("message-edit")).toBeInTheDocument();
+    expect(screen.getByTestId("message-delete-everyone")).toBeInTheDocument();
   });
 });
