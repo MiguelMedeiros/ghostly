@@ -78,7 +78,8 @@ export function MdLinkView({ atom, marks }: { atom: Atom<"md-link", MdLinkData>;
     return <a data-testid="rich-md-link" data-shows="url" {...externalLinkProps(url)} title={title} dir="ltr" className="text-link underline hover:decoration-2 inline-block max-w-full [overflow-wrap:anywhere]"><Marked text={shown} start={0} ranges={ranges} /></a>;
   }
   const labelMarks: AtomMarks | undefined = marks && (inAddress ? { ...marks, ranges: [[0, Infinity]], start: 0 } : { ...marks });
-  return <a data-testid="rich-md-link" data-shows="text" {...externalLinkProps(url)} title={title} className="text-link underline hover:decoration-2">{labelNodes(label, labelMarks)}</a>;
+  // Its own direction (`dir`): an override in the text before it cannot turn its words around ("‮moc. [lapyap](…)").
+  return <a data-testid="rich-md-link" data-shows="text" {...externalLinkProps(url)} title={title} dir="auto" className="text-link underline hover:decoration-2">{labelNodes(label, labelMarks)}</a>;
 }
 
 /** A long key or token: one line until "Show all", and Copy either way. */
@@ -89,7 +90,7 @@ export function BlobView({ atom }: { atom: Atom<"blob", null> }) {
     <span data-testid="rich-blob" data-open={open || undefined} className={`rich-blob ${open ? "rich-blob-open" : ""}`}>
       <code dir="ltr" className="rich-blob-text">{atom.text}</code>
       <span className="rich-blob-actions">
-        <button type="button" data-testid="rich-blob-toggle" aria-expanded={open} onClick={() => setOpen((v) => !v)} className="rich-action">
+        <button type="button" data-testid="rich-blob-toggle" aria-expanded={open} onClick={() => setOpen((v) => !v)} className="rich-action tap-target">
           {open ? t("chat.rich.showLess") : t("chat.rich.showAll")}
         </button>
         <CopyButton text={atom.text} testId="rich-blob-copy" />

@@ -227,7 +227,7 @@ describe("the + menu", () => {
     expect(screen.getByTestId("menu-backdrop")).toBeInTheDocument();
     await user.click(screen.getByTestId("composer-identities-button"));
     expect(screen.queryByTestId("composer-menu")).not.toBeInTheDocument();
-    expect(screen.getByTestId("composer-identities")).toBeInTheDocument();
+    expect(await screen.findByTestId("composer-identities")).toBeInTheDocument();
   });
 
   it("in a group, offers only what groups carry", async () => {
@@ -1094,6 +1094,22 @@ describe("the composer in forced colors", () => {
   });
 });
 
+// covers: app.mobile-layout, settings.text-size
+describe("the composer's placeholder at a larger text size (composer.css)", () => {
+  /**
+   * The field is one line tall. On a 320px phone at 150% of the browser's text size, "Mensagem…" or "メッセージ…" wrapped
+   * and its second line was cut through. The placeholder stays on its one line, cut at the field's edge (Chromium
+   * draws no "…" for a textarea's placeholder).
+   */
+  const CSS = readFileSync(join(fileURLToPath(import.meta.url), "../../../components/composer/composer.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+
+  it("the placeholder never wraps to a second line", () => {
+    const placeholder = CSS.match(/\.composer-textarea::placeholder\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(placeholder).toMatch(/white-space:\s*nowrap;/);
+    expect(placeholder).toMatch(/overflow:\s*hidden;/);
+  });
+});
+
 // covers: chat.paired.send
 describe("a refusal above the composer", () => {
   /** What a group answers a file it paces, and a text over 16 KiB, in the languages slowest to read. */
@@ -1223,18 +1239,18 @@ describe("Send files on a phone", () => {
 
   it("Cancel and Send are 44 px tall, with one file or several", async () => {
     const several = await pasteFiles([picture(), notes(1)]);
-    for (const id of ["attachment-cancel", "attachment-send"]) expect(within(several).getByTestId(id), id).toHaveClass("max-md:min-h-11");
+    for (const id of ["attachment-cancel", "attachment-send"]) expect(within(several).getByTestId(id), id).toHaveClass("touch:min-h-11");
     fireEvent.click(within(several).getByTestId("attachment-cancel"));
     expect(screen.queryByTestId("attachment-sheet")).toBeNull();
   });
 
   it("one file alone: Cancel and Send are 44 px tall too", async () => {
     const one = await pasteFiles([notes(1)]);
-    for (const id of ["attachment-cancel", "attachment-send"]) expect(within(one).getByTestId(id), id).toHaveClass("max-md:min-h-11");
+    for (const id of ["attachment-cancel", "attachment-send"]) expect(within(one).getByTestId(id), id).toHaveClass("touch:min-h-11");
   });
 
   it("a .tap-target placed with absolute stays where it is: the phone rule makes only the others relative", () => {
-    const phone = INDEX_CSS.match(/@media \(width < 768px\) \{\n((?: {2}[^\n]*\n)*?\s*\.tap-target::after[^\n]*\n)\}/)?.[1] ?? "";
+    const phone = INDEX_CSS.match(/@media \(width < 768px\), \(pointer: coarse\) \{\n((?: {2}[^\n]*\n)*?\s*\.tap-target::after[^\n]*\n)\}/)?.[1] ?? "";
     expect(phone).toMatch(/\.tap-target::after \{/);
     expect(phone).toMatch(/\.tap-target:not\(\.absolute\) \{ position: relative; \}/);
     expect(phone).not.toMatch(/\.tap-target \{[^}]*position/);

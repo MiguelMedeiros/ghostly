@@ -52,6 +52,7 @@ interface Internals {
   links: Map<string, unknown>;
   membership(groupId: string): unknown;
   emitState(): void;
+  scheduleState(delayMs: number): void;
 }
 
 const RUNS = 5;
@@ -104,6 +105,7 @@ describe.skipIf(!process.env.GHOSTLY_BENCH && import.meta.env.MODE !== "bench")(
     n.groupEdits.host.membership = () => ({ me: "me", members: new Set(["k1"]), community: false, admin: false });
     // Its own state goes nowhere here: the page's state change is timed with the page.
     n.emitState = () => {};
+    n.scheduleState = () => {};
     const page = () => {
       const start = performance.now();
       const { linkId, whole, changes } = told!;

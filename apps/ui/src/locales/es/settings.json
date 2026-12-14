@@ -1,6 +1,13 @@
 {
   "about": "Acerca de",
   "appearance": "Apariencia",
+  "blocked": {
+    "hint": "Bloquea un contacto desde el menú de su chat: nada de lo que envíe te llega, en ninguno de tus dispositivos.",
+    "none": "Ningún contacto bloqueado",
+    "title": "Contactos bloqueados",
+    "unblock": "Desbloquear",
+    "unblockLabel": "Desbloquear a {{name}}"
+  },
   "changePassword": "Cambiar contraseña",
   "chatListDensities": {
     "comfortable": "Cómoda",
@@ -62,6 +69,15 @@
   "deleteAllChatsConfirm": "¿Eliminar los {{count}} chats?",
   "deleteAllChatsConfirm_one": "¿Eliminar tu único chat?",
   "deleteAllChatsHint": "Se borran mensajes y archivos. Ajustes y billeteras se quedan.",
+  "escrowMainnetBeta": "Pagos Protegidos: Mainnet (Beta)",
+  "escrowMainnetBetaAck": "He verificado la copia de mi semilla de recuperacion y entiendo que los contratos en Mainnet (Beta) bloquean Bitcoin real (bc1p...).",
+  "escrowMainnetBetaBadge": "MAINNET BETA",
+  "escrowMainnetBetaConfirm": "Activar Mainnet (Beta)",
+  "escrowMainnetBetaDialogBody": "Activar Mainnet (Beta) permite que este perfil cree, se una y deposite en contratos de Pago Protegido Taproot 2 de 3 con Bitcoin real (bc1p...). Las transacciones en cadena son irreversibles y pagan comisiones reales.",
+  "escrowMainnetBetaDialogSeed": "Antes de depositar en cualquier contrato Mainnet, comprueba que la copia de tu perfil Ghostly y la semilla de tu billetera Bitcoin estan guardadas en un lugar seguro.",
+  "escrowMainnetBetaDialogTitle": "Activar Pagos Protegidos en Mainnet (Beta)?",
+  "escrowMainnetBetaHint": "Permite contratos escrow Taproot 2 de 3 con Bitcoin real (bc1p...). Desactivado por defecto.",
+  "escrowSection": "Pagos Protegidos",
   "groupDownloads": {
     "always": "Siempre",
     "hint": "Mensajes de voz y archivos pequeños",
@@ -156,12 +172,14 @@
   "searchEmpty": "Ningún ajuste coincide",
   "searchWords": {
     "account": "cuenta",
+    "blocked": "bloquear, bloqueado, desbloquear, contacto, ignorar",
     "camera": "vídeo, webcam",
     "chatList": "compacto, cómodo, filas",
     "clearData": "restablecer, borrar, limpiar",
     "colour": "color, acento, tema",
     "deleteChats": "borrar, historial",
     "domains": "DNS, DoH",
+    "escrowMainnetBeta": "escrow, mainnet, bitcoin, pagos protegidos, taproot, multifirma, pls",
     "groupDownloads": "automático, descarga automática, multimedia, Wi-Fi, datos móviles, mensajes de voz, archivos, grupos",
     "language": "traducción, configuración regional",
     "linkPreviews": "enlaces, URL",

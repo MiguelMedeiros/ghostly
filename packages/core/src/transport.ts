@@ -1,6 +1,7 @@
 import type { DiscoveryStatus } from "./relayBreaker";
 import type { Identity } from "./identity";
 import type { GhostRecord, SignedPacket } from "./pkarr";
+import type { RelayPushCallback, WatchKeyOptions } from "./relaySubscribe";
 import type { TurnConditions, TurnSourceAnswer, TurnSourcePut } from "./turnRead";
 
 /**
@@ -43,6 +44,11 @@ export type DiscoveryChange = "tripped" | "recovered";
  */
 export interface PkarrRequestOptions {
   background?: boolean; urgent?: boolean; group?: boolean; door?: boolean; signal?: boolean;
+  /**
+   * A community door's read of its knock bell, whether someone is coming in or not (`Communities.answerKnocks`): it goes
+   * before the other background requests, within a share of each relay's minute (`KNOCK_BELL_SHARE` in relay.ts).
+   */
+  bell?: boolean;
   /**
    * A read for a contact that went away from a live session and has not shown itself back (`LinkSession.watchPeer`), or
    * a write while a link watches for one: what that contact, back, reads first.
@@ -98,7 +104,7 @@ export function withRequestOptions(transport: PkarrTransport, extra: PkarrReques
   if (transport.publishPayload) wrapped.publishPayload = (pubKeyZ32, payload, options) => transport.publishPayload!(pubKeyZ32, payload, { ...options, ...extra });
   if (transport.discovery) wrapped.discovery = () => transport.discovery!();
   if (transport.subscribe) wrapped.subscribe = (listener) => transport.subscribe!(listener);
-  if (transport.networkChanged) wrapped.networkChanged = () => transport.networkChanged!();
+  if (transport.networkChanged) wrapped.networkChanged = (params) => transport.networkChanged!(params);
   if (transport.readAnsweredAt) wrapped.readAnsweredAt = (pubKeyZ32) => transport.readAnsweredAt!(pubKeyZ32);
   if (transport.readHeldBackFor) wrapped.readHeldBackFor = (pubKeyZ32) => transport.readHeldBackFor!(pubKeyZ32);
   if (transport.publishHeld) wrapped.publishHeld = (pubKeyZ32, options) => transport.publishHeld!(pubKeyZ32, { ...options, ...extra });
@@ -108,6 +114,8 @@ export function withRequestOptions(transport: PkarrTransport, extra: PkarrReques
   if (transport.turnPut) wrapped.turnPut = (pubKeyZ32, payload, conditions) => transport.turnPut!(pubKeyZ32, payload, conditions);
   if (transport.turnWarm) wrapped.turnWarm = () => transport.turnWarm!();
   if (transport.forget) wrapped.forget = (keys) => transport.forget!(keys);
+  if (transport.subscribeKey) wrapped.subscribeKey = (pubKeyZ32, onRecord, options) => transport.subscribeKey!(pubKeyZ32, onRecord, options);
+  if (transport.close) wrapped.close = () => transport.close!();
   return wrapped;
 }
 
@@ -144,11 +152,20 @@ export function isDiscoveryBudgetError(error: unknown): error is DiscoveryBudget
  * cooldown), answered that it did not take it (a 4xx), or could not be reached before the request went (a refused
  * connection or a name that does not resolve, where the runtime says so: Node does, a browser does not), or when there
  * is no relay at all. A relay that did not answer in time, dropped the connection, or answered with a server error
- * may have stored it. The message is the publish's usual one.
+ * may have stored it. The message is the publish's usual one. `askedAgainInMs`: every relay refused it here without
+ * being asked (`RelayTransport.refusedEverywhere`), and the first of them is asked again in that long; a try before
+ * then is refused the same way.
  */
 export class PublishFailedError extends Error {
   readonly code = "publish-failed";
-  constructor(message: string, readonly mayBeStored: boolean) { super(message); }
+  constructor(message: string, readonly mayBeStored: boolean, readonly askedAgainInMs?: number) { super(message); }
+}
+
+/** How long until a publish that every relay refused without being asked could go (`PublishFailedError.askedAgainInMs`), also from another copy of this module; 0 when unknown. */
+export function publishAskedAgainIn(error: unknown): number {
+  if (typeof error !== "object" || error === null || (error as { code?: unknown }).code !== "publish-failed") return 0;
+  const wait = (error as { askedAgainInMs?: unknown }).askedAgainInMs;
+  return typeof wait === "number" && Number.isFinite(wait) && wait > 0 ? wait : 0;
 }
 
 /**
@@ -204,8 +221,11 @@ export interface PkarrTransport {
    * answered again after failing: links then look and publish at once rather than at their pace. Returns the unsubscribe.
    */
   subscribe?(listener: (change?: DiscoveryChange) => void): () => void;
-  /** The device changed networks (back online): what was learnt about failing relays is forgotten, and links look again. */
-  networkChanged?(): void;
+  /**
+   * The device changed networks (back online): what was learnt about failing relays is forgotten, and links look again.
+   * `returned`: the app is back in front on the same network; what is still up (a pushed stream) stays as it is.
+   */
+  networkChanged?(params?: { returned?: boolean }): void;
   /**
    * When the network last answered a read of this key (this clock), whatever it answered. A `resolve` may hand back a
    * copy it kept (the budget held the read, every relay was resting, the same key was read a moment ago): a caller
@@ -256,4 +276,11 @@ export interface PkarrTransport {
    * per key for them (the last packet put, its dates, each relay's last put) goes. Absent where nothing is kept.
    */
   forget?(keys: Iterable<string>): void;
+  /**
+   * Subscribes `onRecord` to live verified push updates for `pubKeyZ32` across push-capable relays, returning an
+   * unsubscribe function. Absent or a no-op where push streaming is unavailable or disabled.
+   */
+  subscribeKey?(pubKeyZ32: string, onRecord: RelayPushCallback, options?: WatchKeyOptions & { automatic?: boolean }): () => void;
+  /** Closes persistent transport streams and background timers. */
+  close?(): void;
 }

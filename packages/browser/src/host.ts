@@ -33,6 +33,12 @@ export interface UpdateSource {
    * the app checks at once. Returns what stops listening. Left out where the host cannot tell.
    */
   onBuildGone?(listener: () => void): () => void;
+  /**
+   * Reloads the client where a part of it did not load. The web app's worker answers a plain reload with the build it
+   * holds: once a file of that build is gone from the server, the new build takes over first. Left out where a plain
+   * reload loads what the server has.
+   */
+  reload?(): Promise<void>;
 }
 
 export interface BrowserHost {
@@ -80,11 +86,12 @@ export interface BrowserHost {
   requestLocalAccess(originPattern: string, origin: string): Promise<boolean>;
   /**
    * Runs `task` (the share's `addService`, right after `requestLocalAccess` said yes) while no `forgetLocalAccess` or
-   * `releaseUnusedLocalAccess`, from this page or another, can give `originPattern` back. Resolves false without running
-   * it when the access went back between the two: ask again. Left out where nothing gives access back under a share
-   * (Desktop keeps one list per profile, in Rust).
+   * `releaseUnusedLocalAccess`, from this page or another, can give `originPattern` back or take `origin` off the
+   * allowed addresses; `origin` is allowed again there, next to its app. Resolves false without running it when the
+   * access went back between the two: ask again. Left out where nothing gives access back under a share (Desktop keeps
+   * one list per profile, in Rust).
    */
-  withLocalAccess?(originPattern: string, task: () => Promise<void>): Promise<boolean>;
+  withLocalAccess?(originPattern: string, origin: string, task: () => Promise<void>): Promise<boolean>;
   /**
    * May the peer reach `origin` for a contact now? The extension: only an address the person allowed in this browser
    * for this profile (not one that came with a restored or moved profile). Left out where nothing else is asked.
@@ -156,6 +163,11 @@ export interface BrowserHost {
   oidc?: OidcHost;
   /** Signing in to the person's AT Protocol server (Bluesky or another PDS) for an identity proof. Left out where the platform cannot. */
   atproto?: AtprotoHost;
+  /**
+   * The identity lookups the UI runs itself, as the engine's (`NodeOptions.identityFetch`): Ghostly Desktop's, from
+   * Rust, reaches public addresses only. Left out where the page's own fetch is the way.
+   */
+  identityFetch?: typeof fetch;
   /**
    * Opens Pubky Passport's authorize page (`https://passport.pubky.app/authorize#d=…`, the request in its fragment)
    * outside the app. The desktop app hands it to the system browser; left out where the page opens a popup itself.
