@@ -356,6 +356,40 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
     }
   });
 
+  it("escrow.refund and escrow.release ask the confirm to name the proposal shown, and pass it to the engine", async () => {
+    const escrowRefund = vi.fn(async (req: { confirmedOwner?: boolean; proposalId?: string }) =>
+      req.confirmedOwner && req.proposalId === "sp_shown000001"
+        ? { status: "completed", escrow: { id: "esc_gate00003" }, txid: "ab".repeat(32) }
+        : {
+            status: "approval_required",
+            escrow: { id: "esc_gate00003" },
+            preview: { escrowId: "esc_gate00003", action: "refund", feeSats: 150, outputs: [], proposalId: "sp_shown000001" },
+          },
+    );
+    const escrowRelease = vi.fn(async () => ({
+      status: "approval_required",
+      escrow: { id: "esc_gate00003" },
+      preview: { escrowId: "esc_gate00003", action: "release", feeSats: 150, outputs: [] },
+    }));
+    const ctx = {
+      runtime: { server: { node: { getState: () => baseEngineState(), escrowRefund, escrowRelease } } },
+    } as unknown as ApiContext;
+    const call = (method: string, params: Record<string, unknown>) =>
+      callApi(ctx, method, { escrow: "esc_gate00003", ...params }).catch((err: unknown) => err as CliError);
+
+    const asked = (await call("escrow.refund", {})) as CliError;
+    expect(asked).toMatchObject({ code: "confirm", details: { preview: { proposalId: "sp_shown000001" } } });
+    expect(asked.message).toContain("pass --confirm --proposal-id sp_shown000001");
+    await expect(call("escrow.refund", { confirm: true, proposalId: "sp_shown000001" })).resolves.toMatchObject({
+      status: "completed",
+    });
+    expect(escrowRefund.mock.calls[1]![0]).toMatchObject({ confirmedOwner: true, proposalId: "sp_shown000001" });
+
+    // A preview that proposes a new spend names no proposal: a plain --confirm.
+    const release = (await call("escrow.release", {})) as CliError;
+    expect(release.message).toMatch(/pass --confirm$/);
+  });
+
   it("escrow.fund --confirm --max-fee holds the deposit to the fee shown: the engine gets it as maxFeeSats, and a higher fee asks again naming it", async () => {
     const preview = (feeSats: number) => ({
       escrowId: "esc_gate00002",
@@ -446,6 +480,25 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
     }
   });
 
+  it("asks before a dispute's evidence name that looks like a seed leaves (confirm, exit 5) unless --force", async () => {
+    const seed = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+    const escrowDispute = vi.fn(async () => ({ escrow: { id: "esc_gate00001" } }));
+    const ctx = { runtime: { server: { node: { getState: () => baseEngineState(), escrowDispute } } } } as unknown as ApiContext;
+    const params = { escrow: "esc_gate00001", reason: "see the files", evidence: [`photo.jpg:${"a".repeat(64)}:10`, `${seed}:${"b".repeat(64)}:10`] };
+    let caught: unknown;
+    try {
+      await callApi(ctx, "escrow.dispute", params);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(CliError);
+    expect((caught as CliError).code).toBe("confirm");
+    expect((caught as CliError).message).toMatch(/evidence's name looks like a secret.*open the dispute with --force/);
+    expect(escrowDispute).not.toHaveBeenCalled();
+    await callApi(ctx, "escrow.dispute", { ...params, force: true });
+    expect(escrowDispute).toHaveBeenCalledOnce();
+  });
+
   describe("escrow propose's bounds and networks, as the engine takes them", () => {
     // The help and the CLI said 1 to 65535 timelock blocks and took 0 confirmations; the engine takes 0 to 52560 blocks
     // (1 or more is taproot-csv-v1) and 1 to 144 confirmations, and refused the rest in other words. `Mainnet` and
@@ -499,6 +552,38 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
       expect((error(await propose("Unknown", "--network", "mainnet2"), "bad_request", 1) as { details?: { reason?: string } }).details?.reason).toBe("unknown_network");
       const listed = ok(await ghostly(["--home", dir, "escrow", "list"])) as { escrows: { network: string }[] };
       expect(listed.escrows.filter((e) => !["testnet", "signet", "mutinynet"].includes(e.network))).toEqual([]);
+    });
+
+    it("answers an unknown <escrow> not_found describing a secret-shaped or long word, as other refusals do, and quotes a short id", { timeout: 120_000 }, async () => {
+      // The engine's `Escrow <id> not found` was passed on, the word whole (docs/CLI.md "Secrets stay hidden").
+      const address = "tb1p0nhum0qksu4ryzq7z03vgvf3hth0j4r8yhtgpcmma8ms704f97wq74qx9k";
+      const commands: [string, string[]][] = [
+        ["status", []],
+        ["cancel", []],
+        ["fund", []],
+        ["dispute", ["--reason", "Never delivered"]],
+        ["release", []],
+        ["refund", []],
+        ["arbitrate", ["--award", "seller"]],
+        ["sweep", [address]],
+        ["join", ["--chat", groupRef, "--role", "buyer"]],
+      ];
+      const words: [string, string][] = [
+        [`nsec1${"q".repeat(58)}`, "(a private key)"],
+        [`cashuB${"o2F0gaNhaUgA".repeat(6)}`, "(a Cashu token)"],
+        [`nostr+walletconnect://${"a".repeat(64)}?relay=wss://r.example&secret=${"b".repeat(64)}`, "(a wallet connection link)"],
+        [Array.from({ length: 12 }, () => "abandon").join(" "), "(a 95-character word)"],
+        ["e".repeat(41), "(a 41-character word)"],
+      ];
+      for (const [command, extra] of commands) {
+        for (const [word, said] of words) {
+          const refused = error(await ghostly(["--home", dir, "escrow", command, word, ...extra]), "not_found", 3);
+          expect(refused.message, `${command} ${said}`).toBe(`Escrow ${said} not found (ghostly escrow list)`);
+          expect(JSON.stringify(refused)).not.toContain(word);
+        }
+        const short = error(await ghostly(["--home", dir, "escrow", command, "esc_nothere1", ...extra]), "not_found", 3);
+        expect(short.message, command).toBe("Escrow esc_nothere1 not found (ghostly escrow list)");
+      }
     });
 
     it("reads the test networks the same way: any case, spaces at the ends, named as the engine names them", { timeout: 60_000 }, async () => {

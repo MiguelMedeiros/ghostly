@@ -38,6 +38,7 @@ import {
 } from "../../../../apps/ui/src/lib/storage";
 import { clearChatNotification } from "../../../../apps/ui/src/lib/notifications";
 import { stopAppsIn } from "../../../../apps/ui/src/lib/apps/open";
+import { activeProfileId, chosenProfileId } from "../../../../apps/ui/src/lib/profiles";
 import type { ChatMessage, ChatSession } from "../../../../apps/ui/src/lib/types";
 import type { AttachMark } from "../shared/rpc";
 import type { LinkView, ReactionNote, StoredMessage } from "../shared/types";
@@ -781,6 +782,29 @@ function stopBlockedApps(): void {
   for (const link of engine.state?.links ?? []) if (link.blocked) stopAppsIn(link.id);
 }
 
+/**
+ * The keys of this side of the groups' edges at the last state that listed them all (`transfersRestored`), with the
+ * profile it ran. A key no edge and no link has any more is a group left, deleted here or switched away from (or the
+ * member whose edge was its last gone): what its members' apps opened from it kept on this device goes, as a deleted
+ * chat's does (their origins, their windows or tabs, their entries on the opened list).
+ */
+let edgeKeys: { prefix: string; keys: Set<string> } | undefined;
+
+function forgetEdgesGone(): void {
+  const state = engine.state;
+  // Starting, the engine lists only some. Another page's switch restarts the extension's peer on another profile.
+  if (!state?.transfersRestored || chosenProfileId() !== activeProfileId()) { edgeKeys = undefined; return; }
+  const prefix = getPrefix();
+  const keys = new Set((state.edges ?? []).map((edge) => edge.myPubKeyZ32));
+  const last = edgeKeys;
+  edgeKeys = { prefix, keys };
+  if (last?.prefix !== prefix) return;
+  for (const key of last.keys) {
+    if (keys.has(key) || state.links.some((link) => link.myPubKeyZ32 === key)) continue;
+    void forgetServicesOf({ tag: viewerTag(key) });
+  }
+}
+
 const MAX_READ_CURSOR_SKEW_MS = 60_000;
 let appliedCompanionPrefix = "";
 const appliedCompanionCursors = new Map<string, string>();
@@ -867,6 +891,7 @@ export function startSessionSync(): void {
   engine.onMessages(mirrorNew);
   engine.subscribe(() => {
     stopBlockedApps();
+    forgetEdgesGone();
     scrubLegacyMark();
     void reconcile(true);
     // A list mirrored already, into a session nothing wrote since, has nothing new (reconcile mirrors the link's names).

@@ -1060,7 +1060,7 @@ async function profileCommand(sub: string | undefined, argv: string[]): Promise<
       noMoreThan(2, parsed.positionals, "profile restore <file> <new profile> [--passphrase-file f] [--use] [--copy]");
       // A backup made without a passphrase says so in its header: none is asked for, and the answer says it was not protected.
       const file = here(given) as string;
-      const { backupFileProtection, restoreProfile } = await import("./backup");
+      const { backupFileProtection, restoreProfile, servicesTurnedOff } = await import("./backup");
       const protection = await backupFileProtection(file);
       const passphrase = protection === "none" ? undefined : await backupPassphrase(parsed.options["passphrase-file"], RESTORE_PASSPHRASE);
       // Ctrl-C, a service manager's stop or the terminal closing ends the restore at its next record, its folder (the
@@ -1083,7 +1083,9 @@ async function profileCommand(sub: string | undefined, argv: string[]): Promise<
       } finally { for (const signal of signals) process.off(signal, onSignal); }
       if (parsed.options.use) selectProfile(g.home, name);
       // Whether --use made it the current profile, as profile create says it.
-      print({ restored: name, folder: paths.dir, protection, current: currentProfileOrNone(g.home) === name });
+      // The services that were on come back off (its first start turns them off): their targets are addresses of
+      // the machine the backup came from. Each is named with the command that turns it back on here.
+      print({ restored: name, folder: paths.dir, protection, current: currentProfileOrNone(g.home) === name, servicesOff: servicesTurnedOff(paths.db) });
       return;
     }
     default:

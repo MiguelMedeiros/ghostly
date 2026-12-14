@@ -44,6 +44,7 @@ test("pairs a companion peer over companion-sync/1, stays active on both sides, 
   await app.page.getByTestId("companion-input-code").fill(companionCode);
   await app.page.getByTestId("companion-input-name").fill("Home Mini");
   await app.page.getByTestId("companion-pair-submit").click();
+  await app.page.getByTestId("companion-pair-confirm-submit").click();
   await expect(app.page.getByTestId("companion-peer-row")).toContainText("Home Mini");
   await app.page.getByTestId("companion-toggle-secret").click();
   const appCode = ((await app.page.getByTestId("companion-pairing-code").textContent()) ?? "").trim();
@@ -55,6 +56,7 @@ test("pairs a companion peer over companion-sync/1, stays active on both sides, 
   await companion.page.getByTestId("companion-input-code").fill(appCode);
   await companion.page.getByTestId("companion-input-name").fill("Laptop");
   await companion.page.getByTestId("companion-pair-submit").click();
+  await companion.page.getByTestId("companion-pair-confirm-submit").click();
 
   // Both peers connect over companion-sync/1 while remaining active (neither switches to Standby).
   await expect(app.page.getByTestId("companion-peer-status")).toHaveAttribute("data-connected", "true", { timeout: 45_000 });

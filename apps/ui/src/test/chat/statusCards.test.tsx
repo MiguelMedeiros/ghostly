@@ -75,6 +75,15 @@ describe("a task card in the chat", () => {
     expect(wraps(within(details).getByTestId("status-card-link"))).toContain("[overflow-wrap:anywhere]");
   });
 
+  it("shows a link's address, not its label, when the label reads as another host", async () => {
+    const c = card({ links: [{ url: "https://evil.example/login", label: "https://paypal.com/signin" }, { url: "https://ci.example/run/1", label: "CI run" }] });
+    const { user } = renderApp(<MessageBubble message={message(c)} peerPubKey="peer" />);
+    await user.click(screen.getByTestId("status-card-toggle"));
+    const links = within(screen.getByTestId("status-card-details")).getAllByTestId("status-card-link");
+    expect(links.map(a => [a.getAttribute("href"), a.textContent])).toEqual([["https://evil.example/login", "https://evil.example/login"], ["https://ci.example/run/1", "CI run"]]);
+    expect(screen.getByTestId("status-card-details")).not.toHaveTextContent("paypal.com");
+  });
+
   it("draws its strings as plain text: no Markdown, no links found in a line", () => {
     renderApp(<MessageBubble message={message(card({ title: "**bold** https://evil.example" }))} peerPubKey="peer" />);
     expect(screen.getByTestId("status-card-title")).toHaveTextContent("**bold** https://evil.example");
@@ -436,6 +445,14 @@ describe("a routine card in the chat", () => {
     const line = screen.getByTestId("status-card-cron");
     expect(line.className).toContain("[overflow-wrap:anywhere]");
     expect(line.textContent).toBe(cron);
+  });
+
+  it("shows a link's address, not its label, when the label reads as another host", async () => {
+    const { user } = renderApp(<MessageBubble message={message(routine({ links: [{ url: "https://evil.example/login", label: "paypal.com/signin" }, { url: "https://ci.example/run/1", label: "CI run" }] }))} peerPubKey="peer" />);
+    await user.click(screen.getByTestId("status-card-toggle"));
+    const links = within(screen.getByTestId("status-card-details")).getAllByTestId("status-card-link");
+    expect(links.map(a => [a.getAttribute("href"), a.textContent])).toEqual([["https://evil.example/login", "https://evil.example/login"], ["https://ci.example/run/1", "CI run"]]);
+    expect(screen.getByTestId("status-card-details")).not.toHaveTextContent("paypal.com");
   });
 
   it("says so when it has not run yet", () => {

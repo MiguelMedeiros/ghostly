@@ -653,14 +653,15 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     if (appHere) showAppWhy(why, { title: appWithContact(title, appHere, t) });
   }, [appHere, showAppWhy, t]);
   const openRequested = useOpenRequested(appHere);
-  const blockedNow = useRef(!!chatLink?.blocked);
-  blockedNow.current = !!chatLink?.blocked;
+  // Nothing opens with a blocked contact, nor in a chat stopped on a key change (`chatStop`): + → Apps says why.
+  const appsStopped = !!chatLink?.blocked || !!chatStop;
+  const blockedNow = useRef(appsStopped);
+  blockedNow.current = appsStopped;
   useEffect(() => {
     if (!visible || !appHere || !openRequested) return;
     const request = takeOpenRequest(appHere);
     if (!request) return;
-    // Nothing opens with a blocked contact: + → Apps says why.
-    if (chatLink?.blocked) { setShowApps(true); return; }
+    if (appsStopped) { setShowApps(true); return; }
     void openAppInChat(request.app, appHere, request.options).catch(async (e: unknown) => {
       // Refused as the contact was blocked meanwhile (the chat did not close): + → Apps says only that.
       if (blockedNow.current) { setShowApps(true); return; }
@@ -669,7 +670,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       if (chatAppOver(appHere)) sayAppWhy(why, request.app.title);
       else { setAppsError({ why }); setShowApps(true); }
     });
-  }, [visible, appHere, openRequested, chatLink?.blocked, t, sayAppWhy]);
+  }, [visible, appHere, openRequested, appsStopped, t, sayAppWhy]);
   /**
    * The message of mine the composer edits (WISP 400 § Edits): a paired chat's only. Only while the chat has it: deleted
    * meanwhile (from its own ⋮, or for everyone), the edit ends, its words with it, and the draft set aside comes back.
@@ -1586,7 +1587,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
 
       {showApps && appsOn && chatLink && params && (
         <Suspense fallback={null}>
-          <ChatAppsDialog linkId={chatLink.id} name={shownName} blocked={!!chatLink.blocked} error={appsError} onClose={() => { setShowApps(false); setAppsError(null); }} onCovered={sayAppWhy}
+          <ChatAppsDialog linkId={chatLink.id} name={shownName} blocked={appsStopped} error={appsError} onClose={() => { setShowApps(false); setAppsError(null); }} onCovered={sayAppWhy}
             waiting={appsComposerHint(platform?.getPeer(params.peerPubKeyB64), shownName, t)} />
         </Suspense>
       )}

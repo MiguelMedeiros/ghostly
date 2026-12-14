@@ -48,6 +48,8 @@ export interface Runtime {
   readonly server: EngineServer;
   readonly store: PersistentIndexedDb;
   readonly messageStore: SqliteMessageStore | null;
+  /** On a sealed profile, the key the event journal seals its lines under (`EventHub`); null otherwise. */
+  readonly eventsKey: Buffer | null;
   readonly storagePort: StoragePort;
   readonly transport: PkarrTransport | null;
   readonly createHyperEndpoint: ((seedB64: string) => Promise<NativeEndpoint>) | null;
@@ -331,7 +333,7 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
   for (const name of existsSync(paths.db) ? readdirSync(paths.db) : []) if (/^backup-store-.*\.bin$/.test(name)) rmSync(join(paths.db, name), { force: true });
   const restored = join(paths.dir, RESTORED_MARK);
   const freshlyRestored = existsSync(restored);
-  const { sqliteStore: messageStore, releaseKeys } = await openCliMessageStore(paths, {
+  const { sqliteStore: messageStore, eventsKey, releaseKeys } = await openCliMessageStore(paths, {
     passphrase: options.passphrase,
     storageKey: options.storageKey,
   });
@@ -363,6 +365,10 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
       await rows.markLeftOutFiles(leftOutIn(restored));
       // Its chats' ratchets stay with the profile it came from (WISP 4xx), a backup from before they were left out too.
       await rows.forgetRatchets();
+      // Its services' targets are loopback addresses of the machine it came from: none is served here until turned on.
+      await rows.turnOffServices();
+      // Its app stores' indexes are read and checked again, and its apps keep only revocations that verify.
+      await rows.markRestoredApps();
       await store.compact();
     } catch (error) {
       await closeStores().catch(() => {});
@@ -470,6 +476,8 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
       ...(process.env.GHOSTLY_TEST_WEBRTC_GROUP_LINKS === "1" ? { webrtcGroupLinks: true } : {}),
     });
     await server.ready;
+    // The add flow's own lookups (a DID's paste check) run here, as the engine's: on its network switch, public addresses only.
+    (await import("@ghostly/browser/proofs/uiFetch")).setUiNetworkSource(() => server.node.networkOn, nodePublicFetch());
   } catch (error) {
     transport?.close();
     await mainline?.destroy().catch(() => {});
@@ -481,7 +489,7 @@ export async function startRuntime(paths: ProfilePaths, options: RuntimeOptions 
   const stopWake = options.offline ? () => {} : watchWake(() => { server.node.wake({ network: true }); });
   let closing: Promise<void> | null = null;
   return {
-    paths, server, store, messageStore, storagePort, webrtc, callsUnavailable, apps,
+    paths, server, store, messageStore, eventsKey, storagePort, webrtc, callsUnavailable, apps,
     transport: options.offline ? null : transport,
     createHyperEndpoint: hyperFactory,
     close: () => (closing ??= (async () => {

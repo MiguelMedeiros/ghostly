@@ -72,6 +72,7 @@ const SAMPLES = [
   "The subkey that signed (0123456789ABCDEF0123456789ABCDEF01234567) has been revoked when it signed.",
   "The subkey that signed expired on 2025-01-01.",
   "The subkey that signed expired on 2025-01-01 when it signed.",
+  "This signature expired on 2025-01-01. Sign the statement again.",
   "The subkey that signed is not a valid signing subkey.",
   "The subkey that signed is not a valid signing subkey when it signed.",
   "The key that signed is not a valid signing key.",

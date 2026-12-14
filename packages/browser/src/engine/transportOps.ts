@@ -1309,7 +1309,8 @@ export class TransportOps {
         onPinSupport: supported => { if (supported) this.node.chatOps.flushPin(linkId); },
         // A blocked contact's shared apps reach no page and no app.
         onAppFrame: this.node.appOps.appsOn ? event => { if (!this.node.deviceOps.blockedChat(live.stored)) this.node.events.onAppFrame?.(linkId, event); } : undefined,
-        onAppRangeTask: this.node.appOps.appsOn ? task => this.node.deviceOps.blockedChat(live.stored) ? undefined : this.node.appRangeAsked(linkId, task) : undefined,
+        // A blocked contact's ask is refused, which frees the place it took among its app's asks.
+        onAppRangeTask: this.node.appOps.appsOn ? task => this.node.deviceOps.blockedChat(live.stored) ? live.link?.failAppRange(task, "gone") : this.node.appRangeAsked(linkId, task) : undefined,
         // Each way of paying is checked where it is used: what this chat does not allow is dropped or refused.
         // A blocked contact's request, ask or payment is not answered: its ecash stays its own to take back.
         onPaymentRequest: (request) => this.node.deviceOps.blockedChat(live.stored) ? undefined : this.node.desk.onPaymentRequest(linkId, request),

@@ -330,19 +330,26 @@ export async function verifyApp(source: string): Promise<Record<string, unknown>
 }
 
 /**
- * The revocations of a `ghostly-revoke.json`, a URL or a file, as a client reads it. None there, one that does not
- * answer, or one a client would not read, revokes nothing. A revocation `checked` holds is not verified again: one
- * repeated in a file, or in the files beside the URL and its sources, is checked once.
+ * The revocations of a `ghostly-revoke.json`, a URL or a file. None there (a 404 or 410, no file) revokes nothing. One
+ * that does not answer, cannot be read or is not a valid list may hold a revocation of this version: the check stops
+ * there and says so, rather than pass a version it could not check. A revocation `checked` holds is not verified again:
+ * one repeated in a file, or in the files beside the URL and its sources, is checked once.
  */
 async function revocationsIn(file: string, isUrl: boolean, checked?: Set<string>): Promise<SignedAppRevocation[]> {
+  const said = isUrl ? saidUrl(file) : file;
   let bytes: Uint8Array;
   try {
     if (isUrl) bytes = await fetchBundle(file);
     else if (!existsSync(file)) return [];
-    else bytes = readBundleFile(file);
-  } catch { return []; }
+    else bytes = readFolderFile(file);
+  } catch (error) {
+    if (error instanceof CliError && error.code === "not_found") return [];
+    const why = error instanceof Error ? error.message : String(error);
+    throw new CliError(error instanceof CliError ? error.code : "unavailable", `Could not read ${said}, so whether its publisher revoked this version is unknown: ${why}`);
+  }
   const read = readAppRevocations(bytes, checked);
-  return read.ok ? read.revocations : [];
+  if (!read.ok) throw refused(`${said} is not a valid ghostly-revoke.json, so whether its publisher revoked this version is unknown`, read, { file });
+  return read.revocations;
 }
 
 /** The `ghostly-revoke.json` beside a bundle URL, its query and fragment left out; none for what is not a URL. */
@@ -457,6 +464,8 @@ function collectFiles(dir: string, leaveOut: Set<string>): { files: { path: stri
   // so a file's real path is the folder's with the same tail.
   const realDir = realPath(dir);
   const left = new Set([...leaveOut].flatMap((path) => [path, join(realPath(dirname(path)), basename(path))]));
+  // And by identity: on a volume that ignores letter case or Unicode form, `MyApp/v.ghostlyapp` is the folder's file.
+  const leftPlaces = new Set([...leaveOut].flatMap((path) => { try { const info = lstatSync(path); return [`${info.dev}:${info.ino}`]; } catch { return []; } }));
   const walk = (folder: string) => {
     if (isGhostlyData(folder)) {
       const path = relative(dir, folder).split(sep).join("/") || ".";
@@ -471,6 +480,7 @@ function collectFiles(dir: string, leaveOut: Set<string>): { files: { path: stri
       if (name.startsWith(".")) { skipped.push(path); continue; }
       if (!Buffer.from(name, "utf8").equals(raw)) throw refused(`${dir} holds a name that is not UTF-8, which no bundle path may be: rename it`, { reason: "bad-path", detail: path });
       const info = lstatSync(full);
+      if (leftPlaces.has(`${info.dev}:${info.ino}`)) continue;
       if (info.isSymbolicLink()) throw new CliError("bad_request", `${path} is a link: a bundle holds the folder's own files (copy it in, or remove it)`);
       if (info.isDirectory()) { walk(full); continue; }
       if (!info.isFile()) throw new CliError("bad_request", `${path} is not a file`);
@@ -554,6 +564,7 @@ function holdsPrivateKey(text: string, depth = 0): boolean {
  * Whether a text holds a secret that `send` asks about in a message (findSecret, ./secretGuard.ts): a BIP39 seed in
  * English, an `nsec1…`, an xprv or a WIF, a Cashu token that decodes, or 64 or 128 hex digits written as the value of a
  * key's name (`"privkey": "…"`, `SEED=…`); a hash under any other name (a lockfile's, an integrity field) is not one.
+ * A node's login (a macaroon, a rune, bitcoind's cookie or RPC password) and a remote signer's link with its secret too.
  * findSecret reads a message, at about 0.1 µs a character (2 s for a 16 MiB bundle), and takes any run of seed words
  * whose checksum holds, which one run in 16 does: a linear pass here finds each candidate, and findSecret reads that
  * alone, {@link CANDIDATES_READ} of each kind at most. More than {@link SEED_RUN_MOST} seed words in a row are a word
@@ -564,8 +575,9 @@ function holdsWalletSecret(text: string): boolean {
   // `\n` written in a JSON or JS string ends a word as the line break it stands for: \nabandon, \nnsec1…. One backslash
   // is read (`\\+` read a long run of them again from each of its backslashes).
   const written = text.replace(ESCAPED_BREAK, " ");
-  return [NSEC_CANDIDATE, XPRV_CANDIDATE, WIF_CANDIDATE, HEX_UNDER_KEY_NAME].some((pattern) => anySecret(matches(written, pattern)))
-    || anySecret(cashuTokens(written)) || anySecret(seedRuns(written));
+  return [NSEC_CANDIDATE, XPRV_CANDIDATE, WIF_CANDIDATE, HEX_UNDER_KEY_NAME, HEX_UNDER_NODE_NAME, MACAROON_HEX_CANDIDATE, MACAROON_BASE64_CANDIDATE, SIGNER_LINK_CANDIDATE]
+    .some((pattern) => anySecret(matches(written, pattern)))
+    || anySecret(cashuTokens(written)) || anySecret(seedRuns(written)) || anySecret(runeSpans(written));
 }
 const ESCAPED_BREAK = /\\[nrt]/g;
 /** findSecret's own shapes, without its open tails (a long run of base58 kept a backtrack frame a character). */
@@ -573,6 +585,19 @@ const NSEC_CANDIDATE = /\bnsec1[02-9ac-hj-np-z]{58}(?![02-9ac-hj-np-z])/gi;
 const XPRV_CANDIDATE = /\b[xtyzuvYZUV]prv[1-9A-HJ-NP-Za-km-z]{100}/g;
 const WIF_CANDIDATE = /\b[59KLc][1-9A-HJ-NP-Za-km-z]{50,51}\b/g;
 const HEX_UNDER_KEY_NAME = /(?:priv(?:ate)?[_-]?key|secret(?:[_-]?key)?|nsec|seed|mnemonic)["'`]?[ \t]{0,16}[:=][ \t]{0,16}["'`]?(?:0x)?[0-9a-fA-F]{64}(?:[0-9a-fA-F]{64})?(?![\w-])/gi;
+/** A node's login: bitcoind's cookie (`__cookie__:<hex>`) or `rpcpassword=<hex>`, a hex or base64 LND macaroon. */
+const HEX_UNDER_NODE_NAME = /(?:__cookie__|\bcookie|rpc[_-]?pass(?:word)?)["'`]?[ \t]{0,16}[:=][ \t]{0,16}["'`]?[0-9a-fA-F]{64}(?:[0-9a-fA-F]{64})?(?![\w-])/gi;
+const MACAROON_HEX_CANDIDATE = /\b0201[0-9a-fA-F]{96}[0-9a-fA-F]*/g;
+const MACAROON_BASE64_CANDIDATE = /(?<![\w+/-])AgE[\w+/-]{60}[\w+/-]*={0,2}/g;
+/**
+ * A remote signer's link, to the first character a link's secret never holds: code that builds one
+ * (`` `bunker://${pk}?secret=${secret}` ``) leaves its secret empty.
+ */
+const SIGNER_LINK_CANDIDATE = /\b(?:bunker|nostrconnect)(?::|%3A)(?:\/\/|%2F%2F)[^\s"'`<>\\${}()]{0,2048}/gi;
+/** A run a Core Lightning rune may be, with its padding. */
+const RUNE_CANDIDATE = /(?<![\w-])[\w-]{43}[\w-]*={0,2}/g;
+/** How far from a rune the word "rune" still says what it is (findSecret's reach). */
+const RUNE_CONTEXT = 48;
 /**
  * Candidates of one kind handed to findSecret, at most: a few µs each, up to 0.4 ms for 40 seed words (Electrum's
  * HMAC on each 12), and a file of 16 MiB of WIF-shaped words that are none took 3 s. A file with more (a list of
@@ -595,6 +620,26 @@ function anySecret(candidates: Iterable<string>): boolean {
 function* matches(text: string, pattern: RegExp): Generator<string> {
   for (const [match] of text.matchAll(pattern)) yield match;
 }
+
+/**
+ * Each run a rune may be ({@link RUNE_CANDIDATE}) but hex (a hash, never a rune), after the word "rune" when it is
+ * within {@link RUNE_CONTEXT} characters: the words around it alone, not a hash beside them, say what it is. A run
+ * with no such word is handed over only when it decodes as `createrune` prints one (its unique id, `=<digits>`, after
+ * the 32-byte authcode): a built app's inline font or picture is hundreds of runs between its `+` and `/`, which would
+ * use up {@link CANDIDATES_READ} before a rune after them.
+ */
+function* runeSpans(text: string): Generator<string> {
+  for (const match of text.matchAll(RUNE_CANDIDATE)) {
+    const run = match[0];
+    if (run.length > CASHU_MOST || HEX_RUN.test(run)) continue;
+    const around = text.slice(Math.max(0, match.index - RUNE_CONTEXT), match.index + run.length + RUNE_CONTEXT);
+    if (RUNE_WORD.test(around)) yield `rune ${run}`;
+    else if (RUNE_ID.test(Buffer.from(run.slice(0, 48), "base64url").subarray(32, 34).toString("latin1"))) yield run;
+  }
+}
+const RUNE_ID = /^=\d/;
+const HEX_RUN = /^[0-9a-fA-F]+=*$/;
+const RUNE_WORD = /\brunes?\b/i;
 
 const CASHU_START = /\bcashu[AB][A-Za-z0-9_+/-]{20}/g;
 /** A Cashu token's characters (base64 and base64url), by character code. */
@@ -687,7 +732,36 @@ function realPath(path: string): string {
   }
 }
 /** {@link isUnder} as written or through a symlink: another name for the folder (or for the file) is the same place. */
-const isInside = (dir: string, path: string) => isUnder(dir, path) || isUnder(realPath(dir), realPath(path));
+const isInside = (dir: string, path: string) => isUnder(dir, path) || isUnder(realPath(dir), realPath(path)) || isUnderSamePlace(dir, path);
+/** A file's or folder's identity on its volume, `undefined` when there is none. */
+function placeOf(path: string): string | undefined {
+  try { const info = statSync(path, { bigint: true }); return `${info.dev}:${info.ino}`; } catch { return undefined; }
+}
+/** How a case- and normalization-insensitive volume (macOS by default, Windows) compares two names. */
+const folded = (name: string) => name.normalize("NFC").toLowerCase();
+/**
+ * {@link isUnder} by the folders themselves: on a volume that ignores letter case or Unicode form, `MyApp` or an NFD
+ * `café` is the folder `myapp` or `café`, though no string comparison (nor `realpathSync`) says so. The nearest folder
+ * of `path` that exists is climbed until one is `dir`'s nearest that exists; the names not made yet are then compared
+ * as such a volume would.
+ */
+function isUnderSamePlace(dir: string, path: string): boolean {
+  const nearest = (from: string) => {
+    const tail: string[] = [];
+    let at = realPath(from);
+    while (placeOf(at) === undefined && dirname(at) !== at) { tail.unshift(basename(at)); at = dirname(at); }
+    return { at, tail };
+  };
+  const folder = nearest(dir), file = nearest(path);
+  const place = placeOf(folder.at);
+  if (place === undefined) return false;
+  const names = file.tail;
+  for (let at = file.at; ; at = dirname(at)) {
+    if (placeOf(at) === place) return folder.tail.length <= names.length && folder.tail.every((name, i) => folded(name) === folded(names[i]));
+    if (dirname(at) === at) return false;
+    names.unshift(basename(at));
+  }
+}
 
 const isFolder = (path: string) => { try { return lstatSync(path).isDirectory(); } catch { return false; } };
 /** The files of a profile's store (./runtime/storage.ts): two of them in one folder are a store, whatever it is called. */
@@ -831,7 +905,9 @@ export async function publishApp(dirArg: string, keyArg: string, outArg?: string
   const held = lists.flatMap((path) => {
     if (!existsSync(path)) return [];
     const revocations = readAppRevocations(readFolderFile(path));
-    return revocations.ok ? revocations.revocations.map((r) => ({ path, r })) : [];
+    // As `app revoke` refuses it: what a broken list revokes is unknown, so no version is published over it.
+    if (!revocations.ok) throw refused(`${path} is there and is not a valid ghostly-revoke.json: fix or move it first`, revocations);
+    return revocations.revocations.map((r) => ({ path, r }));
   });
   const stopping = held.find(({ r }) => appRevocationFor({ ref, sequence, digest: read.bundle.digest }, [r]));
   if (stopping) {

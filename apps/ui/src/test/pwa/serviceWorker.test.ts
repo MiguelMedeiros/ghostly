@@ -687,6 +687,23 @@ describe("the shares the worker holds and forwards", () => {
     ]);
   });
 
+  it("a share a page gave back for the profile it switches to goes to no page of another profile, not even one that forwards", async () => {
+    const leaving = page("leaving");
+    const waiting = page("waiting");
+    const next = page("next");
+    const worker = await startWorker(undefined, [leaving, waiting, next]);
+    worker.say({ type: "share-keep", item: item("for work"), profile: "work" }, leaving);
+    // A tab of the profile left, opened for a share of its own, takes over first: it asks, and asks to forward.
+    worker.say({ type: "share-ready", profile: "home" }, waiting);
+    expect(waiting.heard).toEqual([{ type: "share-none" }]);
+    worker.say({ type: "share-forward", profile: "home" }, waiting);
+    expect(waiting.heard).toEqual([{ type: "share-none" }, { type: "share-none" }]);
+    worker.say({ type: "share-ready" }, waiting);
+    expect(waiting.heard).toHaveLength(3);
+    worker.say({ type: "share-ready", profile: "work" }, next);
+    expect(next.heard).toEqual([{ type: "share", item: item("for work") }]);
+  });
+
   it("a profile's push worker holds nothing", async () => {
     const worker = await startWorker("https://app.ghostly.tools/push/default/");
     worker.say({ type: "share-keep", item: { title: "", text: "hi", url: "", files: [] } }, page("a"));

@@ -1359,6 +1359,75 @@ describe("ghostly companion CLI and two-daemon E2E sync over loopback", { timeou
     }
   });
 
+  it("moves a running daemon's open links to a new device-set secret at once, without a restart", async () => {
+    const { createHyperEndpoint } = await import("../../../native/transports/hyperdht/endpoint.mjs");
+    const piDir = mkdtempSync(join(tmpdir(), "companion-rotate-pi-"));
+    const laptopDir = mkdtempSync(join(tmpdir(), "companion-rotate-laptop-"));
+    let seenCounter = 0;
+
+    const makePeerManager = async (dir: string) => {
+      const hub = new EventHub(join(dir, "events.jsonl"), Date.now, `seen-rotate-${++seenCounter}`);
+      await hub.open();
+      const { engine } = stubEngine();
+      const transport = new RelayTransport({ relays: relays.map((r) => r.url) });
+      const hyperFactory = (seedB64: string) =>
+        createHyperEndpoint(fromBase64Url(seedB64), { bootstrap: [dht.bootstrap], host: "127.0.0.1" });
+      const manager = new CompanionManager({
+        engine,
+        hub,
+        runtime: { webrtc: false, transport, createHyperEndpoint: hyperFactory },
+        profileDir: dir,
+        live: true,
+        saveDebounceMs: 20,
+      });
+      await manager.startLive();
+      return {
+        manager,
+        stop: async () => {
+          await manager.close();
+          (transport as { close?: () => void }).close?.();
+        },
+      };
+    };
+    const peerOf = (res: Record<string, unknown>) => (res.devices as { connected: boolean; synced: boolean }[])[0];
+
+    const pi = await makePeerManager(piDir);
+    let laptop = await makePeerManager(laptopDir);
+    try {
+      const piOn = await pi.manager.enable({ showSecret: true });
+      const laptopOn = await laptop.manager.enable({
+        role: "client",
+        deviceSetSecret: piOn.deviceSetSecret!,
+        devices: [`companion:${piOn.deviceKey!}:Pi`],
+      });
+      await pi.manager.enable({ devices: [`client:${laptopOn.deviceKey!}:Laptop`] });
+      const [laptopFirst] = await Promise.all([
+        laptop.manager.sync({ timeoutSeconds: 20 }),
+        pi.manager.sync({ timeoutSeconds: 20 }),
+      ]);
+      expect(peerOf(laptopFirst)).toMatchObject({ connected: true, synced: true });
+
+      // Both devices take a new device-set secret while running; only the Laptop restarts afterwards.
+      const nextSecret = toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+      await pi.manager.enable({ deviceSetSecret: nextSecret });
+      await laptop.manager.enable({ deviceSetSecret: nextSecret });
+      await laptop.stop();
+      laptop = await makePeerManager(laptopDir);
+
+      const [laptopAfter, piAfter] = await Promise.all([
+        laptop.manager.sync({ timeoutSeconds: 30 }),
+        pi.manager.sync({ timeoutSeconds: 30 }),
+      ]);
+      expect(peerOf(laptopAfter)).toMatchObject({ connected: true, synced: true });
+      expect(peerOf(piAfter)).toMatchObject({ connected: true, synced: true });
+    } finally {
+      await pi.stop();
+      await laptop.stop();
+      rmSync(piDir, { recursive: true, force: true });
+      rmSync(laptopDir, { recursive: true, force: true });
+    }
+  });
+
   it("reconciles single deleted messages across companion off/on and one-shot message delete while daemon is stopped", async () => {
     const recPiHome = home("companion-rec-pi");
     const recLaptopHome = home("companion-rec-laptop");

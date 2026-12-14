@@ -17,6 +17,7 @@ import type {
   EscrowSummaryView,
   EscrowView,
 } from "@ghostly/browser/engine/escrowOps";
+import { escrowExplorerTxUrl } from "@ghostly/browser/engine/escrowEsplora";
 import { ActiveEscrowBar } from "../../components/ActiveEscrowBar";
 import { ChatRow, type ChatRowProps } from "../../components/ChatRow";
 import { CreateEscrowModal } from "../../components/CreateEscrowModal";
@@ -970,6 +971,37 @@ describe("8-locale i18n parity, RTL rendering, and narrow mobile overflow classe
 });
 
 describe("Security & UX hardening invariants (< 3 keys, expectedContract, dispute_award, file bounds, scope, URLs)", () => {
+  it("a card's own address, terms and mismatch claim stop blocking once the engine has the escrow funded at its own address", () => {
+    const allKeys = { buyerXonly: BUYER_XONLY, sellerXonly: SELLER_XONLY, arbitratorXonly: ARBITRATOR_XONLY };
+    const expectedContract = {
+      network: "signet" as const,
+      collateralType: "taproot-v0" as const,
+      amountSats: 85_000,
+      sellerBondSats: 0,
+      timelockBlocks: 0,
+      termsHash: TERMS_HASH,
+    };
+    // The proposer edited its card: another address, other terms, and a mismatch it claims itself.
+    const edited = {
+      ...makeCard({ state: "proposed", address: SPOOFED_SIGNET_TAPROOT, amountSats: 1 }),
+      addressMismatch: true,
+      addressMismatchReason: "made up",
+    };
+    const input = { card: edited, roleKeys: allKeys, expectedContract, engineRecomputedAddress: DERIVED_SIGNET.address };
+
+    for (const effectiveState of ["funded_mempool", "funded_confirmed", "disputed", "settling"] as const) {
+      const funded = evaluateEscrowCardSecurity({ ...input, effectiveState });
+      expect(funded.blocked).toBe(false);
+      expect(funded.derivedAddress).toBe(DERIVED_SIGNET.address);
+    }
+    // Before funding, the card's address is what a depositor reads: it still blocks.
+    expect(evaluateEscrowCardSecurity({ ...input, effectiveState: "joined" }).blocked).toBe(true);
+    // The engine's own mismatch still blocks a funded escrow.
+    expect(
+      evaluateEscrowCardSecurity({ ...input, effectiveState: "funded_confirmed", engineAddressMismatch: true }).blocked,
+    ).toBe(true);
+  });
+
   it("blocks joined and funded_confirmed cards with address when fewer than 3 xonly keys are bound", async () => {
     const partialJoined = evaluateEscrowCardSecurity({
       card: makeCard({ state: "joined", address: DERIVED_SIGNET.address }),
@@ -1193,6 +1225,57 @@ describe("Security & UX hardening invariants (< 3 keys, expectedContract, disput
     });
   });
 
+  it("confirms a release naming the proposal its preview showed, and shows a proposal that took its place before confirming again", async () => {
+    const fundedCard = makeCard({ state: "funded_confirmed", confirmations: 2 });
+    const fundedView = makeView(fundedCard, { state: "funded_confirmed", myRole: "buyer", confirmations: 2 });
+    const preview = (outputs: { address: string; sats: number }[], proposalId?: string) => ({
+      escrowId: fundedCard.id,
+      action: "release" as const,
+      network: "signet" as const,
+      amountSats: 85_000,
+      feeSats: 200,
+      outputs,
+      ...(proposalId ? { proposalId } : {}),
+    });
+    const shown = [
+      preview([{ address: SELLER_PAYOUT, sats: 84_800 }], "sp_shown00001"),
+      preview([{ address: SELLER_PAYOUT, sats: 546 }, { address: BUYER_PAYOUT, sats: 84_254 }], "sp_swapped001"),
+    ];
+    const releaseCalls: { proposalId?: string; confirmedOwner?: boolean }[] = [];
+    const { user, engine } = renderApp(<EscrowCard card={fundedCard} linkId="group:grp_test" />);
+    engine.on("escrowStatus", () => fundedView);
+    engine.on("escrowRelease", (params) => {
+      releaseCalls.push(params);
+      // The engine co-signs only the open proposal the confirm names: by the first confirm another one is open.
+      const open = releaseCalls.length === 1 ? shown[0]! : shown[1]!;
+      if (params.confirmedOwner && params.proposalId === open.proposalId) {
+        return { status: "completed", escrow: fundedView, txid: "ee".repeat(32) } satisfies EscrowActionResult;
+      }
+      return { status: "approval_required", escrow: fundedView, preview: open } satisfies EscrowActionResult;
+    });
+
+    await user.click(await screen.findByTestId("escrow-action-release"));
+    const confirmModal = await screen.findByTestId("escrow-action-modal");
+    await waitFor(() =>
+      expect(within(confirmModal).getByTestId("escrow-confirm-output-0")).toHaveTextContent("84,800 sats"),
+    );
+    await user.click(within(confirmModal).getByTestId("escrow-confirm-submit"));
+
+    await waitFor(() => expect(releaseCalls).toHaveLength(2));
+    expect(releaseCalls[1]).toMatchObject({ proposalId: "sp_shown00001", confirmedOwner: true });
+    // Asked again: the modal now shows the proposal that is open.
+    await waitFor(() =>
+      expect(within(screen.getByTestId("escrow-action-modal")).getByTestId("escrow-confirm-output-0")).toHaveTextContent(
+        "546 sats",
+      ),
+    );
+    await user.click(within(screen.getByTestId("escrow-action-modal")).getByTestId("escrow-confirm-submit"));
+
+    await waitFor(() => expect(releaseCalls).toHaveLength(3));
+    expect(releaseCalls[2]).toMatchObject({ proposalId: "sp_swapped001", confirmedOwner: true });
+    await waitFor(() => expect(screen.queryByTestId("escrow-action-modal")).not.toBeInTheDocument());
+  });
+
   it("rejects empty (0 B) and > 100 MiB evidence files before calling file.arrayBuffer()", async () => {
     const fundedCard = makeCard({ state: "funded_confirmed", confirmations: 2 });
     const fundedView = makeView(fundedCard, {
@@ -1335,10 +1418,64 @@ describe("Security & UX hardening invariants (< 3 keys, expectedContract, disput
     expect(screen.getByTestId("escrow-card-title")).not.toHaveTextContent(
       "PRIVATE OTHER CHAT ESCROW TITLE",
     );
-    expect(screen.queryByTestId("escrow-settlement-link")).not.toBeInTheDocument();
+    expect(screen.getByTestId("escrow-settlement-link")).toHaveAttribute(
+      "href",
+      escrowExplorerTxUrl("signet", "ee".repeat(32)),
+    );
     expect(screen.getByTestId("escrow-settlement-txid")).toHaveAttribute(
       "translate",
       "no",
+    );
+  });
+
+  it("links the funding and settlement txids to the network's explorer, never to the sender's card.links", async () => {
+    const fundingTxid = "ab".repeat(32);
+    const settlementTxid = "cd".repeat(32);
+    const settledCard = makeCard({
+      state: "settled",
+      fundingTxid,
+      fundingVout: 0,
+      settlementTxid,
+      links: [
+        { label: "Funding TX", url: `https://fake-explorer.example/tx/${fundingTxid}` },
+        { label: "Settlement TX", url: `https://fake-explorer.example/tx/${settlementTxid}` },
+      ],
+    });
+    const roleKeys = {
+      buyerXonly: BUYER_XONLY,
+      sellerXonly: SELLER_XONLY,
+      arbitratorXonly: ARBITRATOR_XONLY,
+    };
+    const first = renderApp(
+      <EscrowCard card={settledCard} roleKeys={roleKeys} myRoleOverride="buyer" />,
+    );
+    expect(screen.getByTestId("escrow-settlement-link")).toHaveAttribute(
+      "href",
+      escrowExplorerTxUrl("signet", settlementTxid),
+    );
+    fireEvent.click(screen.getByTestId("escrow-details-toggle"));
+    expect(screen.getByRole("link", { name: `${fundingTxid}:0` })).toHaveAttribute(
+      "href",
+      escrowExplorerTxUrl("signet", fundingTxid),
+    );
+    first.unmount();
+
+    // The engine's own explorer URL for the txid (a custom esplora) is used when it has one.
+    const { engine } = renderApp(
+      <EscrowCard card={settledCard} linkId="group:grp_test" roleKeys={roleKeys} myRoleOverride="buyer" />,
+    );
+    engine.on("escrowStatus", () =>
+      makeView(settledCard, {
+        state: "settled",
+        settlementTxid,
+        explorerUrls: [`https://esplora.example/tx/${settlementTxid}`],
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("escrow-settlement-link")).toHaveAttribute(
+        "href",
+        `https://esplora.example/tx/${settlementTxid}`,
+      ),
     );
   });
 });
