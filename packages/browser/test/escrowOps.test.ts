@@ -526,6 +526,8 @@ describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
     expect(finalBuyer.state).toBe("settled");
     expect(finalSeller.state).toBe("settled");
     expect(finalBuyer.settlementTxid).toBe(releaseStep2.txid);
+    expect(finalBuyer.resolution).toBe("release");
+    expect(finalSeller.resolution).toBe("release");
 
     const cardMsgFinal = peers.seller.messages
       .get(groupLinkId)!
@@ -839,6 +841,61 @@ describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
     expect(finalized.status).toBe("completed");
     expect(finalized.txid).toMatch(/^[0-9a-f]{64}$/);
     expect((await peers.buyer.ops.escrowStatus({ id: escrowId })).state).toBe("settled");
+    expect((await peers.buyer.ops.escrowStatus({ id: escrowId })).resolution).toBe("dispute_award");
+    await peers.arbitrator.ops.pollEscrowNow(escrowId);
+    expect((await peers.arbitrator.ops.escrowStatus({ id: escrowId })).resolution).toBe("dispute_award");
+
+    for (const p of Object.values(peers)) p.ops.stop();
+  });
+
+  it("records no resolution for a collateral spend that matches no proposal it verified", async () => {
+    const chain: MockChainState = {
+      tipHeight: 850_150,
+      utxosByAddress: new Map(),
+      outspends: new Map(),
+      broadcastedTxs: [],
+      failFirstEndpoint: false,
+      abortedCalls: 0,
+    };
+    const { groupLinkId, peers } = createFourPeerGroupHarness(chain);
+
+    const proposed = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Logo redesign",
+      network: "signet",
+      amountSats: 50_000,
+      terms: "Three logo variants",
+    });
+    const escrowId = proposed.escrow.id;
+    await peers.seller.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "seller" });
+    await peers.arbitrator.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "arbitrator" });
+    await vi.waitFor(async () => {
+      expect((await peers.seller.ops.escrowStatus({ id: escrowId })).state).toBe("joined");
+    });
+
+    const lockbox = (await peers.buyer.ops.escrowStatus({ id: escrowId })).recomputedAddress!;
+    const fundTxid = "44".repeat(32);
+    chain.utxosByAddress.set(lockbox.toLowerCase(), [{ txid: fundTxid, vout: 0, sats: 50_000, confirmations: 3 }]);
+    await peers.seller.ops.pollEscrowNow(escrowId);
+    expect((await peers.seller.ops.escrowStatus({ id: escrowId })).state).toBe("funded_confirmed");
+
+    // A release proposal sits in the slots, but the collateral is spent by a transaction that is not it.
+    const proposal = await peers.buyer.ops.escrowRelease({ id: escrowId, deliveryDigest: "bb".repeat(32) });
+    expect(proposal.status).toBe("proposed");
+    expect((await peers.seller.ops.escrowStatus({ id: escrowId })).activeProposalIntent).toBe("release");
+
+    const unknownSpend = "ab".repeat(32);
+    chain.utxosByAddress.set(lockbox.toLowerCase(), []);
+    chain.outspends.set(`${fundTxid}:0`, { spent: true, txid: unknownSpend, vout: 0, confirmations: 1 });
+    await peers.seller.ops.pollEscrowNow(escrowId);
+    await peers.arbitrator.ops.pollEscrowNow(escrowId);
+
+    for (const peer of [peers.seller, peers.arbitrator]) {
+      const view = await peer.ops.escrowStatus({ id: escrowId });
+      expect(view.state).toBe("settled");
+      expect(view.settlementTxid).toBe(unknownSpend);
+      expect(view.resolution).toBeUndefined();
+    }
 
     for (const p of Object.values(peers)) p.ops.stop();
   });

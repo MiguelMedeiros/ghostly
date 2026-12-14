@@ -2239,7 +2239,8 @@ export type EscrowMachineEvent =
       type: "chain.settlement_verified";
       at: number;
       settlementTxid: string;
-      resolution: EscrowSpendIntent;
+      /** Omitted when the spend matches no proposal this engine verified (it was made outside them). */
+      resolution?: EscrowSpendIntent;
       confirmations: number;
     }
   | {
@@ -2686,19 +2687,23 @@ export function reduceEscrowState(
     if (typeof event.settlementTxid !== "string" || !HEX64_ANY_RE.test(event.settlementTxid)) {
       return { ok: false, code: "invalid_psbt_or_tx", reason: "Invalid settlementTxid" };
     }
-    if (typeof event.resolution !== "string" || !(ESCROW_SPEND_INTENTS as readonly string[]).includes(event.resolution)) {
+    if (
+      event.resolution !== undefined &&
+      (typeof event.resolution !== "string" || !(ESCROW_SPEND_INTENTS as readonly string[]).includes(event.resolution))
+    ) {
       return { ok: false, code: "invalid_frame", reason: "Invalid settlement resolution" };
     }
     if (typeof event.confirmations !== "number" || !Number.isSafeInteger(event.confirmations) || event.confirmations < 0) {
       return { ok: false, code: "invalid_frame", reason: "Invalid settlement confirmations" };
     }
+    const { resolution: _previousResolution, ...rest } = current;
     return {
       ok: true,
       state: {
-        ...current,
+        ...rest,
         state: "settled",
         settlementTxid: event.settlementTxid.toLowerCase(),
-        resolution: event.resolution,
+        ...(event.resolution !== undefined && { resolution: event.resolution }),
         confirmations: event.confirmations,
         updatedAt: Math.max(current.updatedAt, event.at),
       },

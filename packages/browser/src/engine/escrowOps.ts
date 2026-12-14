@@ -709,11 +709,29 @@ export function buildSignedTaprootKeyPathSweepTx(params: {
   };
 }
 
+/**
+ * The intent of the verified proposal whose transaction is `settlementTxid` (its PSBT's unsigned tx has that txid), or
+ * `undefined` when no proposal held here is that spend: a CSV recovery, or a spend signed outside these proposals.
+ */
+function settlementResolutionOf(m: EscrowMachineState, settlementTxid: string): EscrowSpendIntent | undefined {
+  const want = settlementTxid.toLowerCase();
+  for (const proposal of [m.activeProposal, m.arbitratorProposal, m.clientProposal]) {
+    if (!proposal) continue;
+    for (const meta of proposal.psbtsMetadata) {
+      const decoded = decodeEscrowPsbt(meta.psbtHex);
+      if (decoded.ok && toHex(Uint8Array.from(txHash(decoded.psbt.tx)).reverse()) === want) return proposal.intent;
+    }
+  }
+  return undefined;
+}
+
 function roleMayHaveReceivedSettlement(
   m: EscrowMachineState,
   role: "buyer" | "seller",
   payoutAddress: string,
 ): boolean {
+  // A spend made outside the verified proposals may have paid anyone.
+  if (m.resolution === undefined) return true;
   const lowerAddr = payoutAddress.toLowerCase();
   const matchingProposal =
     m.resolution === "dispute_award"
@@ -1067,6 +1085,8 @@ export class EscrowOps {
   private abortController = new AbortController();
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private inFlightPolls = new Map<string, Promise<EscrowView | undefined>>();
+  /** Intent of a spend this engine built and broadcast outside any proposal (CSV recovery), by txid. */
+  private ownSpendIntents = new Map<string, EscrowSpendIntent>();
   /** The last poll of each escrow that failed (cleared when one answers): a refresh says it instead of passing off the stored state. */
   private readonly pollErrors = new Map<string, EscrowRefreshError>();
   /** When each escrow last changed (a frame or a chain change), pacing its Esplora polls by `watchIntervalMs`. */
@@ -2961,11 +2981,9 @@ export class EscrowOps {
             }
             if (settlementTxid) {
               const minSpendConfs = Math.min(...outspends.map((o) => o.confirmations));
-              const resolution: EscrowSpendIntent =
-                record.machine.activeProposal?.intent ??
-                record.machine.arbitratorProposal?.intent ??
-                record.machine.clientProposal?.intent ??
-                (record.machine.dispute ? "dispute_award" : "release");
+              const resolution =
+                this.ownSpendIntents.get(settlementTxid.toLowerCase()) ??
+                settlementResolutionOf(record.machine, settlementTxid);
               const deferredPatchesAfterSettle: { linkId: string; messageId: string; accepted: boolean }[] = [];
               await this.serial(async () => {
                 const settled = reduceEscrowState(
@@ -4381,6 +4399,7 @@ export class EscrowOps {
         signal: this.abortController.signal,
         allowMainnet,
       });
+      this.ownSpendIntents.set(bcast.txid.toLowerCase(), "refund");
       const settledFrame = signEscrowSettled(mySk, {
         contractId: m.id,
         ts: this.nextFrameTs(rec),
