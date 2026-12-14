@@ -1884,6 +1884,15 @@ export class Groups {
     return { me: session.myKey, community: false, onHubs: this.hubs.active(groupId, session, this.now()), inRoster: key => rosterHas(session.roster, key), couldRead: (key, messageId, ts) => session.couldRead(key, messageId, ts) };
   }
 
+  /**
+   * Whether member `key` could read message `messageId` of the group (`GroupSession.couldRead`, a community's alike):
+   * `arrived`, a private group's epoch its copy was said again under. False for a group not loaded here.
+   */
+  couldRead(groupId: string, key: string, messageId: string, arrived?: number): boolean {
+    if (this.isCommunity(groupId)) return !!this.communities.session(groupId)?.couldRead(key, messageId);
+    return !!this.sessions.get(groupId)?.couldRead(key, messageId, arrived);
+  }
+
   /** Me in a group I am active in, private or community alike, for its call (WISP 602): my member key, its seed, the admin's metadata, whether I am the admin, and how many keys its roster has. */
   callMember(groupId: string): { key: string; seedB64: string; meta?: GroupMeta; isAdmin: boolean; members: number } | undefined {
     if (this.isCommunity(groupId)) return this.communities.callMember(groupId);

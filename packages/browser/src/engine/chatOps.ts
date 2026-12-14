@@ -1221,6 +1221,12 @@ export class ChatOps {
       const row = rowId === message.id ? undefined : await this.node.storage.getMessage(message.linkId, rowId);
       if (row && replyRef(row, group) === reply.id) { original = row; break; }
     }
+    // A member's reply in a group finds only a message that member could read (WISP 902 § Replies): one from before it
+    // was let in, or from an epoch it was not in, is not found, and keeps what the wire said, as a message not here.
+    if (original && group && message.sender === "peer") {
+      const arrived = original.frame && "o" in original.frame && original.frame.o ? original.frame.e : undefined;
+      if (!message.member || !this.node.groups.couldRead(message.linkId.slice("group:".length), message.member, reply.id, arrived)) return message;
+    }
     // Deleted for everyone (mine, the contact's or a member's): as the sweep leaves a reply already here, "Original
     // message deleted". A group's message goes by its own id. A chat's keeps its row's id when its reference names it
     // (`peer_`/`me_`), else the reference, which names no row here either (a file of mine, kept by its time).
