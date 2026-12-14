@@ -1209,6 +1209,44 @@ describe("RelayPushSubscriber live WebSocket and SSE integration", () => {
     expect(ids.every((id) => sub.isPushed(id.pubKeyZ32))).toBe(true);
   });
 
+  it("a key watched during the SSE handshake, with nothing watched after it, is pushed at the stream's next turn", async () => {
+    // No later `watch` comes along to notice the key, so the handshake itself must schedule the
+    // stream's next turn: not reopen at once (one extra stream per key), and not forget the key.
+    vi.useFakeTimers();
+    const urls: string[] = [];
+    const sub = new RelayPushSubscriber({
+      relays: ["https://sse-handshake-last.test"],
+      createWebSocket: null,
+      fetch: (async (url, init) => {
+        urls.push(String(url));
+        await new Promise((r) => setTimeout(r, 250));
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init?.signal?.addEventListener("abort", () => {
+              try { controller.close(); } catch { /* already closed */ }
+            });
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      }) as typeof fetch,
+    });
+    activeCleanups.push(() => sub.close());
+    const a = createIdentity();
+    const b = createIdentity();
+
+    sub.watch(a.pubKeyZ32, () => {});
+    await vi.advanceTimersByTimeAsync(100);
+    sub.watch(b.pubKeyZ32, () => {}); // while the stream request is still being answered
+    await vi.advanceTimersByTimeAsync(400);
+    expect(urls).toHaveLength(1);
+    expect(sub.isPushed(a.pubKeyZ32)).toBe(true);
+    expect(sub.isPushed(b.pubKeyZ32)).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(PUSH_SSE_REOPEN_GAP_MS + 500);
+    expect(urls).toHaveLength(2);
+    expect(sub.isPushed(b.pubKeyZ32)).toBe(true);
+  });
+
   it("sends default 30s WebSocket pings and reconnects silent half-open WebSockets on pong or idle timeout", async () => {
     vi.useFakeTimers();
     const alice = createIdentity();
