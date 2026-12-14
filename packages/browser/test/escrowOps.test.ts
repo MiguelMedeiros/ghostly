@@ -536,6 +536,70 @@ describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
     for (const p of Object.values(peers)) p.ops.stop();
   });
 
+  it("takes an escrow out of funded when its verified deposit leaves the chain unspent (mempool, confirmed, or one of two)", async () => {
+    const chain: MockChainState = {
+      tipHeight: 850_000,
+      utxosByAddress: new Map(),
+      outspends: new Map(),
+      broadcastedTxs: [],
+      failFirstEndpoint: false,
+      abortedCalls: 0,
+    };
+    const { groupLinkId, peers } = createFourPeerGroupHarness(chain);
+    const fundAndLose = async (
+      title: string,
+      deposits: EscrowUtxo[],
+      fundedState: "funded_mempool" | "funded_confirmed",
+      remaining: EscrowUtxo[],
+    ) => {
+      const proposed = await peers.buyer.ops.escrowPropose({
+        linkId: groupLinkId,
+        title,
+        network: "mutinynet",
+        amountSats: 50_000,
+        terms: "Deliver the files.",
+      });
+      const id = proposed.escrow.id;
+      await peers.seller.ops.escrowJoin({ linkId: groupLinkId, id, role: "seller" });
+      await peers.arbitrator.ops.escrowJoin({ linkId: groupLinkId, id, role: "arbitrator" });
+      await vi.waitFor(async () => {
+        expect((await peers.seller.ops.escrowStatus({ id })).state).toBe("joined");
+      });
+      const addr = (await peers.seller.ops.escrowStatus({ id })).recomputedAddress!.toLowerCase();
+
+      chain.utxosByAddress.set(addr, deposits);
+      await peers.seller.ops.pollEscrowNow(id);
+      const funded = await peers.seller.ops.escrowStatus({ id });
+      expect(funded.state).toBe(fundedState);
+      expect(funded.verifiedUtxos).toHaveLength(deposits.length);
+
+      // The deposit is replaced, dropped or reorged out: no UTXO and an unspent outpoint.
+      chain.utxosByAddress.set(addr, remaining);
+      await peers.seller.ops.pollEscrowNow(id);
+      const after = await peers.seller.ops.escrowStatus({ id });
+      expect(after.state).toBe("joined");
+      expect(after.verifiedUtxos).toEqual([]);
+      expect(after.confirmations).toBe(0);
+
+      // A deposit seen again funds it again.
+      chain.utxosByAddress.set(addr, deposits);
+      await peers.seller.ops.pollEscrowNow(id);
+      expect((await peers.seller.ops.escrowStatus({ id })).state).toBe(fundedState);
+    };
+
+    await fundAndLose("Mempool deposit", [{ txid: "a1".repeat(32), vout: 0, sats: 50_000, confirmations: 0 }], "funded_mempool", []);
+    await fundAndLose("Confirmed deposit", [{ txid: "b2".repeat(32), vout: 0, sats: 50_000, confirmations: 3 }], "funded_confirmed", []);
+    const half = { txid: "c3".repeat(32), vout: 1, sats: 25_000, confirmations: 3 };
+    await fundAndLose(
+      "Two deposits",
+      [half, { txid: "d4".repeat(32), vout: 0, sats: 25_000, confirmations: 3 }],
+      "funded_confirmed",
+      [half],
+    );
+
+    for (const p of Object.values(peers)) p.ops.stop();
+  });
+
   it("sees coins sent to a mutually cancelled joined escrow's address on a refresh and in the watcher, so a dispute reaches the arbitrator and the coins can be moved; one cancelled before joining is not read", async () => {
     const chain: MockChainState = {
       tipHeight: 850_000,

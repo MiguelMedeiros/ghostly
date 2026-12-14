@@ -2241,6 +2241,12 @@ export type EscrowMachineEvent =
       settlementTxid: string;
       resolution: EscrowSpendIntent;
       confirmations: number;
+    }
+  | {
+      /** The verified deposit left the chain (replaced, double-spent, dropped or reorged out) without being spent. */
+      type: "chain.funding_lost";
+      at: number;
+      address: string;
     };
 
 export interface ReduceEscrowOptions extends EscrowPolicyOptions {
@@ -2632,6 +2638,36 @@ export function reduceEscrowState(
       delete nextMachineState.cancelReason;
       delete nextMachineState.cancelApprovals;
     }
+    return { ok: true, state: nextMachineState };
+  }
+
+  if (event.type === "chain.funding_lost") {
+    if (
+      current.state !== "funded_mempool" &&
+      current.state !== "funded_confirmed" &&
+      current.state !== "settling" &&
+      current.state !== "disputed"
+    ) {
+      return { ok: false, code: "invalid_transition", reason: `Cannot drop funding in state ${current.state}` };
+    }
+    if (typeof event.at !== "number" || !Number.isSafeInteger(event.at) || event.at <= 0) {
+      return { ok: false, code: "invalid_frame", reason: "Invalid chain.funding_lost timestamp" };
+    }
+    if (!current.recomputedAddress || typeof event.address !== "string" || event.address.toLowerCase() !== current.recomputedAddress) {
+      return { ok: false, code: "address_mismatch", reason: "Chain address does not match recomputedAddress" };
+    }
+    // Back to `joined` until a deposit is verified again; a dispute stays open with no collateral behind it.
+    const nextMachineState: EscrowMachineState = {
+      ...current,
+      state: current.state === "disputed" || current.dispute !== undefined ? "disputed" : "joined",
+      verifiedUtxos: [],
+      confirmations: 0,
+      updatedAt: Math.max(current.updatedAt, event.at),
+    };
+    delete nextMachineState.activeProposal;
+    delete nextMachineState.activeProposalAcceptedAt;
+    delete nextMachineState.clientProposal;
+    delete nextMachineState.arbitratorProposal;
     return { ok: true, state: nextMachineState };
   }
 

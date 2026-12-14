@@ -2914,13 +2914,17 @@ export class EscrowOps {
       });
 
       let changed = false;
+      // Verified outpoints that are neither unspent nor spent any more: their deposit left the chain.
+      let goneVerified = 0;
+      let anyVerifiedSpent = false;
 
       // 1. Check if previously verified collateral UTXOs were spent on-chain (`outspend` proof required across ALL collateral UTXOs).
       if (record.machine.verifiedUtxos.length > 0) {
         const currentVerified = [...record.machine.verifiedUtxos];
-        const anyMissingFromUnspent = currentVerified.some(
+        const missingFromUnspent = currentVerified.map(
           (v) => !utxos.some((u) => u.txid === v.txid && u.vout === v.vout),
         );
+        const anyMissingFromUnspent = missingFromUnspent.some(Boolean);
         if (anyMissingFromUnspent || record.machine.peerClaimedTxid) {
           const outspends = await Promise.all(
             currentVerified.map((v) =>
@@ -2936,6 +2940,8 @@ export class EscrowOps {
                 .then((r) => r.outspend),
             ),
           );
+          anyVerifiedSpent = outspends.some((o) => o.spent);
+          goneVerified = outspends.filter((o, i) => missingFromUnspent[i] && !o.spent).length;
           if (outspends.length > 0 && outspends.every((o) => o.spent)) {
             const primary = currentVerified[0]!;
             let settlementTxid = outspends.find((o) => typeof o.txid === "string" && /^[0-9a-f]{64}$/.test(o.txid))?.txid;
@@ -2999,7 +3005,22 @@ export class EscrowOps {
 
       // 2. Check funding UTXOs and confirmation progress (including while `settling` or `disputed` after a 0-conf dispute!).
       const totalSats = utxos.reduce((sum, u) => sum + u.sats, 0);
-      if (
+      if (goneVerified > 0 && !anyVerifiedSpent && totalSats < record.machine.totalCollateralSats) {
+        // The deposit was replaced, double-spent, dropped or reorged out: the collateral is no longer locked.
+        await this.serial(async () => {
+          const lost = reduceEscrowState(record.machine, {
+            type: "chain.funding_lost",
+            at: Date.now(),
+            address,
+          });
+          if (lost.ok) {
+            record.machine = lost.state;
+            changed = true;
+            this.queueCardEditIfMine(record);
+            await this.persist();
+          }
+        });
+      } else if (
         utxos.length > 0 &&
         totalSats >= record.machine.totalCollateralSats &&
         (record.machine.state === "joined" ||
