@@ -6,6 +6,7 @@ import { DeviceLinkOnlyServer } from "../src/devices/linkOnly";
 import { deviceNetworkOf, grantedNetwork, saveDeviceNetwork, standbyNetwork } from "../src/devices/network";
 import { createPeerServer, standbyEngine } from "../src/devices/peer";
 import { NATIVE_RETRY_MAX_MS, NATIVE_RETRY_MS } from "../src/devices/links";
+import { MAX_IROH_RELAYS } from "../src/platform/irohWeb";
 import { DEVICE_KEYS_DB, closeDeviceKeysDb, createDeviceSigningKey } from "../src/devices/signingKey";
 import type { DeviceNetwork } from "../src/devices/state";
 import { DEVICES_DB, closeDevicesDb, enrollDevice, readDeviceRecord, setDeviceMirror } from "../src/devices/store";
@@ -86,8 +87,21 @@ describe("the copy of the network settings", () => {
     expect((await saveDeviceNetwork("ghostly", { online: true, relays: [], iceServers: [] }))!.network).toEqual({});
   });
 
+  it("holds as many Iroh relays as Settings takes", async () => {
+    await enrollDevice("ghostly", "active", await firstDeviceSet("ghostly", newDeviceSetSecret(), "MacBook"));
+    const irohRelays = Array.from({ length: MAX_IROH_RELAYS }, (_, i) => `https://iroh${i}.person.test`);
+    expect((await saveDeviceNetwork("ghostly", { online: true, relays: [], iceServers: [], irohRelays }))!.network).toEqual({ irohRelays });
+    expect((await readDeviceRecord("ghostly"))!.network).toEqual({ irohRelays });
+  });
+
   it("is refused in a record when it is not one", async () => {
     await putDeviceRecord({ v: 1, profile: "ghostly", state: "standby", saved: 1, turn: 7, rev: 0, takeovers: 0, earlierSets: [], deviceSet: [], network: { relays: "https://a.test" } });
+    await expect(readDeviceRecord("ghostly")).rejects.toThrow("network");
+  });
+
+  it("a record with one more Iroh relay than Settings takes is refused", async () => {
+    const irohRelays = Array.from({ length: MAX_IROH_RELAYS + 1 }, (_, i) => `https://iroh${i}.person.test`);
+    await putDeviceRecord({ v: 1, profile: "ghostly", state: "standby", saved: 1, turn: 7, rev: 0, takeovers: 0, earlierSets: [], deviceSet: [], network: { irohRelays } });
     await expect(readDeviceRecord("ghostly")).rejects.toThrow("network");
   });
 });
