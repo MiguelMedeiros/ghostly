@@ -6,7 +6,9 @@ import userEvent from "@testing-library/user-event";
 import { HashRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccountBar } from "../../components/AccountBar";
+import { InstallSteps } from "../../components/InstallApp";
 import { MobileTabBar } from "../../components/MobileTabBar";
+import { resetInstallPrompt, watchInstallPrompt } from "../../lib/installPrompt";
 import { ProfileSwitchSplash } from "../../components/ProfileSwitchSplash";
 import { I18nProvider } from "../../contexts/I18nContext";
 import { LockScreenProvider } from "../../contexts/LockScreenContext";
@@ -161,6 +163,106 @@ describe("the account switcher on the account bar", () => {
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     expect(before).toHaveFocus();
+  });
+
+  it("closing with Alt+Shift+P or after opening without prior focus returns focus to the switcher opener instead of body", async () => {
+    createProfile("Work");
+    const { user } = renderBar();
+    const opener = screen.getByTestId("account-profile");
+
+    // Opened from a focused control and toggled shut with Alt+Shift+P: restores that control.
+    const settings = screen.getByTestId("account-settings");
+    settings.focus();
+    await user.keyboard("{Alt>}{Shift>}P{/Shift}{/Alt}");
+    expect(menu()).toBeInTheDocument();
+    await user.keyboard("{Alt>}{Shift>}P{/Shift}{/Alt}");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(settings).toHaveFocus();
+
+    // Opened when nothing had focus (WebKit pointer click or Alt+Shift+P from body), then clicking the non-button header and pressing Escape: restores the opener.
+    document.body.focus();
+    fireEvent.click(opener);
+    expect(menu()).toBeInTheDocument();
+    document.body.focus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
+  });
+
+  it("Install app from the switcher restores focus to the switcher opener when Safari's install steps close", async () => {
+    createProfile("Work");
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15");
+    vi.spyOn(navigator, "maxTouchPoints", "get").mockReturnValue(0);
+    resetInstallPrompt();
+    watchInstallPrompt();
+    try {
+      const { user } = renderBar(<><AccountBar /><InstallSteps /></>);
+      const opener = screen.getByTestId("account-profile");
+      opener.focus();
+      await user.keyboard("{Enter}");
+      const install = within(menu()).getByTestId("install-app-menu");
+      install.focus();
+      await user.keyboard("{Enter}");
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      expect(screen.getByTestId("install-steps")).toBeInTheDocument();
+      await user.click(screen.getByTestId("install-steps-done"));
+      expect(screen.queryByTestId("install-steps")).not.toBeInTheDocument();
+      expect(opener).toHaveFocus();
+    } finally {
+      resetInstallPrompt();
+    }
+  });
+
+  it("a press outside leaves the focus where it went, and an Escape after a press dragged back into it gives the focus back", async () => {
+    createProfile("Work");
+    const { user } = renderBar(<><button data-testid="beside">Beside</button><AccountBar /></>);
+    const opener = screen.getByTestId("account-profile");
+    const beside = screen.getByTestId("beside");
+
+    opener.focus();
+    await user.keyboard("{Enter}");
+    await user.click(beside);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(beside).toHaveFocus();
+
+    // Pressed outside and let go on a row: it stays open, and that press no longer decides what a later Escape does.
+    opener.focus();
+    await user.keyboard("{Enter}");
+    const row = within(menu()).getByTestId("profile-switcher-add");
+    fireEvent.pointerDown(beside);
+    fireEvent.pointerUp(row);
+    expect(menu()).toContainElement(document.activeElement as HTMLElement);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
+  });
+
+  it("a press on its title focuses the menu itself, from where ArrowUp goes to its last row and ArrowDown to its first", async () => {
+    createProfile("Work");
+    const { user } = renderBar();
+    screen.getByTestId("account-profile").focus();
+    for (const [key, last] of [["{ArrowUp}", true], ["{ArrowDown}", false]] as const) {
+      await user.keyboard("{Enter}");
+      await user.click(within(menu()).getByText("Switch profile"));
+      expect(menu(), key).toHaveFocus();
+      await user.keyboard(key);
+      const rows = menu().querySelectorAll<HTMLElement>("[role^=menuitem]");
+      expect(rows[last ? rows.length - 1 : 0], key).toHaveFocus();
+      await user.keyboard("{Escape}");
+    }
+  });
+
+  it("gives the focus to its opener when what had the focus before it opened is hidden by the time it closes", async () => {
+    createProfile("Work");
+    const { user } = renderBar(<><button data-testid="beside">Beside</button><AccountBar /></>);
+    const beside = screen.getByTestId("beside");
+    beside.focus();
+    act(() => openProfileSwitcher());
+    expect(menu()).toContainElement(document.activeElement as HTMLElement);
+    beside.hidden = true;
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(screen.getByTestId("account-profile")).toHaveFocus();
   });
 
   it("Tab closes it and goes on from Profile, Shift+Tab gives Profile the focus back, as from a menu's button", async () => {
@@ -349,6 +451,26 @@ describe("the account switcher on a phone", () => {
       expect(screen.queryByRole("menu"), keys).not.toBeInTheDocument();
       expect(lands, keys).toHaveFocus();
     }
+  });
+
+  it("a touch tap on the phone sheet's backdrop closes the sheet without clicking through onto controls behind it", () => {
+    createProfile("Work");
+    const behindPressed = vi.fn();
+    renderBar(<><button data-testid="behind-sheet" onClick={behindPressed}>Behind</button><MobileTabBar /></>);
+    act(() => openProfileSwitcher());
+    const backdrop = screen.getByTestId("profile-switcher-backdrop");
+    act(() => {
+      backdrop.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch", clientX: 20, clientY: 20 }));
+      backdrop.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "touch", clientX: 20, clientY: 20 }));
+    });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    const behind = screen.getByTestId("behind-sheet");
+    act(() => {
+      behind.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      behind.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
+      behind.click();
+    });
+    expect(behindPressed).not.toHaveBeenCalled();
   });
 });
 
