@@ -8,6 +8,7 @@ import type { LightningView } from "../engine/paymentAdapters/providers/lightnin
 import type { LightningCardView } from "../engine/paymentAdapters/providers/lightningCards";
 import type { BitcoinView } from "../engine/paymentAdapters/providers/bitcoinService";
 import type { Removal } from "../engine/removals";
+import type { KeptEdit } from "../engine/keptEdits";
 import type { PaymentReview, PaymentTarget, VapidKeys, WakeTarget, WalletNetwork } from "@ghostly/core";
 import type { ProviderDescriptorView } from "../engine/paymentAdapters/providers/types";
 import type { CapsState, DeliveryMode, DhtDeliveryState, DhtDeliveryView, HoldKind, RatchetState } from "@ghostly/core";
@@ -134,6 +135,8 @@ export interface StoredLink {
   peerSpoke?: true;
   /** My messages I deleted for everyone, their removal on its way to the contact (`engine/removals.ts`). */
   removals?: Removal[];
+  /** My edits still on their way to the contact whose message I deleted here (`engine/keptEdits.ts`). */
+  keptEdits?: KeptEdit[];
   /** Set once `restoreChat` has backfilled pending state across history older than the boot window. */
   bootIndexed?: 1;
   /** My messages whose edit is still on its way to the contact (`StoredMessage.edit.pending`), by row id. */
@@ -333,6 +336,19 @@ export interface StoredGroup {
    */
   reactionsLast?: number;
   /**
+   * A private group's: the ids of my rows with an edit (or a deletion for everyone) not said to the group yet, as a 1:1
+   * chat keeps them (`StoredLink.pendingEdits`), in its `GroupLight` row: a run's first edit reads those rows, not the
+   * group's whole history. Absent where it keeps none (from before, past 500, a community): read whole once.
+   */
+  pendingEdits?: string[];
+  /**
+   * A private group: when I joined it under the member key I hold now (`key`), the time of its "You joined" line (0 in
+   * one I created). A change or take-back of a reaction of mine from before that time is refused (`Reactions.mine`):
+   * removed and invited back, the members keep it under my old key. Set when I join; absent on a group from before it
+   * was kept, read from the history once, then kept. One under another key is from before I was invited back: read again.
+   */
+  joinedUnder?: { key: string; at: number };
+  /**
    * When the latest message of another member (`peer`) and the latest one that names me (`mention`) reached this
    * device, where that is later than the message's own time (`cameAt`), plus the row ids that moved the group's marks
    * (`lastId`, `peerId`, `mentionId`) so bounded boot hydration recovers marks >1,024 rows back.
@@ -411,6 +427,8 @@ export interface GroupLight {
   unresolvedQuotesOverflowed?: true;
   reactionShown?: StoredGroup["reactionShown"];
   reactionsLast?: StoredGroup["reactionsLast"];
+  pendingEdits?: StoredGroup["pendingEdits"];
+  joinedUnder?: StoredGroup["joinedUnder"];
   of?: string;
 }
 
@@ -426,6 +444,8 @@ export interface GroupMemberView {
   /** A hub of the group now (listed in its beacon), and what the admin said: pinned as a hub, or never one. */
   hub?: boolean;
   hubRole?: "pin" | "exclude";
+  /** A community's member whose signed leave I hold, which no commit took in yet: gone, though still in the roster. */
+  leaving?: true;
   /** Messages of the current epoch known to be missing from this member. */
   missing: number;
   /** The pairwise edge to this member as the engine sees it: absent for me, and until the edge exists. */
@@ -644,6 +664,12 @@ export interface HeldEntry {
    * contact moved to another device or restored), it is sealed again there. Absent: plain, or sealed by an older build.
    */
   sid?: string;
+  /**
+   * A pointer that may have landed listed it (its publish failed, but not before every relay: a timeout, a server error),
+   * or an earlier pointer still out led to the manifest that listed it: the contact may have picked it up under this
+   * sequence, so a retry keeps it. Absent: it cannot have gone out.
+   */
+  listed?: true;
 }
 
 /** Everything store-and-forward keeps per chat: the switch, what the contact said, sequences and the outbox. */
@@ -701,6 +727,11 @@ export interface FileTransferView {
   stage?: "preparing" | "waiting" | "asking" | "queued" | "paused" | "verifying";
   /** files/3: the transfer can be paused, resumed and cancelled from here. */
   direction?: "in" | "out";
+  /**
+   * Sent, `queued`: not offered yet, it waits for room in the contact's limit, which only their answers to this side's
+   * other files, or those files' ends, make. Nothing of it moves meanwhile.
+   */
+  unoffered?: true;
   pausedBy?: "me" | "peer";
   /** Bytes per second lately, while moving. */
   rate?: number;
@@ -1978,7 +2009,10 @@ export interface ReceivedIdentityView {
   checkedAt: number;
   expiresAt: number;
   error?: string;
-  /** The provider's checks can go stale and the last one is old enough to repeat. */
+  /**
+   * The app re-checks this proof on its own now (`autoRecheckDue`): its provider's checks can go stale, it reads verified or
+   * unconfirmed, and its last check is a day old (or the provider's interval, when longer). "Check again" works at any time.
+   */
   recheckDue: boolean;
   /** Its public profile, while the proof is verified and current (PUBLIC-PROFILES.md). */
   publicProfile?: PublicProfileView;
@@ -2214,6 +2248,10 @@ export interface CompanionPairParams {
   peerRole?: CompanionPeerRole;
   role?: CompanionPeerRole;
   showSecret?: boolean;
+  /** Take a code whose secret replaces this device set's while other companions are paired (they must pair again). */
+  replaceSecret?: boolean;
+  /** Pair again a device revoked on this one. */
+  readmitRevoked?: boolean;
 }
 
 export interface CompanionSyncResultDevice extends CompanionPeerDeviceView {

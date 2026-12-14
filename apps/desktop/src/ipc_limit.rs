@@ -10,11 +10,17 @@
 //! - `main` (`message_limit` is `None`) keeps Tauri's own `ipc` handler untouched.
 //! - On macOS and Linux, every other webview replaces `wry`'s `ipc` handler on its user content controller with
 //!   one that drops any non-string or UTF-8 body past `app_sandbox::message_limit(label)` unread, and forwards
-//!   smaller bodies through `Webview::on_message`.
+//!   smaller bodies through `Webview::on_message`. A string is first measured in UTF-16 code units, which the
+//!   engine keeps (`NSString::length`, a JavaScript string's `length`): each is at least one UTF-8 byte, so one
+//!   past `max` units is dropped before any UTF-8 copy is made. The runner never posts past the limit, so the
+//!   first such post means the page went around it: every later post of that webview is dropped unread, and an
+//!   app window stops (`app_sandbox::posted_too_large`).
 //! - On Windows, installed apps do not open (`app_sandbox::WINDOWS_REFUSAL`) and `ipc-protocol.js` uses
 //!   `http://ipc.localhost` first, so WebView2's `IsWebMessageEnabled` is switched off on non-`main` webviews.
 
 use std::collections::HashMap;
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -26,8 +32,43 @@ use tauri::webview::InvokeRequest;
 use tauri::{Manager, Runtime, Webview};
 use url::Url;
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 type Forward = Box<dyn Fn(&str, &str) + Send>;
+
+/// What one non-`main` webview's `ipc` handler holds: its limit, where a body within it goes, and whether the
+/// webview has posted past it.
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+pub(crate) struct Posts {
+    max: usize,
+    forward: Forward,
+    stop: Box<dyn Fn() + Send>,
+    stopped: AtomicBool,
+}
+
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+impl Posts {
+    fn new(max: usize, forward: Forward, stop: Box<dyn Fn() + Send>) -> Posts {
+        Posts {
+            max,
+            forward,
+            stop,
+            stopped: AtomicBool::new(false),
+        }
+    }
+
+    /// Whether the webview posted past its limit: every later post is dropped before it is read.
+    fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
+    }
+
+    /// A post past the limit: it and every later one are dropped, and the webview stops, once.
+    fn too_large(&self) {
+        if !self.stopped.swap(true, Ordering::Relaxed) {
+            (self.stop)();
+        }
+    }
+}
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -60,22 +101,33 @@ pub fn install<R: Runtime>(webview: &Webview<R>) {
         return;
     };
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let forward: Forward = {
+    let posts = {
         let app = webview.app_handle().clone();
         let label = webview.label().to_string();
-        Box::new(move |url, body| {
+        let forward: Forward = Box::new(move |url, body| {
             if let Some(target) = app.get_webview_window(&label) {
                 let _ = deliver(target.as_ref().clone(), max, url, body);
             }
-        })
+        });
+        let app = webview.app_handle().clone();
+        let label = webview.label().to_string();
+        // Off the UI thread, as `app_broker` stops a flooded app: the window closes after its handler returns.
+        let stop = Box::new(move || {
+            let app = app.clone();
+            let label = label.clone();
+            tauri::async_runtime::spawn(async move {
+                crate::app_sandbox::posted_too_large(&app, &label);
+            });
+        });
+        Posts::new(max, forward, stop)
     };
     #[cfg(target_os = "macos")]
     let _ = webview.with_webview(move |platform| unsafe {
-        macos::install(platform.inner(), max, forward);
+        macos::install(platform.inner(), posts);
     });
     #[cfg(target_os = "linux")]
     let _ = webview.with_webview(move |platform| {
-        linux::install(platform.inner(), max, forward);
+        linux::install(platform.inner(), posts);
     });
     #[cfg(windows)]
     {
@@ -230,8 +282,7 @@ mod macos {
     };
 
     pub struct IpcHandlerIvars {
-        max: usize,
-        forward: super::Forward,
+        posts: super::Posts,
     }
 
     define_class!(
@@ -246,11 +297,16 @@ mod macos {
             #[unsafe(method(userContentController:didReceiveScriptMessage:))]
             fn did_receive(&self, _controller: &WKUserContentController, msg: &WKScriptMessage) {
                 unsafe {
+                    let posts = &self.ivars().posts;
+                    if posts.stopped() {
+                        return;
+                    }
                     let Ok(body) = msg.body().downcast::<NSString>() else {
                         return;
                     };
-                    let ivars = self.ivars();
-                    let Some(body) = utf8_within_limit(&body, ivars.max) else {
+                    // Past the limit, or not UTF-8 (a lone surrogate, which the runner refuses too).
+                    let Some(body) = utf8_within_limit(&body, posts.max) else {
+                        posts.too_large();
                         return;
                     };
                     let frame_info = msg.frameInfo();
@@ -263,7 +319,7 @@ mod macos {
                         return;
                     }
                     if let Ok(url) = CStr::from_ptr(url_ptr).to_str() {
-                        (ivars.forward)(url, &body);
+                        (posts.forward)(url, &body);
                     }
                 }
             }
@@ -284,7 +340,7 @@ mod macos {
         (text.len() <= max).then(|| text.to_owned())
     }
 
-    pub unsafe fn install(webview: *mut std::ffi::c_void, max: usize, forward: super::Forward) {
+    pub unsafe fn install(webview: *mut std::ffi::c_void, posts: super::Posts) {
         let Some(mtm) = MainThreadMarker::new() else {
             return;
         };
@@ -298,7 +354,7 @@ mod macos {
         let controller = config.userContentController();
         let handler = mtm
             .alloc::<BoundedIpcHandler>()
-            .set_ivars(IpcHandlerIvars { max, forward });
+            .set_ivars(IpcHandlerIvars { posts });
         let handler: Retained<BoundedIpcHandler> = msg_send![super(handler), init];
         let proto = ProtocolObject::from_ref(&*handler);
         let _ = objc2::exception::catch(AssertUnwindSafe(|| {
@@ -356,7 +412,42 @@ mod linux {
         }
     }
 
-    pub fn install(webview: webkit2gtk::WebView, max: usize, forward: super::Forward) {
+    /// The length of the string `js` in UTF-16 code units, which JavaScriptCore keeps: read without converting
+    /// the string (`jsc_value_to_string` copies all of it to UTF-8 first). A page cannot redefine a string's
+    /// `length`.
+    pub(super) fn utf16_length(js: &javascriptcore::Value) -> Option<usize> {
+        let length = js.object_get_property("length")?;
+        if !length.is_number() {
+            return None;
+        }
+        let units = length.to_double();
+        (units.is_finite() && units >= 0.0).then_some(units as usize)
+    }
+
+    /// One post of the webview: a string within `posts.max` goes on to `posts.forward` with the page's `uri`.
+    pub(super) fn receive(
+        posts: &super::Posts,
+        js: &javascriptcore::Value,
+        uri: impl FnOnce() -> Option<String>,
+    ) {
+        if posts.stopped() || !js.is_string() {
+            return;
+        }
+        if utf16_length(js).is_some_and(|units| units > posts.max) {
+            posts.too_large();
+            return;
+        }
+        let body = js.to_str();
+        if body.len() > posts.max {
+            posts.too_large();
+            return;
+        }
+        if let Some(uri) = uri() {
+            (posts.forward)(&uri, body.as_str());
+        }
+    }
+
+    pub fn install(webview: webkit2gtk::WebView, posts: super::Posts) {
         let Some(manager) = webview.user_content_manager() else {
             return;
         };
@@ -366,18 +457,10 @@ mod linux {
             let Some(js) = msg.js_value() else {
                 return;
             };
-            if !js.is_string() {
-                return;
-            }
-            let body = js.to_str();
-            if body.len() > max {
-                return;
-            }
-            let Some(webview) = weak.upgrade() else {
-                return;
-            };
-            let uri = webview.uri().map(|u| u.to_string()).unwrap_or_default();
-            forward(&uri, body.as_str());
+            receive(&posts, &js, || {
+                let webview = weak.upgrade()?;
+                Some(webview.uri().map(|u| u.to_string()).unwrap_or_default())
+            });
         });
     }
 }
@@ -408,7 +491,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use tauri::test::{mock_builder, MockRuntime, INVOKE_KEY};
     use tauri::{WebviewUrl, WebviewWindowBuilder};
@@ -591,6 +674,75 @@ mod tests {
             "unexpected rejection script: {script}"
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    /// Counts what a `Posts` hands on: bodies forwarded and stops.
+    fn counted_posts(max: usize) -> (Posts, Arc<Mutex<Vec<String>>>, Arc<AtomicUsize>) {
+        let forwarded = Arc::new(Mutex::new(Vec::new()));
+        let stops = Arc::new(AtomicUsize::new(0));
+        let (into, count) = (forwarded.clone(), stops.clone());
+        let posts = Posts::new(
+            max,
+            Box::new(move |_, body| into.lock().unwrap().push(body.to_string())),
+            Box::new(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        (posts, forwarded, stops)
+    }
+
+    #[test]
+    fn a_post_past_the_limit_stops_the_webview_once() {
+        let (posts, _, stops) = counted_posts(64);
+        assert!(!posts.stopped());
+        posts.too_large();
+        posts.too_large();
+        assert!(posts.stopped());
+        assert_eq!(stops.load(Ordering::SeqCst), 1);
+    }
+
+    /// On Linux a string past the limit in UTF-16 code units is dropped before JavaScriptCore copies it to UTF-8,
+    /// the webview stops, and nothing it posts later is read, small or not.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_drops_a_string_past_the_limit_unread_and_everything_after_it() {
+        use javascriptcore::{ContextExt, ValueExt};
+        let context = javascriptcore::Context::new();
+        let eval = |script: &str| context.evaluate(script).expect(script);
+        let uri = || Some("ghostly-app://localhost/".to_string());
+
+        // 40 UTF-16 units ("é") are 80 UTF-8 bytes; a rope a page builds with `repeat` keeps its length too.
+        assert_eq!(linux::utf16_length(&eval("'é'.repeat(40)")), Some(40));
+        let big = eval("'x'.repeat(64 * 1024 * 1024)");
+        assert_eq!(linux::utf16_length(&big), Some(64 * 1024 * 1024));
+
+        let (posts, forwarded, stops) = counted_posts(64);
+        linux::receive(&posts, &eval("'a'.repeat(64)"), uri);
+        linux::receive(&posts, &eval("({ cmd: 'x' })"), uri);
+        assert_eq!(*forwarded.lock().unwrap(), ["a".repeat(64)]);
+        assert_eq!(stops.load(Ordering::SeqCst), 0);
+
+        // Within the units but past the bytes: caught after the copy, which the units bound.
+        linux::receive(&posts, &eval("'é'.repeat(40)"), uri);
+        assert_eq!(stops.load(Ordering::SeqCst), 1);
+
+        let (posts, forwarded, stops) = counted_posts(64);
+        let start = std::time::Instant::now();
+        linux::receive(&posts, &big, || panic!("the page is not asked for"));
+        let unread = start.elapsed();
+        assert_eq!(stops.load(Ordering::SeqCst), 1);
+        linux::receive(&posts, &eval("'a'"), || panic!("stopped"));
+        assert!(forwarded.lock().unwrap().is_empty());
+        assert_eq!(stops.load(Ordering::SeqCst), 1);
+
+        // The copy the check no longer makes: reading the same string whole takes far longer than dropping it.
+        let start = std::time::Instant::now();
+        assert_eq!(big.to_str().len(), 64 * 1024 * 1024);
+        let read = start.elapsed();
+        assert!(
+            unread * 10 < read,
+            "dropped in {unread:?}, read in {read:?}"
+        );
     }
 
     #[cfg(target_os = "macos")]
