@@ -1,8 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { subscribe as subscribeChannel } from "node:diagnostics_channel";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { Socket } from "node:net";
+import { createConnection, type Socket } from "node:net";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
@@ -806,6 +807,46 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     wsB.ws.close();
     await new Promise((r) => setTimeout(r, 40));
     await expect(openWs(`ws://127.0.0.1:${relay.port}/subscribe`, { "CF-Connecting-IP": "198.51.100.5" })).rejects.toThrow(/429/);
+  });
+
+  it("lets go of a subscriber over its byte budget at once, even one that never answers the close", async () => {
+    const relay = await boot({ limits: { bytesPerSecondPerIp: 1, burstBytesPerIp: 220 } });
+
+    // A bare WebSocket peer that writes masked text frames and never reads or answers what the relay sends.
+    const peer = createConnection({ host: "127.0.0.1", port: relay.port });
+    closers.push(async () => { peer.destroy(); });
+    const peerClosed = new Promise<void>((done) => peer.once("close", () => done()));
+    let received = "";
+    peer.on("data", (chunk: Buffer) => { received += chunk.toString("latin1"); });
+    await new Promise<void>((done) => peer.once("connect", () => done()));
+    peer.write([
+      "GET /subscribe HTTP/1.1",
+      `Host: 127.0.0.1:${relay.port}`,
+      "Upgrade: websocket",
+      "Connection: Upgrade",
+      `Sec-WebSocket-Key: ${randomBytes(16).toString("base64")}`,
+      "Sec-WebSocket-Version: 13",
+      "",
+      "",
+    ].join("\r\n"));
+    const textFrame = (text: string) => {
+      const body = Buffer.from(text, "utf8");
+      const mask = randomBytes(4);
+      return Buffer.concat([Buffer.from([0x81, 0x80 | body.length]), mask, body.map((b, i) => b ^ mask[i % 4])]);
+    };
+    await waitFor(() => received.includes("\r\n\r\n") && relay.stats().subscribers === 1, 3000, "the peer to subscribe");
+    expect(received.startsWith("HTTP/1.1 101")).toBe(true);
+
+    peer.write(textFrame(JSON.stringify({ op: "ping", pad: "x".repeat(80) })));
+    await waitFor(() => received.includes('"op":"pong"'), 3000, "pong");
+    peer.write(textFrame(JSON.stringify({ op: "ping", pad: "x".repeat(80) })));
+
+    // Refused: no longer a subscriber of its address, and the relay drops the socket rather than wait for a close reply.
+    await waitFor(() => relay.stats().subscribers === 0, 2000, "the refused subscriber to be let go");
+    await Promise.race([
+      peerClosed,
+      new Promise((_, fail) => setTimeout(() => fail(new Error("the relay kept the refused socket open")), 2000)),
+    ]);
   });
 
   it("evicts least-recently-used entries when cache exceeds maxCacheEntries", async () => {

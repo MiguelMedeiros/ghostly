@@ -2557,9 +2557,11 @@ export function startRelay ({
         const size = typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength
         const spend = byteBuckets.spend(ip, size, monotonicNow())
         if (!spend.ok) {
+          // Let go at once: a peer that never answers a close would keep its slot and have every later frame read.
           refusals.refuse('ws byte rate')
+          unregisterSubscriber(sub)
           sendWs({ op: 'error', code: 'rate_limited', error: 'Rate limit exceeded' })
-          ws.close(1008, 'Rate limit exceeded')
+          ws.terminate()
           return
         }
         if (isBinary) {
