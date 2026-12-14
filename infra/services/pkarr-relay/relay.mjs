@@ -2842,10 +2842,35 @@ export function upstreamOf (entry) {
 const list = value => (value ?? '').split(',').map(item => item.trim()).filter(Boolean)
 
 /** URLs with the parts that can hold a secret (user and password, query, fragment) as `***`: the refusal goes to the log. */
-const withoutSecrets = text => text
-  .replace(/[^\s,/?#]*(?:,[^\s,/?#]*)*@/g, '***@')
-  .replace(/\?[^\s,#]+/g, '?***')
-  .replace(/#[^\s,]+/g, '#***')
+const withoutSecrets = text => {
+  const ws = /^\s$/
+  let s1 = '', start = 0
+  for (let i = 0; i <= text.length; i++) {
+    const end = i === text.length, c = end ? '' : text[i]
+    if (end || ws.test(c) || c === '/' || c === '?' || c === '#') {
+      const seg = text.slice(start, i), at = seg.lastIndexOf('@')
+      s1 += (at === -1 ? seg : '***@' + seg.slice(at + 1)) + c
+      start = i + 1
+    }
+  }
+  let s2 = ''
+  for (let i = 0; i < s1.length;) {
+    if (s1[i] === '?' && i + 1 < s1.length && !ws.test(s1[i + 1]) && s1[i + 1] !== ',' && s1[i + 1] !== '#') {
+      let j = i + 2
+      while (j < s1.length && !ws.test(s1[j]) && s1[j] !== ',' && s1[j] !== '#') j++
+      s2 += '?***'; i = j
+    } else { s2 += s1[i]; i++ }
+  }
+  let s3 = ''
+  for (let i = 0; i < s2.length;) {
+    if (s2[i] === '#' && i + 1 < s2.length && !ws.test(s2[i + 1]) && s2[i + 1] !== ',') {
+      let j = i + 2
+      while (j < s2.length && !ws.test(s2[j]) && s2[j] !== ',') j++
+      s3 += '#***'; i = j
+    } else { s3 += s2[i]; i++ }
+  }
+  return s3
+}
 
 function setting (env, name, fallback, kind) {
   const raw = env[name]
