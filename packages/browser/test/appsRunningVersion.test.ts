@@ -81,6 +81,19 @@ describe("an app that runs while its update is installed", () => {
     await store.chatRunnable({ ref: v1.ref });
   });
 
+  it("is refused once Update finds the version it runs revoked beside the update it installs", async () => {
+    const { store, v1 } = await runningV1();
+    const v2 = await bundle({ sequence: 2, permissions: ["chat", "name"], sources: [BUNDLE_URL] });
+    net.put(BUNDLE_URL, v2.bytes);
+    expect((await store.checkUpdates())[0]!.outcome).toBe("ask");
+    await store.chatRunnable({ ref: v1.ref, digest: v1.digest });
+
+    // Revoked after the check: Update reads it, and the version still open in a frame is cut off with no check between.
+    net.put(`${REPO}/ghostly-revoke.json`, canonicalJsonBytes([await revocation(v1.ref, [v1.digest])]));
+    expect(await store.acceptUpdate({ ref: v1.ref })).toMatchObject({ digest: v2.digest, run: { status: "ok" }, stopped: [{ digest: v1.digest, run: { status: "revoked" } }] });
+    for (const call of frameCalls(store, v1.ref, v1.digest)) await expect(call).rejects.toThrow(/^stopped: /);
+  });
+
   it("is refused when a store of the person's removes the version it runs and lists the new one", async () => {
     const { store, v1 } = await runningV1();
     await net.putStore(await storeFiles({ apps: [listing(v1)] }));

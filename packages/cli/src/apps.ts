@@ -330,19 +330,26 @@ export async function verifyApp(source: string): Promise<Record<string, unknown>
 }
 
 /**
- * The revocations of a `ghostly-revoke.json`, a URL or a file, as a client reads it. None there, one that does not
- * answer, or one a client would not read, revokes nothing. A revocation `checked` holds is not verified again: one
- * repeated in a file, or in the files beside the URL and its sources, is checked once.
+ * The revocations of a `ghostly-revoke.json`, a URL or a file. None there (a 404 or 410, no file) revokes nothing. One
+ * that does not answer, cannot be read or is not a valid list may hold a revocation of this version: the check stops
+ * there and says so, rather than pass a version it could not check. A revocation `checked` holds is not verified again:
+ * one repeated in a file, or in the files beside the URL and its sources, is checked once.
  */
 async function revocationsIn(file: string, isUrl: boolean, checked?: Set<string>): Promise<SignedAppRevocation[]> {
+  const said = isUrl ? saidUrl(file) : file;
   let bytes: Uint8Array;
   try {
     if (isUrl) bytes = await fetchBundle(file);
     else if (!existsSync(file)) return [];
-    else bytes = readBundleFile(file);
-  } catch { return []; }
+    else bytes = readFolderFile(file);
+  } catch (error) {
+    if (error instanceof CliError && error.code === "not_found") return [];
+    const why = error instanceof Error ? error.message : String(error);
+    throw new CliError(error instanceof CliError ? error.code : "unavailable", `Could not read ${said}, so whether its publisher revoked this version is unknown: ${why}`);
+  }
   const read = readAppRevocations(bytes, checked);
-  return read.ok ? read.revocations : [];
+  if (!read.ok) throw refused(`${said} is not a valid ghostly-revoke.json, so whether its publisher revoked this version is unknown`, read, { file });
+  return read.revocations;
 }
 
 /** The `ghostly-revoke.json` beside a bundle URL, its query and fragment left out; none for what is not a URL. */
@@ -898,7 +905,9 @@ export async function publishApp(dirArg: string, keyArg: string, outArg?: string
   const held = lists.flatMap((path) => {
     if (!existsSync(path)) return [];
     const revocations = readAppRevocations(readFolderFile(path));
-    return revocations.ok ? revocations.revocations.map((r) => ({ path, r })) : [];
+    // As `app revoke` refuses it: what a broken list revokes is unknown, so no version is published over it.
+    if (!revocations.ok) throw refused(`${path} is there and is not a valid ghostly-revoke.json: fix or move it first`, revocations);
+    return revocations.revocations.map((r) => ({ path, r }));
   });
   const stopping = held.find(({ r }) => appRevocationFor({ ref, sequence, digest: read.bundle.digest }, [r]));
   if (stopping) {

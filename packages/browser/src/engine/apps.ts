@@ -1135,7 +1135,8 @@ export class Apps {
    */
   private async stillRunnable(app: InstalledApp, digest?: unknown): Promise<InstalledApp> {
     const version = this.versionRunning(app, digest);
-    const run = this.runStatus(version, await this.heldViews(), app.revocations);
+    // With the ones this profile kept (`APP_REVOCATIONS_KEY`), as Open judges it (`runCheckOf`).
+    const run = this.runStatus(version, await this.heldViews(), [...(app.revocations ?? []), ...await this.keptRevocationsOf(app.ref)]);
     if (run.status === "revoked") fail("stopped", "Its publisher revoked this version");
     // Its removal went: a later one is one the person never chose to run past.
     if (run.status === "ok") this.anyway.delete(`${version.ref} ${version.digest}`);
@@ -2313,7 +2314,9 @@ export class Apps {
     }
     if (shown && added.some((p) => !shown.includes(p))) fail("permissions-changed", `This update now adds ${added.join(", ")}; look at it again`);
     const { pending: _p, ...without } = installed;
-    const next = this.versionRecord(without, read.bundle, pending, pending.from, installed.store);
+    // What those reads found of the version it replaces, still open in a frame, is kept too: that frame is cut off now.
+    const record = this.versionRecord(without, read.bundle, pending, pending.from, installed.store);
+    const next = withRevocations(record, stopping(this.versionsOf(record), beside));
     // Only over the record read above: an app uninstalled meanwhile (another tab, Uninstall while Update was busy) is
     // not put back on the new version with its data gone, and one changed meanwhile is left as it is.
     if (!(await this.putAppIfUnchanged(next, installed))) return this.acceptedOver(ref, pending.digest);
@@ -2790,14 +2793,16 @@ export class Apps {
   private async view(app: InstalledApp, stores: AddedAppStore[], kept?: unknown): Promise<InstalledAppView> {
     const { manifest } = app;
     const listedBy = this.listedBy(app, stores, app.store);
-    const stopped = this.startedBefore(app).map((v) => ({ digest: v.digest, run: this.runStatus(v, this.storeViews(stores), app.revocations) })).filter((v) => v.run.status !== "ok");
+    const held = kept === undefined ? await this.keptValue() : kept;
+    const revocations = [...(app.revocations ?? []), ...await this.keptRevocationsOf(app.ref, held)];
+    const stopped = this.startedBefore(app).map((v) => ({ digest: v.digest, run: this.runStatus(v, this.storeViews(stores), revocations) })).filter((v) => v.run.status !== "ok");
     return {
       ref: app.ref, name: app.name, publisher: app.publisher, fingerprint: appFingerprint(app.publisher),
       title: manifest.title, tagline: manifest.tagline, ...(manifest.description !== undefined && { description: manifest.description }),
       version: manifest.version, sequence: app.sequence, digest: app.digest, permissions: [...app.permissions], view: appViewOf(manifest),
       from: app.from, icon: manifest.files.some((f) => f.path === "icon.png"),
       installedAt: app.installedAt, updatedAt: app.updatedAt,
-      run: await this.runCheckOf(app, stores, kept), listedBy, unknownPublisher: !listedBy.some((s) => s.kind === "curated"),
+      run: await this.runCheckOf(app, stores, held), listedBy, unknownPublisher: !listedBy.some((s) => s.kind === "curated"),
       ...(this.builtIn(app.ref)?.digest === app.digest && { builtIn: true as const }),
       ...(app.pending && { pending: { sequence: app.pending.sequence, version: app.pending.manifest.version, added: [...app.pending.added] } }),
       ...(app.equivocation && { equivocation: { sequence: app.equivocation.sequence, at: app.equivocation.at } }),

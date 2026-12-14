@@ -304,6 +304,20 @@ describe("revocations kept while the app is installed", () => {
     expect(await again.runCheck({ ref: v1.ref })).toEqual({ status: "revoked", reason: "Leaked key" });
     await expect(again.entry({ ref: v1.ref })).rejects.toThrow(/^revoked/);
   });
+
+  it("kept by an older build, only beside the installed list: a frame of that version already open is cut off", async () => {
+    const v1 = await bundle({ sources: [BUNDLE_URL] });
+    net.put(BUNDLE_URL, v1.bytes);
+    const store = apps(net);
+    await store.preview({ url: BUNDLE_URL });
+    await store.install({ digest: v1.digest, grant: ["chat"] });
+    await store.entry({ ref: v1.ref });
+    await store.storageSet({ ref: v1.ref, digest: v1.digest, scope: "chat-1", key: "game", value: [1] });
+    await wrap((await dbStore(STORES.settings, "readwrite")).put([[v1.ref, [await revocation(v1.ref, [v1.digest], "Leaked key")]]], APP_REVOCATIONS_KEY));
+
+    await expect(store.storageGet({ ref: v1.ref, digest: v1.digest, scope: "chat-1", key: "game" })).rejects.toThrow(/^stopped: /);
+    await expect(store.chatRunnable({ ref: v1.ref, digest: v1.digest })).rejects.toThrow(/^stopped: /);
+  });
 });
 
 describe("a store's revocation of a later version, read before the app was installed", () => {

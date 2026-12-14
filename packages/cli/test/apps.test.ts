@@ -180,7 +180,7 @@ describe("app publish", () => {
       const read = readAppBundle(new Uint8Array(readFileSync(out)));
       expect(read.ok && [...read.bundle.files.keys()].sort()).toEqual(listed);
       // The revocation list `app revoke --bundle` writes beside that --out is left out the same way.
-      writeFileSync(join(dir, "dist", "ghostly-revoke.json"), "{}");
+      writeFileSync(join(dir, "dist", "ghostly-revoke.json"), "[]");
       expect(await publishApp(folder, key, out)).toMatchObject({ files: listed, sequence: 4 });
       rmSync(join(dir, "dist"), { recursive: true });
     }
@@ -868,13 +868,26 @@ describe("a file that is not a regular one, in a bundle's place or its folder", 
     await notFile(verifyApp(join(dir, "fifo.ghostlyapp")));
   });
 
-  it("reads a ghostly-revoke.json beside a bundle that links to a device as no revocation", async () => {
+  it("refuses a bundle whose ghostly-revoke.json links to a device or is not a valid list: what it revokes is unknown", async () => {
     if (process.platform === "win32") return;
     const { vector } = chess();
     const dir = tmp();
     writeFileSync(join(dir, "app.ghostlyapp"), fromSegments(vector.bytes));
     symlinkSync("/dev/zero", join(dir, "ghostly-revoke.json"));
+    await notFile(verifyApp(join(dir, "app.ghostlyapp")));
+    rmSync(join(dir, "ghostly-revoke.json"));
+    writeFileSync(join(dir, "ghostly-revoke.json"), "[{\"statement\":");
+    await expect(verifyApp(join(dir, "app.ghostlyapp"))).rejects.toMatchObject({ code: "refused", details: { reason: "bad-revocation" } });
+    rmSync(join(dir, "ghostly-revoke.json"));
     expect(await verifyApp(join(dir, "app.ghostlyapp"))).toMatchObject({ valid: true, digest: vector.read.digest });
+  });
+
+  it("refuses to publish over a ghostly-revoke.json that is not a valid list", async () => {
+    const { manifest, files } = chess();
+    const dir = appFolder(manifest, files);
+    writeFileSync(join(dir, "ghostly-revoke.json"), "{}");
+    await expect(publishApp(dir, vectorKey(tmp(), "publisher"))).rejects.toMatchObject({ code: "refused", details: { reason: "bad-revocation" } });
+    expect(existsSync(join(dir, "app.ghostlyapp"))).toBe(false);
   });
 
   it("refuses to publish a folder whose ghostly-app.json or ghostly-revoke.json links to a device", async () => {
@@ -995,6 +1008,19 @@ describe("app verify <url>", () => {
     revoked = false;
     expect(await verifyApp(url)).toMatchObject({ valid: true, digest: vector.read.digest });
   }, 60_000);
+
+  it("does not pass a version whose ghostly-revoke.json beside the URL does not answer or is not a valid list", async () => {
+    let answer = (): Response | Promise<Response> => new Response("busy", { status: 503 });
+    vi.stubGlobal("fetch", async (url: string) => (url.includes("/app.ghostlyapp") ? new Response(stream([bundle]), { status: 200 }) : answer()));
+    const url = "https://raw.githubusercontent.com/ana/chess/HEAD/app.ghostlyapp";
+    await expect(verifyApp(url)).rejects.toMatchObject({ code: "unavailable", message: expect.stringContaining("whether its publisher revoked this version is unknown") });
+    answer = () => { throw new TypeError("fetch failed"); };
+    await expect(verifyApp(url)).rejects.toMatchObject({ code: "unavailable" });
+    answer = () => new Response(stream([new TextEncoder().encode("[1]")]), { status: 200 });
+    await expect(verifyApp(url)).rejects.toMatchObject({ code: "refused", details: { reason: "bad-revocation" } });
+    answer = () => new Response("no", { status: 410 });
+    expect(await verifyApp(url)).toMatchObject({ valid: true, digest: vector.read.digest });
+  });
 
   it("reads the ghostly-revoke.json beside each of the manifest's sources too, as a client does, each once", async () => {
     const { manifest, files } = chess();
