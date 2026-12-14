@@ -217,6 +217,8 @@
   },
   "title": "应用",
   "view": {
+    "aloneTitle": "{{title}} · 来自 {{fingerprint}} 的应用",
+    "appBy": "来自 {{fingerprint}} 的应用",
     "back": "返回聊天",
     "beside": "显示聊天",
     "full": "全宽",

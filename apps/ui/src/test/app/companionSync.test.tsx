@@ -130,6 +130,13 @@ describe("Profile Companion Sync lazy UI", () => {
     await user.type(screen.getByTestId("companion-input-name"), "Home Pi");
     await user.click(screen.getByTestId("companion-pair-submit"));
 
+    // Save companion first says which device this is and what it gets; nothing pairs until Pair it.
+    const confirm = await screen.findByTestId("companion-pair-confirm");
+    expect(within(confirm).getByTestId("companion-pair-confirm-name")).toHaveTextContent("Home Pi");
+    expect(confirm).toHaveTextContent("every chat and group");
+    expect(fakeEngine.callsTo("pairCompanion")).toHaveLength(0);
+    await user.click(within(confirm).getByTestId("companion-pair-confirm-submit"));
+
     await waitFor(() => expect(fakeEngine.callsTo("pairCompanion")).toHaveLength(1));
     expect(fakeEngine.callsTo("pairCompanion")[0]).toMatchObject({
       pairingCode: pairingUri,
@@ -366,6 +373,7 @@ describe("Profile Companion Sync lazy UI", () => {
     const codeInput = await screen.findByTestId("companion-input-code");
     await user.type(codeInput, `ghostly-companion:v1:${SECRET}:${PEER_KEY}:companion`);
     await user.click(screen.getByTestId("companion-pair-submit"));
+    await user.click(await screen.findByTestId("companion-pair-confirm-submit"));
 
     // Pairing is gated on the lock password before calling pairCompanion.
     expect(fakeEngine.callsTo("pairCompanion")).toHaveLength(0);

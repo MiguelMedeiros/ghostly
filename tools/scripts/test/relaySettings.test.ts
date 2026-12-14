@@ -3,6 +3,7 @@ import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { readSettings as pushSettings } from "../../../infra/services/push-relay/relay.mjs";
+import { readSettings as pkarrSettings } from "../../../infra/services/pkarr-relay/relay.mjs";
 import { DEFAULT_LIMITS, networkOf as hyperdhtNetwork, readSettings as hyperdhtSettings } from "../../../infra/services/hyperdht-relay/relay.mjs";
 
 // covers: push.wake.send, transport.hyperdht-relay
@@ -198,13 +199,32 @@ describe("the relays' settings", () => {
   });
 
   it.each([
-    "https://app.ghostly.tools/app", "https://app.ghostly.tools/?", "https://app.ghostly.tools?x=1", "https://app.ghostly.tools/#top",
-    "app.ghostly.tools", "localhost:5173", "file:///srv/app", "https://me@app.ghostly.tools", "*",
-  ])("both refuse the entry %j in GHOSTLY_RELAY_ORIGINS, naming it", (entry) => {
+    ["https://app.ghostly.tools/app"], ["https://app.ghostly.tools/?"], ["https://app.ghostly.tools?x=1", "https://app.ghostly.tools?***"],
+    ["https://app.ghostly.tools/#top", "https://app.ghostly.tools/#***"], ["app.ghostly.tools"], ["localhost:5173"], ["file:///srv/app"],
+    ["https://me@app.ghostly.tools", "https://***@app.ghostly.tools"], ["*"],
+  ])("both refuse the entry %j in GHOSTLY_RELAY_ORIGINS, naming it", (entry, shown = entry) => {
     const value = `https://ok.example, ${entry}`;
     for (const read of [pushSettings, hyperdhtSettings]) {
       expect(() => read({ GHOSTLY_RELAY_ORIGINS: value }))
-        .toThrow(`GHOSTLY_RELAY_ORIGINS=${JSON.stringify(value)}: expected origins like https://app.example, comma-separated: a scheme, a host and a port only (${JSON.stringify(entry)} is not one)`);
+        .toThrow(`GHOSTLY_RELAY_ORIGINS=${JSON.stringify(`https://ok.example, ${shown}`)}: expected origins like https://app.example, comma-separated: a scheme, a host and a port only (${JSON.stringify(shown)} is not one)`);
+    }
+  });
+
+  it.each([
+    ["GHOSTLY_PKARR_UPSTREAMS", "https://user:FAKEPASS@relay.example", "https://***@relay.example", [pkarrSettings]],
+    ["GHOSTLY_PKARR_UPSTREAMS", "https://relay.example/?token=FAKETOKEN", "https://relay.example/?***", [pkarrSettings]],
+    ["GHOSTLY_PKARR_UPSTREAMS", "https://relay.example/#FAKETOKEN", "https://relay.example/#***", [pkarrSettings]],
+    ["GHOSTLY_PKARR_UPSTREAMS", "user:FAKEPASS@relay.example", "***@relay.example", [pkarrSettings]],
+    ["GHOSTLY_RELAY_ORIGINS", "https://user:FAKEPASS@app.example", "https://***@app.example", [pkarrSettings, pushSettings, hyperdhtSettings]],
+    ["GHOSTLY_RELAY_ORIGINS", "https://app.example/?token=FAKETOKEN", "https://app.example/?***", [pkarrSettings, pushSettings, hyperdhtSettings]],
+  ] as const)("refuse %s entry %j naming it without its user, password, query or fragment", (name, entry, shown, readers) => {
+    const value = `https://ok.example, ${entry}`;
+    for (const read of readers) {
+      let message = "";
+      try { read({ [name]: value }); } catch (error) { message = (error as Error).message; }
+      expect(message).toContain(`${name}="https://ok.example, ${shown}": expected `);
+      expect(message).toContain(`(${JSON.stringify(shown)} is not one)`);
+      expect(message).not.toMatch(/FAKEPASS|FAKETOKEN/);
     }
   });
 

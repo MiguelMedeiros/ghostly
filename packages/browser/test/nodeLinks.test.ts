@@ -2224,6 +2224,15 @@ describe("private groups through the engine", () => {
     expect(await node.sendGroupMessage({ groupId: "g", text: 1 as never })).toEqual({ error: "Nothing to send" });
   });
 
+  it("invites no contact whose chat stopped on a key change", async () => {
+    const contact = row();
+    const { node } = await started(contact);
+    const { groupId } = await node.createGroup({ name: "Friends", profile: "mesh" });
+    node["links"].get(contact.id)!.pairing = { status: "error", keyMismatch: true, error: "This chat stopped: your contact's key changed." } as never;
+    expect(() => node.inviteToGroup({ groupId, linkId: contact.id })).toThrow("This chat stopped: your contact's key changed.");
+    expect((await db.getGroups()).find((g) => g.id === groupId)?.invited).toBeUndefined();
+  });
+
   it("a group's edge is a link the engine runs, pinned to the member, never shown or exported as a chat", async () => {
     const { node } = await started();
     const { groupId } = await node.createGroup({ name: "  Friends  ", profile: "mesh" });

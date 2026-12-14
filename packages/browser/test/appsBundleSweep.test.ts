@@ -102,9 +102,9 @@ describe("a bundle no record names is removed at the next start", () => {
     const install = store.install({ digest: v1.digest, grant: ["chat"] });
     await vi.waitFor(async () => expect(await bundleIds()).toEqual([`app-${v1.digest}`]));
     await store.start();
-    store.stop();
     release();
     await install;
+    store.stop();
     expect(await bundleIds()).toEqual([`app-${v1.digest}`]);
     expect(await store.entry({ ref: v1.ref })).toMatchObject({ digest: v1.digest });
   });

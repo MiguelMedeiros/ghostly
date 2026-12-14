@@ -47,6 +47,13 @@ import {
  */
 export const COMMUNITY_PROFILE = "group-community/1" as const;
 
+/**
+ * Whether a joiner takes a welcome that carries a checkpoint (WISP 903). A joiner has no known state to hold a checkpoint
+ * against, so one a former admin signed on a copy that leaves its hand-over out verifies. No app signs checkpoints yet:
+ * off until a joiner can check one; the compaction tests turn it on.
+ */
+export const COMMUNITY_CHECKPOINT_WELCOMES = { taken: false };
+
 export const COMMUNITY_LIMITS = {
   members: 256,
   chain: 2048,
@@ -1322,6 +1329,7 @@ function readWelcome(link: { g: string }, pieces: unknown[], welcome: unknown): 
   if (!welcome || typeof welcome !== "object") return { error: "Malformed welcome" };
   const w = welcome as Record<string, unknown>;
   if (w.t !== "group-welcome" || w.v !== 2 || w.g !== link.g || !Array.isArray(w.commits) || !Array.isArray(w.secrets) || !isSealed(w.rv) || !isSealed(w.entry)) return { error: "Malformed welcome" };
+  if (w.checkpoint !== undefined && !COMMUNITY_CHECKPOINT_WELCOMES.taken) return { error: "This welcome carries a checkpoint, which this app does not take" };
   const commits = [...pieces.flatMap(p => (p && typeof p === "object" && Array.isArray((p as CommunityChainFrame).commits)) ? (p as CommunityChainFrame).commits : []), ...w.commits];
   if (commits.length > COMMUNITY_LIMITS.chain) return { error: "Membership chain too long" };
   return { welcome: w, commits };
@@ -1362,6 +1370,8 @@ export class CommunitySession {
   private known = new Map<string, CommunityCommit>();
   /** Commit hash → roster after it, for the window of the main branch and the side commits. */
   private rosters = new Map<string, Roster>();
+  /** Commit hash → roster after it, for every window-th commit of the main branch (`rosterAt`). */
+  private markers = new Map<string, Roster>();
   /**
    * Who was in the roster after each main-branch commit, from one replay of the branch: key → the places where it came in
    * and went out, in turn (an open last span while it is in). `through` commits are counted, the last one `top`.
@@ -1832,7 +1842,7 @@ export class CommunitySession {
    * commit by commit when it was accepted: its signatures are not checked again.
    */
   private rebuild(): void {
-    this.known.clear(); this.rosters.clear(); this.mainIndex.clear();
+    this.known.clear(); this.rosters.clear(); this.markers.clear(); this.mainIndex.clear();
     const cp = this.state.checkpoint;
     let roster: Roster | null = null;
     const keepFrom = Math.max(0, this.state.chain.length - 1 - COMMUNITY_LIMITS.window);
@@ -1867,15 +1877,24 @@ export class CommunitySession {
   }
 
   private rosterOf(h: string): Roster | undefined { return this.rosterAt(h); }
-  /** The roster after a commit: cached for the window and the side, replayed for an older commit of the main branch. */
+  /**
+   * The roster after a commit: cached for the window and the side, replayed for an older commit of the main branch. The
+   * replay starts from the nearest marker below it, the roster after every window-th commit of the main branch, kept
+   * while that commit stays on it: at most a window long, not one from the start for every old commit asked about.
+   */
   private rosterAt(h: string): Roster | undefined {
     const cached = this.rosters.get(h);
     if (cached) return cached;
     const i = this.mainIndex.get(h);
     if (i === undefined) return undefined;
-    const cp = this.state.checkpoint;
-    let roster: Roster | null = cp ? cp.roster : null;
-    for (let j = cp ? 1 : 0; j <= i; j++) roster = communityRoster(roster, this.state.chain[j], true);
+    const cp = this.state.checkpoint, chain = this.state.chain, every = COMMUNITY_LIMITS.window;
+    let j = i - i % every, roster: Roster | null | undefined;
+    for (; j > 0; j -= every) if ((roster = this.markers.get(this.hashOf(chain[j])))) break;
+    if (j <= 0) { j = 0; roster = cp ? cp.roster : communityRoster(null, chain[0], true); }
+    for (j++; j <= i; j++) {
+      roster = communityRoster(roster ?? null, chain[j], true);
+      if (roster && j % every === 0) this.markers.set(this.hashOf(chain[j]), roster);
+    }
     if (roster) this.rosters.set(h, roster);
     return roster ?? undefined;
   }
@@ -2011,7 +2030,15 @@ export class CommunitySession {
     const p = (raw as { p?: unknown }).p, e = (raw as { e?: unknown }).e;
     if (typeof p !== "string" || !Number.isSafeInteger(e)) return false;
     if (this.state.checkpoint && (e as number) <= this.state.checkpoint.e) return false;
-    const parent = this.known.get(p), parentRoster = parent ? this.rosterAt(p) : undefined;
+    const parent = this.known.get(p);
+    // After an older commit of the main branch, its roster is replayed (`rosterAt`): only for a new commit whose signature
+    // holds, or any frame naming an old hash would have me replay the branch for nothing.
+    const replays = !!parent && !this.rosters.has(p);
+    if (replays) {
+      const commit = parseCommit(raw);
+      if (!commit || commit.g !== this.id || commit.e !== parent.e + 1 || this.known.has(communityCommitHash(commit)) || !verify(...commitSignature(commit))) return false;
+    }
+    const parentRoster = parent ? this.rosterAt(p) : undefined;
     if (!parent || !parentRoster) {
       // Its parent is not here yet. Nothing says whether it follows one, so only its shape and its signature can be
       // checked: signed, I ask for what comes before; signed by someone who is or was the admin, it is also kept for a
@@ -2034,7 +2061,7 @@ export class CommunitySession {
     const parsed = parseCommit(raw);
     if (!parsed || this.known.has(communityCommitHash(parsed))) return false;
     const cp = this.state.checkpoint;
-    const result = verifyCommunityCommit(raw, parent, parentRoster, this.id, this.ancestry(p), cp);
+    const result = replays ? verifyCommunityCommitUnsigned(raw, parent, parentRoster, this.id, this.ancestry(p), cp) : verifyCommunityCommit(raw, parent, parentRoster, this.id, this.ancestry(p), cp);
     if ("error" in result) return false;
     // A derived epoch's tag, checked here when I hold its parent's secret, as a welcome's is: one that does not match
     // opens an epoch nobody can derive, its signer included, and followed it would leave the whole group unable to send.
@@ -2233,6 +2260,7 @@ export class CommunitySession {
       }
       if (!keep.has(h)) { this.known.delete(h); this.rosters.delete(h); void c; }
     }
+    for (const h of this.markers.keys()) if (!this.mainIndex.has(h)) this.markers.delete(h);
     this.pruneSecrets();
     this.pruneSeen();
   }
@@ -3280,6 +3308,14 @@ export class CommunitySession {
    */
   syncFrame(to?: string): CommunitySyncFrame {
     if (to) { const now = this.hooks.clock?.() ?? Date.now(); this.asked.set(to, now); this.answering.set(to, now + ANSWER_WINDOW_MS); }
+    // To a key no commit I hold names (a hub's edge to a key in its lobby or the beacon, which anyone once given the
+    // rendezvous secret can write): my tip only. A member ahead of me answers it with the commits I lack, and nobody
+    // else learns who said what here, how much, or the commits before it.
+    if (to && !rosterHas(this.roster, to) && !this.isRecentMember(to) && !this.lostAt(to)) {
+      const open = this.answerOf.get(to);
+      this.answerOf.set(to, { have: {}, top: open?.top ?? {}, heard: open?.heard ?? false });
+      return { t: "group-sync", v: 2, g: this.id, e: this.epoch, h: this.topHash, have: {}, secrets: [] };
+    }
     const have: Record<string, Record<string, number>> = {};
     const recent = new Set(this.state.store.map(f => seenKey(f.e, f.h)));
     const now = this.hooks.clock?.() ?? Date.now();

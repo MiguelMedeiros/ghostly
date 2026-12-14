@@ -517,7 +517,7 @@ describe("a share, on the page's side", () => {
     sendShareTo("chat1");
     window.dispatchEvent(new Event("pagehide"));
     const kept = registration.active!.posted.filter((message) => (message as { type: string }).type === "share-keep");
-    expect(kept).toEqual([{ type: "share-keep", item: one }, { type: "share-keep", item: two }]);
+    expect(kept).toEqual([{ type: "share-keep", item: one, profile: activeProfileId() }, { type: "share-keep", item: two, profile: activeProfileId() }]);
     expect(takeShareFor("chat1")).toBeNull();
   });
 
@@ -544,11 +544,19 @@ describe("a share, on the page's side", () => {
     const item = { title: "", text: "", url: "", files: [new File(["hi"], "note.txt", { type: "text/plain" })] };
     container.dispatchEvent(Object.assign(new Event("message"), { data: { type: "share", item } }));
     expect(carryIncomingShare()).toBe(true);
-    expect(registration.active!.posted).toEqual([{ type: "share-keep", item }]);
+    expect(registration.active!.posted).toEqual([{ type: "share-keep", item, profile: activeProfileId() }]);
 
     // No worker controls the page: nothing can keep it.
     container.controller = null;
     expect(carryIncomingShare()).toBe(false);
+  });
+
+  it("carried by a profile switch, it is given back for the profile switched to, which alone gets it", () => {
+    listenForShares();
+    const item = { title: "", text: "for work", url: "", files: [] };
+    container.dispatchEvent(Object.assign(new Event("message"), { data: { type: "share", item } }));
+    expect(carryIncomingShare("work")).toBe(true);
+    expect(registration.active!.posted).toContainEqual({ type: "share-keep", item, profile: "work" });
   });
 
   it("a share given back to the worker takes the count of those that could not be kept with it, the worker's and the picker's", () => {
@@ -560,9 +568,9 @@ describe("a share, on the page's side", () => {
     expect(carryIncomingShare()).toBe(true);
     const kept = registration.active!.posted.filter((message) => (message as { type: string }).type === "share-keep");
     expect(kept).toEqual([
-      { type: "share-keep", item: { title: "", text: "shown", url: "", files: [] }, dropped: 3 },
-      { type: "share-keep", item: { title: "", text: "second", url: "", files: [] } },
-      { type: "share-keep", item: { title: "", text: "third", url: "", files: [] } },
+      { type: "share-keep", item: { title: "", text: "shown", url: "", files: [] }, profile: activeProfileId(), dropped: 3 },
+      { type: "share-keep", item: { title: "", text: "second", url: "", files: [] }, profile: activeProfileId() },
+      { type: "share-keep", item: { title: "", text: "third", url: "", files: [] }, profile: activeProfileId() },
     ]);
   });
 
@@ -574,7 +582,7 @@ describe("a share, on the page's side", () => {
     for (const item of [shown, behind]) container.dispatchEvent(Object.assign(new Event("message"), { data: { type: "share", item } }));
     const kept = () => registration.active!.posted.filter((message) => (message as { type: string }).type === "share-keep");
     window.dispatchEvent(new Event("pagehide"));
-    expect(kept()).toEqual([{ type: "share-keep", item: shown }, { type: "share-keep", item: behind }]);
+    expect(kept()).toEqual([{ type: "share-keep", item: shown, profile: activeProfileId() }, { type: "share-keep", item: behind, profile: activeProfileId() }]);
     // Handed back, they are the next page's: a profile switch that carried them already, then the page going, gives them once.
     expect(incomingShare()).toBeNull();
     expect(carryIncomingShare()).toBe(false);

@@ -558,7 +558,7 @@ export function switchProfile(id: string, options: { route?: string; avatar?: st
   // A share waiting for a chat to be picked goes along: the profile opened shows it in its Share to… picker. Only that
   // page asks the web app's worker for it (`askForShare`): on any other route, a tapped notice's chat or a new
   // profile's page, it would be dropped without a word.
-  const shareKept = carryIncomingShare();
+  const shareKept = carryIncomingShare(id);
   if (shareKept && options.route && REPLACING.test(options.route)) {
     try { sessionStorage.setItem(REPLACE_KEY, options.route); } catch { /* the original stays, removable by hand */ }
   }

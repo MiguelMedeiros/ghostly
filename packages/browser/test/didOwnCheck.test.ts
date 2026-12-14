@@ -10,6 +10,10 @@ import type { IdentityFetch, IdentityProofProvider } from "../src/proofs/contrac
 import { did as engineDid } from "../src/proofs/providers/did";
 import { clearDidCache } from "../src/proofs/did";
 import { answerDoh, queryFromUrl, type Zone } from "./helpers/dohZone";
+import { setUiNetworkSource } from "../src/proofs/uiFetch";
+
+// The add dialog's lookups run only while Ghostly's network is on, which the UI says.
+setUiNetworkSource(() => true);
 
 // The proof-key seed is sealed with a 600k-iteration PBKDF2 key: a cheap reversible seal keeps the test fast.
 vi.mock("../src/engine/paymentAdapters/persistence", async importOriginal => {
@@ -94,6 +98,7 @@ async function dialogRealm(apart: boolean) {
   if (!apart) return { did: engineDid };
   vi.resetModules();
   const page = await import("../src/proofs/providers/did");
+  (await import("../src/proofs/uiFetch")).setUiNetworkSource(() => true);
   expect(page.did).not.toBe(engineDid);
   return { did: page.did };
 }

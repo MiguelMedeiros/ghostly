@@ -571,6 +571,31 @@ describe("identity cards", () => {
     act(() => engine.update({ settings: { ...engine.state.settings, relayOnly: true } }));
     expect(within(screen.getByTestId("entity-identity")).getByTestId("entity-identity-resolve")).toBeInTheDocument();
   });
+
+  it.each([["did:web:contact.example.com"], [`did:dht:${toZ32(randomBytes(32))}`], [`pubky://${toZ32(randomBytes(32))}`]])("with Ghostly's network off, Look up on %s asks nothing", async (subject) => {
+    const asked: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async input => { asked.push(String(input)); throw new TypeError("offline in tests"); });
+    const { engine, user } = bubble(subject);
+    act(() => engine.update({ settings: { ...engine.state.settings, online: false } }));
+    const card = screen.getByTestId("entity-identity");
+    await user.click(within(card).getByTestId("entity-identity-resolve"));
+    expect(await within(card).findByTestId("entity-identity-error")).toBeInTheDocument();
+    expect(asked).toEqual([]);
+  });
+
+  it.each([["did:web:contact.example.com"], [`pubky://${toZ32(randomBytes(32))}`]])("Look up on %s goes through the host's identity fetch (Ghostly Desktop's), never the page's", async (subject) => {
+    const page = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("the page's fetch"));
+    const host = vi.fn<typeof fetch>().mockRejectedValue(new TypeError("refused: not a public address"));
+    (fakeEngine as { identityFetch?: typeof fetch }).identityFetch = host;
+    try {
+      const { user } = bubble(subject);
+      const card = screen.getByTestId("entity-identity");
+      await user.click(within(card).getByTestId("entity-identity-resolve"));
+      expect(await within(card).findByTestId("entity-identity-error")).toBeInTheDocument();
+      expect(host).toHaveBeenCalled();
+      expect(page).not.toHaveBeenCalled();
+    } finally { delete (fakeEngine as { identityFetch?: typeof fetch }).identityFetch; }
+  });
 });
 
 // covers: app.accessibility
