@@ -12,6 +12,7 @@ import { clearPeek } from "./profilePeek";
 import { linkedFilesDatabase } from "./apps/linkedFilesDb";
 import { pushPlatform } from "./wakePush";
 import { forgetGifSearches } from "./gifSearch";
+import { forgetMinimizedEscrowBars } from "./minimizedEscrowBars";
 import { resetIncomingShare } from "./incomingShare";
 
 /** How long the peer may take to take things back from the network and stop, before the clear goes on without it. */
@@ -24,7 +25,8 @@ export const CLEAR_ENGINE_MS = 15_000;
  * 1. The peer takes back what it can from the network (items held for contacts, its DID, its identity proofs), stops,
  *    and empties its database but for the wallets (`clearProfileStores`). Never waited on for long: a peer that does
  *    not answer in time is left behind, and its database is emptied from here.
- * 2. The profile's local keys: chats, drafts, settings (lock screen and backup storage included), and its GIF searches.
+ * 2. The profile's local keys: chats, drafts, settings (lock screen and backup storage included), its GIF searches and
+ *    the escrow bars it minimized.
  * 3. Its files, wherever they are kept, and on the web its apps' linked files (the paths and folders they were given;
  *    the Desktop's go with its files).
  * 4. Its push subscription ends at the push service, so contacts who kept it can no longer wake this app.
@@ -76,6 +78,8 @@ async function clearProfile(profileId: string): Promise<void> {
   keysToRemove.forEach((key) => localStorage.removeItem(key));
   // Its GIF searches are kept in the tab's session, which the reload after the clear keeps.
   forgetGifSearches();
+  // And the escrow bars it minimized, which an older version kept there too.
+  forgetMinimizedEscrowBars();
   await removeFileBytes().catch(() => {});
   await new Promise<void>((resolve) => {
     try {

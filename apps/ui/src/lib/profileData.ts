@@ -16,6 +16,7 @@ import { pushPlatform } from "./wakePush";
 import { linkedFilesDatabase } from "./apps/linkedFilesDb";
 import { resetIncomingShare } from "./incomingShare";
 import { forgetGifSearchesOf } from "./gifSearch";
+import { forgetStoredMinimizedEscrowBars } from "./minimizedEscrowBars";
 
 /**
  * What deleting a profile would take away, read from its own storage without starting it. `wallets`: the kinds of
@@ -445,4 +446,6 @@ async function dropProfile(id: string, owned: (key: string) => boolean): Promise
   clearPeek(id);
   // Its GIF searches, which the tab's session keeps across a profile switch.
   forgetGifSearchesOf(prefixOf(id));
+  // And the escrow bars an older version kept there as minimized, which name its chats and escrows.
+  forgetStoredMinimizedEscrowBars();
 }
