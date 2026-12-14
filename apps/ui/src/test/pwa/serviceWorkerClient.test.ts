@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SHARE_FORWARD_AFTER_MS, applyUpdate, askForShare, buildGone, followNewVersion, forwardShare, handShareOver, listenForShares, listenForTaps, onBuildGone, openedForShare, prepareUpdate } from "../../../../web/src/pwa/serviceWorker";
+import { SHARE_FORWARD_AFTER_MS, applyUpdate, askForShare, buildGone, followNewVersion, forwardShare, handShareOver, listenForShares, listenForTaps, onBuildGone, openedForShare, prepareUpdate, shareCarriedOver } from "../../../../web/src/pwa/serviceWorker";
+import { SHARE_HOLD_MS } from "../../../../web/src/sw/messages";
 import { carryIncomingShare, dropIncomingShare, incomingShare, resetIncomingShare, sendShareTo, takeShareFor } from "../../lib/incomingShare";
 import { activeProfileId, createProfile, unregisterProfile } from "../../lib/profiles";
 
@@ -93,6 +94,46 @@ describe("Reload on a new version", () => {
     expect(reload).toHaveBeenCalledTimes(1);
     expect(next.posted).toEqual([]);
     expect(registration.active!.posted).toEqual([]);
+  });
+
+  it("an older version waits and update() finds a newer one: the newer one is waited for and takes over, the older one is told nothing", async () => {
+    // B's banner was never pressed and C was deployed since: told to skip waiting, B would take over while C still
+    // fills its cache.
+    const older = new FakeWorker("installed");
+    registration.waiting = older;
+    const newer = new FakeWorker("installing");
+    registration.update.mockImplementation(async () => { registration.installing = newer; });
+    const reload = vi.fn();
+    const applying = applyUpdate({ reload });
+    await vi.waitFor(() => expect(registration.update).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(older.posted).toEqual([]);
+    expect(newer.posted).toEqual([]);
+    // C installed: it waits in B's place, which goes redundant.
+    registration.installing = null;
+    registration.waiting = newer;
+    older.become("redundant");
+    newer.become("installed");
+    await vi.waitFor(() => expect(newer.posted).toEqual([{ type: "skip-waiting" }]));
+    container.controller = newer;
+    container.dispatchEvent(new Event("controllerchange"));
+    await applying;
+    expect(older.posted).toEqual([]);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("an older version waits and the newer one does not finish installing in time: the older one takes over, as before", async () => {
+    const older = new FakeWorker("installed");
+    registration.waiting = older;
+    const newer = new FakeWorker("installing");
+    registration.update.mockImplementation(async () => { registration.installing = newer; });
+    const reload = vi.fn();
+    const applying = applyUpdate({ timeoutMs: 20, reload });
+    await vi.waitFor(() => expect(older.posted).toEqual([{ type: "skip-waiting" }]));
+    container.dispatchEvent(new Event("controllerchange"));
+    await applying;
+    expect(newer.posted).toEqual([]);
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
   it("the newest worker already controls the page (another tab took the update): it reloads at once", async () => {
@@ -221,6 +262,32 @@ describe("Reload when the new worker cannot install", () => {
     expect(steps).toEqual(["reload"]);
     expect(registration.unregister).not.toHaveBeenCalled();
   });
+
+  it("an older version waits and the newer one update() found fails to install while a new build is out: unregistered, the older one told nothing", async () => {
+    answers({ version: "1.13.2", build: "ccc" });
+    const older = new FakeWorker("installed");
+    registration.waiting = older;
+    const newer = installFails();
+    const applying = applyUpdate({ reload });
+    await vi.waitFor(() => expect(steps.length + older.posted.length).toBeGreaterThan(0));
+    expect(older.posted).toEqual([]);
+    await applying;
+    expect(steps).toEqual(["unregister", "reload"]);
+    expect(newer.posted).toEqual([]);
+  });
+
+  it("the same offline (the version file does not answer): the older one, installed whole, takes over as before", async () => {
+    versionFile.mockImplementation(async () => { throw new TypeError("Failed to fetch"); });
+    const older = new FakeWorker("installed");
+    registration.waiting = older;
+    installFails();
+    const applying = applyUpdate({ reload });
+    await vi.waitFor(() => expect(older.posted).toEqual([{ type: "skip-waiting" }]));
+    container.dispatchEvent(new Event("controllerchange"));
+    await applying;
+    expect(steps).toEqual(["reload"]);
+    expect(registration.unregister).not.toHaveBeenCalled();
+  });
 });
 
 describe("another tab took a new version", () => {
@@ -284,11 +351,20 @@ describe("another tab took a new version", () => {
 });
 
 describe("a share, on the page's side", () => {
-  it("the page opened for it asks the worker for it", async () => {
+  it("the page opened for it asks the worker for it, as its profile", async () => {
     window.location.hash = "#/shared";
     expect(openedForShare()).toBe(true);
     askForShare();
-    await vi.waitFor(() => expect(registration.active!.posted).toEqual([{ type: "share-ready" }]));
+    await vi.waitFor(() => expect(registration.active!.posted).toEqual([{ type: "share-ready", profile: activeProfileId() }]));
+  });
+
+  it("the page opened for it asks for it once it is the app, even after a link took its address while it waited", async () => {
+    window.location.hash = "#/shared";
+    const opened = openedForShare();
+    // The tab that was the app closed before the wait was over, with an invite in this tab's address by then.
+    window.location.hash = "#/invite/abc";
+    askForShare(opened);
+    await vi.waitFor(() => expect(registration.active!.posted).toEqual([{ type: "share-ready", profile: activeProfileId() }]));
   });
 
   it("a page that waits for another tab has it forwarded there", async () => {
@@ -331,6 +407,20 @@ describe("a share, on the page's side", () => {
       vi.advanceTimersByTime(SHARE_FORWARD_AFTER_MS);
       say("share-none");
       expect(answered).toHaveBeenCalledWith("shareNone");
+    });
+
+    it("a link reaches the tab before the wait is over: the share is still forwarded, after the wait and as it goes", () => {
+      handShareOver(() => false, () => {});
+      // The link takes the address, then leaves it for the app's home once the tab that is the app took it.
+      window.location.hash = "#/invite/abc";
+      vi.advanceTimersByTime(SHARE_FORWARD_AFTER_MS);
+      expect(forwards()).toEqual([{ type: "share-forward", profile: activeProfileId() }]);
+      registration.active!.posted.length = 0;
+      window.location.hash = "#/shared";
+      handShareOver(() => false, () => {});
+      window.location.hash = "#/";
+      window.dispatchEvent(new Event("pagehide"));
+      expect(forwards()).toEqual([{ type: "share-forward", profile: activeProfileId() }]);
     });
 
     it("the tab took over meanwhile: it asks for the share itself, nothing is forwarded", () => {
@@ -427,7 +517,7 @@ describe("a share, on the page's side", () => {
     sendShareTo("chat1");
     window.dispatchEvent(new Event("pagehide"));
     const kept = registration.active!.posted.filter((message) => (message as { type: string }).type === "share-keep");
-    expect(kept).toEqual([{ type: "share-keep", item: one }, { type: "share-keep", item: two }]);
+    expect(kept).toEqual([{ type: "share-keep", item: one, profile: activeProfileId() }, { type: "share-keep", item: two, profile: activeProfileId() }]);
     expect(takeShareFor("chat1")).toBeNull();
   });
 
@@ -454,11 +544,19 @@ describe("a share, on the page's side", () => {
     const item = { title: "", text: "", url: "", files: [new File(["hi"], "note.txt", { type: "text/plain" })] };
     container.dispatchEvent(Object.assign(new Event("message"), { data: { type: "share", item } }));
     expect(carryIncomingShare()).toBe(true);
-    expect(registration.active!.posted).toEqual([{ type: "share-keep", item }]);
+    expect(registration.active!.posted).toEqual([{ type: "share-keep", item, profile: activeProfileId() }]);
 
     // No worker controls the page: nothing can keep it.
     container.controller = null;
     expect(carryIncomingShare()).toBe(false);
+  });
+
+  it("carried by a profile switch, it is given back for the profile switched to, which alone gets it", () => {
+    listenForShares();
+    const item = { title: "", text: "for work", url: "", files: [] };
+    container.dispatchEvent(Object.assign(new Event("message"), { data: { type: "share", item } }));
+    expect(carryIncomingShare("work")).toBe(true);
+    expect(registration.active!.posted).toContainEqual({ type: "share-keep", item, profile: "work" });
   });
 
   it("a share given back to the worker takes the count of those that could not be kept with it, the worker's and the picker's", () => {
@@ -470,9 +568,9 @@ describe("a share, on the page's side", () => {
     expect(carryIncomingShare()).toBe(true);
     const kept = registration.active!.posted.filter((message) => (message as { type: string }).type === "share-keep");
     expect(kept).toEqual([
-      { type: "share-keep", item: { title: "", text: "shown", url: "", files: [] }, dropped: 3 },
-      { type: "share-keep", item: { title: "", text: "second", url: "", files: [] } },
-      { type: "share-keep", item: { title: "", text: "third", url: "", files: [] } },
+      { type: "share-keep", item: { title: "", text: "shown", url: "", files: [] }, profile: activeProfileId(), dropped: 3 },
+      { type: "share-keep", item: { title: "", text: "second", url: "", files: [] }, profile: activeProfileId() },
+      { type: "share-keep", item: { title: "", text: "third", url: "", files: [] }, profile: activeProfileId() },
     ]);
   });
 
@@ -484,12 +582,48 @@ describe("a share, on the page's side", () => {
     for (const item of [shown, behind]) container.dispatchEvent(Object.assign(new Event("message"), { data: { type: "share", item } }));
     const kept = () => registration.active!.posted.filter((message) => (message as { type: string }).type === "share-keep");
     window.dispatchEvent(new Event("pagehide"));
-    expect(kept()).toEqual([{ type: "share-keep", item: shown }, { type: "share-keep", item: behind }]);
+    expect(kept()).toEqual([{ type: "share-keep", item: shown, profile: activeProfileId() }, { type: "share-keep", item: behind, profile: activeProfileId() }]);
     // Handed back, they are the next page's: a profile switch that carried them already, then the page going, gives them once.
     expect(incomingShare()).toBeNull();
     expect(carryIncomingShare()).toBe(false);
     window.dispatchEvent(new Event("pagehide"));
     expect(kept()).toHaveLength(2);
+  });
+
+  it("a reload off Share to… (F5, Reload on a new version) with a share still waiting: the next page of the tab asks for it, once", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      listenForShares();
+      const shown = { title: "", text: "shown", url: "", files: [] };
+      const sent = { title: "", text: "sent", url: "", files: [] };
+      for (const item of [sent, shown]) container.dispatchEvent(Object.assign(new Event("message"), { data: { type: "share", item } }));
+      sendShareTo("chat1");
+      // The person went to the chat: the page reloads there, not at #/shared.
+      window.location.hash = "#/chat/chat1";
+      window.dispatchEvent(new Event("pagehide"));
+      registration.active!.posted = [];
+      resetIncomingShare();
+      // The next page of this tab, on its route.
+      expect(openedForShare()).toBe(false);
+      expect(shareCarriedOver()).toBe(true);
+      askForShare(true);
+      const ready = () => registration.active!.posted.filter((message) => (message as { type: string }).type === "share-ready");
+      await vi.waitFor(() => expect(ready()).toEqual([{ type: "share-ready", profile: activeProfileId() }]));
+      // Said once: a reload after that, with nothing given back, asks for nothing.
+      expect(shareCarriedOver()).toBe(false);
+
+      // A page that gave nothing back leaves nothing to ask for.
+      window.dispatchEvent(new Event("pagehide"));
+      expect(shareCarriedOver()).toBe(false);
+
+      // Given back longer ago than the worker holds a share: nothing is left there to ask for.
+      container.dispatchEvent(Object.assign(new Event("message"), { data: { type: "share", item: shown } }));
+      window.dispatchEvent(new Event("pagehide"));
+      vi.setSystemTime(Date.now() + SHARE_HOLD_MS + 1);
+      expect(shareCarriedOver()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("the shares the worker could not keep are said with the share shown", () => {

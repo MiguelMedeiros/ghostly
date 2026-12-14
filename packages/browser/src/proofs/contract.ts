@@ -26,7 +26,14 @@ export const IDENTITY_PLATFORMS: readonly IdentityPlatform[] = ["web", "extensio
  * unless the provider says so. `text` is the body as UTF-8; `bytes` is the same body raw (binary
  * answers such as DNS-over-HTTPS `application/dns-message`).
  */
-export interface IdentityFetchOptions { headers?: Record<string, string>; maxBytes?: number; signal?: AbortSignal; redirect?: "follow" | "error" }
+export interface IdentityFetchOptions {
+  headers?: Record<string, string>; maxBytes?: number; signal?: AbortSignal; redirect?: "follow" | "error";
+  /**
+   * A read of one of the profile's own Pkarr relays (a did:dht): read as the chats read them, http:// and a private
+   * address included, since the person chose them. Ignored for any other URL.
+   */
+  ownPkarrRelay?: boolean;
+}
 export interface IdentityFetchResponse { status: number; contentType: string; text: string; bytes: Uint8Array }
 export type IdentityFetch = (url: string, options?: IdentityFetchOptions) => Promise<IdentityFetchResponse>;
 
@@ -50,6 +57,12 @@ export interface VerifyContext {
   signal: AbortSignal;
   /** The only way `verify` may reach the network. Never call the global `fetch`. */
   fetch: IdentityFetch;
+  /**
+   * Set only for the person's own Check of a proof they are adding (`identities.complete`, in the engine), never for a
+   * contact's check: they may have just edited what the proof names (a did.json entry, a key), so a provider that keeps
+   * what it read for a while reads it again. Set where `verify` runs, which is not always where the add dialog runs.
+   */
+  own?: true;
 }
 
 export interface SubjectSpec {
@@ -73,7 +86,7 @@ export interface SubjectSpec {
 
 export interface SubjectPreview {
   /** Short facts, in order: "Method" → "did:web", "Keys" → "#key-1 (Ed25519)". */
-  facts: readonly { label: string; value: string }[];
+  facts: readonly { label: string; value: string; /** A machine token (a host, URL, key id), not a sentence: shown left to right in any language. */ code?: true }[];
   /** The ids of the signers that apply to this subject; every signer when omitted. */
   signers?: readonly string[];
 }

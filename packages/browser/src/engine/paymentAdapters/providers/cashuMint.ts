@@ -2,9 +2,10 @@ import { decodeBolt11, engineError } from "@ghostly/core";
 import type { WalletMode } from "../../../shared/mints";
 import type { CashuWallet } from "../../wallet";
 import type { LightningInvoice, LightningPaymentRef, LightningProvider, LightningProviderDescriptor } from "./lightning";
+import { CASHU_MINT_SOURCE } from "./ids";
 import { NothingSpentError, PROVIDER_PLATFORMS } from "./types";
 
-export const CASHU_MINT_SOURCE = "cashu-mint";
+export { CASHU_MINT_SOURCE };
 
 interface MintRef { mint: string; quote: string }
 const parseRef = (ref: string | undefined): MintRef => {
@@ -36,8 +37,12 @@ export class CashuMintLightning implements LightningProvider {
     return { network: this.mode === "mainnet" ? "bitcoin" as const : "testnet" as const, balance: this.lastBalance?.() ?? await this.wallet.balance(this.mode) };
   }
 
-  async createInvoice(amount: number): Promise<LightningInvoice> {
-    const quote = await this.wallet.receiveLightning(amount, undefined, this.mode);
+  /**
+   * `paymentId`: the chat request the invoice answers, kept on the mint quote: the wallet books the ecash minted with
+   * the request's note, and asks about a withdrawn request's quote at the closed pace.
+   */
+  async createInvoice(amount: number, _memo?: string, paymentId?: string): Promise<LightningInvoice> {
+    const quote = await this.wallet.receiveLightning(amount, paymentId, this.mode);
     const decoded = decodeBolt11(quote.invoice);
     if (!decoded?.paymentHash) throw new Error("The mint returned an invoice that cannot be read");
     return { invoice: quote.invoice, paymentHash: decoded.paymentHash, amount, expiresAt: quote.expiresAt ?? decoded.expiresAt * 1000, ref: JSON.stringify({ mint: quote.mint, quote: quote.quote }) };
