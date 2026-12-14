@@ -19,10 +19,10 @@ const pageEngine = vi.hoisted(() => {
   const listeners = new Set<() => void>();
   type Link = { myPubKeyZ32: string; peerPubKeyZ32: string; peerServices: { id: string; type: string }[] | null };
   return {
-    state: null as null | { links: Link[]; edges?: Link[] },
+    state: null as null | { links: Link[]; edges?: Link[]; transfersRestored?: boolean },
     subscribe(listener: () => void) { listeners.add(listener); return () => listeners.delete(listener); },
     linkByPeer: () => undefined,
-    send(links: Link[], edges?: Link[]) { pageEngine.state = { links, edges }; for (const listener of [...listeners]) listener(); },
+    send(links: Link[], edges?: Link[], transfersRestored?: boolean) { pageEngine.state = { links, edges, transfersRestored }; for (const listener of [...listeners]) listener(); },
     reset() { pageEngine.state = null; listeners.clear(); },
   };
 });
@@ -164,6 +164,19 @@ describe("what a contact's app kept in its viewer tab", () => {
     pageEngine.send([], [{ myPubKeyZ32: me, peerPubKeyZ32: PEER, peerServices: [{ id: SERVICE, type: "http" }] }]);
     await forgetServicesOf({ tag: viewerTag(me) });
     expect(removed()).toEqual([[{ origins: [origin(PEER, viewerTag(me))] }, KEPT]]);
+  });
+
+  it("goes at the next start with a chat or group gone while no page saw it go (the peer runs with none open)", async () => {
+    const { extensionHost } = await page();
+    const [kept, gone] = [PEER, OTHER_PEER];
+    await extensionHost.openService(OTHER_PEER, SERVICE, viewerTag(kept), false);
+    await extensionHost.openService(PEER, SERVICE, viewerTag(gone), false);
+    pageEngine.send([{ myPubKeyZ32: kept, peerPubKeyZ32: OTHER_PEER, peerServices: null }]);
+    await settle();
+    expect(removed(), "not before every chat is loaded").toEqual([]);
+    pageEngine.send([{ myPubKeyZ32: kept, peerPubKeyZ32: OTHER_PEER, peerServices: null }], [], true);
+    await vi.waitFor(() => expect(removed()).toEqual([[{ origins: [origin(PEER, viewerTag(gone))] }, KEPT]]));
+    expect([...world.tabs.values()].map((tab) => tab.url)).toEqual([`${origin(OTHER_PEER, viewerTag(kept))}/`]);
   });
 
   it("a viewer tab whose debugger was cancelled still closes before its origin is cleared", async () => {

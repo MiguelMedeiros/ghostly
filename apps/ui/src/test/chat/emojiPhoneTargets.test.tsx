@@ -19,9 +19,9 @@ import { renderApp } from "../render";
  * browser's (e2e/web/phone-touch-targets.spec.ts).
  */
 const CSS = readFileSync(join(fileURLToPath(import.meta.url), "../../../components/composer/composer.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-/** The phone's rules (`@media (max-width: 767px)`) for `selector`. */
+/** The phone's rules (`@media (width < 768px)`) for `selector`. */
 const phoneRule = (selector: string) => {
-  const phone = [...CSS.matchAll(/@media \(max-width: 767px\) \{([\s\S]*?)\n\}/g)].map((m) => m[1]).join("\n");
+  const phone = [...CSS.matchAll(/@media \(width < 768px\) \{([\s\S]*?)\n\}/g)].map((m) => m[1]).join("\n");
   return phone.match(new RegExp(`^\\s*${selector.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&")} \\{([^}]*)\\}`, "m"))?.[1] ?? "";
 };
 
@@ -48,6 +48,48 @@ describe("the emoji panel on a phone", () => {
           expect(panel).toContainElement(document.activeElement as HTMLElement);
         }
       }
+    } finally { viewport(1024, 768); }
+  });
+
+  it("opened from the keyboard, takes the focus on its switch, and a tap leaves the on-screen keyboard down", async () => {
+    const viewport = (width: number, height: number) => (window as unknown as { happyDOM: { setViewport(v: { width: number; height: number }): void } }).happyDOM.setViewport({ width, height });
+    viewport(390, 844);
+    try {
+      // Enter on the smiley is a click with no pointer (`detail` 0): before, the focus stayed on it behind the backdrop
+      // and the first Tab closed the sheet.
+      const panel = open();
+      expect(within(panel).getByTestId("expression-tab-emoji")).toHaveFocus();
+      await userEvent.setup().tab();
+      expect(panel).toBeInTheDocument();
+      expect(panel).toContainElement(document.activeElement as HTMLElement);
+      fireEvent.click(screen.getByTestId("composer-expressions"), { detail: 1 });
+      fireEvent.click(screen.getByTestId("composer-expressions"), { detail: 1 });
+      expect(screen.getByTestId("expression-panel")).not.toContainElement(document.activeElement as HTMLElement);
+    } finally { viewport(1024, 768); }
+  });
+
+  it("opened from the keyboard, Escape gives the focus back to the smiley, not to the page", async () => {
+    const viewport = (width: number, height: number) => (window as unknown as { happyDOM: { setViewport(v: { width: number; height: number }): void } }).happyDOM.setViewport({ width, height });
+    viewport(390, 844);
+    try {
+      const panel = open();
+      expect(within(panel).getByTestId("expression-tab-emoji")).toHaveFocus();
+      await userEvent.setup().keyboard("{Escape}");
+      expect(screen.queryByTestId("expression-panel")).toBeNull();
+      expect(screen.getByTestId("composer-expressions")).toHaveFocus();
+    } finally { viewport(1024, 768); }
+  });
+
+  it("the switch takes the focus once: a new place for the sheet leaves it where the person went", async () => {
+    const viewport = (width: number, height: number) => (window as unknown as { happyDOM: { setViewport(v: { width: number; height: number }): void } }).happyDOM.setViewport({ width, height });
+    viewport(390, 844);
+    try {
+      const panel = open();
+      const search = within(panel).getByTestId("expression-search");
+      act(() => search.focus());
+      viewport(390, 600);
+      await act(async () => { window.dispatchEvent(new Event("resize")); await new Promise((r) => setTimeout(r, 50)); });
+      expect(search).toHaveFocus();
     } finally { viewport(1024, 768); }
   });
 

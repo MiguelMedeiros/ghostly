@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::Manager;
 
-use crate::clipboard::{pasted_files, regular_files, shelve_files, PasteShelf, PastedItem};
+use crate::clipboard::{pasted_files, regular_files, shelve_files, PasteShelf, ShelvedFiles};
 
 /// The event the page hears while another app's drag of files is over the window (true), and when it left (false).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -153,11 +153,12 @@ pub fn local_files<S: AsRef<str>>(uris: &[S]) -> Vec<PathBuf> {
 }
 
 /// The files of the drop the page just took, on the shelf (regular files only, as a paste's): read by token
-/// (`read_pasted_bytes`), let go with `incoming_share_done`. Empty when no drop of files came from another app.
+/// (`read_pasted_bytes`), let go with `incoming_share_done`; those left out by name. Empty when no drop of files came
+/// from another app.
 #[tauri::command]
 pub async fn read_dropped_files<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
-) -> Result<Vec<PastedItem>, String> {
+) -> Result<ShelvedFiles, String> {
     if window.label() != "main" {
         return Err("Not allowed from this window".into());
     }
@@ -177,12 +178,12 @@ pub async fn read_dropped_files<R: tauri::Runtime>(
 /// The files of the drop the page just took, picked on its own file input (regular files only, all of them): the page
 /// gets Files WebKit reads from the disk as they are sent, as + → Document's, of any size, where a read by token
 /// (`read_dropped_files`) brings every byte into the page first. How many are picked: 0, and nothing is clicked, when
-/// the drop brought no file to send. `READ_INSTEAD` when one of its files has a path the chooser can't take: the drop
-/// stays, whole, for `read_dropped_files`.
+/// the drop brought no file to send; and the names of what it left out (a folder), for the page to say. `READ_INSTEAD`
+/// when one of its files has a path the chooser can't take: the drop stays, whole, for `read_dropped_files`.
 #[tauri::command]
 pub async fn choose_dropped_files<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
-) -> Result<usize, String> {
+) -> Result<ChosenFiles, String> {
     if window.label() != "main" {
         return Err("Not allowed from this window".into());
     }
@@ -190,14 +191,15 @@ pub async fn choose_dropped_files<R: tauri::Runtime>(
         .try_state::<DroppedFiles>()
         .ok_or("Dropping files is unavailable")?;
     let Some((paths, at)) = dropped.take_latest() else {
-        return Ok(0);
+        return Ok(ChosenFiles::default());
     };
-    let (files, paths) =
+    let (regular, paths) =
         tauri::async_runtime::spawn_blocking(move || (regular_files(paths.clone()), paths))
             .await
             .map_err(|e| e.to_string())?;
+    let (files, left_out) = (regular.files, regular.left_out);
     if files.is_empty() {
-        return Ok(0);
+        return Ok(ChosenFiles { count: 0, left_out });
     }
     if files.iter().any(|(path, ..)| path.to_str().is_none()) {
         dropped.put(paths, at);
@@ -216,7 +218,15 @@ pub async fn choose_dropped_files<R: tauri::Runtime>(
         dropped.chosen.lock().unwrap().take();
         return Err(e.to_string());
     }
-    Ok(count)
+    Ok(ChosenFiles { count, left_out })
+}
+
+/// What `choose_dropped_files` picks: how many, and the names of what the drop brought that is no file to send.
+#[derive(serde::Serialize, Debug, Default, PartialEq)]
+pub struct ChosenFiles {
+    pub count: usize,
+    #[serde(rename = "leftOut")]
+    pub left_out: Vec<String>,
 }
 
 /// Watches the main window's drags (Linux only: elsewhere the WebView hands the page the dropped files itself).
@@ -233,7 +243,7 @@ pub fn install<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
 #[cfg(target_os = "linux")]
 mod linux {
     use super::{from_a_web_page, is_drop_input, local_files, DroppedFiles, DRAG_EVENT};
-    use gtk::prelude::{DragContextExtManual, WidgetExt};
+    use gtk::prelude::{Cast, DragContextExtManual, FileChooserExt, NativeDialogExt, WidgetExt};
     use std::cell::{Cell, RefCell};
     use std::path::PathBuf;
     use std::rc::Rc;
@@ -257,27 +267,17 @@ mod linux {
         let drag = Rc::new(Drag::default());
         let app = main.app_handle().clone();
 
-        // The page's drop input (`choose_dropped_files`): the drop's files for the chooser of that call's type, nothing
-        // for any other, never a dialog. Any other input's chooser goes on to WebKit's own, the system's dialog.
         {
-            let app = app.clone();
-            webview.connect_run_file_chooser(move |_, request| {
-                let types = request.mime_types();
-                if !is_drop_input(&types) {
-                    return false;
-                }
-                let paths = app
-                    .try_state::<DroppedFiles>()
-                    .map(|dropped| dropped.take_chosen(&types))
-                    .unwrap_or_default();
-                let paths: Vec<&str> = paths.iter().filter_map(|path| path.to_str()).collect();
-                if paths.is_empty() {
-                    request.cancel();
-                } else {
-                    request.select_files(&paths);
-                }
-                true
-            });
+            let (app, home) = (app.clone(), app.clone());
+            answer_choosers(
+                &webview,
+                move |types| {
+                    app.try_state::<DroppedFiles>()
+                        .map(|dropped| dropped.take_chosen(types))
+                        .unwrap_or_default()
+                },
+                move || home.path().home_dir().ok().filter(|home| home.is_dir()),
+            );
         }
         let tell = {
             let drag = drag.clone();
@@ -338,6 +338,91 @@ mod linux {
                 }
             });
         });
+    }
+
+    /// The page's drop input (`choose_dropped_files`): the drop's files for the chooser of that call's type
+    /// (`take_chosen`), nothing for any other, never a dialog. Any other input (attach, a picture, a backup) gets the
+    /// system's dialog, as WebKit's own, but started in `folder` (home): WebKit's gives GTK no folder, and GTK starts in
+    /// the app's working folder (the AppImage's own folder, a build's sources).
+    pub(super) fn answer_choosers(
+        webview: &webkit2gtk::WebView,
+        take_chosen: impl Fn(&[gtk::glib::GString]) -> Vec<PathBuf> + 'static,
+        folder: impl Fn() -> Option<PathBuf> + 'static,
+    ) {
+        webview.connect_run_file_chooser(move |webview, request| {
+            let types = request.mime_types();
+            if !is_drop_input(&types) {
+                choose_files(webview, request, folder());
+                return true;
+            }
+            let paths = take_chosen(&types);
+            let paths: Vec<&str> = paths.iter().filter_map(|path| path.to_str()).collect();
+            if paths.is_empty() {
+                request.cancel();
+            } else {
+                request.select_files(&paths);
+            }
+            true
+        });
+    }
+
+    /// WebKit's translations, for its dialog's title.
+    const WEBKIT_TEXT_DOMAIN: &str = "WebKitGTK-4.1";
+
+    /// The system's dialog for a page's file input, as WebKit opens it (its title, the input's types, one file or
+    /// several, modal on the window), started in `folder`, or at the file the input picked before.
+    fn choose_files(
+        webview: &webkit2gtk::WebView,
+        request: &webkit2gtk::FileChooserRequest,
+        folder: Option<PathBuf>,
+    ) {
+        let multiple = request.selects_multiple();
+        let title = if multiple {
+            "Select Files"
+        } else {
+            "Select File"
+        };
+        let title = gtk::glib::dgettext(Some(WEBKIT_TEXT_DOMAIN), title);
+        let parent = webview
+            .toplevel()
+            .and_then(|toplevel| toplevel.downcast::<gtk::Window>().ok())
+            .filter(|window| window.is_toplevel());
+        let dialog = gtk::FileChooserNative::new(
+            Some(title.as_str()),
+            parent.as_ref(),
+            gtk::FileChooserAction::Open,
+            None,
+            None,
+        );
+        dialog.set_modal(parent.is_some());
+        if let Some(filter) = request.mime_types_filter() {
+            dialog.set_filter(&filter);
+        }
+        dialog.set_select_multiple(multiple);
+        if let Some(folder) = folder {
+            dialog.set_current_folder(folder);
+        }
+        if let Some(picked) = request.selected_files().first() {
+            dialog.select_filename(picked.as_str());
+        }
+        // GTK keeps no native dialog alive: this one holds itself until it is answered.
+        let open = Rc::new(RefCell::new(Some(dialog.clone())));
+        let request = request.clone();
+        dialog.connect_response(move |dialog, response| {
+            let files = if response == gtk::ResponseType::Accept {
+                dialog.filenames()
+            } else {
+                Vec::new()
+            };
+            let files: Vec<&str> = files.iter().filter_map(|file| file.to_str()).collect();
+            if files.is_empty() {
+                request.cancel();
+            } else {
+                request.select_files(&files);
+            }
+            open.borrow_mut().take();
+        });
+        dialog.show();
     }
 }
 
@@ -425,7 +510,7 @@ mod tests {
             .expect("app")
     }
 
-    fn read(window: &tauri::WebviewWindow<MockRuntime>) -> Result<Vec<PastedItem>, String> {
+    fn read(window: &tauri::WebviewWindow<MockRuntime>) -> Result<ShelvedFiles, String> {
         tauri::async_runtime::block_on(read_dropped_files(window.clone()))
     }
 
@@ -445,7 +530,7 @@ mod tests {
         let main = WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .unwrap();
-        assert_eq!(read(&main), Ok(Vec::new()), "no drop yet");
+        assert_eq!(read(&main), Ok(ShelvedFiles::default()), "no drop yet");
 
         let dropped = app.state::<DroppedFiles>();
         dropped.put(
@@ -458,7 +543,13 @@ mod tests {
             .unwrap();
         assert_eq!(read(&other), Err("Not allowed from this window".into()));
 
-        let items = read(&main).unwrap();
+        let dropped_now = read(&main).unwrap();
+        // The folder is named, for the page to say it was left out.
+        assert_eq!(
+            (dropped_now.left_out, dropped_now.past_limit),
+            (vec!["a folder".to_string()], Vec::new())
+        );
+        let items = dropped_now.items;
         assert_eq!(items.len(), 1);
         assert_eq!(
             (
@@ -479,14 +570,14 @@ mod tests {
             tauri::ipc::InvokeResponseBody::Raw(raw) => assert_eq!(raw, b"boo"),
             other => panic!("not raw bytes: {other:?}"),
         }
-        assert_eq!(read(&main), Ok(Vec::new()), "taken once");
+        assert_eq!(read(&main), Ok(ShelvedFiles::default()), "taken once");
 
         // A drop the page never asked for in time is gone.
         dropped.put(
             vec![dir.join("ghost story.txt")],
             Instant::now().checked_sub(FRESH * 2).unwrap(),
         );
-        assert_eq!(read(&main), Ok(Vec::new()));
+        assert_eq!(read(&main), Ok(ShelvedFiles::default()));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -506,7 +597,13 @@ mod tests {
             tauri::async_runtime::block_on(choose_dropped_files(window.clone()))
         };
         let dropped = app.state::<DroppedFiles>();
-        assert_eq!(choose(&main), Ok(0), "no drop yet");
+        let picked = |count: usize, left_out: &[&str]| {
+            Ok(ChosenFiles {
+                count,
+                left_out: left_out.iter().map(|name| name.to_string()).collect(),
+            })
+        };
+        assert_eq!(choose(&main), picked(0, &[]), "no drop yet");
         assert!(take_asked(&dropped).is_empty());
 
         dropped.put(
@@ -518,8 +615,13 @@ mod tests {
             .build()
             .unwrap();
         assert_eq!(choose(&other), Err("Not allowed from this window".into()));
-        assert_eq!(choose(&main), Ok(1));
-        assert_eq!(read(&main), Ok(Vec::new()), "the drop is taken");
+        // The folder is named, for the page to say it was left out.
+        assert_eq!(choose(&main), picked(1, &["a folder"]));
+        assert_eq!(
+            read(&main),
+            Ok(ShelvedFiles::default()),
+            "the drop is taken"
+        );
         let accept = asked(&dropped);
         assert_eq!(take_asked(&dropped), vec![dir.join("archive 300.bin")]);
         assert!(dropped.take_chosen(&[&accept]).is_empty(), "picked once");
@@ -534,7 +636,7 @@ mod tests {
 
         // A folder alone: nothing to pick, and nothing clicked.
         dropped.put(vec![dir.join("a folder")], Instant::now());
-        assert_eq!(choose(&main), Ok(0));
+        assert_eq!(choose(&main), picked(0, &["a folder"]));
         assert!(take_asked(&dropped).is_empty());
 
         // Only the drop input's chooser is the window's to answer; any other is the system's dialog.
@@ -592,12 +694,12 @@ mod tests {
         let dropped = app.state::<DroppedFiles>();
 
         dropped.put(vec![dir.join("first.txt")], Instant::now());
-        assert_eq!(choose(), Ok(1));
+        assert_eq!(choose().map(|picked| picked.count), Ok(1));
         let stale = asked(&dropped);
         assert_eq!(take_asked(&dropped), vec![dir.join("first.txt")]);
 
         dropped.put(vec![dir.join("second.txt")], Instant::now());
-        assert_eq!(choose(), Ok(1));
+        assert_eq!(choose().map(|picked| picked.count), Ok(1));
         let accept = asked(&dropped);
         assert_ne!(accept, stale, "a new type each call");
         let random = accept.strip_prefix(&format!("{DROP_CHOOSER}.")).unwrap();
@@ -642,7 +744,10 @@ mod tests {
         dropped.put(many.clone(), Instant::now());
         assert_eq!(
             tauri::async_runtime::block_on(choose_dropped_files(main.clone())),
-            Ok(many.len())
+            Ok(ChosenFiles {
+                count: many.len(),
+                left_out: Vec::new()
+            })
         );
         assert_eq!(take_asked(&dropped), many);
         std::fs::remove_dir_all(dir).unwrap();
@@ -672,7 +777,7 @@ mod tests {
             Err(READ_INSTEAD.into())
         );
         assert!(take_asked(&dropped).is_empty(), "nothing to pick");
-        let items = read(&main).unwrap();
+        let items = read(&main).unwrap().items;
         assert_eq!(
             items.iter().map(|i| i.name.as_deref()).collect::<Vec<_>>(),
             vec![Some("plain.txt"), Some("report.txt")],
@@ -682,6 +787,191 @@ mod tests {
         assert!(include_str!("../../ui/src/lib/pastedFiles.ts")
             .contains(&format!("READ_INSTEAD = \"{READ_INSTEAD}\"")));
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    /// A file whose own name is not UTF-8 (Latin-1, from an old archive) was left out of the drop without a word: it
+    /// comes in by token, under a name that can be shown.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_dropped_file_whose_name_is_not_utf8_comes_in() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = std::env::temp_dir().join(format!("ghostly-latin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let plain = dir.join("p1.txt");
+        let latin = dir.join(std::ffi::OsStr::from_bytes(b"caf\xe9.txt"));
+        std::fs::write(&plain, b"1").unwrap();
+        std::fs::write(&latin, b"x").unwrap();
+        let app = app();
+        let main = WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        app.state::<DroppedFiles>()
+            .put(vec![plain, latin], Instant::now());
+        assert_eq!(
+            tauri::async_runtime::block_on(choose_dropped_files(main.clone())),
+            Err(READ_INSTEAD.into())
+        );
+        let items = read(&main).unwrap().items;
+        assert_eq!(
+            items.iter().map(|i| i.name.as_deref()).collect::<Vec<_>>(),
+            vec![Some("p1.txt"), Some("caf\u{FFFD}.txt")]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Any other file input of the page (attach, a picture, a backup) opens the system's dialog in the person's home,
+    /// with WebKit's title and the input's own choice of several files: WebKit's own dialog gave GTK no folder, so it
+    /// opened in the app's working folder (the AppImage's own folder, a build's sources).
+    /// The file picked there reaches the page's input, and a cancel is the page's cancel.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs a display and a process of its own (see chooser_in)"]
+    fn a_file_inputs_dialog_opens_in_home() {
+        let home = std::env::temp_dir().join(format!("ghostly-chooser-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("ghost.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        let picked = chooser_in(home.clone(), true);
+        let cancelled = chooser_in(home.clone(), false);
+        std::fs::remove_dir_all(&home).unwrap();
+        assert_ne!(std::env::current_dir().ok(), Some(home.clone()));
+        let dialog = |page: &str| Chooser {
+            folder: Some(home.clone()),
+            title: "Select Files".into(),
+            multiple: true,
+            page: page.into(),
+        };
+        assert_eq!(picked, dialog("ghost.png"));
+        assert_eq!(cancelled, dialog("cancel"));
+    }
+
+    /// What the page's file input's dialog was, and what the page saw once it was answered.
+    #[cfg(target_os = "linux")]
+    #[derive(Debug, PartialEq)]
+    struct Chooser {
+        /// Where it started.
+        folder: Option<PathBuf>,
+        title: String,
+        /// Whether it takes several files.
+        multiple: bool,
+        /// The names of the files the input got, or `cancel`.
+        page: String,
+    }
+
+    /// The dialog a click on a page's `<input type=file multiple accept=image/*>` opened, in a web view whose choosers
+    /// `answer_choosers` answers with `home`, answered with `home`'s `ghost.png` (`pick`) or cancelled. GTK and WebKit
+    /// belong to the first thread that uses them, so the test needs a display and a process of its own (one for each
+    /// call: a test calls this from threads of its own, the first one's GTK serves both): `GSETTINGS_BACKEND=memory
+    /// xvfb-run -a cargo test --manifest-path apps/desktop/Cargo.toml --lib -- --ignored --exact <test>`.
+    #[cfg(target_os = "linux")]
+    fn chooser_in(home: PathBuf, pick: bool) -> Chooser {
+        static GTK: Mutex<Option<std::sync::mpsc::Sender<(PathBuf, bool)>>> = Mutex::new(None);
+        static SEEN: Mutex<Option<std::sync::mpsc::Receiver<Chooser>>> = Mutex::new(None);
+        let mut gtk = GTK.lock().unwrap();
+        let mut seen = SEEN.lock().unwrap();
+        if gtk.is_none() {
+            let (ask, asked) = std::sync::mpsc::channel::<(PathBuf, bool)>();
+            let (tell, told) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                gtk::init().expect("GTK");
+                for (home, pick) in asked {
+                    let _ = tell.send(chooser_once(home, pick));
+                }
+                loop {
+                    std::thread::park();
+                }
+            });
+            *gtk = Some(ask);
+            *seen = Some(told);
+        }
+        gtk.as_ref().unwrap().send((home, pick)).unwrap();
+        seen.as_ref()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(30))
+            .expect("no dialog opened")
+    }
+
+    #[cfg(target_os = "linux")]
+    fn chooser_once(home: PathBuf, pick: bool) -> Chooser {
+        use gtk::glib;
+        use gtk::prelude::*;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use webkit2gtk::WebViewExt;
+        let window = gtk::Window::new(gtk::WindowType::Toplevel);
+        let webview = webkit2gtk::WebView::new();
+        window.add(&webview);
+        window.show_all();
+        let folder = home.clone();
+        super::linux::answer_choosers(&webview, |_| Vec::new(), move || Some(folder.clone()));
+        // A script WebKit runs counts as a person's click, as `choose_script`'s does.
+        webview.connect_load_changed(|webview, event| {
+            if event == webkit2gtk::LoadEvent::Finished {
+                // `evaluate_javascript` needs WebKitGTK 2.40, past the crate's `v2_22`.
+                #[allow(deprecated)]
+                webview.run_javascript(
+                    "document.getElementById('f').click()",
+                    None::<&gtk::gio::Cancellable>,
+                    |_| {},
+                );
+            }
+        });
+        webview.load_html(
+            "<input type=file multiple accept='image/*' id=f
+              onchange=\"document.title=[...this.files].map(f=>f.name).join(',')\"
+              oncancel=\"document.title='cancel'\">",
+            Some("https://example.test/"),
+        );
+        let seen: Rc<RefCell<Option<Chooser>>> = Rc::new(RefCell::new(None));
+        let found = seen.clone();
+        let main_loop = glib::MainLoop::new(None, false);
+        let quit = main_loop.clone();
+        // GTK names the folder a dialog is in, and picks a file there, a moment after it is asked to (at most a second
+        // here); the page hears of the answer a moment later.
+        let looks = std::cell::Cell::new(0);
+        glib::timeout_add_local(Duration::from_millis(50), move || {
+            looks.set(looks.get() + 1);
+            let waited = looks.get() >= 20;
+            if let Some(chooser) = found.borrow_mut().as_mut() {
+                let page = webview.title().map(|t| t.to_string()).unwrap_or_default();
+                if page.is_empty() && looks.get() < 40 {
+                    return glib::ControlFlow::Continue;
+                }
+                chooser.page = page;
+                quit.quit();
+                return glib::ControlFlow::Break;
+            }
+            for toplevel in gtk::Window::list_toplevels() {
+                let Ok(dialog) = toplevel.downcast::<gtk::FileChooserDialog>() else {
+                    continue;
+                };
+                if !dialog.is_visible() || dialog.current_folder().is_none() && !waited {
+                    continue;
+                }
+                if pick && dialog.filenames().is_empty() && !waited {
+                    dialog.select_filename(home.join("ghost.png"));
+                    return glib::ControlFlow::Continue;
+                }
+                *found.borrow_mut() = Some(Chooser {
+                    folder: dialog.current_folder(),
+                    title: dialog.title().map(|t| t.to_string()).unwrap_or_default(),
+                    multiple: dialog.selects_multiple(),
+                    page: String::new(),
+                });
+                looks.set(0);
+                dialog.response(if pick {
+                    gtk::ResponseType::Accept
+                } else {
+                    gtk::ResponseType::Cancel
+                });
+                return glib::ControlFlow::Continue;
+            }
+            glib::ControlFlow::Continue
+        });
+        main_loop.run();
+        let seen = seen.take().unwrap();
+        // SAFETY: nothing else holds the window, made here.
+        unsafe { window.destroy() };
+        seen
     }
 
     /// `run` is what the person's app is built from: the watch goes on its Ghostly window.

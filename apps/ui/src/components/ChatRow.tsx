@@ -14,7 +14,7 @@ import { PeerStatusMark, PresenceDot } from "./PresenceMarks";
 import { BellIcon, MuteMenu } from "./ChatMute";
 import { useI18n } from "../contexts/I18nContext";
 import { filePreview, formatListTime, previewText } from "../lib/chatList";
-import { appCardLine, appCardsShown, cardLine, showsCard } from "../lib/statusCards";
+import { appCardLine, appCardsShown, cardLine, isPurePlsEscrowEnvelope, plsEscrowPreviewLine, showsCard } from "../lib/statusCards";
 import { useAppsAvailable } from "../lib/apps/flag";
 import { useInstalledApps } from "../lib/apps/installed";
 import { deliveryShape, useDeliveryWords, useDhtOnly, waitsForLive, type DhtOnlyBy } from "../lib/delivery";
@@ -329,6 +329,29 @@ const SameChatRow = memo(function SameChatRow(p: ChatRowProps) {
     const m = p.lastMessage;
     return m?.sender === "me" && !m.delivery && (state?.links.find(l => l.peerPubKeyZ32 === p.peerPubKey)?.peerAck ?? 0) >= m.timestamp;
   });
+  const needEscrowCardCheck = Boolean(
+    p.lastMessage &&
+      p.lastMessage.escrowProtocol === undefined &&
+      p.lastMessage.card?.kind === "escrow" &&
+      isPurePlsEscrowEnvelope(p.lastMessage),
+  );
+  const legacyEscrowIngested = useEngineValue((state) => {
+    if (!needEscrowCardCheck || !state?.escrows?.length) return false;
+    const cardId = p.lastMessage?.card?.id;
+    const linkId = state.links.find((l) => l.peerPubKeyZ32 === p.peerPubKey)?.id;
+    return Boolean(
+      cardId && state.escrows.some((e) => (!linkId || e.linkId === linkId) && e.id === cardId),
+    );
+  });
+  const escrowPreview = p.lastMessage
+    ? plsEscrowPreviewLine(
+        p.lastMessage,
+        t("chat.preview.escrow"),
+        legacyEscrowIngested && p.lastMessage.card?.id
+          ? new Set([p.lastMessage.card.id])
+          : undefined,
+      )
+    : undefined;
   const previewId = useId();
   useChosenProfile(p.peerPubKey);
   const meter = p.usage && <UsagePill entry={p.usage} testId="chat-row-usage" />;
@@ -403,7 +426,8 @@ const SameChatRow = memo(function SameChatRow(p: ChatRowProps) {
               {p.lastMessage.systemEvent?.type === "join" ? joinPreview(p, p.lastMessage.systemEvent.pubKey, t)
                 : refused !== undefined ? refused
                 : p.lastMessage.callEvent ? callEventText(t, p.lastMessage.callEvent.type, p.lastMessage.callEvent.hasVideo, callLineCount(p.lastMessage.callEvent)) ?? p.lastMessage.text
-                : showsCard(p.lastMessage.card) ? cardLine(p.lastMessage.card)
+                : escrowPreview !== undefined ? escrowPreview
+                : showsCard(p.lastMessage.card) && p.lastMessage.card.kind !== "escrow" ? cardLine(p.lastMessage.card)
                 : payment ?? (p.lastMessage.paymentId ? storedPaymentLine(t, p.lastMessage.text, p.lastMessage.sender === "me")
                   : appCardLine(p.lastMessage.card, appCards, t, installed) ?? filePreview(p.lastMessage.file, t) ?? previewText(p.lastMessage.text, t))}
             </span>
@@ -439,9 +463,15 @@ const SameChatRow = memo(function SameChatRow(p: ChatRowProps) {
 
 /**
  * A group as the chat list reads it (Sidebar): without who is typing, each member's presence and edge, and how a
- * community is connected. They change all the time, and nothing in the list shows them.
+ * community is connected. They change all the time, and nothing in the list shows them. Nor its whole roster: its
+ * count, and the members its reaction line may name (`authorRoster`): a community's hundreds were copied and compared
+ * on every engine state.
  */
-export type ListedGroup = Omit<GroupView, "members" | "typing" | "community"> & { members: Pick<GroupMemberView, "key" | "role" | "me" | "nick">[] };
+export type ListedGroup = Omit<GroupView, "members" | "typing" | "community"> & {
+  memberCount: number;
+  /** `authorRoster` of the latest reaction's author: what `authorName` reads to name them. */
+  reactors: Pick<GroupMemberView, "key" | "me" | "nick">[];
+};
 
 /**
  * A group (private or community), or an invitation to one, in the chat list. Drawn again only when what it shows
@@ -484,11 +514,11 @@ const SameGroupRow = memo(function SameGroupRow({ group, active, density, onOpen
   const members = (count: number) => count === 1 ? t("group.chat.memberOne") : t("group.chat.memberCount", { count });
   // Another group came under its id: said first, as the person has to pick on its page (`GroupOthers`).
   const status = group.others?.length ? t("sidebar.group.others") : invitation ? invitationStatus(group, t)
-    : group.status !== "active" ? (group.statusReason ? problemText(group.statusReason, t).title : group.status && groupStatusText(group.status, t)) : members(group.members.length);
+    : group.status !== "active" ? (group.statusReason ? problemText(group.statusReason, t).title : group.status && groupStatusText(group.status, t)) : members(group.memberCount);
   // The latest reaction, while nothing was said after it (WISP 400 § Reactions). Its message's row is the group page's,
   // not the list's: the note says what it is (`kind`), and a group draws an app card as its text (`appCardsShown`).
   const reacted = !invitation && group.status === "active" && group.lastReaction && group.lastReaction.at > group.lastMessageAt ? group.lastReaction : undefined;
-  const note = reacted && reactionNoteText(reacted, authorName(group, reacted.by, t), t);
+  const note = reacted && reactionNoteText(reacted, authorName({ ...group, members: group.reactors }, reacted.by, t), t);
   const previewId = useId(), nameId = useId();
   const size = AVATAR[density];
   return (

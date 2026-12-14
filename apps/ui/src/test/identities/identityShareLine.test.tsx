@@ -295,6 +295,14 @@ describe("IdentityShareLine", () => {
     arabic(entry({ kind: "stopped", state: undefined, reason: "withdrawn", side: "mine", proof: "gone", subject: "example.com" }));
     expect(bdis()).toEqual([":نطاق · example.com", "ltr:example.com"]);
   });
+
+  it("isolates the contact's name in the card's Shared with line: the card is laid out left to right, the sentence is Arabic", () => {
+    const mine = entry({ id: "mine:proof-1:0", proof: "proof-1", side: "mine", subject: "example.com", state: "verified" });
+    const view = renderApp(<IdentityShareLine entry={mine} link={undefined} contact="Ana (work)" onOpen={() => {}} />, { language: "ar" });
+    act(() => view.engine.update({ identityProofs: [proofView()], links: [paired({ identities: identitiesView({ shared: [sharedView({ id: "proof-1", status: "accepted" })] }) })] }));
+    view.rerender(<IdentityShareLine entry={mine} link={view.engine.state?.links[0]} contact="Ana (work)" onOpen={() => {}} />);
+    expect(face().querySelector(".id-card-field-shared")!.textContent).toBe("مشاركة مع ⁨Ana (work)⁩");
+  });
 });
 
 describe("the chat's timeline", () => {
