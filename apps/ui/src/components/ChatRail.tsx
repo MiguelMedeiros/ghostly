@@ -37,7 +37,7 @@ export const RailToggle = forwardRef<HTMLButtonElement, { collapsed: boolean; on
   return (
     <button ref={ref} type="button" data-testid="chat-list-toggle" onClick={onToggle} aria-expanded={!collapsed} aria-keyshortcuts={RAIL_SHORTCUT}
       aria-label={label} title={t("sidebar.rail.title", { action: label, keys: railShortcutLabel() })}
-      className="inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center rounded-lg text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+      className="inline-flex min-h-10 min-w-10 touch:min-h-11 touch:min-w-11 shrink-0 items-center justify-center rounded-lg text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
       <PanelIcon collapse={!collapsed} />
     </button>
   );

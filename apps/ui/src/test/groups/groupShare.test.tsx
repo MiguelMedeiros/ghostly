@@ -1,7 +1,7 @@
 import { act, screen, within } from "@testing-library/react";
 import { Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createIdentity, encodeGroupEntryLink } from "@ghostly/core";
+import { COMMUNITY_LIMITS, MAX_GROUP_MEMBERS, createIdentity, encodeGroupEntryLink } from "@ghostly/core";
 import type { GroupMemberView, GroupView } from "@ghostly/browser/shared/types";
 import { GroupShareDialog } from "../../components/GroupLinkPanel";
 import { LeaveGroupDialog } from "../../components/LeaveGroupDialog";
@@ -42,6 +42,18 @@ describe("the group header's Share link", () => {
     expect(screen.getByTestId("group-link-qr")).toBeInTheDocument();
     await user.click(screen.getByTestId("group-share-done"));
     expect(screen.queryByTestId("group-share-dialog")).not.toBeInTheDocument();
+  });
+
+  // A phone on its side (844 × 390) is 768 px wide: it reached past the status bar and the home bar, and its link
+  // buttons were 24 px tall there, the phone's 44 px being for under 768 px only.
+  it("keeps the dialog inside the screen's safe area, with a thumb's height for its buttons on any touch screen", async () => {
+    const { user } = openGroup(admin({ entryLink: LINK }));
+    await user.click(screen.getByTestId("group-share"));
+    expect(screen.getByTestId("group-share-dialog")).toHaveClass(
+      "w-[calc(100%_-_2_*_max(1rem,env(safe-area-inset-left),env(safe-area-inset-right)))]",
+      "max-h-[min(92dvh,calc(100dvh_-_2_*_max(0.75rem,env(safe-area-inset-top),env(safe-area-inset-bottom))))]",
+    );
+    for (const id of ["group-link-reset", "group-link-disable"]) expect(screen.getByTestId(id)).toHaveClass("touch:min-h-11", "touch:px-3");
   });
 
   it("turns a link that is off on first", async () => {
@@ -150,6 +162,7 @@ describe("a link that lets nobody in", () => {
     const { user, engine } = openGroup(admin({ entryLink: LINK, entryJammed: true }));
     engine.on("enableGroupLink", () => { queueMicrotask(() => engine.update({ groups: [admin({ entryLink: NEW })] })); return { link: NEW }; });
     expect(screen.getByTestId("group-link-jammed")).toHaveTextContent("Nobody can join with this group's link right now");
+    expect(screen.getByTestId("group-link-jammed-reset")).toHaveClass("touch:min-h-11", "touch:px-3");
     await user.click(screen.getByTestId("group-link-jammed-reset"));
     expect(screen.getByTestId("group-link-ask-dialog")).toHaveAttribute("data-kind", "reset");
     expect(engine.callsTo("enableGroupLink")).toEqual([]);
@@ -254,6 +267,26 @@ describe("GroupShareDialog", () => {
       expect(dialog).not.toHaveTextContent("Whoever opens this link joins the group.");
       expect(dialog).not.toHaveTextContent("Share its link to bring people in");
       unmount();
+    }
+  });
+
+  it("does not say that whoever opens the link joins while the group is full, for the admin, a new group or a community member; one short of full, it does", async () => {
+    const others = (n: number) => Array.from({ length: n }, (_, i): GroupMemberView => ({ ...me, key: String(i).padEnd(52, "z"), role: "member", me: false }));
+    const owner = (n: number) => admin({ entryLink: LINK, members: [me, ...others(n - 1)] });
+    const member = (n: number) => admin({ isAdmin: false, profile: "community", entryLink: LINK, members: [{ ...me, role: "member" }, ...others(n - 1)] });
+    for (const [group, cap, created] of [[owner, MAX_GROUP_MEMBERS, false], [owner, MAX_GROUP_MEMBERS, true], [member, COMMUNITY_LIMITS.members, false]] as const) {
+      for (const count of [cap - 1, cap]) {
+        const { user, unmount } = openGroup(group(count), created ? { share: "created" } : undefined);
+        if (!created) await user.click(screen.getByTestId("group-share"));
+        const dialog = await screen.findByTestId("group-share-dialog");
+        const hint = created ? "Share its link to bring people in" : "Whoever opens this link joins the group.";
+        if (count < cap) expect(dialog).toHaveTextContent(hint);
+        else {
+          expect(within(dialog).getByTestId("group-link-note")).toHaveTextContent(`The group is full (${cap} of ${cap}). Nobody joins until someone leaves.`);
+          expect(dialog).not.toHaveTextContent(hint);
+        }
+        unmount();
+      }
     }
   });
 

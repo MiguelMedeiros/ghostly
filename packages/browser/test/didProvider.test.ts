@@ -20,7 +20,11 @@ import { IDENTITY_PROVIDERS } from "../src/proofs/registry";
 import { verifyIdentity } from "../src/proofs/verify";
 import { describeIdentityProof } from "./helpers/identityProofContract";
 import { answerDoh, queryFromUrl, type Zone } from "./helpers/dohZone";
+import { setUiNetworkSource } from "../src/proofs/uiFetch";
 // covers: proofs.did, proofs.contract
+
+// The add dialog's lookups run only while Ghostly's network is on, which the UI says.
+setUiNetworkSource(() => true);
 
 const b64u = (b: Uint8Array) => toBase64Url(b);
 const hex = (b: Uint8Array) => Array.from(b, x => x.toString(16).padStart(2, "0")).join("");
@@ -193,9 +197,23 @@ describe("the DID provider", () => {
   it("names unsupported methods, and writes DIDs short", () => {
     expect(() => did.subject.normalize("did:plc:ewvi7nxzyoun6zhxrhs64oiz")).toThrow(/did:plc is not supported yet/);
     const k = keyOn("Ed25519");
-    expect(did.subject.short!(k.didKey)).toMatch(/^did:key:z6Mk.{4}…/);
-    expect(did.subject.short!(`${WEB}:users:a-rather-long-name`)).toBe(`did:web:${HOST}:…`);
+    expect(did.subject.short!(k.didKey)).toMatch(/^did:key:z6Mk.{8}…/);
+    expect(did.subject.short!(`${WEB}:users:a-rather-long-name`)).toBe(`${WEB}:users:a-rather-long-name`);
     expect(did.subject.short!(WEB)).toBe(WEB);
+  });
+
+  it("writes two DIDs short alike only when they are the same: from the key, and a did:web's whole path", () => {
+    for (const curve of ["Ed25519", "secp256k1", "P-256"] as const) {
+      const a = keyOn(curve), b = keyOn(curve);
+      // Every did:jwk starts `eyJjcnYi` ({"crv") and ends in the JSON's closing: the key's own `x` tells them apart.
+      expect(did.subject.short!(a.didJwk)).toBe(`did:jwk x:${a.jwk.x.slice(0, 8)}…${a.jwk.x.slice(-4)}`);
+      expect(did.subject.short!(a.didJwk)).not.toBe(did.subject.short!(b.didJwk));
+      expect(did.subject.short!(a.didKey)).not.toBe(did.subject.short!(b.didKey));
+    }
+    const tenant = (name: string) => did.subject.short!(`did:web:identity.example.org:users:${name}`);
+    expect(tenant("mallory")).not.toBe(tenant("ana"));
+    expect(tenant("ana")).toBe("did:web:identity.example.org:users:ana");
+    expect(did.subject.short!("did:web:github.com.login.zzastasia-smith-photography.com:ana")).toBe("did:web:…zzastasia-smith-photography.com:ana");
   });
 
   it("previews did:key offline: its method and key, and only signing applies", async () => {

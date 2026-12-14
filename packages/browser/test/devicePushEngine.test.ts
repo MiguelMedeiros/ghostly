@@ -188,6 +188,39 @@ describe("a subscription someone should no longer reach (WISP 06 § Push and the
     expect((inside as unknown as Renewing).settings.wakeRotate).toBe(true);
   });
 
+  describe("a device set of its own (every other device of the old set left behind, none named removed)", () => {
+    const alone = (push?: object) => putDeviceRecord({
+      v: 1, profile: "ghostly", state: "active", saved: 3, turn: 3, rev: 0, takeovers: 1, deviceSet: [{ key: DESKTOP, name: "Desktop" }, null], ownSlot: 0, activeSlot: 0,
+      d: "d".repeat(43), turnPacket: "p".repeat(43), earlierSets: [{ d: "o".repeat(43), tombstone: "t".repeat(43), setUpdate: "", pending: [] }], ...(push ? { push } : {}),
+    });
+
+    it("a desktop with none of its own stops handing out the phone's, and asks the phone for nothing more", async () => {
+      const { inside } = desktop();
+      const renewing = inside as unknown as Renewing;
+      renewing.deviceLinks = fakeLinks();
+      await inside.deviceWakeReceived(PHONE, targetOf(subscription("https://fcm.googleapis.com/fcm/send/phone")));
+      await renewing.rotateWake();
+      expect(renewing.settings.wakeRenew).toEqual({ [PHONE]: "https://fcm.googleapis.com/fcm/send/phone" });
+      await alone();
+      // What `startDeviceSet` runs once the turn read says this device is active.
+      await (inside as unknown as { finishRemovals(): Promise<void> }).finishRemovals();
+      expect(renewing.settings.wake).toBeUndefined();
+      expect(renewing.settings.wakeRenew).toBeUndefined();
+      await closeDevicesDb(); await dropDevices();
+    });
+
+    it("its own subscription, which the phone knew, is made again", async () => {
+      const { node, inside } = desktop();
+      const own = subscription("https://fcm.googleapis.com/fcm/send/desktop");
+      await node.setWakeSubscription({ subscription: own });
+      await alone({ own: { e: own.endpoint, p: own.p256dh, a: own.auth, vp: own.vapid.publicKey, vk: own.vapid.privateKey, tokens: {} }, renew: true });
+      await (inside as unknown as { finishRemovals(): Promise<void> }).finishRemovals();
+      expect(inside.settings.wake?.device).toBe(DESKTOP);
+      expect((inside as unknown as Renewing).settings.wakeRotate).toBe(true);
+      await closeDevicesDb(); await dropDevices();
+    });
+  });
+
   describe("a removal cut short after its write (a reload, a crash, a stop)", () => {
     const LAPTOP = "L".repeat(43);
     /** The active desktop's record as the removal's write left it: the laptop out of the set, named on the earlier set. */

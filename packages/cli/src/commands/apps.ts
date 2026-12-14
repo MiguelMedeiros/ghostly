@@ -27,9 +27,11 @@ function bundleFile(path: string): string {
   return path;
 }
 
+const APP_SEND = "app send <chat> <ref|name> <json|->";
+
 /** `app send`'s message: JSON on the command line, or `-` for stdin. */
 function appData(value: string | undefined): unknown {
-  if (value === undefined) throw new CliError("usage", "The message is needed, as JSON or - for stdin: ghostly app send <chat> <ref|name> <json|->");
+  if (value === undefined) throw new CliError("usage", `The message is needed, as JSON or - for stdin: ghostly ${APP_SEND}`);
   const text = value.trim() === "-" ? readInput(0) : value;
   try { return JSON.parse(text) as unknown; } catch { throw new CliError("usage", "The message is not valid JSON: quote it for the shell, like '{\"k\":\"move\"}', or pass - and write it on stdin"); }
 }
@@ -95,7 +97,7 @@ export const commands: Record<string, Command> = {
     }),
   },
   "app send": {
-    method: "app.send", usage: "app send <chat> <ref|name> <json|->",
+    method: "app.send", usage: APP_SEND,
     summary: "Send one message of a served app's own protocol to the contact's app (needs the daemon, and both sides open): any JSON value up to 32 KiB, or - to read it from stdin; live only, never kept for later",
     args: ["chat", "ref", "data..."],
     params: (_, a) => ({ chat: a.chat, ref: a.ref, data: appData(a.data) }),

@@ -21,7 +21,7 @@ export function MakeAdminDialog({ name, linkEnds = false, invited = [], returnFo
   useBackCloses(onClose);
   useQuestionDialog(dialog, cancel, returnFocus);
   return createPortal(<dialog ref={dialog} {...backdrop} onCancel={e => { e.preventDefault(); e.stopPropagation(); onClose(); }} aria-labelledby={`${id}-title`} aria-describedby={`${id}-body`}
-    data-testid="group-make-admin-dialog" className="m-auto w-[calc(100%_-_2rem)] max-w-sm rounded-2xl border border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60">
+    data-testid="group-make-admin-dialog" className="m-auto w-[calc(100%_-_2_*_max(1rem,env(safe-area-inset-left),env(safe-area-inset-right)))] max-w-sm max-h-[min(90dvh,calc(100dvh_-_2_*_max(0.75rem,env(safe-area-inset-top),env(safe-area-inset-bottom))))] overflow-y-auto rounded-2xl border border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60">
     <h2 id={`${id}-title`} className="break-words text-base font-semibold">{fillNames(t("group.makeAdmin.title"), { name })}</h2>
     <p id={`${id}-body`} className="mt-2 break-words text-sm text-text-muted">{fillNames(t("group.makeAdmin.body"), { name })}{linkEnds && <> {fillNames(t("group.link.endsOnHandover"), { name })}</>}{invited.length > 0 && <> {fillNodes(t("group.makeAdmin.invitesWithdrawn", { count: invited.length }), { names: listNodes(invited, t, "long"), name: <bdi>{name}</bdi> })}</>}</p>
     <div className="mt-5 flex flex-wrap justify-end gap-2">
