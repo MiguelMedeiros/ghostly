@@ -97,3 +97,21 @@ describe("a contact's frame under the id of a refused payment's line", () => {
     expect(toChatMessage(row!, "peer", "me", true)).toMatchObject({ sender: "system", notice: { type: "paymentRefused", amount: 21 } });
   });
 });
+
+describe("a contact's held item under the id of a payment or request line", () => {
+  it("is not stored, and the line that comes under that id later is", async () => {
+    const t = await setup();
+    const hold = (t.node as unknown as { hold: { host: HoldHost } }).hold.host;
+    // A held item's id may be 8 to 64 characters: the time a payment line is stored under (`peer_<time>`) too.
+    const at = "1790000000005";
+    await hold.receiveText(t.id, { id: at, text: "hi", timestamp: 1_790_000_000_005 });
+    expect(await hold.receiveFile(t.id, { wireId: at, name: "a.txt", size: 1, mime: "text/plain", timestamp: 1_790_000_000_005 }, new Uint8Array([1]), "0".repeat(64))).toBeTruthy();
+    // Under an id of its own: the contact's message, as any.
+    await hold.receiveText(t.id, { id: "held-text-1", text: "hello", timestamp: 1_790_000_000_006 });
+    await t.after("hello");
+    expect((await t.messages()).find(m => m.id === `peer_${at}`)).toBeUndefined();
+    // The contact's payment at that time, its line under that id, then: the line, with its payment.
+    await (t.node as unknown as { storeMessage(m: object): Promise<unknown> }).storeMessage({ linkId: t.id, id: `peer_${at}`, text: "⚡ 21 sats", sender: "peer", timestamp: 1_790_000_000_005, via: "datalink", paymentId: "pay-1" });
+    expect((await t.messages()).find(m => m.id === `peer_${at}`)).toMatchObject({ text: "⚡ 21 sats", paymentId: "pay-1" });
+  });
+});

@@ -102,6 +102,13 @@ export const NATIVE_FAILED_MAX_MS = 5 * 60_000;
 export const CLEAR_WITHDRAW_MS = 6_000;
 
 /**
+ * The app stopping right after the admin replaced a community's link (or turned it off), before any edge took that
+ * change: how long it waits for one. Without it every member kept letting people in with the old link until the
+ * admin's app ran again.
+ */
+export const LINK_OUT_MS = 5_000;
+
+/**
  * How soon the chat on screen tries again for a native slot when every one was busy (each dialling, or carrying a
  * session): a dial to a contact that is not there ends within its 20 s timeout, and leaves its slot free until the next.
  */
