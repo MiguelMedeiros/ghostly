@@ -107,6 +107,11 @@ export const FILE_LIMITS = {
    * no byte came for this long while a session was open (`ChatFiles.sweep`).
    */
   offerTtlMs: 7 * 24 * 60 * 60 * 1000,
+  /**
+   * How long after its sender began an offer's week the offer may arrive, and the sender's `pf-abort` at that week's
+   * end still read here as the week running out (`ChatFiles.ranOutThere`): a live session delivers it in seconds.
+   */
+  offerLatencyMs: 60 * 60 * 1000,
   /** While a session is open, its files are swept (`ChatFiles.sweep`) this often. */
   sweepEveryMs: 60 * 60 * 1000,
   /**
@@ -628,15 +633,18 @@ export function coarseRoom(room: number): number | null {
   return room >= step * 1.5 ? step * 1.5 : step;
 }
 
-/** What a refusal means to the sender's person. */
-export function refusalText(why: string, room?: number): { state: TransferState; error: string } {
+/**
+ * What a refusal means to the sender's person. `taken`: the contact had accepted it (`agreed`), so an `expired` one did
+ * not fail for want of an answer but stopped arriving there for a week (WISP 501 § Consent).
+ */
+export function refusalText(why: string, room?: number, taken?: boolean): { state: TransferState; error: string } {
   switch (why) {
     case "declined": return { state: "declined", error: "Declined by your contact" };
     case "cancelled": return { state: "cancelled", error: "Cancelled by your contact" };
     case "no-room": return { state: "failed", error: room !== undefined ? `Not enough space on your contact's device (${formatFileSize(room)} free)` : "Not enough space on your contact's device" };
     case "too-many": return { state: "failed", error: "Your contact has too many files waiting. Try again later." };
     case "damaged": return { state: "failed", error: "The file arrived damaged and was deleted. Send it again." };
-    case "expired": return { state: "failed", error: "Not accepted in time" };
+    case "expired": return { state: "failed", error: taken ? "Not delivered in time. Send it again." : "Not accepted in time" };
     default: return { state: "failed", error: "Your contact could not take this file" };
   }
 }
@@ -927,6 +935,21 @@ export class ChatFiles {
     }
     // A file that ended arriving gives its turn to the next one waiting.
     if (freed) this.startNext();
+  }
+
+  /**
+   * Whether the sender's `pf-abort` for an offer still asked about here is its week running out there (`sweep`), not
+   * its person's Cancel: the frame says neither. Never answered here, it was never taken there either, so a Cancel
+   * comes before the sweep that ends it a week after the sender offered it (`offer`, `retry`), which was before it
+   * arrived here (`since`, this side's own clock; not the file's time, which may be days older). From
+   * `offerLatencyMs` before this side's own week ends, an abort reads as that end: a Cancel only there, when this
+   * side's sweep would end it as expired within the hour anyway. One that arrived late (offered while this side was
+   * away) began its week there earlier, so its end reads as a Cancel, as before. Only a reason in `pf-abort` could tell
+   * those apart. `since` is the wall clock, kept across restarts: set forward, it ends the week early here as `sweep` does.
+   */
+  private ranOutThere(record: FileTransferRecord): boolean {
+    if (record.direction !== "in" || record.state !== "asking") return false;
+    return this.now() >= record.since + FILE_LIMITS.offerTtlMs - FILE_LIMITS.offerLatencyMs;
   }
 
   private async sayRoom(): Promise<void> {
@@ -1530,9 +1553,11 @@ export class ChatFiles {
     if (frame.t === "pf-sum") { if (incoming) void this.onSum(incoming, frame); return; }
     if (frame.t === "pf-abort") {
       if (incoming && !transferEnded(incoming.record)) {
+        const ranOut = this.ranOutThere(incoming.record);
         await this.discardStored(incoming);
-        incoming.record.abortedBySender = true;
-        this.end(incoming, "cancelled", "Cancelled by the sender");
+        // The frame says only that it ended: one whose week ran out there ends as it would have here.
+        if (ranOut) this.end(incoming, "failed", "The offer expired");
+        else { incoming.record.abortedBySender = true; this.end(incoming, "cancelled", "Cancelled by the sender"); }
         this.startNext();
       }
       return;
@@ -1613,7 +1638,7 @@ export class ChatFiles {
       }
       case "pf-refuse": {
         if (frame.why === "too-many" && this.waitForRoom(outgoing)) return;
-        const { state, error } = refusalText(String(frame.why), isInt(frame.room) ? frame.room : undefined);
+        const { state, error } = refusalText(String(frame.why), isInt(frame.room) ? frame.room : undefined, record.agreed);
         this.end(outgoing, state, error);
         return;
       }

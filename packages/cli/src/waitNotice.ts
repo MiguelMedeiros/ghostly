@@ -112,6 +112,8 @@ function oneShotWait(method: string, params: Record<string, unknown>): string | 
     case "task.update": case "routine.update": return group ? undefined : "confirmed";
     case "chat.react": return "confirmed";
     case "group.react": return "sent";
+    // A community's link replaced or turned off (groupAdmin.ts); a private group's answers at once.
+    case "group.link": return params.reset === true || params.on === false ? "sent" : undefined;
     case "chat.pin": return group ? "sent" : "confirmed";
     case "chat.delete": return params.everyone !== true ? undefined : group ? "sent" : "confirmed";
     default: return undefined;

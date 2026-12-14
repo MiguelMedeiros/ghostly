@@ -668,26 +668,27 @@ describe("a new text while others of mine are on their way", () => {
     await c.box.stop();
   });
 
-  it("reads the chat's history where many are on their way, not each of them", async () => {
+  it("reads neither the chat's history nor any of the many texts awaiting their receipts on the path the chat has", async () => {
     const c = long(10);
     for (let n = 11; n <= 40; n++) await c.box.transmit(c.add(row(n, "sending")));
     const { reads, gets } = c.counts;
     await c.box.transmit(c.add(row(41, "sending")));
-    expect(c.counts.reads).toBe(reads + 1);
+    // None of the thirty can go again before it: they went the way the chat goes now, and no new link opened since.
+    expect(c.counts.reads).toBe(reads);
     expect(c.counts.gets - gets).toBeLessThanOrEqual(1);
     expect(c.sent[c.sent.length - 1]).toBe("m41");
     await c.box.stop();
   });
 
-  it("reads the rows on their way in one go, however many, where the store can", async () => {
+  it("reads the new one's row alone, however many await their receipts, where the store reads rows in one go", async () => {
     const c = long(1_000), batches: number[] = [];
     Object.assign(c.box["store"], { getMany: async (ids: string[]) => { batches.push(ids.length); return ids.map(id => { const found = c.rows.find(m => m.id === id); return found && { ...found }; }); } });
     for (let n = 1001; n <= 1040; n++) await c.box.transmit(c.add(row(n, "sending")));
     const { reads, gets } = c.counts;
     await c.box.transmit(c.add(row(1041, "sending")));
     expect([c.counts.reads - reads, c.counts.gets - gets]).toEqual([0, 0]);
-    // The forty awaiting their receipts and the new one.
-    expect(batches[batches.length - 1]).toBe(41);
+    // The new one: the forty awaiting their receipts went the way the chat goes now, and none of them goes again.
+    expect(batches[batches.length - 1]).toBe(1);
     expect(c.sent).toEqual(Array.from({ length: 41 }, (_, i) => `m${1001 + i}`));
     await c.box.stop();
   });

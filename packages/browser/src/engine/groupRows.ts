@@ -51,9 +51,11 @@ function namesOf(state: GroupState, inRoster: boolean): Record<string, string> {
  * comes up: a member moving to a hub it never had an edge with noted it, and wrote the whole record for that. The row
  * holds the ones noted since the record was written whole, and the list only grows: at load, the record's and the
  * row's together, so none an app from before noted in the record since is lost. And the chat list's reaction
- * (`StoredGroup.reactionShown`), which a reaction can change.
+ * (`StoredGroup.reactionShown`) and my highest reaction number (`StoredGroup.reactionsLast`), which a reaction changes.
+ * And my rows with an edit to say (`StoredGroup.pendingEdits`), which each edit of mine changes: believed from this row
+ * alone, as an app from before writes the record with the list it read and edits it does not note there.
  */
-const LIGHT = ["pin", "removedIds", "removals", "hubs", "large", "unresolvedQuotes", "quotesIndexed", "unresolvedQuotesOverflowed", "reactionShown"] as const;
+const LIGHT = ["pin", "removedIds", "removals", "hubs", "large", "unresolvedQuotes", "quotesIndexed", "unresolvedQuotesOverflowed", "reactionShown", "reactionsLast", "pendingEdits"] as const;
 
 const topOf = (state: GroupState): string => state.chain[state.chain.length - 1]?.sig ?? "";
 
@@ -91,6 +93,8 @@ function lightOf(group: StoredGroup, kept: readonly string[]): GroupLight {
     ...(group.quotesIndexed && { quotesIndexed: true }),
     ...(group.unresolvedQuotesOverflowed && { unresolvedQuotesOverflowed: true }),
     ...(group.reactionShown && { reactionShown: group.reactionShown }),
+    ...(group.reactionsLast !== undefined && { reactionsLast: group.reactionsLast }),
+    ...(group.pendingEdits && { pendingEdits: group.pendingEdits }),
   };
 }
 
@@ -107,8 +111,14 @@ const markOf = (light: string): string => bytesToHex(sha256(utf8ToBytes(light)))
  */
 function marks(light: GroupLight, now: GroupLight, of: string): boolean {
   if (light.of === undefined || light.of === of) return true;
+  // Before my rows with an edit to say were kept here.
+  const { pendingEdits: _pending, ...prePending } = now;
+  if (light.pendingEdits === undefined && light.of === markOf(JSON.stringify(prePending))) return true;
+  // Before my highest reaction number was.
+  const { reactionsLast: _last, ...preLast } = prePending;
+  if (light.reactionsLast === undefined && light.of === markOf(JSON.stringify(preLast))) return true;
   // Before the chat list's reaction was kept here.
-  const { reactionShown: _shown, ...preShown } = now;
+  const { reactionShown: _shown, ...preShown } = preLast;
   if (!light.reactionShown && light.of === markOf(JSON.stringify(preShown))) return true;
   const { unresolvedQuotes: _quotes, quotesIndexed: _indexed, unresolvedQuotesOverflowed: _overflow, ...preQuotes } = preShown;
   if (!light.unresolvedQuotes && !light.quotesIndexed && !light.unresolvedQuotesOverflowed && light.of === markOf(JSON.stringify(preQuotes))) return true;
@@ -170,11 +180,13 @@ export class GroupRows {
     for (const group of groups) {
       const live = rows.get(group.id), state = group.state, held = group.seqReserved;
       if (!state || group.community) continue;
-      // An app from before wrote the record since: it may have stored rows of mine above what was read of them once.
-      if (!live) { delete state.rowHigh; continue; }
+      // An app from before wrote the record since: it may have stored rows of mine above what was read of them once, and
+      // edited some of mine without noting them (read whole once).
+      if (!live) { delete state.rowHigh; delete group.pendingEdits; continue; }
       if (!held || held.e !== state.seqEpoch || held.n !== state.seq || live.top !== topOf(state) || live.state.seqEpoch !== state.seqEpoch || !(live.state.seq <= state.seq)) {
         if (live.came) group.came = { ...group.came, ...live.came, peer: later(group.came?.peer, live.came.peer), mention: later(group.came?.mention, live.came.mention) };
         delete state.rowHigh;
+        delete group.pendingEdits;
         continue;
       }
       // Written with the record and each time `came` changed since: a mark taken back (`unmark`) stays back.
@@ -193,7 +205,12 @@ export class GroupRows {
         if (fresh.quotesIndexed) group.quotesIndexed = true; else delete group.quotesIndexed;
         if (fresh.unresolvedQuotesOverflowed) group.unresolvedQuotesOverflowed = true; else delete group.unresolvedQuotesOverflowed;
         if (fresh.reactionShown) group.reactionShown = fresh.reactionShown; else delete group.reactionShown;
+        // It only has to grow: the record's, when a row from before has none.
+        group.reactionsLast = later(group.reactionsLast, fresh.reactionsLast);
+        if (group.reactionsLast === undefined) delete group.reactionsLast;
       }
+      // From this build's light row alone: the record's may be one an app from before wrote back since (`LIGHT`).
+      if (fresh?.pendingEdits) group.pendingEdits = fresh.pendingEdits; else delete group.pendingEdits;
       const merged = { ...state };
       for (const field of LIVE) delete (merged as Partial<GroupState>)[field];
       // The names of the keys out of the roster from the record, the row's over them: a row of a build from before holds
@@ -267,7 +284,8 @@ export class GroupRows {
     const kept = record.large ?? [], light = JSON.stringify(lightOf(record, kept)), of = markOf(light);
     written.of = of;
     await this.raw.putGroup(record, liveOf(group));
-    if (this.raw.putGroupLight && JSON.stringify(lightOf(group, kept)) !== light) await this.raw.putGroupLight(group.id, { ...lightOf(group, kept), of });
+    // My rows with an edit to say are believed from the row alone (`load`).
+    if (this.raw.putGroupLight && (JSON.stringify(lightOf(group, kept)) !== light || group.pendingEdits)) await this.raw.putGroupLight(group.id, { ...lightOf(group, kept), of });
   }
 }
 
