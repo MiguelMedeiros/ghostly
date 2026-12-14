@@ -283,7 +283,20 @@ const RUNNER: &str = r#"<!doctype html>
         return result;
       } });
     }
+    // The app writes no markup once its entry is written, as on the web: after the parse a write opens the document
+    // again, and the scripts in it run before the guard above goes back on, so one of the app's copy listeners would
+    // come first. A write the app took while the entry was parsed is this one too, and refused the same.
+    let written = false;
+    const refuseWrite = DOMException;
+    for (const name of ["write", "writeln"]) {
+      const writes = Document.prototype[name];
+      Object.defineProperty(Document.prototype, name, { configurable: true, writable: true, value: function () {
+        if (written) throw new refuseWrite("document.write is not available to apps", "NotSupportedError");
+        return reflectApply(writes, this, arguments);
+      } });
+    }
     document.write(entry);
+    written = true;
     document.close();
   }, () => stop("broker")), (error) => {
     if (String(error).includes("Not ready") && tries < 400) setTimeout(() => begin(tries + 1), 25);
@@ -3086,6 +3099,34 @@ mod tests {
                 assert!(runner.find(taken).unwrap() < written, "{taken}");
             }
         }
+    }
+
+    /// Once the entry is written the app writes no markup, as on the web: a write after the parse opens the document
+    /// again and runs its scripts before the copy guard goes back on. The gate wraps what the shared block left, so a
+    /// write the app took while the entry was parsed is refused too, and the entry's own writes still go in.
+    #[test]
+    fn the_runner_refuses_a_write_once_the_entry_is_written() {
+        let shared = RUNNER
+            .find("        keepListeners();\n        return result;\n      } });\n    }\n")
+            .unwrap();
+        let gate = RUNNER
+            .find(r#"for (const name of ["write", "writeln"]) {"#)
+            .unwrap();
+        let written = RUNNER.find("document.write(entry);").unwrap();
+        assert!(shared < gate && gate < written);
+        let section = &RUNNER[gate..written];
+        for line in [
+            "const writes = Document.prototype[name];",
+            r#"if (written) throw new refuseWrite("document.write is not available to apps", "NotSupportedError");"#,
+            "return reflectApply(writes, this, arguments);",
+        ] {
+            assert!(section.contains(line), "{line}");
+        }
+        let taken = "let written = false;\n    const refuseWrite = DOMException;\n";
+        assert!(RUNNER[..gate].contains(taken));
+        let closed = "document.write(entry);\n    written = true;\n    document.close();\n";
+        assert!(RUNNER.contains(closed));
+        assert_eq!(RUNNER.matches("written = true;").count(), 1);
     }
 
     /// An app that opens its document again (`document.open` with no close, or a write once the page is parsed) erases
