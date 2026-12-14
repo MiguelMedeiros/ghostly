@@ -114,6 +114,52 @@ describe("the CLI's npm-shrinkwrap.json from a lockfile", () => {
   });
 });
 
+describe("the CLI's npm-shrinkwrap.json and peer dependencies", () => {
+  /**
+   * `a` has a peer it needs (peer), an optional peer only the root's dev tools install (types, which reaches
+   * types-helper) and an optional peer other dependencies bring (leaf). npm installs an optional peer only when
+   * something else brings it, but installs every shrinkwrap entry as written: the types-only peer must stay out.
+   */
+  function withPeers(): Lock {
+    const lock = fixture();
+    lock.packages[""]!.devDependencies = { vite: "^8.0.0", types: "^5.0.0" };
+    lock.packages["node_modules/a"] = {
+      ...lock.packages["node_modules/a"]!,
+      peerDependencies: { peer: "^1.0.0", types: ">=5.0.0", leaf: "^1.0.0" },
+      peerDependenciesMeta: { types: { optional: true }, leaf: { optional: true } },
+    };
+    lock.packages["node_modules/peer"] = tarball("peer", "1.0.0");
+    lock.packages["node_modules/types"] = { ...tarball("types", "5.9.3"), dev: true, dependencies: { "types-helper": "^1.0.0" } };
+    lock.packages["node_modules/types-helper"] = { ...tarball("types-helper", "1.0.0"), dev: true };
+    return lock;
+  }
+
+  it("leaves out a package only an optional peer names, and what it reaches", () => {
+    const placed = cliShrinkwrap(withPeers()).packages as Record<string, Entry>;
+    expect(Object.keys(placed)).not.toContain("node_modules/types");
+    expect(Object.keys(placed)).not.toContain("node_modules/types-helper");
+  });
+
+  it("keeps a peer that is not optional, as a package the CLI needs", () => {
+    const placed = cliShrinkwrap(withPeers()).packages as Record<string, Entry>;
+    expect(placed["node_modules/peer"]).toMatchObject({ version: "1.0.0" });
+    expect(placed["node_modules/peer"]!.optional).toBeUndefined();
+  });
+
+  it("keeps an optional peer another dependency brings, as a package the CLI needs", () => {
+    const placed = cliShrinkwrap(withPeers()).packages as Record<string, Entry>;
+    expect(placed["node_modules/leaf"]).toMatchObject({ version: "1.1.0" });
+    expect(placed["node_modules/leaf"]!.optional).toBeUndefined();
+  });
+
+  it("refuses a tree where a left-out optional peer would find another copy of that name", () => {
+    const lock = withPeers();
+    lock.packages["packages/cli"]!.dependencies = { a: "^1.0.0", shared: "^2.0.0", types: "^4.0.0" };
+    lock.packages["packages/cli/node_modules/types"] = tarball("types", "4.0.0");
+    expect(() => cliShrinkwrap(lock)).toThrow(/node_modules\/a -> types: node_modules\/types in package-lock\.json, packages\/cli\/node_modules\/types under the CLI/);
+  });
+});
+
 /**
  * The root hoists a package only one other uses (`hs`, for `relay`) to the top, where it cannot see its user's nested
  * `crypto` and `native`, so the lockfile gives it a second copy of each: a 14 MB native package installed twice.
@@ -200,6 +246,14 @@ describe("the CLI's npm-shrinkwrap.json from this repository's package-lock.json
     const version = lock.packages["node_modules/hyperdht"]!.version;
     expect(json("packages/cli/package.json").dependencies.hyperdht).toBe(version);
     expect(named("hyperdht").map(([at, entry]) => `${at} ${entry.version}`)).toEqual([`node_modules/hyperdht ${version}`]);
+  });
+
+  it("carries no package only an optional peer names: no TypeScript, no browser fallback for sodium", () => {
+    // nostr-tools names typescript and sodium-universal names sodium-javascript as optional peers; in Node,
+    // sodium-universal loads sodium-native.
+    expect(named("typescript")).toEqual([]);
+    expect(named("sodium-javascript")).toEqual([]);
+    expect(named("sodium-native").length).toBeGreaterThan(0);
   });
 
   it("is made only of packages the lockfile has, with the same tarball and integrity", () => {

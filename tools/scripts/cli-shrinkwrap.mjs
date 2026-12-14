@@ -14,9 +14,11 @@ import { fileURLToPath } from "node:url";
  * `node_modules`, then each folder above it), keeps each package where the root's tree has it when it can, nests it
  * where the CLI's own copy of a name takes the top or where that lets it drop its own nested copies, and checks that
  * the moved tree resolves every dependency to the very package the lockfile resolves it to (or to another copy of the
- * same tarball, whose own dependencies resolve the same way). What it cannot ship (a workspace link, a local or git
- * package, a package with no place left) stops it with the reason: the publish fails rather than ship a tree nobody
- * tested. It needs no dependency (npm's Arborist is not one of the repository's).
+ * same tarball, whose own dependencies resolve the same way). A package that only an optional peer names stays out, as
+ * a fresh npm install leaves it out (TypeScript, a root devDependency that nostr-tools names for its types). What it
+ * cannot ship (a workspace link, a local or git package, a package with no place left) stops it with the reason: the
+ * publish fails rather than ship a tree nobody tested. It needs no dependency (npm's Arborist is not one of the
+ * repository's).
  *
  * The publish workflow (.github/workflows/npm-publish.yml, build-cli) runs `node tools/scripts/cli-shrinkwrap.mjs`
  * after `npm ci` and before `npm pack`; the file is in the CLI's `files` and ignored by git.
@@ -49,14 +51,19 @@ const nameAt = (path) => path.slice(path.lastIndexOf("node_modules/") + "node_mo
 /** The package folders a path sits in, outermost first (`node_modules/a/node_modules/b` -> `node_modules/a`, itself). */
 const owners = (path) => path.split("/node_modules/").map((_, n, parts) => parts.slice(0, n + 1).join("/node_modules/"));
 
-/** Each dependency of a lockfile entry, and whether its absence is allowed (optional, or an optional peer). */
+/**
+ * Each dependency of a lockfile entry, whether its absence is allowed (optional, or an optional peer), and whether it
+ * is an optional peer: a package only an optional peer names is never installed by npm on its own (the root has it
+ * as a devDependency, say), so it does not go under the CLI for that edge.
+ */
 function edges(entry) {
   const out = [];
-  for (const name of Object.keys(entry.dependencies ?? {})) out.push({ name, optional: false });
-  for (const name of Object.keys(entry.optionalDependencies ?? {})) out.push({ name, optional: true });
+  for (const name of Object.keys(entry.dependencies ?? {})) out.push({ name, optional: false, optionalPeer: false });
+  for (const name of Object.keys(entry.optionalDependencies ?? {})) out.push({ name, optional: true, optionalPeer: false });
   for (const name of Object.keys(entry.peerDependencies ?? {})) {
     if (entry.dependencies?.[name] || entry.optionalDependencies?.[name]) continue;
-    out.push({ name, optional: Boolean(entry.peerDependenciesMeta?.[name]?.optional) });
+    const optional = Boolean(entry.peerDependenciesMeta?.[name]?.optional);
+    out.push({ name, optional, optionalPeer: optional });
   }
   return out;
 }
@@ -99,14 +106,15 @@ export function cliShrinkwrap(lock, workspace = WORKSPACE) {
   if (!self) throw new Error(`package-lock.json has no ${workspace}`);
   const paths = new Set(Object.keys(all));
 
-  // The packages reached without an optional step on the way (each must resolve), then every package reached.
+  // The packages reached without an optional step on the way (each must resolve), then every package reached. An
+  // optional peer reaches nothing: what it names is in the tree only when another edge brings it.
   const walk = (withOptional) => {
     const seen = new Set();
     const queue = [workspace];
     while (queue.length) {
       const from = queue.shift();
       for (const edge of edges(all[from])) {
-        if (edge.optional && !withOptional) continue;
+        if (edge.optionalPeer || (edge.optional && !withOptional)) continue;
         const to = resolveIn(paths, from, edge.name);
         if (!to) {
           if (edge.optional || withOptional) continue;
@@ -160,6 +168,7 @@ export function cliShrinkwrap(lock, workspace = WORKSPACE) {
       for (const edge of edges(all[from])) {
         const want = resolveIn(paths, from, edge.name);
         if (!want) continue;
+        if (edge.optionalPeer && !reached.has(want)) continue;
         const got = resolveIn(tree, at, edge.name);
         if (got && same(tree.get(got), want)) continue;
         const slot = slotFor(tree, all, paths, at, edge.name, want, same);
@@ -170,13 +179,15 @@ export function cliShrinkwrap(lock, workspace = WORKSPACE) {
     return tree;
   };
 
-  // The first dependency `tree` resolves to another package than the lockfile does, or null.
+  // The first dependency `tree` resolves to another package than the lockfile does, or null. An optional peer left
+  // out may resolve to nothing, never to another copy.
   const misplaced = (tree) => {
     for (const [at, from] of tree) {
       for (const edge of edges(all[from])) {
         const want = resolveIn(paths, from, edge.name);
         if (!want) continue;
         const got = resolveIn(tree, at, edge.name);
+        if (!got && edge.optionalPeer && !reached.has(want)) continue;
         if (!got || !same(tree.get(got), want)) return `${from} -> ${edge.name}: ${want} in package-lock.json, ${got ? tree.get(got) : "nothing"} under the CLI`;
       }
     }

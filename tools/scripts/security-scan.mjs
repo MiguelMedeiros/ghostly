@@ -18,9 +18,11 @@
  * withdraws overnight does not turn the morning run red; a pull request that
  * makes an entry unused still fails until it removes it.
  */
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { gunzipSync } from "node:zlib";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -43,7 +45,8 @@ export const LOCKFILES = [
   { ecosystem: "crates.io", file: "native/transports/iroh-web/Cargo.lock" },
   // The translation runtime: its node_modules go into the archive the Desktop downloads with a first language model.
   { ecosystem: "npm", file: "native/translation/package-lock.json" },
-  // The Android app's Gradle build has no lockfile: the scan reads the Maven coordinates its build files write out.
+  // The Android app's Gradle build has no lockfile: the scan reads the Maven coordinates its build files write out,
+  // and the APK's with those of the Tauri crates' Android libraries, as the APK resolves them (scannedPackages).
   { ecosystem: "Maven", file: "apps/desktop/gen/android/build.gradle.kts" },
   { ecosystem: "Maven", file: "apps/desktop/gen/android/app/build.gradle.kts" },
   { ecosystem: "Maven", file: "apps/desktop/gen/android/buildSrc/build.gradle.kts" },
@@ -84,8 +87,7 @@ export function cargoPackages(lockfile) {
  * One a build file puts together at build time ("org.rustls:rustls-platform-verifier:$version") is not read: its
  * version is the one Cargo.lock gives the rustls-platform-verifier-android crate, which the crates.io scan asks about.
  */
-export function gradlePackages(file) {
-  const text = readFileSync(join(root, file), "utf8");
+export function gradlePackages(file, text = readFileSync(join(root, file), "utf8")) {
   const out = new Map();
   for (const [, call, group, artifact, version] of text.matchAll(/(?:(\w+)\(\s*)?"([\w.-]+):([\w.-]+):([\w.+-]+)(?:@\w+)?"/g)) {
     const name = `${group}:${artifact}`;
@@ -93,6 +95,100 @@ export function gradlePackages(file) {
     out.set(`${name}@${version}`, { ecosystem: "Maven", name, version, dev: /^(test|androidTest)[A-Z]/.test(call ?? ""), lockfile: file });
   }
   return [...out.values()];
+}
+
+/**
+ * The Android app's build file. The APK links what it names and what the Android libraries of the Tauri crates ask
+ * for (tauri, the tauri-plugin-* ones: a Gradle project inside each crate, wired in by the generated, git-ignored
+ * tauri.settings.gradle), and Gradle links the highest version any of them asks for.
+ */
+export const APK_BUILD = "apps/desktop/gen/android/app/build.gradle.kts";
+
+/** A crate's Android library build file, from the crate's root: tauri's is under mobile/, a plugin's at the top. */
+const CRATE_ANDROID_BUILD = /^(?:mobile\/)?android\/build\.gradle\.kts$/;
+
+/** The Android library build files of a .crate (a gzipped tar, GNU headers), as paths from the crate's root. */
+export function crateGradleFiles(crate) {
+  const tar = gunzipSync(crate);
+  const text = (bytes) => bytes.toString("utf8").replace(/\0[\s\S]*$/, "");
+  const out = [];
+  let longName;
+  for (let at = 0; at + 512 <= tar.length; ) {
+    const header = tar.subarray(at, at + 512);
+    if (header.every((byte) => byte === 0)) break;
+    const size = parseInt(text(header.subarray(124, 136)).trim() || "0", 8);
+    const body = tar.subarray(at + 512, at + 512 + size);
+    const type = text(header.subarray(156, 157));
+    // A POSIX header splits a long path in prefix and name; a GNU one puts it in an "L" entry before the file's.
+    const prefix = text(header.subarray(257, 263)) === "ustar" && header[262] === 0 ? text(header.subarray(345, 500)) : "";
+    const name = longName ?? (prefix ? `${prefix}/` : "") + text(header.subarray(0, 100));
+    longName = type === "L" ? text(body) : undefined;
+    const path = name.slice(name.indexOf("/") + 1);
+    if ((type === "0" || type === "") && CRATE_ANDROID_BUILD.test(path)) out.push({ path, text: body.toString("utf8") });
+    at += 512 + Math.ceil(size / 512) * 512;
+  }
+  return out;
+}
+
+async function downloadCrate(name, version) {
+  return Buffer.from(await (await fetched(`https://static.crates.io/crates/${name}/${name}-${version}.crate`)).arrayBuffer());
+}
+
+/**
+ * What the Android libraries of the Tauri crates in a Cargo.lock ask for, each .crate checked against the SHA-256 the
+ * lock pins. What they build only for their own tests (testImplementation, androidTestImplementation) never reaches
+ * the APK and is left out.
+ */
+export async function tauriAndroidPackages(lock, download = downloadCrate) {
+  const out = [];
+  for (const block of lock.split("[[package]]").slice(1)) {
+    const field = (key) => block.match(new RegExp(`^${key} = "([^"]+)"`, "m"))?.[1];
+    const [name, version, checksum] = [field("name"), field("version"), field("checksum")];
+    if (!block.includes('source = "registry+') || !(name === "tauri" || name.startsWith("tauri-plugin-"))) continue;
+    const crate = await download(name, version);
+    const actual = createHash("sha256").update(crate).digest("hex");
+    if (actual !== checksum) throw new Error(`${name} ${version}: the .crate has SHA-256 ${actual}, and Cargo.lock pins ${checksum}`);
+    for (const { path, text } of crateGradleFiles(crate)) {
+      out.push(...gradlePackages(`Cargo.lock: ${name} ${version} ${path}`, text).filter((p) => !p.dev));
+    }
+  }
+  return out;
+}
+
+/** > 0 when Maven version `a` is newer than `b`, as Gradle orders the versions our builds write (1.13.0 > 1.13.0-alpha01). */
+export function mavenNewer(a, b) {
+  const parts = (v) => v.split(/[.-]/).map((p) => (/^\d+$/.test(p) ? Number(p) : p));
+  const [x, y] = [parts(a), parts(b)];
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const [p, q] = [x[i], y[i]];
+    if (p === q) continue;
+    // A release is newer than its qualified builds (alpha, rc), and a further number is newer than none.
+    if (p === undefined) return typeof q === "number" ? -1 : 1;
+    if (q === undefined) return typeof p === "number" ? 1 : -1;
+    if (typeof p !== typeof q) return typeof p === "number" ? 1 : -1;
+    return typeof p === "number" ? p - q : p.localeCompare(q);
+  }
+  return 0;
+}
+
+/**
+ * The APK's Maven packages from those its modules ask for: the highest version of each, from the first module that
+ * asks for it (Gradle's conflict resolution). The app's own test dependencies stay as they are.
+ */
+export function apkPackages(packages) {
+  const out = new Map();
+  for (const p of packages) {
+    const key = p.dev ? `${p.name}@${p.version} dev` : p.name;
+    if (!out.has(key) || mavenNewer(p.version, out.get(key).version) > 0) out.set(key, p);
+  }
+  return [...out.values()];
+}
+
+/** Every package the scan asks OSV about: the lockfiles', with the APK's Maven packages as the APK resolves them. */
+export async function scannedPackages(download = downloadCrate) {
+  const packages = LOCKFILES.flatMap(packagesOf);
+  const tauri = await tauriAndroidPackages(readFileSync(join(root, "Cargo.lock"), "utf8"), download);
+  return [...packages.filter((p) => p.lockfile !== APK_BUILD), ...apkPackages([...packages.filter((p) => p.lockfile === APK_BUILD), ...tauri])];
 }
 
 /** The packages of one entry of LOCKFILES. */
@@ -124,13 +220,17 @@ export function allowlistReport(allowlist, findings, today) {
   };
 }
 
-async function osv(url, body) {
+async function fetched(url, init) {
   for (let attempt = 1; ; attempt++) {
-    const response = await fetch(url, body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : undefined);
-    if (response.ok) return response.json();
+    const response = await fetch(url, init);
+    if (response.ok) return response;
     if (attempt === 3) throw new Error(`${url}: HTTP ${response.status}`);
     await new Promise((resolve) => setTimeout(resolve, attempt * 2000));
   }
+}
+
+async function osv(url, body) {
+  return (await fetched(url, body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : undefined)).json();
 }
 
 /** One finding per advisory per package version and lockfile, from OSV's answers (`ask` is how the scan reaches OSV). */
@@ -200,7 +300,7 @@ export function textReport({ scanned, lockfiles, findings, unused, expired, warn
 async function main() {
   const asJson = process.argv.includes("--json");
   const warnUnused = process.argv.includes("--warn-unused");
-  const packages = LOCKFILES.flatMap(packagesOf);
+  const packages = await scannedPackages();
   const findings = await findingsFor(packages);
 
   const allowlist = JSON.parse(readFileSync(join(root, ".github/security-allowlist.json"), "utf8")).accepted;

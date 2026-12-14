@@ -9,7 +9,7 @@ import packageJson from "../package.json" with { type: "json" };
 import { greeting, newDaemonSecret, proof } from "../src/daemonProof";
 import { privateFolder } from "../src/privateFolder";
 import { createProfile, lockOwner, profilePaths } from "../src/profiles";
-import { error, ghostly, home, hyperdhtTestnet, localRelay, ok, Running } from "./support/cli";
+import { daemonSocket, error, ghostly, home, hyperdhtTestnet, localRelay, ok, Running } from "./support/cli";
 // covers: headless.daemon, headless.cli
 
 /** A daemon started before an upgrade: commands say so, and `daemon restart` runs the new code. */
@@ -60,7 +60,8 @@ describe("the daemon's version", { timeout: 120_000 }, () => {
       expect(ok(listed)).toEqual({ chats: [] });
       expect(listed.stderr).toContain(`the daemon runs 0.0.1 and this command is ${packageJson.version}`);
       expect(listed.stderr).toContain("ghostly daemon restart");
-      expect(methods).toEqual(["daemon.hello", "status", "chat.list"]);
+      // A daemon whose hello says no version (one before it did) is asked `status` for it, after the read went.
+      expect(methods).toEqual(["daemon.hello", "chat.list", "status"]);
       const status = await ghostly(["--home", other, "daemon", "status"]);
       expect(ok(status)).toMatchObject({ running: true, clockOffMs: 1_800_000 });
       expect(status.json).not.toHaveProperty("warning");
@@ -68,6 +69,47 @@ describe("the daemon's version", { timeout: 120_000 }, () => {
     } finally {
       server.close();
       rmSync(outside ? dirname(socket) : socket, { recursive: true, force: true });
+    }
+  });
+
+  it("a daemon whose hello says its version is asked no `status` ahead of a command: that built every chat's view", async () => {
+    for (const version of ["0.0.1", packageJson.version]) {
+      const other = home(`hello-version-${version}`);
+      createProfile(other, "default");
+      const { socket, dir: profileDir } = profilePaths(other, "default");
+      const outside = dirname(socket) !== profileDir;
+      if (outside) privateFolder(dirname(socket), "the test's daemon will not put its socket there");
+      const secret = newDaemonSecret(profileDir);
+      writeFileSync(profilePaths(other, "default").lock, String(process.pid));
+      const methods: string[] = [];
+      const server: Server = createServer((connection) => {
+        connection.write(JSON.stringify(greeting(secret)) + "\n");
+        createInterface({ input: connection }).on("line", (line) => {
+          const { id, method, params } = JSON.parse(line) as { id: number; method: string; params: { nonce?: string } };
+          methods.push(method);
+          if (method === "daemon.hello") { connection.write(JSON.stringify({ id, result: { proof: proof(secret, "daemon", params.nonce!), version } }) + "\n"); return; }
+          connection.write(JSON.stringify({ id, result: method === "status" ? { version } : { sent: true } }) + "\n");
+        });
+      });
+      await new Promise<void>((listening, failed) => { server.once("error", failed); server.listen(socket, listening); });
+      try {
+        // A write waits for the check before it goes; a read goes at once.
+        const sent = await ghostly(["--home", other, "send", "bob", "hi", "--wait", "none"]);
+        expect(ok(sent)).toEqual({ sent: true });
+        const listed = await ghostly(["--home", other, "chat", "list"]);
+        expect(ok(listed)).toEqual({ sent: true });
+        expect(methods).toEqual(["daemon.hello", "chat.send", "daemon.hello", "chat.list"]);
+        if (version === packageJson.version) {
+          expect(sent.stderr).toBe("");
+          expect(listed.stderr).toBe("");
+        } else {
+          expect(sent.stderr).toContain(`the daemon runs 0.0.1 and this command is ${packageJson.version}`);
+          expect(listed.stderr).toContain(`the daemon runs 0.0.1 and this command is ${packageJson.version}`);
+        }
+      } finally {
+        server.close();
+        rmSync(outside ? dirname(socket) : socket, { recursive: true, force: true });
+      }
     }
   });
 
@@ -94,7 +136,7 @@ describe("the daemon's version", { timeout: 120_000 }, () => {
     const paths = profilePaths(wedged, "default");
     // A daemon whose event loop wedged: its socket accepts and never answers, and it holds the profile; one that
     // ignores SIGTERM, as a loop that runs no handler does. The version probe ahead of the stop gets no answer either.
-    const stuck = spawn(process.execPath, ["-e", 'process.on("SIGTERM", () => {}); require("node:net").createServer(() => {}).listen(process.argv[1], () => process.stdout.write("ready\\n"))', paths.socket], { stdio: ["ignore", "pipe", "ignore"] });
+    const stuck = spawn(process.execPath, ["-e", 'process.on("SIGTERM", () => {}); require("node:net").createServer(() => {}).listen(process.argv[1], () => process.stdout.write("ready\\n"))', daemonSocket(paths)], { stdio: ["ignore", "pipe", "ignore"] });
     try {
       await new Promise<void>((resolve) => stuck.stdout!.once("data", () => resolve()));
       writeFileSync(paths.lock, String(stuck.pid));

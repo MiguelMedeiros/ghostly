@@ -32,13 +32,33 @@ export const fitsGroupName = (s: string) => [...s].length <= MAX_GROUP_NAME_LENG
 const DRAWS_NOTHING = /[\p{Default_Ignorable_Code_Point}⠀]/gu;
 
 /**
- * The Cyrillic and Greek letters drawn as a Latin one (Unicode TR39's confusables among the three), each to that
- * letter: capitals before a name's case is folded (Greek Η is H, its small η is n), small ones after.
+ * The letters of other alphabets drawn as a Latin one (Unicode TR39's confusables: Cyrillic, Greek, Armenian, Cherokee,
+ * Lisu, Coptic, and Latin's own small capitals), each to that letter: capitals before a name's case is folded (Greek Η
+ * is H, its small η is n), small ones after (a Cherokee capital's small form too, `CHEROKEE_SMALL`).
  */
 const lookalikes = (pairs: string) => new Map([...pairs.matchAll(/(\S)(\S)/gu)].map(([, from, to]) => [from!, to!]));
-const LOOKALIKE_CAPITALS = lookalikes("АA ВB ЕE ЅS ІI ЈJ КK МM НH ОO РP СC ТT УY ХX ҮY ӀI ԚQ ԜW ΑA ΒB ΕE ΖZ ΗH ΙI ΚK ΜM ΝN ΟO ΡP ΤT ΥY ΧX ϹC");
-const LOOKALIKE_SMALL = lookalikes("аa еe оo рp сc уy хx ѕs іi јj һh ӏl үy ԁd ԛq ԝw αa γy ιi νv οo ρp υu ϲc ϳj");
+const CHEROKEE = "ᎠD ᎡR ᎢT ᎥI ᎩY ᎪA ᎫJ ᎬE ᎳW ᎷM ᎻH ᎽY ᏀG ᏂH ᏃZ ᏒR ᏔW ᏕS ᏙV ᏚS ᏞL ᏟC ᏢP ᏦK ᏴB";
+const LOOKALIKE_CAPITALS = lookalikes("АA ВB ЕE ЅS ІI ЈJ КK МM НH ОO РP СC ТT УY ХX ҮY ӀI ԚQ ԜW ΑA ΒB ΕE ΖZ ΗH ΙI ΚK ΜM ΝN ΟO ΡP ΤT ΥY ΧX ϹC "
+  + "ՕO ՍU ՏS ԼL ꓐB ꓑP ꓒd ꓓD ꓔT ꓖG ꓗK ꓙJ ꓚC ꓜZ ꓝF ꓟM ꓠN ꓡL ꓢS ꓣR ꓦV ꓧH ꓪW ꓫX ꓬY ꓮA ꓰE ꓲI ꓳO ꓴU "
+  + "ⲀA ⲂB ⲎH ⲒI ⲔK ⲘM ⲚN ⲞO ⲢP ⲤC ⲦT ⲨY ⲬX " + CHEROKEE);
+const CHEROKEE_SMALL = [...lookalikes(CHEROKEE)].map(([from, to]) => `${from.toLowerCase()}${to.toLowerCase()}`).join(" ");
+const LOOKALIKE_SMALL = lookalikes("аa еe оo рp сc уy хx ѕs іi јj һh ӏl үy ԁd ԛq ԝw αa γy ιi νv οo ρp υu ϲc ϳj "
+  + "աw գq զq հh ոn սu ցg օo ⲁa ⲟo ⲣp ⲥc ᴀa ʙb ᴄc ᴅd ᴇe ꜰf ɢg ʜh ɪi ᴊj ᴋk ʟl ᴍm ɴn ᴏo ᴘp ʀr ꜱs ᴛt ᴜu ᴠv ᴡw ʏy ᴢz "
+  + CHEROKEE_SMALL);
 const foldLookalikes = (s: string, letters: Map<string, string>) => s.replace(/\p{L}/gu, c => letters.get(c) ?? c);
+/**
+ * What a name with Latin letters may hold of another script: all but what is written beside Latin (Han, kana, Hangul,
+ * Bopomofo) or by every script (digits, signs, marks).
+ */
+const BESIDE_LATIN = /[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}]/gu;
+/**
+ * A name's compared `form` without `BESIDE_LATIN` where most of its letters are Latin. Read on the form, look-alikes
+ * already folded: a name and one with a look-alike swapped in read the same, so "Mиша" (a Latin M) stays "Миша".
+ */
+const besideLatin = (form: string) => {
+  const latin = form.match(/\p{Script=Latin}/gu)?.length ?? 0, other = form.match(BESIDE_LATIN)?.filter(c => /\p{L}/u.test(c)).length ?? 0;
+  return latin > other ? form.replace(BESIDE_LATIN, "") : form;
+};
 /** `s` in small letters, each look-alike as its Latin letter, accents apart (NFD) so "Ё" is "Ë". */
 const lookalikeForm = (s: string) => foldLookalikes(foldLookalikes(s.normalize("NFD"), LOOKALIKE_CAPITALS).toLocaleLowerCase(), LOOKALIKE_SMALL);
 
@@ -47,11 +67,12 @@ const lookalikeForm = (s: string) => foldLookalikes(foldLookalikes(s.normalize("
  * letter of another alphabet drawn the same (`lookalikeForm`) nor the key's end a name already shows ("Alice
  * (…3r69cg)", isolated as `withKeyEnd` shows it or not), so "alice ", "Ali‍ce", "Аlice" (a Cyrillic А) and "Alice
  * (…k1p0aa)" are all "Alice". Look-alikes are folded both before NFKC (which turns Greek Ϲ into Σ) and after it (which
- * turns 𝚨 into Α). Only the comparison: the name is shown as chosen.
+ * turns 𝚨 into Α). A name mostly in Latin letters is read without what it has of another script (`besideLatin`), so
+ * "Miguelഠ" is "Miguel" too, whatever look-alike no list here holds. Only the comparison: the name is shown as chosen.
  */
-export const sameNameForm = (nick: string) => lookalikeForm(
-  lookalikeForm(nick).normalize("NFKC").replace(DRAWS_NOTHING, "").replace(/\s*\(\s*\.\.\.[^()]*\)\s*$/u, "").replace(/\s+/gu, " ").trim(),
-).normalize("NFC");
+export const sameNameForm = (nick: string) => besideLatin(lookalikeForm(
+  lookalikeForm(nick).normalize("NFKC").replace(DRAWS_NOTHING, "").replace(/\s*\(\s*\.\.\.[^()]*\)\s*$/u, ""),
+)).replace(/\s+/gu, " ").trim().normalize("NFC");
 
 /**
  * The app's own word for me in each language it speaks, which its lines about me start with ("You removed Bob",
@@ -72,16 +93,19 @@ export function othersName(name: string, t: Translate = english): string {
   return MY_WORD_FORMS.has(form) || form === wordForm(t("group.member.you")) || form === wordForm(t("chat.reply.you")) ? t("common.quotedName", { name }) : name;
 }
 
-/** `sameNamed` of a roster already read: a page names many of its rows, each by the same roster. */
-const sameNamedOf = new WeakMap<readonly object[], ReadonlySet<string>>();
+/** `sameNamed` of a roster already read, with the name of mine it was read with: a page names many of its rows, each by the same roster. */
+const sameNamedOf = new WeakMap<readonly object[], { myName: string; keys: ReadonlySet<string> }>();
+
+/** My name as the engine gives it to the other members: a member who takes it is told apart from me (`sameNamed`). */
+const myNick = () => engine.state?.settings.nick ?? "";
 
 /**
  * The keys of a roster whose name another key there shows too. Names are what each member says it is called, and
  * nothing makes them unique: anyone with a community's link can take its admin's. `myName`: mine, as the others see it.
  */
-export function sameNamed(members: readonly Pick<GroupMemberView, "key" | "me" | "nick">[], myName = ""): ReadonlySet<string> {
-  const known = myName ? undefined : sameNamedOf.get(members);
-  if (known) return known;
+export function sameNamed(members: readonly Pick<GroupMemberView, "key" | "me" | "nick">[], myName = myNick()): ReadonlySet<string> {
+  const known = sameNamedOf.get(members);
+  if (known?.myName === myName) return known.keys;
   const byName = new Map<string, Set<string>>();
   for (const m of members) {
     const nick = m.me ? myName : m.nick;
@@ -89,7 +113,7 @@ export function sameNamed(members: readonly Pick<GroupMemberView, "key" | "me" |
     if (form) byName.set(form, (byName.get(form) ?? new Set()).add(m.key));
   }
   const keys = new Set([...byName.values()].filter(same => same.size > 1).flatMap(same => [...same]));
-  if (!myName) sameNamedOf.set(members, keys);
+  sameNamedOf.set(members, { myName, keys });
   return keys;
 }
 
@@ -119,7 +143,7 @@ function shownName(nick: string): string {
  * an Arabic name's direction "محمد (…k1p0aa)" is laid out as "(k1p0aa…) محمد", the key's end read as its start. The
  * name is shown as `shownName` reads it, so the only key's end it shows is its own, right after the name.
  */
-const withKeyEnd = (nick: string, key: string) => `${shownName(nick)} \u2066(…${key.slice(-6)})\u2069`;
+export const withKeyEnd = (nick: string, key: string) => `${shownName(nick)} \u2066(…${key.slice(-6)})\u2069`;
 
 /** `sameNamed`: a member whose name another member shows too is told apart by the end of their key (`withKeyEnd`). */
 export const memberName = (m: { key: string; me: boolean; nick?: string }, t: Translate = english, sameNamed?: ReadonlySet<string>) =>
@@ -154,8 +178,8 @@ export function authorRoster<M extends Pick<GroupMemberView, "key" | "me" | "nic
   const author = members.find(m => m.key === key);
   const name = author ? !author.me && author.nick : formerNames?.[key];
   if (!name) return author ? [author] : [];
-  const form = knownNameForm(name);
-  return members.filter(m => m.key === key || (!m.me && m.nick && knownNameForm(m.nick) === form));
+  const form = knownNameForm(name), myName = myNick();
+  return members.filter(m => m.key === key || (m.me ? !!myName && knownNameForm(myName) === form : !!m.nick && knownNameForm(m.nick) === form));
 }
 
 /** `sameNameForm` of names already read: `authorRoster` reads a whole roster's on every engine state. */
@@ -177,8 +201,11 @@ function knownNameForm(nick: string): string {
  */
 export function formerName(group: FormerNamesOf, key: string, name: string): string {
   if (group.profile !== "community") return name;
-  const form = sameNameForm(name);
-  return group.members.some(m => !m.me && m.key !== key && m.nick && sameNameForm(m.nick) === form) ? withKeyEnd(name, key) : name;
+  const form = sameNameForm(name), myName = myNick();
+  return group.members.some(m => {
+    const nick = m.me ? myName : m.nick;
+    return m.key !== key && !!nick && sameNameForm(nick) === form;
+  }) ? withKeyEnd(name, key) : name;
 }
 
 /**

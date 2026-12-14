@@ -1,4 +1,4 @@
-import { MEMBER_KEY } from "@ghostly/core";
+import { MEMBER_KEY, RateWindow } from "@ghostly/core";
 import { isWorthlessMint } from "../shared/mints";
 import { groupPayLineId } from "../shared/groupPayNotes";
 import { paymentWireId } from "../shared/paymentIds";
@@ -21,6 +21,10 @@ const ID = /^[A-Za-z0-9_-]{8,64}$/;
 const RESEND = 32;
 /** Notes from others still waiting for their initiator, kept per group in memory only; the oldest go first. */
 export const WAITING = 256;
+/** Notes taken from one member of a group per minute; those that change nothing give their room back. */
+export const NOTES_PER_MINUTE = 64;
+/** Notes one member describes (its requests, its payments) kept per group: each is a line of the group's history. */
+export const MEMBER_NOTES = 1000;
 export const NOTE_ID = groupPayLineId;
 
 /** A `group-pay` frame, strictly: anything else is dropped. */
@@ -217,6 +221,8 @@ export interface GroupPaymentsHost {
   putMessage(message: StoredMessage): Promise<void>;
   /** The network of a federation this device joined ("bitcoin" for real money), for a record that names only its federation. */
   federationNetwork?(federation: string): string | undefined;
+  /** This device's clock, for the pace of each member's notes; Date.now when none. */
+  now?(): number;
 }
 
 /**
@@ -230,6 +236,13 @@ export function paymentsMembership(view: Pick<GroupView, "status" | "myKey" | "m
 
 /** The keys a note of mine names: one of them is mine as the member I was when I said it. */
 const named = (frame: GroupPayFrame): string[] => [frame.f, frame.to, ...(frame.by ? [frame.by] : [])];
+
+/** How many notes of `notes` `member` described: the lines of the group's history in its name. */
+const described = (notes: ReadonlyMap<string, GroupPayNote>, member: string): number => {
+  let count = 0;
+  for (const note of notes.values()) if (!note.undescribed && initiatorOf(note) === member) count++;
+  return count;
+};
 
 /** What the last pass saw of one record (`GroupPayments.author`): what it was, and where it sat. */
 interface Seen {
@@ -261,6 +274,8 @@ export class GroupPayments {
   private readonly notes = new Map<string, Map<string, GroupPayNote>>();
   /** Per group, the ids of others' notes still `undescribed`, oldest first. */
   private readonly waiting = new Map<string, Set<string>>();
+  /** Per `<group>\n<member>`, the notes taken from that member lately (`receive`). */
+  private readonly paces = new Map<string, RateWindow>();
   /** Counts the groups forgotten (`forget`): a pass under way asks again whether it is still in a group. */
   private forgotten = 0;
   /** Per group, how many times it was forgotten in this run: notes read from its history before that are not kept. */
@@ -291,15 +306,26 @@ export class GroupPayments {
   /** `every`: each pass says every record again, as the first of a run does (what the tests hold the others to). */
   constructor(private readonly host: GroupPaymentsHost, private readonly every = false) {}
 
-  /** A `group-pay` frame from the member an edge is pinned to. */
+  /**
+   * A `group-pay` frame from the member an edge is pinned to. Past `NOTES_PER_MINUTE` from one member, the rest are
+   * dropped (each member says its notes again when an edge opens); one that changes nothing gives its room back. A member
+   * that describes `MEMBER_NOTES` in a group already adds no more there.
+   */
   receive(groupId: string, author: string, raw: unknown): Promise<void> {
     return this.run(async () => {
       const frame = parseGroupPay(raw, groupId), membership = this.host.membership(groupId);
       if (!frame || !membership) return;
+      const paceKey = `${groupId}\n${author}`;
+      let pace = this.paces.get(paceKey);
+      if (!pace) this.paces.set(paceKey, pace = new RateWindow(NOTES_PER_MINUTE, 60_000, () => this.host.now?.() ?? Date.now()));
+      if (!pace.take()) return;
       const notes = await this.load(groupId);
       const { key, current } = noteFor(notes, frame.id, frame.k === "req" ? frame.to : frame.f);
       const next = mergeGroupPay(current, frame, author, membership.members);
-      if (next) await this.write(groupId, membership.me, { ...next, id: key }, notes);
+      if (!next) { pace.giveBack(); return; }
+      // A note the member describes now for the first time: one more line of the group's history in its name.
+      if (!next.undescribed && (!current || current.undescribed) && described(notes, author) >= MEMBER_NOTES) return;
+      await this.write(groupId, membership.me, { ...next, id: key }, notes);
     });
   }
 
@@ -332,6 +358,7 @@ export class GroupPayments {
   forget(groupId: string): void {
     this.notes.delete(groupId);
     this.waiting.delete(groupId);
+    for (const key of this.paces.keys()) if (key.startsWith(`${groupId}\n`)) this.paces.delete(key);
     this.ends.set(groupId, (this.ends.get(groupId) ?? 0) + 1);
     this.forgotten++;
     this.everything = true;
