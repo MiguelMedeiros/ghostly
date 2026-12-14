@@ -34,6 +34,7 @@ import { AttachmentSheet } from "./composer/AttachmentSheet";
 import { dragCarriesFiles, droppedFiles, pastedFiles, pasteIsPictureOnly, pasteKeepsFiles, pasteNamesFiles, pasteShowsNothing, PLATFORM_PASTE_FILES, platformDroppedFiles, platformPastedFiles, someNames, type PlatformFiles } from "../lib/pastedFiles";
 import { keepEditWords, keptEditPicks, keptEditWords } from "../lib/keptEdits";
 import { keepShareFor, onShareChange, peekShareFor, shareFiles, shareText, takeShareFor, type IncomingShare } from "../lib/incomingShare";
+import { SEARCH_STATUS_SETTLE_MS } from "./ui/SearchStatus";
 import { fitFieldHeight, useFieldFitsView } from "./composer/fieldHeight";
 import { useKeptOnScreen } from "./composer/keptOnScreen";
 import { useComposition } from "../hooks/useComposition";
@@ -243,6 +244,13 @@ export function MessageInput({
   const [dropsReading, setDropsReading] = useState(0);
   /** A share from the "Share to…" picker waits for this chat's edit to end: said by the edit bar. */
   const [shareWaits, setShareWaits] = useState(false);
+  /**
+   * When a share last landed here (its text in the draft, its files on the sheet), the focus with it. As in the picker
+   * it came from, Enter sends it only once it has settled: the press that picked the chat (a key held down, a double
+   * tap) never sends what nobody saw yet.
+   */
+  const sharedAt = useRef(0);
+  const shareSettling = () => Date.now() - sharedAt.current < SEARCH_STATUS_SETTLE_MS;
   const [dragging, setDragging] = useState<HTMLElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -722,6 +730,8 @@ export function MessageInput({
     }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
+      // A key held down sends once, not again with each repeat; a share just in waits to be seen.
+      if (e.repeat || shareSettling()) return;
       if (previewOpen) submitTranslated(); else handleSubmit();
     }
   };
@@ -901,7 +911,8 @@ export function MessageInput({
    */
   const offerShared = (share: IncomingShare) => {
     shareFiles(share).then((files) => {
-      if (files.length && !offerRef.current(files) && draftId) { keepShareFor(draftId, { title: "", text: "", url: "", files }); setShareWaits(true); }
+      if (files.length && offerRef.current(files)) sharedAt.current = Date.now();
+      else if (files.length && draftId) { keepShareFor(draftId, { title: "", text: "", url: "", files }); setShareWaits(true); }
     }, (error: unknown) => showToast(problemLine(error, t)));
   };
   const offerSharedRef = useRef(offerShared); offerSharedRef.current = offerShared;
@@ -1007,6 +1018,7 @@ export function MessageInput({
       setShareWaits(!!waiting && editing);
       if (!waiting || editing || (waiting.files.length && !canAttach && !fileUnavailable)) return;
       const share = takeShareFor(draftId)!;
+      sharedAt.current = Date.now();
       const shared = shareText(share);
       // Longer than the field takes, or than one message can be once in the draft (counted in bytes, as Send counts):
       // whole, as a text file on the sheet, where files can go.
@@ -1418,7 +1430,7 @@ export function MessageInput({
           }} />
       )}
       {sheetOpen && (
-        <AttachmentSheet files={attached} alert={toastBox} status={readingLine} returnFocus={textareaRef} onPaste={takePaste}
+        <AttachmentSheet files={attached} alert={toastBox} status={readingLine} returnFocus={textareaRef} onPaste={takePaste} settling={shareSettling}
           onRemove={(index) => setAttached((was) => was && was.length > 1 ? was.filter((_, i) => i !== index) : null)}
           onCancel={() => setAttached(null)}
           onSend={(caption) => void sendAttached(caption)} />
