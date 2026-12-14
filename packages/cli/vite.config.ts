@@ -191,7 +191,9 @@ export default defineConfig({
     // The wallet SDKs' WebAssembly files go beside the bundle.
     ssrEmitAssets: true,
     minify: false,
-    rollupOptions: { output: { entryFileNames: "ghostly.mjs", format: "es" } },
+    // The maps give `node --enable-source-maps` the src/ file and line of a stack frame; they leave out the sources'
+    // text, which no stack trace reads and was 70% of what npm installs for them (12.8 of 17.8 MB).
+    rollupOptions: { output: { entryFileNames: "ghostly.mjs", format: "es", sourcemapExcludeSources: true } },
   },
   // Breez's web build is bundled so its IndexedDB check can be rewritten (ON_NODE), and hyperdht so its patch ships
   // (HYPERDHT_BUNDLED).

@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useLocation } from "react-router-dom";
-import { ESCROW_LIMITS, ESCROW_MAINNET_ENABLED, cardLine, groupName } from "@ghostly/core";
+import { ESCROW_LIMITS, ESCROW_MAINNET_ENABLED, cardLine, groupName, stripHidden } from "@ghostly/core";
 import { engine } from "@ghostly/browser/platform/engine";
-import type { GroupMemberView, GroupView, LinkView } from "@ghostly/browser/shared/types";
+import type { GroupMemberView as EngineMemberView, GroupView as EngineGroupView, LinkView } from "@ghostly/browser/shared/types";
 import { SecretGuardDialog } from "../../components/SecretGuardDialog";
 import { useI18n } from "../../contexts/I18nContext";
 import { useAmountText } from "../../hooks/useAmountText";
 import { useAppNavigation } from "../../hooks/useAppNavigation";
 import { composingKey } from "../../hooks/useComposition";
+import { useFittedNameField } from "../../hooks/useGroupNameField";
 import { formatAmount } from "../../lib/amount";
 import { useEngineValue } from "../../lib/engineState";
+import { fitText } from "../../lib/fitText";
 import { focusInPlace } from "../../lib/focus";
-import { groupPath, groupRouteId, invitationRow, memberName, sameNamed } from "../../lib/groups";
+import { groupPath, groupRouteId, invitationRow, memberName, sameNameForm, sameNamed, withKeyEnd } from "../../lib/groups";
 import { contactName as chatName, usePeerChats } from "../../lib/identities";
 import { initial } from "../../lib/initial";
 import { isolate } from "../../lib/ownStatus";
@@ -20,7 +22,6 @@ import { contactTag } from "../../lib/publicKeyLabel";
 import { radioGroupKeys, radioTabStop } from "../../lib/radioGroup";
 import { Select } from "../../components/ui/Select";
 import { Button, Notice, chosenInForcedColors } from "../../components/wallet/ui";
-import { reducePlsMarketListings } from "./codec";
 import type { StudioChatContext } from "./PlsEscrowStudio";
 import type { StudioTranslate } from "./i18n";
 import type { Language } from "../../lib/settings";
@@ -28,7 +29,10 @@ import type { Language } from "../../lib/settings";
 type ContactLink = Pick<
   LinkView,
   "id" | "label" | "peerNick" | "peerPubKeyZ32" | "profile" | "groups" | "dataLink" | "blocked"
->;
+> & {
+  /** The chat stopped as the contact's key changed (WISP 400): nothing goes to them until the person acts. */
+  keyChanged: boolean;
+};
 
 const pickContactLink = ({
   id,
@@ -39,6 +43,7 @@ const pickContactLink = ({
   groups,
   dataLink,
   blocked,
+  pairing,
 }: LinkView): ContactLink => ({
   id,
   label,
@@ -48,6 +53,28 @@ const pickContactLink = ({
   groups,
   dataLink,
   blocked,
+  keyChanged: !!pairing?.keyMismatch,
+});
+
+/** What this view reads of a group member: who they are and what they are called, not whether they are online. */
+type GroupMemberView = Pick<EngineMemberView, "key" | "me" | "nick">;
+/**
+ * What this view reads of a group: a member typing, a message or a member coming online changes none of it, so the
+ * form is not drawn again (nor its mediator choices walked again) for every other group's activity.
+ */
+type GroupView = Pick<EngineGroupView, "id" | "name" | "status" | "canSend" | "invitation" | "invited" | "memberLinks"> & {
+  members: GroupMemberView[];
+};
+
+const pickPaymentGroup = ({ id, name, status, canSend, invitation, invited, memberLinks, members }: EngineGroupView): GroupView => ({
+  id,
+  name,
+  status,
+  canSend,
+  invitation,
+  invited,
+  memberLinks,
+  members: members.map(({ key, me, nick }) => ({ key, me, nick })),
 });
 
 const AMOUNT_PRESETS = [25_000, 50_000, 100_000] as const;
@@ -97,10 +124,16 @@ function stripUnsafeFormatChars(raw: string): string {
     .trim();
 }
 
+/**
+ * The description's length as the engine counts a card's title (`cleanLine`): code points, once the hidden characters
+ * it drops are gone, so 🎨 is one and 👍🏽 two. UTF-16 units counted 🎨 as two: 60 of them filled a field of 120.
+ */
+const titleLength = (raw: string) => [...stripHidden(raw)].length;
+const fitsTitle = (raw: string) => titleLength(raw) <= ESCROW_LIMITS.maxTitleChars;
+
+/** The card's title: the description on one line, cut between whole characters (`fitText`) at no more than the engine keeps. */
 function cleanSingleLineTitle(raw: string): string {
-  const cut = stripUnsafeFormatChars(raw).slice(0, ESCROW_LIMITS.maxTitleChars);
-  // A cut between the two halves of an emoji would leave a broken character at the end.
-  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
+  return fitText(stripUnsafeFormatChars(raw), fitsTitle);
 }
 
 function cleanGroupTitle(raw: string, fallback: string): string {
@@ -113,13 +146,11 @@ function cleanGroupTitle(raw: string, fallback: string): string {
 
 export function ProtectedPaymentView({
   chat,
-  marketEntries,
   onClose,
   s,
   language,
 }: {
   chat?: StudioChatContext | null;
-  marketEntries: readonly unknown[];
   onClose: () => void;
   s: StudioTranslate;
   language: Language;
@@ -133,12 +164,12 @@ export function ProtectedPaymentView({
   const descCountId = useId();
   const groupSelectId = useId();
 
-  const groups = useEngineValue((st) => st?.groups);
+  const groups = useEngineValue((st) => st?.groups.map(pickPaymentGroup));
   const links = useEngineValue((st) => st?.links.map(pickContactLink));
   const myNick = useEngineValue((st) => st?.settings.nick);
   const peerChats = usePeerChats(Boolean(links?.length), links);
 
-  const contactDisplayName = useCallback(
+  const baseContactName = useCallback(
     (link: ContactLink): string =>
       chatName(peerChats.get(link.peerPubKeyZ32)) ||
       link.label ||
@@ -160,9 +191,37 @@ export function ProtectedPaymentView({
   );
 
   const pairedContacts = useMemo<ContactLink[]>(
-    () => (links ?? []).filter((l) => !l.id.startsWith("group:") && !l.blocked && Boolean(l.peerPubKeyZ32)),
+    () => (links ?? []).filter((l) => !l.id.startsWith("group:") && !l.blocked && !l.keyChanged && Boolean(l.peerPubKeyZ32)),
     [links],
   );
+
+  // Names are what each contact says it is called: two that show the same one are told apart by the end of their key.
+  const contactDisplayName = useMemo(() => {
+    const byForm = new Map<string, number>();
+    for (const c of pairedContacts) {
+      const form = sameNameForm(baseContactName(c));
+      byForm.set(form, (byForm.get(form) ?? 0) + 1);
+    }
+    return (link: ContactLink): string => {
+      const name = baseContactName(link);
+      return (byForm.get(sameNameForm(name)) ?? 0) > 1 ? withKeyEnd(name, link.peerPubKeyZ32) : name;
+    };
+  }, [pairedContacts, baseContactName]);
+
+  // The member keys of contacts I blocked, in any group: never a mediator, offered or by default.
+  const blockedMemberKeys = useMemo(() => {
+    const keys = new Set<string>();
+    const blockedIds = new Set<string>();
+    for (const l of links ?? []) {
+      if (!l.blocked) continue;
+      blockedIds.add(l.id);
+      if (l.peerPubKeyZ32) keys.add(l.peerPubKeyZ32);
+    }
+    for (const g of groups ?? []) {
+      for (const [linkId, key] of Object.entries(g.memberLinks ?? {})) if (blockedIds.has(linkId)) keys.add(key);
+    }
+    return keys;
+  }, [links, groups]);
 
   // Determine active context: explicit group chat, explicit 1:1 chat, or standalone (#/apps)
   const routeGrpId = groupRouteId(location.pathname);
@@ -194,17 +253,6 @@ export function ProtectedPaymentView({
       )
     : Boolean(activeGroup && activeGroup.members.filter((m) => !m.me).length >= 2);
   const useContactFlow = !explicitGroupId && !useGroupRoster && (isExplicitOneToOne || pairedContacts.length > 0);
-
-  const verifiedMarketPeers = useMemo(() => {
-    const set = new Set<string>();
-    if (!useGroupRoster) return set;
-    for (const listing of reducePlsMarketListings(marketEntries)) {
-      if (listing.listingType === "arbitrator" && listing.ghostlyPeer) {
-        set.add(listing.ghostlyPeer);
-      }
-    }
-    return set;
-  }, [useGroupRoster, marketEntries]);
 
   // ---- Group Roster State ----
   const groupOtherMembers = useMemo<GroupMemberView[]>(
@@ -240,13 +288,9 @@ export function ProtectedPaymentView({
 
   const groupArbChoices = useMemo<GroupArbChoice[]>(() => {
     if (!useGroupRoster || !activeSellerMember) return [];
-    const remaining = groupOtherMembers.filter((m) => m.key !== activeSellerMember.key);
-    const sorted = [...remaining].sort((a, b) => {
-      const aVer = verifiedMarketPeers.has(a.key) ? 0 : 1;
-      const bVer = verifiedMarketPeers.has(b.key) ? 0 : 1;
-      return aVer - bVer;
-    });
-    const choices: GroupArbChoice[] = sorted.map((m) => ({
+    // Roster order: a market listing is signed only by its own sender, so it never puts a member first.
+    const remaining = groupOtherMembers.filter((m) => m.key !== activeSellerMember.key && !blockedMemberKeys.has(m.key));
+    const choices: GroupArbChoice[] = remaining.map((m) => ({
       id: `member:${m.key}`,
       label: memberName(m, t, groupDupes),
       arbitratorPeer: m.key,
@@ -257,7 +301,7 @@ export function ProtectedPaymentView({
       arbitratorPeer: undefined,
     });
     return choices;
-  }, [useGroupRoster, activeSellerMember, groupOtherMembers, verifiedMarketPeers, t, groupDupes, s]);
+  }, [useGroupRoster, activeSellerMember, groupOtherMembers, blockedMemberKeys, t, groupDupes, s]);
 
   const [selectedGroupArbId, setSelectedGroupArbId] = useState<string>("");
   const activeGroupArb = useMemo<GroupArbChoice | undefined>(() => {
@@ -296,7 +340,7 @@ export function ProtectedPaymentView({
       if (!sellerMemberKey || !grp.members.some((m) => m.key === sellerMemberKey)) continue;
       const dupes = sameNamed(grp.members, myNick ?? "");
       for (const m of grp.members) {
-        if (m.me || m.key === sellerMemberKey) continue;
+        if (m.me || m.key === sellerMemberKey || blockedMemberKeys.has(m.key)) continue;
         const mLabel = memberName(m, t, dupes);
         out.push({
           id: `shared:${grp.id}:${m.key}`,
@@ -348,7 +392,7 @@ export function ProtectedPaymentView({
       kind: "invite-later",
     });
     return out;
-  }, [useContactFlow, activeContactSeller, eligibleGroups, pairedContacts, myNick, t, s, contactDisplayName]);
+  }, [useContactFlow, activeContactSeller, eligibleGroups, pairedContacts, blockedMemberKeys, myNick, t, s, contactDisplayName]);
 
   const [selectedContactArbId, setSelectedContactArbId] = useState<string>("");
   const activeContactArb = useMemo<OneToOneArbChoice | undefined>(() => {
@@ -360,6 +404,8 @@ export function ProtectedPaymentView({
   const [rawAmountDigits, setRawAmountDigits] = useState<string>("50000");
   const amountField = useAmountText(rawAmountDigits, setRawAmountDigits, language, 0, t);
   const [description, setDescription] = useState<string>("");
+  // Kept to the 120 characters the card's title holds, cut between whole characters: maxLength counted UTF-16 units.
+  const descriptionField = useFittedNameField(description, setDescription, fitsTitle);
   const [submitting, setSubmitting] = useState(false);
   // A title of its own when the app can say what went wrong; the engine's English behind the ⓘ.
   const [submitError, setSubmitError] = useState<{ title?: string; details?: string } | null>(null);
@@ -367,11 +413,14 @@ export function ProtectedPaymentView({
   const createdGroupRef = useRef<{ key: string; groupId: string } | null>(null);
   const [waiting, setWaiting] = useState<WaitingProposal | null>(null);
   const invitedSeenRef = useRef(new Set<string>());
+  const editsRef = useRef(0);
   const waitingGroup = waiting ? groups?.find((g) => g.id === waiting.groupId) : undefined;
   const waitingFor = waiting ? waiting.invitees.filter((invitee) => !memberKeyOf(waitingGroup, invitee.linkId)) : [];
 
-  // An edit while it waits stops the wait: the next press sends what the form says now, in the same group.
+  // An edit while it waits, or while the press still makes the group or invites, stops it: the next press sends what
+  // the form says now, in the same group.
   useEffect(() => {
+    editsRef.current += 1;
     setSubmitError(null);
     setWaiting(null);
   }, [rawAmountDigits, amountField.text, description, selectedGroupId, selectedSellerMemberKey, selectedGroupArbId, selectedContactSellerId, selectedContactArbId]);
@@ -397,7 +446,9 @@ export function ProtectedPaymentView({
   const hasParticipants = useGroupRoster ? Boolean(activeGroup && activeSellerMember) : Boolean(activeContactSeller);
   // The card's title is the description on one line: the engine refuses one of only joiners, fillers or marks.
   const titleShows = cardLine(cleanSingleLineTitle(trimmedDescription), Infinity) !== undefined;
-  const canSubmit = Boolean(!chat?.blocked && hasParticipants && amountValid && titleShows);
+  // A chat stopped on a key change takes nothing either, as its composer's + → Protected Payment.
+  const chatKeyChanged = Boolean(chat?.linkId && links?.find((l) => l.id === chat.linkId)?.keyChanged);
+  const canSubmit = Boolean(!chat?.blocked && !chatKeyChanged && hasParticipants && amountValid && titleShows);
 
   const reusableSharedGroup = useMemo<GroupView | undefined>(() => {
     if (!useContactFlow || !activeContactSeller) return undefined;
@@ -483,6 +534,7 @@ export function ProtectedPaymentView({
     }
     setSubmitting(true);
     setSubmitError(null);
+    const press = editsRef.current;
 
     try {
       const title = cleanSingleLineTitle(trimmedDescription);
@@ -550,6 +602,11 @@ export function ProtectedPaymentView({
             }
           }
 
+          // The form changed while the group was made or the invitations went out: what was pressed is not sent.
+          if (editsRef.current !== press) {
+            setSubmitting(false);
+            return;
+          }
           const freshGroup = engine.state?.groups.find((g) => g.id === targetGroupId);
           if (invitees.some((invitee) => !memberKeyOf(freshGroup, invitee.linkId))) {
             invitedSeenRef.current = new Set();
@@ -1004,7 +1061,7 @@ export function ProtectedPaymentView({
           </label>
           <span id={descCountId} data-testid="pls-protected-description-count" className="shrink-0 text-xs text-text-muted tabular-nums">
             {s("simple.descriptionCount", {
-              count: formatAmount(description.length, language),
+              count: formatAmount(titleLength(description), language),
               max: formatAmount(ESCROW_LIMITS.maxTitleChars, language),
             })}
           </span>
@@ -1015,11 +1072,13 @@ export function ProtectedPaymentView({
           type="text"
           dir="auto"
           required
-          maxLength={ESCROW_LIMITS.maxTitleChars}
           aria-describedby={descCountId}
           placeholder={s("simple.descriptionPlaceholder")}
           value={description}
-          onChange={(e) => setDescription(e.target.value)}
+          ref={descriptionField.ref}
+          onChange={descriptionField.onChange}
+          onCompositionStart={descriptionField.onCompositionStart}
+          onCompositionEnd={descriptionField.onCompositionEnd}
           className="w-full min-w-0 bg-transparent text-sm sm:text-base font-medium text-text-primary placeholder-text-muted focus:outline-none"
         />
       </section>

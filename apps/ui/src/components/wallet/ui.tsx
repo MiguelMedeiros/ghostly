@@ -16,9 +16,10 @@ export { Notice };
  * Forced colors (Windows high contrast) replace every background with the page's, so a track and knob drawn by colour
  * alone vanish there. In that mode only, both are drawn in system colours: an outlined track with a ButtonText knob when
  * off, a Highlight track with a HighlightText knob when on. The knob moves in by the border's pixel so it stays centred.
+ * Right to left the knob starts at the right end and is on at the left, as the connection panel's switch (index.css).
  */
 const switchTrack = (checked: boolean) => `relative w-12 h-6 rounded-full transition-colors shrink-0 ${checked ? "bg-accent" : "bg-switch-off"} forced-colors:forced-color-adjust-none forced-colors:border forced-colors:border-[color:ButtonText] ${checked ? "forced-colors:bg-[color:Highlight]" : "forced-colors:bg-[color:Canvas]"}`;
-const SwitchKnob = ({ checked }: { checked: boolean }) => <span className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white transition-transform ${checked ? "translate-x-6" : "translate-x-0"} forced-colors:top-[3px] forced-colors:left-[3px] ${checked ? "forced-colors:bg-[color:HighlightText]" : "forced-colors:bg-[color:ButtonText]"}`} />;
+const SwitchKnob = ({ checked }: { checked: boolean }) => <span className={`absolute top-1 start-1 w-4 h-4 rounded-full bg-white transition-transform ${checked ? "translate-x-6 rtl:-translate-x-6" : "translate-x-0"} forced-colors:top-[3px] forced-colors:start-[3px] ${checked ? "forced-colors:bg-[color:HighlightText]" : "forced-colors:bg-[color:ButtonText]"}`} />;
 
 /**
  * The chosen option of a row of choices in forced colors, where its `bg-accent` is replaced by the page's background
@@ -56,8 +57,9 @@ export function SwitchLook({ checked, className = "", testId }: { checked: boole
 }
 
 /**
- * One choice among a few. `compact`: the smaller one for a page header. Wraps when the options do not fit. On a phone
- * a tap lands on 44 px of an option's height (`tap-target`), drawn 32 px tall. A radio
+ * One choice among a few. `compact`: the smaller one for a page header. Wraps when the options do not fit; an option
+ * wider than its row (a long label, a phone at a larger text size) wraps its words, as Button does, and stays on the
+ * screen. On a phone a tap lands on 44 px of an option's height (`tap-target`), drawn 32 px tall. A radio
  * group: one Tab stop (the chosen option), the arrows, Home and End move; Space or Enter chooses, since choosing may be
  * an action (a wallet's network replaces the wallet).
  */
@@ -67,7 +69,7 @@ export function Segmented<T extends string>({ options, value, onChange, label, d
     <div role="radiogroup" aria-label={label} onKeyDown={radioGroupKeys} className="flex flex-wrap gap-1 bg-surface-alt rounded-lg p-1 max-w-full">
       {options.map((option, i) => (
         <button key={option.value} type="button" role="radio" aria-checked={value === option.value} tabIndex={i === stop ? 0 : -1} disabled={disabled && value !== option.value} onClick={() => { if (option.value !== value) onChange(option.value); }}
-          className={`${compact ? "px-2.5 min-h-8 text-[13px]" : "px-3 min-h-8 text-sm"} tap-target whitespace-nowrap rounded-md transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${value === option.value ? `bg-accent text-on-accent font-medium ${chosenInForcedColors}` : "text-text-secondary hover:text-text-primary"}`}>
+          className={`${compact ? "px-2.5 min-h-8 text-[13px]" : "px-3 min-h-8 text-sm"} py-1 tap-target max-w-full break-words rounded-md transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${value === option.value ? `bg-accent text-on-accent font-medium ${chosenInForcedColors}` : "text-text-secondary hover:text-text-primary"}`}>
           {option.label}
         </button>
       ))}
@@ -91,12 +93,13 @@ const BUTTON = {
  * focus leaves (FocusSafeButton).
  * Its words stay on one line while they fit, and it never shrinks for its neighbours (it was `whitespace-nowrap`): one
  * wider than its box (a long label, a phone at a larger text size) wraps them, and stays on the screen.
+ * 44 px tall on any touch screen (`touch:`), a phone on its side or a tablet (768 px wide or more) as well.
  */
 export function Button({ variant = "secondary", className = "", loading = false, disabled, onClick, children, ...props }: React.ComponentPropsWithRef<"button"> & { variant?: keyof typeof BUTTON; loading?: boolean }) {
   return (
     <FocusSafeButton type="button" {...props} disabled={disabled && !loading} aria-disabled={loading || props["aria-disabled"] || undefined} aria-busy={loading || undefined} data-loading={loading || undefined}
       onClick={(e) => { if (loading) e.preventDefault(); else onClick?.(e); }}
-      className={`px-4 py-2 min-h-10 max-md:min-h-11 shrink-0 max-w-full break-words rounded-lg text-sm transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed data-[loading]:opacity-80 data-[loading]:cursor-progress ${BUTTON[variant]} ${className}`}>
+      className={`px-4 py-2 min-h-10 touch:min-h-11 shrink-0 max-w-full break-words rounded-lg text-sm transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed data-[loading]:opacity-80 data-[loading]:cursor-progress ${BUTTON[variant]} ${className}`}>
       {loading ? <span className="inline-flex items-center gap-2"><Spinner />{children}</span> : children}
     </FocusSafeButton>
   );

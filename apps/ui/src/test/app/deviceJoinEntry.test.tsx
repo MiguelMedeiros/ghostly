@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeviceInvite, turnName } from "@ghostly/core";
 import type { EnrollView } from "@ghostly/browser/devices/enroll";
 import type { DeviceSetView } from "@ghostly/browser/devices/links";
+import { AccountBar } from "../../components/AccountBar";
 import { JoinDialog } from "../../components/JoinDialog";
 import { ProfileSwitcherMenu } from "../../components/ProfileSwitcher";
 import { Sidebar } from "../../components/Sidebar";
@@ -21,7 +22,7 @@ import { askNameIn, nameStepPending } from "../../lib/nameStep";
 import { hashPassword } from "../../lib/settings";
 import { listSessions } from "../../lib/storage";
 import { appLinkOrigin } from "../../lib/url";
-import { fakeEngine } from "../fakeEngine";
+import { fakeEngine, groupView } from "../fakeEngine";
 import { renderApp } from "../render";
 
 // covers: devices.enroll
@@ -57,7 +58,7 @@ function catchReload() {
   return reload;
 }
 
-const phone = () => vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: query === "(max-width: 767px)", media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false }));
+const phone = () => vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: query === "(width < 768px)", media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false }));
 const asPixel = () => Object.defineProperty(navigator, "userAgent", { configurable: true, value: PIXEL });
 
 /** The one screen, once it shows. */
@@ -89,6 +90,17 @@ describe("I already use Ghostly", () => {
     expect(screen.queryByTestId("sidebar-already")).toBeNull();
     await user.click(screen.getByTestId("home-already"));
     expect(screen.getByTestId("device-join-restore")).toHaveTextContent("Restore a backup");
+  });
+
+  it("the home pane leaves it out in a profile whose only chats are groups or communities, and while its groups load", () => {
+    fakeEngine.update({ groupsLoaded: undefined, groups: [] });
+    renderApp(<Providers><Home /></Providers>);
+    expect(screen.queryByTestId("home-already")).toBeNull();
+    act(() => fakeEngine.update({ groupsLoaded: true, groups: [groupView({ id: "g1", status: "active" })] }));
+    expect(screen.queryByTestId("home-already")).toBeNull();
+    // Loaded with none: a fresh profile again.
+    act(() => fakeEngine.update({ groups: [] }));
+    expect(screen.getByTestId("home-already")).toBeInTheDocument();
   });
 
   it("the scanner reads the link, and the one screen names the profile, with the device's name and one button; a fresh profile joins here", async () => {
@@ -170,6 +182,15 @@ describe("in a profile that holds something", () => {
     await waitFor(() => expect(reload).toHaveBeenCalled());
   });
 
+  it("keeps the profile's own direction in the one screen's title, in Arabic", async () => {
+    fakeEngine.on("deviceEnrollReady", () => "ready");
+    renderApp(<JoinProfileDialog request={{ code: code(), profile: "Work (2)" }} onClose={() => {}} onRestore={() => {}} />, { language: "ar" });
+    await oneScreen();
+    const title = screen.getByTestId("device-join").querySelector("h2")!;
+    expect([...title.querySelectorAll("bdi")].map((bdi) => bdi.textContent)).toEqual(["Work (2)"]);
+    expect(title).toHaveTextContent("أضف هذا الكمبيوتر إلى «Work (2)»");
+  });
+
   it("an app with one profile only says the profile is in use: there is nowhere else to put the code", async () => {
     fakeEngine.features = { ...fakeEngine.features, profiles: false };
     fakeEngine.on("deviceEnrollReady", () => "in-use");
@@ -218,6 +239,25 @@ describe("every route lands on the one screen", () => {
     expect(sessionStorage.getItem(JOIN_REQUEST)).toBeNull();
   });
 
+  it("closing that scanner gives the keyboard focus back to the switcher's button, not the page", async () => {
+    fakeEngine.features = { ...fakeEngine.features, profiles: true };
+    try {
+      const { user } = renderApp(<><AccountBar /><JoinHost /></>);
+      screen.getByTestId("account-profile").focus();
+      await user.keyboard("{Enter}");
+      (await screen.findByTestId("profile-switcher-join")).focus();
+      await user.keyboard("{Enter}");
+      expect(await screen.findByRole("button", { name: "Paste from clipboard" })).toHaveFocus();
+      // Close and Escape (the <dialog>'s cancel, which happy-dom does not send) end the same way.
+      screen.getByRole("button", { name: "Close" }).focus();
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Paste from clipboard" })).toBeNull());
+      expect(screen.getByTestId("account-profile")).toHaveFocus();
+    } finally {
+      fakeEngine.features = { ...fakeEngine.features, profiles: false };
+    }
+  });
+
   it("is under New profile in the profile list, where profiles can be made", async () => {
     const { user } = renderApp(<><Profile /><JoinHost /></>);
     await user.click(screen.getByTestId("profile-join-another"));
@@ -263,7 +303,7 @@ describe("every route lands on the one screen", () => {
     const { user } = renderApp(<DevicesSection />);
     const row = await screen.findByTestId("device-add-full");
     expect(row).toHaveTextContent("This profile has 4 devices, the most it can have.");
-    expect(within(row).getByTestId("device-add-open")).toBeDisabled();
+    expect(within(row).getByTestId("device-add-open")).toHaveAttribute("aria-disabled", "true");
     await user.click(within(row).getByRole("button", { name: "More info" }));
     expect(row).toHaveTextContent("To add another, remove one first: open its menu below and choose Remove.");
   });

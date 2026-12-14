@@ -90,8 +90,36 @@ describe("the emoji search and names in the app's language", () => {
         expect(at(word!, language, native!), `${word} in ${language}`).toBeLessThan(5);
       }
     }
-    // A tie goes to the app's language: in French a "car" is a coach.
-    expect(searchEmoji("car", "fr")[0]).toBe(emojiOf("🚍"));
+    // A tie goes to the app's language: in French a "car" is a coach, right after 🚗, whose English id is "car", and
+    // ahead of words that only start with it ("carrot", "carousel") and of the English "car" in 🚙's keywords.
+    expect(at("car", "fr", "🚍")).toBeGreaterThanOrEqual(0);
+    expect(at("car", "fr", "🚍")).toBeLessThan(2);
+    expect(at("car", "fr", "🚍")).toBeLessThan(at("car", "fr", "🚙"));
+    // Nor does an English word that only starts with what was typed come before a whole word of the app's language.
+    await loadEmojiNames("es");
+    expect(at("mar", "es", "🌊"), "mar in es").toBe(0);
+    expect(at("lar", "pt", "🏠"), "lar in pt").toBe(0);
+  });
+
+  it("puts the emoji whose English name starts with the English word typed near the top in every language", async () => {
+    // 🥳 is "partying_face", 😪 "sleepy", 🎏 "flags": a word only inside their keywords ("party", "sleep") ranked
+    // above them, and every country's "flag" pushed 🎏 past the end of the results.
+    for (const language of ["pt", "es", "it", "fr", "ar", "ja", "zh"] as const) {
+      await loadEmojiNames(language);
+      expect(searchEmoji("party", language)[0], `party in ${language}`).toBe(emojiOf("🥳"));
+      expect(searchEmoji("sleep", language).slice(0, 3), `sleep in ${language}`).toContain(emojiOf("😪"));
+      expect(searchEmoji("flag", language).slice(0, 3), `flag in ${language}`).toContain(emojiOf("🎏"));
+    }
+  });
+
+  it("puts the emoji an English word names first in English, as in the other languages", () => {
+    // In English every match tied and only where the word first appeared ranked it: "car" found 🥕 Carrot first, "sun"
+    // 😎, "moon" 🥮 Moon Cake, and ❤️ came 7th for "heart". (🌔's id is "moon".)
+    for (const [word, native] of [["car", "🚗"], ["sun", "☀️"], ["heart", "❤️"], ["moon", "🌔"]]) {
+      expect(searchEmoji(word!, "en")[0], word).toBe(emojiOf(native!));
+    }
+    expect(searchEmoji("rain", "en").slice(0, 3)).not.toContain(emojiOf("🧠"));
+    expect(searchEmoji("party", "en")[0]).toBe(emojiOf("🥳"));
   });
 
   it("still puts the app language's own words first in Japanese and Chinese, where they are not split by spaces", async () => {
@@ -103,6 +131,29 @@ describe("the emoji search and names in the app's language", () => {
     expect(top("心", "zh", 3)).toContain(heart());
     expect(top("笑", "ja", 3)).toEqual(expect.arrayContaining([emojiOf("😆"), emojiOf("🤣")]));
     expect(top("笑", "zh", 2)).toEqual([emojiOf("🤣"), emojiOf("😂")]);
+  });
+
+  it("finds Japanese words typed in hiragana, as an input method shows them before they are converted, and in katakana", async () => {
+    // CLDR writes "ネコ" and "ハート" in katakana and "いいね" in hiragana: the field holds "ねこ" until it is converted.
+    await loadEmojiNames("ja");
+    expect(searchEmoji("ねこ", "ja").slice(0, 3)).toEqual(expect.arrayContaining([emojiOf("🐈"), emojiOf("🐱")]));
+    expect(searchEmoji("はーと", "ja")).toEqual(searchEmoji("ハート", "ja"));
+    expect(searchEmoji("ﾈｺ", "ja")).toEqual(searchEmoji("ねこ", "ja"));
+    expect(searchEmoji("イイネ", "ja")).toContain(emojiOf("👍"));
+    // The voicing marks still tell words apart.
+    expect(searchEmoji("ばーと", "ja")).not.toContain(heart());
+  });
+
+  it("finds Arabic words typed with Arabic-Indic digits, ه for ة and ي for ى, as many type them", async () => {
+    // CLDR writes "قطة" and "مستشفى", the keycaps and 💯 with ASCII digits: "قطه", "مستشفي" and "١٠٠" found nothing.
+    await loadEmojiNames("ar");
+    expect(searchEmoji("١٠٠", "ar")[0]).toBe(emojiOf("💯"));
+    expect(searchEmoji("٣", "ar")).toContain(emojiOf("3️⃣"));
+    expect(searchEmoji("قطه", "ar")).toEqual(searchEmoji("قطة", "ar"));
+    expect(searchEmoji("قطه", "ar")[0]).toBe(emojiOf("🐈"));
+    expect(searchEmoji("قبله", "ar")).toEqual(searchEmoji("قبلة", "ar"));
+    expect(searchEmoji("قبله", "ar")).not.toEqual([]);
+    expect(searchEmoji("مستشفي", "ar")).toContain(emojiOf("🏥"));
   });
 
   it("has a name for every emoji of the set in every language (npm run sync:emoji-names after updating either)", () => {

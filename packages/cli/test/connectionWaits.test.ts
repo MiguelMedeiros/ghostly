@@ -102,3 +102,24 @@ describe("a wait whose client's connection closed", () => {
     expect(f.held()).toBe(0);
   });
 });
+
+describe("a send --wait that ends short on a message that waits", () => {
+  /** A daemon whose message waits with the engine's reason (no relay took it), as it stays while every relay is down. */
+  const waiting = (deliveryError: string | undefined) => {
+    const hub = { onState: () => () => {}, onEvent: () => () => {} };
+    const engine = { chatView: () => ({ id: "c1", peerParticipationKey: "k" }), getMessage: async () => ({ id: "m1", delivery: "waiting", deliveryError }) };
+    return { mode: "daemon", hub, runtime: { server: { node: engine } } } as unknown as ApiContext;
+  };
+  const reason = "No relay took it, so it has not left this device. It is sent by itself once one does.";
+
+  it.each(["sent", "delivered"] as const)("--wait %s says why it waits, its fields as before", async (target) => {
+    const error = await waitForMessage(waiting(reason), "c1", "m1", target, 50).catch((e: { code: string; message: string; details: unknown }) => e);
+    expect(error).toMatchObject({ code: "timeout", details: { messageId: "m1", delivery: "waiting" } });
+    expect((error as { message: string }).message).toBe(`Timed out after 0 s: the message is waiting and still goes by itself while this profile is online. ${reason}`);
+  });
+
+  it("one that waits with no reason keeps its words", async () => {
+    const error = await waitForMessage(waiting(undefined), "c1", "m1", "sent", 50).catch((e: { message: string }) => e);
+    expect((error as { message: string }).message).toBe("Timed out after 0 s: the message is waiting and still goes by itself while this profile is online");
+  });
+});

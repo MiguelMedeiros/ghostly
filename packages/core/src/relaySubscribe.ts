@@ -1,4 +1,5 @@
-import { isZ32Key, toBase64, utf8Decode } from "./bytes";
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { fromZ32, isZ32Key, toBase64, utf8Decode } from "./bytes";
 import { parseRelayPayload, PKARR_FUTURE_SKEW_MS, RELAY_PAYLOAD_MAX_BYTES, type SignedPacket } from "./pkarr";
 import { DEFAULT_RELAYS, normalizeRelayUrl } from "./relay";
 
@@ -333,6 +334,20 @@ export type VerifyPushFrameResult =
         | "invalid_signature";
     };
 
+const pushableKeys = new Map<string, boolean>();
+const PUSHABLE_KEYS_MAX = 4_096;
+
+/** Whether a relay takes `pubKeyZ32` in a `subscribe`: a canonical Ed25519 point (y < p) not of small order. */
+function isPushableKey(pubKeyZ32: string): boolean {
+  let fit = pushableKeys.get(pubKeyZ32);
+  if (fit === undefined) {
+    try { fit = !ed25519.Point.fromBytes(fromZ32(pubKeyZ32), false).isSmallOrder(); } catch { fit = false; }
+    if (pushableKeys.size >= PUSHABLE_KEYS_MAX) pushableKeys.clear();
+    pushableKeys.set(pubKeyZ32, fit);
+  }
+  return fit;
+}
+
 /**
  * Validates an incoming untrusted push update payload before delivery:
  * canonical 52-char z-base-32 key, active subscription membership, canonical u64 `seq`,
@@ -461,6 +476,9 @@ interface RelayConn {
  * strict per-key monotonic `seq` guard, and caches non-push relays (`404`/`405`/`501`/`426`) without tripping breakers.
  */
 export class RelayPushSubscriber {
+  /** @internal Total characters scanned by `findLineBreak`, used by tests to assert `O(n)` SSE line assembly without wall-clock flakes. */
+  static sseLineScanChars = 0;
+
   private relays: string[] = [];
   private readonly watched = new Map<string, Set<RelayPushCallback>>();
   private readonly highestSeq = new Map<string, bigint>();
@@ -616,7 +634,9 @@ export class RelayPushSubscriber {
     if (options?.knownSeq !== undefined) {
       this.recordKnownSeq(pubKeyZ32, options.knownSeq);
     }
-    if (this.closed) {
+    // A key no relay accepts (not an Ed25519 point, small order, y >= p) can't be pushed, and a relay refuses the whole
+    // `subscribe` it comes in: sent with the others, it kept every key of the socket unpushed. It is read by polling.
+    if (this.closed || !isPushableKey(pubKeyZ32)) {
       return () => {};
     }
     let callbacks = this.watched.get(pubKeyZ32);
@@ -1509,7 +1529,8 @@ export class RelayPushSubscriber {
       if (response.status !== 200) {
         retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"), this.now());
         if (response.status === 429) {
-          await this.inspectSse429Cap(conn, response);
+          await this.inspectSse429Cap(conn, response, abort.signal);
+          if (conn.generation !== gen || this.closed) return;
         } else {
           void response.body?.cancel().catch(() => {});
         }
@@ -1559,11 +1580,12 @@ export class RelayPushSubscriber {
     this.scheduleReconnect(conn, retryAfterMs);
   }
 
-  private async inspectSse429Cap(conn: RelayConn, response: Response): Promise<void> {
+  private async inspectSse429Cap(conn: RelayConn, response: Response, signal: AbortSignal): Promise<void> {
     try {
       if (!response.body) return;
       const reader = response.body.getReader();
-      const { value } = await reader.read();
+      // The connect timer is already cleared here: a body that never comes must not hold the stream open.
+      const value = await firstChunkWithin(reader, signal, this.connectTimeoutMs);
       void reader.cancel().catch(() => {});
       if (!value || value.byteLength > 4_096) return;
       const parsed: unknown = JSON.parse(utf8Decode(value));
@@ -1588,6 +1610,10 @@ export class RelayPushSubscriber {
     const reader = body.getReader();
     const decoder = new TextDecoder("utf-8");
     let buffer = "";
+    // Pieces of a line whose break hasn't arrived yet, kept apart so each piece is scanned once
+    // instead of the whole open line again at every chunk.
+    let openLine: string[] = [];
+    let openLineLength = 0;
     let eventType = "";
     let dataLines: string[] = [];
     let pendingDataBytes = 0;
@@ -1653,14 +1679,35 @@ export class RelayPushSubscriber {
       }
     };
 
+    const feed = (text: string, final: boolean) => {
+      if (!final) {
+        if (text.length === 0) return;
+        if (buffer.length === 0 && findLineBreak(text) < 0) {
+          openLine.push(text);
+          openLineLength += text.length;
+          return;
+        }
+      }
+      // `buffer` is empty whenever `openLine` holds pieces.
+      buffer = openLine.length > 0 ? openLine.join("") + text : buffer + text;
+      openLine = [];
+      openLineLength = 0;
+      drainLines(final);
+      // What is left after the last break came with `text`, so this scan stays within the chunk.
+      if (!final && buffer.length > 0 && findLineBreak(buffer) < 0) {
+        openLine.push(buffer);
+        openLineLength = buffer.length;
+        buffer = "";
+      }
+    };
+
     try {
       this.resetIdleTimer(conn, gen);
       conn.sseLastByteAt = this.now();
       while (!abort.signal.aborted && conn.generation === gen && !this.closed) {
         const { done, value } = await reader.read();
         if (done) {
-          buffer += decoder.decode();
-          drainLines(true);
+          feed(decoder.decode(), true);
           break;
         }
         if (value.byteLength > 0) {
@@ -1677,10 +1724,9 @@ export class RelayPushSubscriber {
             await reader.cancel().catch(() => {});
             return;
           }
-          buffer += decoder.decode(slice, { stream: true });
-          drainLines(false);
+          feed(decoder.decode(slice, { stream: true }), false);
           if (conn.generation !== gen || this.closed) break;
-          if (buffer.length > MAX_SSE_BUFFER_BYTES || pendingDataBytes > PUSH_MAX_FRAME_BYTES) {
+          if (buffer.length + openLineLength > MAX_SSE_BUFFER_BYTES || pendingDataBytes > PUSH_MAX_FRAME_BYTES) {
             conn.byteBucket.tokens = 0;
             this.tripConnectionBudget(conn);
             await reader.cancel().catch(() => {});
@@ -1878,8 +1924,12 @@ export class RelayPushSubscriber {
 function findLineBreak(str: string): number {
   for (let i = 0; i < str.length; i++) {
     const code = str.charCodeAt(i);
-    if (code === 10 || code === 13) return i;
+    if (code === 10 || code === 13) {
+      RelayPushSubscriber.sseLineScanChars += i + 1;
+      return i;
+    }
   }
+  RelayPushSubscriber.sseLineScanChars += str.length;
   return -1;
 }
 
@@ -1894,4 +1944,30 @@ function parseRetryAfterMs(header: string | null, nowMs = Date.now()): number | 
     return Math.max(0, dateMs - nowMs);
   }
   return undefined;
+}
+
+/**
+ * The first chunk `reader` gives, or `undefined` when none came within `ms` or `signal` aborted first. The caller
+ * cancels the reader, which settles a read left pending.
+ */
+async function firstChunkWithin(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  signal: AbortSignal,
+  ms: number,
+): Promise<Uint8Array | undefined> {
+  if (signal.aborted) return undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort = () => {};
+  const late = new Promise<undefined>((resolve) => {
+    onAbort = () => resolve(undefined);
+    timer = setTimeout(onAbort, ms);
+    unrefTimer(timer);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([reader.read().then(({ value }) => value), late]);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", onAbort);
+  }
 }

@@ -40,16 +40,18 @@ export async function loadStudioLocale(language: Language): Promise<void> {
   }
 }
 
-export type StudioTranslate = (key: StudioKey, params?: Record<string, string | number>) => string;
+/**
+ * `s()`: it knows the language it speaks, as the app's `t()` does, so a tab handed only `s` writes its numbers in that
+ * language too (the Inspector's "after 52.560 blocks" in Portuguese).
+ */
+export type StudioTranslate = ((key: StudioKey, params?: Record<string, string | number>) => string) & { readonly language?: Language };
 
 /** The translator for `language`, or English while its strings are not loaded. */
 export function studioTranslatorFor(language: Language): StudioTranslate {
   const dict = loaded[language];
-  const raw = (dict ? translateWith(dict, language) : translateWith(en, "en")) as unknown as (
-    key: string,
-    params?: Record<string, string | number>,
-  ) => string;
-  return (key, params) => raw(key, params);
+  const spoken: Language = dict ? language : "en";
+  const raw = translateWith(dict ?? en, spoken) as unknown as (key: string, params?: Record<string, string | number>) => string;
+  return Object.assign((key: StudioKey, params?: Record<string, string | number>) => raw(key, params), { language: spoken });
 }
 
 /**

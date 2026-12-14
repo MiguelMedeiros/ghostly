@@ -57,7 +57,7 @@ const LATER = [
   "providerRegistry", "registry", "pubkyProof", "readers", "activity", "nostrSocial",
   "ContactIdentitiesPanel", "ComposerIdentities", "AddIdentityDialog", "LightningAddressPay",
   "apps", "appFetch", "webAppsRuntime", "Apps", "AppInstallDialog", "ChatAppPanel", "ChatAppsDialog", "AppCardView",
-  "companionPeer", "CompanionSyncSection",
+  "companionPeer", "CompanionSyncSection", "profileBackup", "stream",
   // The emoji's names in each language but English (`loadEmojiNames`), 30-50 KB gzip each.
   "emojiNames_pt", "emojiNames_es", "emojiNames_fr", "emojiNames_it", "emojiNames_zh", "emojiNames_ja", "emojiNames_ar",
 ];

@@ -121,6 +121,14 @@ test("the kit gives the press contact and both taglines", () => {
   assert.ok(brand.foundation.tagline.endsWith(brand.foundation.taglineShort), "the short tagline is the end of the long one");
 });
 
+test("the long boilerplate, on /brand and in boilerplate.txt, names every way Ghostly runs, Android included", () => {
+  const txt = kitEntries().find((e) => e.path === "boilerplate.txt").text.replace(/\s+/g, " ");
+  const long = brand.foundation.boilerplate.long;
+  assert.ok(txt.includes(long), "boilerplate.txt quotes the long boilerplate whole");
+  for (const where of ["browser", "macOS", "Windows", "Linux", "Android", "Chrome extension", "command line"])
+    assert.ok(long.includes(where), `the long boilerplate leaves out ${where}`);
+});
+
 test("the README's logos (docs/assets/readme) are the brand's icon, cyan on dark and Ghost deep on light", () => {
   for (const [file, way] of Object.entries(README_LOGOS)) {
     const fill = brand.logo.colorways.find((w) => w.id === way).fill;

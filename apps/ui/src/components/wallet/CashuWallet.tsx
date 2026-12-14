@@ -105,8 +105,9 @@ function CountUp({ value, children }: { value: number; children: (shown: number)
  * Cashu and Lightning share one balance while Lightning goes through the mints (the default source):
  * ecash held by the mints, filled and emptied over Lightning. The Cashu card also holds the mint
  * settings; the Lightning card is about invoices, and where they are paid into and from (its source).
+ * `onRemoved` once its last mint's Remove took the wallet with it, as the wallet's own Remove does.
  */
-export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focusAmount = false }: { wallet: WalletPlatform; state: WalletState; rail: "cashu" | "lightning"; sharedWith?: string; onOpenCashu: () => void; focusAmount?: boolean }) {
+export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, onRemoved, focusAmount = false }: { wallet: WalletPlatform; state: WalletState; rail: "cashu" | "lightning"; sharedWith?: string; onOpenCashu: () => void; onRemoved?: () => void; focusAmount?: boolean }) {
   const { t } = useI18n();
   // A card that spends another card's balance (Lightning through the mints, Breez on the Spark wallet): its number
   // stays, it is what it can spend, and a line says whose balance it is.
@@ -378,6 +379,20 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
     (removed ? mintField.current : removeButtons.current.get(url))?.focus();
     setRemovingMint(null);
   };
+  // Make primary is shown only on a mint that is not first: once the engine moves that mint to the top (before or
+  // after it answers), the keys that fell to the page with it go to that mint's Remove. Refused, it stays, and keeps them.
+  const madePrimary = useRef<string | null>(null);
+  const primaryMint = state.mints[0]?.url;
+  useEffect(() => {
+    const url = madePrimary.current;
+    if (!url || primaryMint !== url) return;
+    madePrimary.current = null;
+    if (!document.activeElement || document.activeElement === document.body) removeButtons.current.get(url)?.focus();
+  }, [primaryMint]);
+  const makePrimary = (url: string) => void run(async () => {
+    madePrimary.current = url;
+    try { await wallet.setPrimaryMint(url); } catch (e) { madePrimary.current = null; throw e; }
+  }, "primary");
 
   // The paid line takes the invoice's place in turn: the focus that was in the invoice goes to Done (Done, then, to the amount).
   const doneButton = useRef<HTMLButtonElement>(null);
@@ -626,7 +641,7 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
         {/* The reviewed payments with something left to do or read: a settled one is in the history, and a cancelled
             one (by Cancel, or past its expiry) moved nothing. Pending, on its way, unknown or failed stay. */}
         {(state.intents ?? []).filter((i) => i.method === "cashu" && i.id !== review?.id && i.state !== "settled" && i.state !== "cancelled").map((i) => (
-          <Button key={i.id} className="block w-full text-start" data-testid="wallet-intent" onClick={() => setReview(i)}>{t("wallet.cashu.intent", { amount: formatAmount(i.amount, t.language), unit, state: paymentStateLabel(t, i.state) })}</Button>
+          <Button key={i.id} className="block w-full text-start" data-testid="wallet-intent" data-review-of={i.id} onClick={() => setReview(i)}>{t("wallet.cashu.intent", { amount: formatAmount(i.amount, t.language), unit, state: paymentStateLabel(t, i.state) })}</Button>
         ))}
         {review && <PaymentReview key={review.id} review={review} wallet={wallet} onClose={() => setReview(null)} />}
       </div>
@@ -658,11 +673,11 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, focu
               <Row testId="mint-row" label={<><bdi>{mint.name}</bdi>{index === 0 && <span className="text-accent ms-2 text-[10px] uppercase tracking-wider">{t("wallet.cashu.primary")}</span>}</>}
                 hint={<><span data-testid="mint-fees">{mint.info ? shortFee(t, mint.info.inputFeePpk, mintNetwork(mint.url) === "testnet") : t("wallet.cashu.unreachable")}</span><Truncate className="font-mono" title={mint.url}>{mint.url.replace(/^https?:\/\//, "")}</Truncate></>}
                 value={sats(mint.balance)}>
-                {index !== 0 && <Button onClick={() => void run(() => wallet.setPrimaryMint(mint.url), "primary")}>{t("wallet.cashu.makePrimary")}</Button>}
+                {index !== 0 && <Button onClick={() => makePrimary(mint.url)}>{t("wallet.cashu.makePrimary")}</Button>}
                 <Button ref={(button) => { if (button) removeButtons.current.set(mint.url, button); else removeButtons.current.delete(mint.url); }} variant="danger" data-testid="mint-remove" aria-expanded={state.mints.length > 1 ? removingMint === mint.url : undefined} aria-haspopup={state.mints.length === 1 ? "dialog" : undefined}
                   onClick={() => setRemovingMint(mint.url)} aria-label={t("wallet.cashu.removeMint", { name: mint.name })}>{t("wallet.cashu.remove")}</Button>
               </Row>
-              {removingMint === mint.url && <RemoveMintConfirm mint={mint} wallet={wallet} state={state} onClose={(removed) => closeRemoval(mint.url, removed)} />}
+              {removingMint === mint.url && <RemoveMintConfirm mint={mint} wallet={wallet} state={state} onClose={(removed) => closeRemoval(mint.url, removed)} onWalletRemoved={onRemoved} />}
             </Fragment>)}
             <Block>
               <InputGroup as="form" onSubmit={(e) => { e.preventDefault(); void run(async () => {

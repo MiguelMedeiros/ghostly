@@ -26,6 +26,8 @@ describe("an installed app's Uninstall question, by keyboard", () => {
     const question = screen.getByTestId("app-uninstall");
     // The question's safe way out has it: Enter again does not uninstall.
     expect(within(question).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    // Entered at its Cancel, a screen reader read only "Uninstall Chess?", never that the data goes, nor Export data.
+    expect(question).toHaveAccessibleDescription("Its files and its data in every chat are deleted. Export the data first to keep it.");
     await user.keyboard("{Enter}");
     expect(screen.getByTestId("app-details")).toBeInTheDocument();
     expect(screen.getByTestId("app-uninstall-open")).toHaveFocus();

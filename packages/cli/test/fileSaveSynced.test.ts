@@ -8,6 +8,7 @@ import { fileStore } from "@ghostly/browser/shared/idb";
 import type { EngineState } from "@ghostly/browser/shared/types";
 import { callApi, type ApiContext } from "../src/api";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
+import { transfersOf } from "./support/chatView";
 
 /**
  * `file save` puts the saved bytes on the disk (`sync`) before they take the file's name, as `profile backup` does.
@@ -31,7 +32,7 @@ beforeAll(async () => {
 });
 afterEach(() => { vi.restoreAllMocks(); });
 
-const node = { getState: () => ({ links: [], groups: [], settings: {}, transport: {}, transfers: {} }) as unknown as EngineState };
+const node = { getState: () => ({ links: [], groups: [], settings: {}, transport: {}, transfers: {} }) as unknown as EngineState, get transfers() { return transfersOf(this); } };
 const ctx = { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode: "daemon", version: "test" } as unknown as ApiContext;
 
 describe("file save --force syncs before it replaces", () => {

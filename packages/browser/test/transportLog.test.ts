@@ -272,6 +272,26 @@ describe("transport log: the timeline says what matters", () => {
     expect(kinds(log)).toEqual(["connected", "dht-only", "dht-left", "back"]);
   });
 
+  it("a pick out of DHT only that did not apply: the lines since it name what the chat kept, earlier ones stay", () => {
+    const log = new TransportLog();
+    log.observe(down({ dhtOnly: true, text: "dht" }), 0);
+    log.observe(down({ preferred: "iroh/1" }), 10);
+    log.observe(down({ dhtOnly: true, text: "dht" }), 20);
+    log.observe(down({ preferred: "iroh/1" }), 30);
+    const leftFor = () => [log.entries, log.history].map(lines => lines.filter(e => e.kind === "dht-left").map(e => e.transport ?? "automatic"));
+    // Another transport than the pick, or nothing since it: no change.
+    expect(log.notApplied("hyperdht/1", undefined, 25)).toBe(false);
+    expect(log.notApplied("iroh/1", undefined, 31)).toBe(false);
+    expect(log.notApplied("iroh/1", "webrtc/1", 25)).toBe(true);
+    expect(leftFor()).toEqual([["iroh/1", "webrtc/1"], ["iroh/1", "webrtc/1"]]);
+    log.observe(down({ dhtOnly: true, text: "dht" }), 40);
+    log.observe(down({ preferred: "iroh/1" }), 50);
+    expect(log.notApplied("iroh/1", undefined, 45)).toBe(true);
+    expect(leftFor()).toEqual([["iroh/1", "webrtc/1", "automatic"], ["iroh/1", "webrtc/1", "automatic"]]);
+    expect(log.entries[log.entries.length - 1]).not.toHaveProperty("transport");
+    expect(log.history[log.history.length - 1]).not.toHaveProperty("transport");
+  });
+
   it("does not repeat a DHT-only row after a restart", () => {
     const first = new TransportLog();
     first.observe(live("webrtc/1"), 0);

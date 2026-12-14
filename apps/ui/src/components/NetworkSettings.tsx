@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { irohRelayUrl, normalizeRelayUrl, relayUrlProblem } from "@ghostly/core";
+import { shownAddress } from "@ghostly/browser/shared/shownAddress";
 import { iceServerProblem } from "@ghostly/browser/shared/ice";
 import { hyperdhtRelayProblem } from "@ghostly/browser/shared/hyperdhtRelay";
 import { pushRelayProblem } from "@ghostly/browser/shared/pushRelay";
 import { usePlatformValue } from "../hooks/useServicesPlatform";
 import { servicesPlatform } from "../lib/platform";
 import { offersHyperdhtRelay } from "../lib/settingsSections";
+import { TURN_FIELD } from "../lib/networkTurnField";
 import { useI18n } from "../contexts/I18nContext";
 import { Block, Field, FieldGrid, Row, Section } from "./layout";
 import { Switch } from "./wallet/ui";
@@ -27,8 +29,6 @@ const FIELDS = {
   turnUrl: "network-turn-url", turnUsername: "network-turn-username", turnCredential: "network-turn-credential",
 } as const;
 type FieldName = keyof typeof FIELDS;
-/** The TURN server's block, which a link to Settings can name to open Network at it (the call note's). */
-export const TURN_FIELD = "network-turn";
 /** What is wrong with each field, said in the page's language. */
 type Problems = Partial<Record<FieldName, string>>;
 
@@ -61,8 +61,9 @@ function pushRelayRefusedKey(refused: { http: number; text?: string }): Translat
 function refusedField(message: string, irohRelays: readonly string[]): FieldName | undefined {
   if (/^Enter at least one relay address/.test(message)) return "relays";
   if (/Iroh relays$/.test(message)) return "iroh";
+  // The refusal quotes the address as `shownAddress` says it (no login, cut at 32 characters).
   const address = /: (\S+)$/.exec(message)?.[1];
-  if (address && irohRelays.includes(address)) return "iroh";
+  if (address && irohRelays.some((url) => shownAddress(url) === address)) return "iroh";
   if (/needs a TURN server/.test(message)) return "turnUrl";
   return undefined;
 }
