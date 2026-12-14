@@ -16,16 +16,16 @@ Ghostly 1.18 brings direct peer-to-peer group calls for up to 8 members without 
 - Web: an app opened from a contact can no longer read content outside its own page.
 - Services: with Hide my IP on, a frame a contact's app writes in its page no longer keeps the browser's own WebRTC in Chromium.
 - A relay or TURN address refused through `ghostly engine call updateSettings` is now quoted without its login, token or a key pasted in it.
-- Remove and New device secret read the turn before they move the set.
+- **Remove** and **New device secret** now read the latest device-set turn before moving the set.
 - The Open `<site>` offer keeps the link it named while it is pressed.
 - The Apps page shows a fingerprint on installed apps that share a title.
-- App publish` now also refuses a folder holding a Lightning node's login (macaroon, rune, bitcoind cookie or RPC password) or a remote signer's link with its secret, so they can't end up in a public bundle.
+- `ghostly app publish` now also refuses a folder holding a Lightning node's login (macaroon, rune, bitcoind cookie or RPC password) or a remote signer's link with its secret, so they can't end up in a public bundle.
 - Group calls: Join call now always asks the call node for a new pass, so a member muted or removed by the group's admin cannot rejoin with an earlier pass.
 - A file picked up from a contact's held messages under the id of a message they had already sent, or deleted by them while it was being saved, no longer stays on disk with no message to show or delete it.
 - Chat: a contact's held message can no longer take the place of the line of a payment or request it sends.
 - Apps: a publisher's revocation of an installed app version, read while viewing another version of that app, is now kept and applied.
 - Chat: a link whose text uses more look-alike dots, marks, bars or rings to name another address now shows its real address.
-- A link's text could pass for another address when a look-alike of a slash stood in the address's "//"; the bubble now shows the real address. Fork PR into the advisory: not opened.
+- A link's text could pass for another address when a look-alike of a slash stood in the address's "//"; the bubble now shows the real address.
 - Apps: an update check that could not read a store, or that heard only from a file at a fixed commit, is tried again soon instead of a day later, so a store removal or a publisher revocation is not delayed by a short host outage.
 - Clear all data on the web no longer lets chats the page still held in memory be written back before the reload.
 - Desktop: an installed app or a contact's page that posts an oversized message is now refused before the message is read, and an installed app that does so is stopped, so it can no longer freeze the app on Linux.
@@ -60,10 +60,10 @@ Ghostly 1.18 brings direct peer-to-peer group calls for up to 8 members without 
 - Status and routine cards now show a link's real address when the sender's label for it reads as a different address.
 - A contact key that is not a valid public key no longer stops live updates for your other chats on a self-hosted relay.
 - Devices: a device waiting for its new device list can no longer be kept from setting up its devices again by a message from a device that was removed.
-- Lost or stolen?" now gives the right step for an on-chain wallet connected to your own Bitcoin Core node.
+- "Lost or stolen?" now gives the right step for an on-chain wallet connected to your own Bitcoin Core node.
 - The relay push client reads a server-sent-events line that arrives in many small pieces in time linear in its length, so a relay can no longer hold the app's engine busy for seconds with one slow line.
 - Blocking a contact now also stops the HTTP services shared with it: they are no longer advertised or served to that contact, open answers to it stop, and requests to its services are refused.
-- Ghostly escrow dispute` and `ghostly engine escrowDispute` now ask before sending an evidence name that looks like a seed phrase, a private key or a Cashu token, as file names already were.
+- `ghostly escrow dispute` and `ghostly engine escrowDispute` now ask before sending an evidence name that looks like a seed phrase, a private key or a Cashu token, as file names already were.
 - The send check now asks before a private key file (PEM, OpenSSH, PGP, PuTTY or SSH.com, pasted as is, indented or quoted) goes out as text, in the app and the CLI.
 - Protected Payment no longer offers a blocked contact as the mediator or lets a member's market listing choose the default one, and contacts with the same name are told apart in its pickers.
 - Escrow: a settled escrow records its resolution only when the spend is a proposal its members verified.
@@ -84,7 +84,7 @@ Ghostly 1.18 brings direct peer-to-peer group calls for up to 8 members without 
 - CLI: a restored profile's shared services now come back turned off, and `profile restore` lists them with the command that turns each back on, since their addresses may reach a different app on the new machine.
 - CLI: a group id that no longer matches a group the profile is in is now refused instead of being resolved by group name.
 - A community's new or turned-off link reaches a member before the admin's app stops.
-- Group member names written with look-alike letters from more alphabets are now told apart from other members' names and from the app's word for "you.
+- Group member names written with look-alike letters from more alphabets are now told apart from other members' names and from the app's word for "you".
 - Restoring a profile backup now checks its apps, app store lists and app revocations again, instead of trusting the copies stored in the backup.
 - App revocation checks in the website's app pages, the `ghostly app` commands and app updates no longer pass a version whose publisher's revocation list could not be read or checked, and a version still running is stopped as soon as its revocation is found.
 - Clearing all data now stops running Mini-Apps first, and Mini-App storage, store and file-pick operations still in progress no longer write data back after a clear, uninstall or lock.
@@ -95,7 +95,7 @@ Ghostly 1.18 brings direct peer-to-peer group calls for up to 8 members without 
 - A group member's reactions waiting to be shown can no longer be pushed out by another member's reactions.
 - On the web app, a group or invite link pasted after a page's address is now taken out of the address on a device on standby and handed on by a tab waiting behind the app's tab.
 - Web app: a share carried into another profile by a profile switch now opens only in that profile.
-- Update reads a waiting version's revocations beside the installed version's places too.
+- Updating a Mini-App now reads a waiting version's revocations beside the installed version's places too.
 - Apps: install and update read the publisher's revoke file beside the listing's store places too.
 - Identity lookups started from a chat card or the Add identity dialog now stay off while Ghostly's network is off, and on Ghostly Desktop they reach public addresses only.
 - Chat: a link containing a backslash now shows the address the browser actually opens.
@@ -113,12 +113,12 @@ Ghostly 1.18 brings direct peer-to-peer group calls for up to 8 members without 
 - Hosted apps: a request body sent in many very small pieces no longer makes the sharing device use excessive memory or fail the request.
 - Private groups: an invitation's answer naming a key the group held before is refused.
 - Apps: in a chat's Apps list, an app titled like PLS Escrow Studio now shows its publisher's fingerprint, so it cannot pass for the Studio.
-- Show publisher fingerprint in full-screen web bar and standalone desktop title.
+- Full-screen web Mini-Apps and standalone Desktop Mini-App windows now show the publisher's fingerprint alongside the app's title.
 - Wallet: an outgoing Lightning payment through an LND node whose answer was lost is no longer marked as failed while the node may still complete it.
 - Group members who share a display name are now always told apart by the end of their key, in mentions and wherever a member who shares your own name is listed.
 - Apps: a publisher's revocation read in a store's index while an app's install screen is open is now kept, so that version can no longer be installed after the store is removed or stops listing the revocation.
-- Unload paused or opening chat video players when the app locks.
-- Clear all data" now also removes a few remaining profile records (paid-invoice notices, per-group device settings and a pending escrow task) from the device.
+- Locking the app now unloads paused or opening chat video players as well as playing ones.
+- "Clear all data" now also removes remaining profile records (paid-invoice notices, per-group device settings, a pending escrow task and the lock password's handoff verifier) from the device.
 - CLI: on a passphrase-protected profile, the event journal is now encrypted at rest like the message store, and a journal written before the update is encrypted on the next start.
 - Escrow: a pasted deposit transaction whose miner fee cannot be determined from Esplora is now refused instead of being offered for approval as paying no fee.
 - A device added to a profile now keeps the "Hide my IP from contacts" and push relay settings, and a standby Desktop keeps its DHT connection closed or open as that setting says.
@@ -136,9 +136,9 @@ Ghostly 1.18 brings direct peer-to-peer group calls for up to 8 members without 
 - Group calls: while in a call, the app now renews its call pass only with the call server you joined, not with a different server named during the call.
 - Communities and groups: a group link's door now ignores join requests dated too far ahead, and tells the admin when the same requests keep going unanswered.
 - Community groups check a membership change's signature before doing costly work on its history, and bound that work.
-- Self-hosted Pkarr and HyperDHT relays limit how many pieces one incoming WebSocket message may arrive in, and update their WebSocket library, so a client can no longer make them hold large amounts of memory. (Drop "and update their WebSocket library" if the 8.23.2 bump does not land with the fix.).
-- The Name in chats goes through the send check before it is saved.
-- Synced copies carry a message's forwarded mark.
+- Self-hosted Pkarr and HyperDHT relays limit how many pieces one incoming WebSocket message may arrive in, and update their WebSocket library, so a client can no longer make them hold large amounts of memory.
+- Your **Name in chats** now goes through the secret guard before it is saved, so a pasted seed phrase or private key is caught before reaching contacts.
+- Messages synced to sibling or companion devices now preserve their forwarded mark.
 - Group calls: the app now connects only to a public `wss` call address a call node gives, and skips malformed ICE servers in its reply instead of failing the call.
 - CLI calls: an RTP packet with no audio payload is no longer decoded as a lost packet, which had made up audio for the program out of nothing.
 

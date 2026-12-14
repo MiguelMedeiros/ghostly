@@ -337,7 +337,19 @@ it("a kept escrow keeps what a spend and its counterparts' frames need, but not 
 
   await clearProfileStores();
 
-  const retained = (await wrap((await store(STORES.settings, "readonly")).get("escrowRecords"))) as Array<Record<string, any>>;
+  const retained = (await wrap((await store(STORES.settings, "readonly")).get("escrowRecords"))) as Array<{
+    id: string;
+    linkId?: string;
+    esploraUrl?: string;
+    machine: {
+      title: string;
+      recomputedAddress?: string;
+      roles: { seller: unknown };
+      verifiedUtxos: unknown[];
+      dispute?: unknown;
+      cancelApprovals?: unknown;
+    };
+  }>;
   expect(retained.map((r) => r.id)).toEqual(["esc_disp0009", "esc_live0010"]);
   const text = JSON.stringify(retained);
   for (const words of ["Rua Augusta", "Bike for Dora", "keys over", "keys-photo", "Lisbon", "Ana", "Bruno", "Carla"]) {
