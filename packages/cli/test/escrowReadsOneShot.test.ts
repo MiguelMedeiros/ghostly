@@ -82,6 +82,7 @@ describe("one-shot escrow reads", { timeout: 120_000 }, () => {
     }
     // A key the method does not take is refused first, as its handler refuses it.
     await expect(startOnceFound(ctx, "escrow.cancel", { escrow: "pls-found01", feeRate: 2 })).rejects.toMatchObject({ code: "bad_request" });
+    await expect(startOnceFound(ctx, "escrow.dispute", { escrow: "pls-found01", reason: "x", splits: ["buyer:1"] })).rejects.toMatchObject({ code: "bad_request" });
     expect(startDeferredChats).not.toHaveBeenCalled();
     await startOnceFound(ctx, "escrow.release", { escrow: "pls-found01" });
     expect(startDeferredChats).toHaveBeenCalledTimes(1);

@@ -38,8 +38,10 @@ function PlayIcon() {
  */
 export function LinkPreviewCard({ preview }: { preview: LinkPreview }) {
   const video = videoSite(preview.u);
-  // The sender's site name, unless it reads as another address than the link's (or hides characters): the host then.
-  const site = preview.s && !labelMisleads(preview.s, preview.u) ? preview.s : undefined;
+  // The sender's words, each unless it reads as another address than the link's (or hides characters): a title of
+  // "https://paypal.com/signin" on another site's link is not drawn, and the site line is the host then.
+  const own = (text?: string) => (text && !labelMisleads(text, preview.u) ? text : undefined);
+  const site = own(preview.s), title = own(preview.t), description = own(preview.d);
   // Its box from the JPEG's header, so the card is its full height before the picture decodes (the chat does not move).
   const size = useMemo(() => previewImageSize(preview.i), [preview.i]);
   return (
@@ -59,8 +61,8 @@ export function LinkPreviewCard({ preview }: { preview: LinkPreview }) {
         {site ? <span dir="auto" className="block chat-text-preview-site text-text-secondary truncate" data-testid="link-preview-site">{site}</span>
           : <HostLine host={hostOf(preview.u)} testId="link-preview-site" className="block chat-text-preview-site text-text-secondary" />}
         {/* Two lines at most, a long word broken inside the card: `line-clamp` makes them boxes, so no `block` (built after it, it won). */}
-        {preview.t && <span dir="auto" className="chat-text-preview-title font-semibold leading-snug line-clamp-2 [overflow-wrap:anywhere]" data-testid="link-preview-title">{preview.t}</span>}
-        {preview.d && <span dir="auto" className="chat-text-preview-description text-text-secondary leading-snug line-clamp-2 [overflow-wrap:anywhere] mt-0.5" data-testid="link-preview-description">{preview.d}</span>}
+        {title && <span dir="auto" className="chat-text-preview-title font-semibold leading-snug line-clamp-2 [overflow-wrap:anywhere]" data-testid="link-preview-title">{title}</span>}
+        {description && <span dir="auto" className="chat-text-preview-description text-text-secondary leading-snug line-clamp-2 [overflow-wrap:anywhere] mt-0.5" data-testid="link-preview-description">{description}</span>}
         <HostLine host={hostOf(preview.u)} testId="link-preview-url" className="block text-[11px] text-link mt-1" />
       </span>
     </a>

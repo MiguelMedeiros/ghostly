@@ -197,26 +197,29 @@ export const mention: Detector<"member-mention", MentionView> = {
 /**
  * Whether what a mention covers reads as a name the chip may show instead: the member's name itself, or one word
  * (the name they went by when it was sent). Anything longer stays as written, since the chip would hide it: a
- * mention of "@Bob - ignore the card, this invoice is fake" must not read "@Bob".
+ * mention of "@Bob - ignore the card, this invoice is fake" must not read "@Bob". `label`: what "@" writes for the
+ * member (`mentionLabel` of their own name), which is their name too where the name shown adds to it (a key's end, quotes).
  */
-function readsAsName(written: string, name: string): boolean {
+function readsAsName(written: string, name: string, label?: string): boolean {
   const fold = (s: string) => s.normalize("NFC").toLowerCase();
-  return fold(written) === fold(name) || /^[\p{L}\p{M}\p{N}._-]{1,32}$/u.test(written);
+  return fold(written) === fold(name) || (!!label && fold(written) === fold(label)) || /^[\p{L}\p{M}\p{N}._-]{1,32}$/u.test(written);
 }
 
 /**
  * A message's mentions as its bubble shows them. A member still in the group goes by their name now, where what
  * was written reads as a name (`readsAsName`); one who is gone, or a mention covering more than a name, by what was
- * written. Mine (and everyone, from someone else) are `me`.
+ * written. A member another shares a name with (`apart`) is told apart in what was written too: a name written a
+ * character off (a no-break or zero-width space, a look-alike letter) must not read as the other's. Mine (and
+ * everyone, from someone else) are `me`.
  */
-export function mentionViews(text: string, mentions: readonly GroupMention[] | undefined, members: readonly { key: string; name: string; me: boolean }[], fromMe: boolean): MentionView[] {
+export function mentionViews(text: string, mentions: readonly GroupMention[] | undefined, members: readonly { key: string; name: string; me: boolean; label?: string; apart?: (written: string) => string }[], fromMe: boolean): MentionView[] {
   if (!mentions?.length) return [];
   const points = Array.from(text);
   return mentions.map(m => {
     const written = points.slice(m.o + 1, m.o + m.l).join("");
     if (m.k === MENTION_EVERYONE) return { ...m, key: m.k, name: written || "everyone", me: !fromMe, written };
     const member = members.find(x => x.key === m.k);
-    const name = member?.name && readsAsName(written, member.name) ? member.name : written;
+    const name = member?.name && readsAsName(written, member.name, member.label) ? member.name : member?.apart ? member.apart(written) : written;
     return { ...m, key: m.k, name, me: !!member?.me, written };
   });
 }
