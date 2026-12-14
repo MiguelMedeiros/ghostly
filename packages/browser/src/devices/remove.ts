@@ -3,6 +3,7 @@ import {
   type DeviceFrame, type Signer, type TurnKeys, type TurnNetwork, type TurnSourcePut,
 } from "@ghostly/core";
 import { MAX_DEVICES, MAX_EARLIER_SETS, type DevicePatch, type DeviceRecord, type DeviceSlot, type EarlierDeviceSet } from "./state";
+import type { TurnKeeper } from "./turn";
 
 /*
  * Removing a device, and "New device secret" (WISP 06 § Removing a device): only the active device does it. In order:
@@ -30,7 +31,7 @@ import { MAX_DEVICES, MAX_EARLIER_SETS, type DevicePatch, type DeviceRecord, typ
 
 /** Why a removal or a new secret was refused before anything was written. Its message starts with `remove-<reason>:`. */
 export class SetMoveRefusal extends Error {
-  constructor(readonly reason: "state" | "device" | "self" | "key", message: string) {
+  constructor(readonly reason: "state" | "device" | "self" | "key" | "unreachable" | "replaced", message: string) {
     super(`remove-${reason}: ${message}`);
     this.name = "SetMoveRefusal";
   }
@@ -44,6 +45,11 @@ export interface SetMovePorts {
   signer: Signer;
   /** The turn record's sources: the new record and the tombstones are put there. Null: offline, the steps wait for the next start. */
   network: TurnNetwork | null;
+  /**
+   * The profile's turn keeper: a move reads the turn before it writes, as a rename does. A record that says `active`
+   * may be one another device took over from since (an active device reads the turn only when it needs to, or on a hint).
+   */
+  keeper?: Pick<TurnKeeper, "read" | "check">;
   /** Brings the device links in line with the record: the removed device's link closes, the old links to staying devices deliver. */
   refresh?(): Promise<void>;
   /** Tests: throws at a named step, as a crash there would stop the run. */
@@ -141,6 +147,20 @@ export async function planSetMove(record: DeviceRecord | null, signer: Signer, o
  * deliver the frame. A step that fails after the write is not undone: `resumeSetMove` runs it again.
  */
 export async function moveSet(ports: SetMovePorts, options: { remove?: string } = {}): Promise<SetMoveReport> {
+  // Another device took the turn since this one last read it: the tombstone would be put over its record, and its
+  // takeover undone. On `mine`, `none` or `behind` the move goes on; anything else is refused, and the keeper does what
+  // this device's state asks for.
+  if (ports.keeper) {
+    const stored = await ports.read();
+    if (!stored || stored.state !== "active") throw new SetMoveRefusal("state", "Only the active device removes a device.");
+    const turn = await ports.keeper.read();
+    if (!turn?.good) throw new SetMoveRefusal("unreachable", "Can't check which device is active. Try again.");
+    if (turn.result !== "mine" && turn.result !== "none" && turn.result !== "behind") {
+      await ports.keeper.check(false).catch(() => null);
+      throw new SetMoveRefusal("replaced", "Another device holds the profile now.");
+    }
+  }
+  // Read after the turn read: it may have moved the mark.
   const before = await ports.read();
   const plan = await planSetMove(before, ports.signer, { remove: options.remove, random: ports.random });
   ports.crash?.("planned");

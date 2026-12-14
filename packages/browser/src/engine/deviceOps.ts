@@ -1606,8 +1606,10 @@ export class DeviceOps {
       const record = remove === undefined ? null : await readDeviceRecord(databaseName()).catch(() => null);
       if (record?.state === "active" && record.earlierSets.some((set) => set.removed === remove) && !record.deviceSet.some((slot) => slot?.key === remove)) return false;
       const ports = await this.node.setMovePorts();
-      if (!ports) throw new Error("remove-state: This device cannot sign for its device set.");
-      await moveSet(ports, remove === undefined ? {} : { remove });
+      const keeper = await this.deviceLinks?.turnKeeper();
+      if (!ports || !keeper) throw new Error("remove-state: This device cannot sign for its device set.");
+      // The turn is read before the move writes (`moveSet`): another device may have taken over since this one last read it.
+      await moveSet({ ...ports, keeper }, remove === undefined ? {} : { remove });
       return true;
     })();
     this.settingMove = work;

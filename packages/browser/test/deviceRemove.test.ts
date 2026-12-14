@@ -200,6 +200,52 @@ describe("a removal from start to end", () => {
   });
 });
 
+describe("a move from a device another one took over from", () => {
+  /** The tablet forced a takeover at N + 1 (no release); the desktop's record still says active at N. */
+  async function takenOver() {
+    const { record } = await setOf(network);
+    const slots = [0, 1, 2, 3].map((i) => (i < 3 ? { key: signers[i].publicKey, name: NAMES[i] } : null));
+    const taken = await signTurnPacket(oldKeys, { turn: N + 1, rev: 0, author: 2, active: 2, slots, instance: label(3).slice(0, 8) }, sign(2));
+    network.of(oldKeys.identity.pubKeyZ32).seed(taken);
+    const sequence = readTurnPacket(oldKeys, taken).kind === "valid" ? (readTurnPacket(oldKeys, taken) as { sequence: bigint }).sequence : 0n;
+    const desktop = memory(record(0, "active"));
+    const tablet = memory({ ...record(2, "active"), turn: N + 1, rev: 0, activeSlot: 2, turnPacket: toBase64Url(taken), seenSequence: Number(sequence) });
+    expect(await keeperOf(tablet, network, 2).check(false)).toMatchObject({ kind: "go-on" });
+    return { desktop, tablet, taken };
+  }
+
+  for (const remove of [slot(1).key, slot(2).key, undefined]) {
+    it(`is refused, and does not undo the takeover (${remove === undefined ? "New device secret" : `Remove ${remove === slot(2).key ? "the device that took over" : "another device"}`})`, async () => {
+      const { desktop, tablet, taken } = await takenOver();
+      const before = desktop.record.d;
+      await expect(moveSet({ ...ports(desktop, network), keeper: keeperOf(desktop, network, 0) }, remove === undefined ? {} : { remove })).rejects.toThrow("remove-replaced");
+      // Nothing was written or put: the old address still holds the takeover's record, and the desktop learnt it was replaced.
+      expect(desktop.record.d).toBe(before);
+      expect(desktop.record.state).toBe("superseded");
+      expect(network.held(oldKeys)).toEqual(taken);
+      expect(await keeperOf(tablet, network, 2).check(false)).toMatchObject({ kind: "go-on" });
+      expect(tablet.record.state).toBe("active");
+    });
+  }
+
+  it("is refused when the turn cannot be read, with nothing written", async () => {
+    const { record } = await setOf(network);
+    const desktop = memory(record(0, "active"));
+    const saved = desktop.record.saved;
+    network.down = true;
+    await expect(moveSet({ ...ports(desktop, network), keeper: keeperOf(desktop, network, 0) }, { remove: slot(2).key })).rejects.toThrow("remove-unreachable");
+    expect(desktop.record.saved).toBe(saved);
+  });
+
+  it("goes on when the turn is still this device's", async () => {
+    const { record } = await setOf(network);
+    const desktop = memory(record(0, "active"));
+    const report = await moveSet({ ...ports(desktop, network), keeper: keeperOf(desktop, network, 0) }, { remove: slot(2).key });
+    expect(report.removed).toEqual(slot(2));
+    expect(opened(oldKeys, network.held(oldKeys)).tombstone).toBe(true);
+  });
+});
+
 describe("a crash of the remover at every step", () => {
   /** Runs a removal that crashes at `point`, then what the next start does, and checks the end state is the same as with no crash. */
   async function crashedAt(point: SetMoveStep) {

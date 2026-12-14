@@ -207,7 +207,11 @@ export function removeErrorKey(error: unknown): TranslationKey | null {
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
   const reason = message.match(/^remove-([a-z-]+):/)?.[1];
   if (!reason) return null;
-  return reason === "busy" ? "devices.remove.fail.busy" : reason === "offline" ? "devices.fail.offline" : "devices.remove.fail.failed";
+  if (reason === "busy") return "devices.remove.fail.busy";
+  if (reason === "offline") return "devices.fail.offline";
+  if (reason === "unreachable") return "devices.fail.unreachable";
+  if (reason === "replaced") return "devices.fail.replaced";
+  return "devices.remove.fail.failed";
 }
 
 /** What a refused rename (`rename-<reason>:`) says; null for an error the engine did not word as one. */
