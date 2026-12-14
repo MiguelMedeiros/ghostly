@@ -1101,8 +1101,8 @@ fn is_local_host(url: &url::Url) -> bool {
     }
 }
 
-/// Least time between two links a viewer window opens outside. A browser opens a new window only on a click, but
-/// WebView2 lets a page open one from script; this keeps an app from filling the browser with tabs.
+/// Least time between two links a viewer window opens outside, even ones the person tapped: this keeps an app from
+/// filling the browser with tabs.
 const EXTERNAL_LINK_SPACING: Duration = Duration::from_secs(2);
 
 /// Most links one viewer window opens outside in its life: past them, a page that keeps opening tabs opens no more.
@@ -1120,14 +1120,139 @@ struct OpenedOutside {
 }
 
 impl OpenedOutside {
-    /// Whether one more may open now; counted when it may.
-    fn take(&mut self, now: std::time::Instant) -> bool {
-        if self.count >= EXTERNAL_LINKS_PER_WINDOW || !may_open_now(self.last, now) {
+    /// Whether one more may open now: only one the person asked for with a tap or a key in the window
+    /// (`by_the_person`), never one the page opened by itself, as it loads or from a timer. Counted when it may.
+    fn take(&mut self, now: std::time::Instant, by_the_person: bool) -> bool {
+        if !by_the_person
+            || self.count >= EXTERNAL_LINKS_PER_WINDOW
+            || !may_open_now(self.last, now)
+        {
             return false;
         }
         self.last = Some(now);
         self.count += 1;
         true
+    }
+}
+
+/// Most new-window requests `Asked` keeps that no `on_new_window` took yet.
+#[cfg(any(windows, test))]
+const ASKED_KEPT: usize = 32;
+
+/// The new-window requests WebView2 made in a viewer window (`NewWindowRequested`), oldest first, each with whether
+/// a tap or a key in the window made it (`IsUserInitiated`). WebView2 has no popup blocker: it asks for a window a
+/// script opened as it loads just as for a click, and wry does not pass on which it was. The window's own handler
+/// (`windows::tell`) is added after wry's, which hands the request to `on_new_window` only once the event is over,
+/// so the answer is here by then. A request not found here (one made before the handler was in) opens nothing.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct Asked(std::collections::VecDeque<(String, bool)>);
+
+#[cfg(any(windows, test))]
+impl Asked {
+    fn tell(&mut self, uri: String, by_the_person: bool) {
+        if self.0.len() >= ASKED_KEPT {
+            self.0.pop_front();
+        }
+        self.0.push_back((uri, by_the_person));
+    }
+
+    /// Whether the person made the oldest request for `to` still here; it is taken.
+    fn by_the_person(&mut self, to: &url::Url) -> bool {
+        let found = self
+            .0
+            .iter()
+            .position(|(uri, _)| url::Url::parse(uri).is_ok_and(|uri| &uri == to));
+        found
+            .and_then(|at| self.0.remove(at))
+            .is_some_and(|(_, by_the_person)| by_the_person)
+    }
+}
+
+/// WebView2's word on every new-window request of a viewer window, kept in `asked`.
+#[cfg(windows)]
+mod windows {
+    use std::sync::{Arc, Mutex};
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller;
+    use webview2_com::NewWindowRequestedEventHandler;
+
+    pub(super) fn tell(controller: ICoreWebView2Controller, asked: Arc<Mutex<super::Asked>>) {
+        unsafe {
+            let Ok(core) = controller.CoreWebView2() else {
+                return;
+            };
+            let handler = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let mut uri = windows_core::PWSTR::null();
+                args.Uri(&mut uri)?;
+                let uri = webview2_com::take_pwstr(uri);
+                let mut by_the_person = windows_core::BOOL::default();
+                args.IsUserInitiated(&mut by_the_person)?;
+                if let Ok(mut asked) = asked.lock() {
+                    asked.tell(uri, by_the_person.as_bool());
+                }
+                Ok(())
+            }));
+            let mut token = 0i64;
+            let _ = core.add_NewWindowRequested(&handler, &mut token);
+        }
+    }
+}
+
+/// On macOS a page's script may open windows with no click (`javaScriptCanOpenWindowsAutomatically` is YES there):
+/// off, WebKit asks for a new window only on a tap or a key in the page, as WebKitGTK does (`viewer_settings`).
+/// False when the window has no preferences to turn it off in.
+#[cfg(target_os = "macos")]
+fn no_script_windows(webview: *mut std::ffi::c_void) -> bool {
+    use objc2::msg_send;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, Bool};
+    let Some(webview) = (unsafe { (webview as *mut AnyObject).as_ref() }) else {
+        return false;
+    };
+    let configuration: Option<Retained<AnyObject>> = unsafe { msg_send![webview, configuration] };
+    let preferences: Option<Retained<AnyObject>> =
+        configuration.and_then(|c| unsafe { msg_send![&*c, preferences] });
+    match preferences {
+        Some(preferences) => {
+            let _: () = unsafe {
+                msg_send![&*preferences, setJavaScriptCanOpenWindowsAutomatically: Bool::NO]
+            };
+            true
+        }
+        None => {
+            crate::diagnostics::log("viewer: no preferences, no link opens outside");
+            false
+        }
+    }
+}
+
+/// Whether the person asked for a new window the page wants: on Windows, WebView2's word on that request
+/// (`Asked`); on macOS and Linux, whether script windows are off yet (`settle`): from then on the engine asks
+/// only on a tap or a key in the page. Nothing opens before.
+#[derive(Clone, Default)]
+struct ByThePerson {
+    #[cfg(windows)]
+    asked: std::sync::Arc<Mutex<Asked>>,
+    #[cfg(not(windows))]
+    script_windows_off: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ByThePerson {
+    fn asked_for(&self, to: &url::Url) -> bool {
+        #[cfg(windows)]
+        {
+            self.asked
+                .lock()
+                .is_ok_and(|mut asked| asked.by_the_person(to))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = to;
+            self.script_windows_off.load(Ordering::SeqCst)
+        }
     }
 }
 
@@ -1141,20 +1266,28 @@ pub fn may_download(event: &tauri::webview::DownloadEvent<'_>) -> bool {
 
 /// The window's `WebKitSettings` on Linux. Never element full screen: it would take the title bar, and with it the
 /// "— Ghostly" that says whose page this is, and WebKitGTK 2.50 aborts the whole app on it (`fullscreen.rs`).
+/// Never a window a script opens by itself (`ByThePerson`): off by default, and kept so.
 #[cfg(target_os = "linux")]
 fn viewer_settings(settings: &webkit2gtk::Settings) {
     use webkit2gtk::SettingsExt;
     settings.set_enable_fullscreen(false);
+    settings.set_javascript_can_open_windows_automatically(false);
 }
 
-/// The window's web view on Linux, as it is made, before the page runs: its settings, and no print dialog.
+/// The window's web view on Linux, as it is made, before the page runs: its settings, and no print dialog. Whether
+/// the settings are in (`ByThePerson` opens nothing outside until they are).
 #[cfg(target_os = "linux")]
-fn viewer_webview(webview: &webkit2gtk::WebView) {
+fn viewer_webview(webview: &webkit2gtk::WebView) -> bool {
     use webkit2gtk::WebViewExt;
-    if let Some(settings) = WebViewExt::settings(webview) {
-        viewer_settings(&settings);
-    }
+    let settled = match WebViewExt::settings(webview) {
+        Some(settings) => {
+            viewer_settings(&settings);
+            true
+        }
+        None => false,
+    };
     crate::app_sandbox::no_print(webview);
+    settled
 }
 
 pub fn open<R: tauri::Runtime>(
@@ -1196,6 +1329,8 @@ pub fn open<R: tauri::Runtime>(
         .map_err(|e| format!("URL: {}", e))?;
     let (link_site, link_service) = (site.clone(), service.clone());
     let opened_outside = Mutex::new(OpenedOutside::default());
+    let by_the_person = ByThePerson::default();
+    let asked = by_the_person.clone();
     let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::CustomProtocol(url));
     // On Windows the app keeps its storage in a WebView2 profile of its own, gone whole once it is forgotten.
     #[cfg(windows)]
@@ -1210,12 +1345,13 @@ pub fn open<R: tauri::Runtime>(
         // The window itself never leaves its origin: a plain link to another site, a script or a frame that
         // goes there is refused, with no click to tell them apart.
         .on_navigation(move |to| may_navigate(to, &site, &service))
-        // A link that asks for a new window (`target="_blank"`, a click) opens in the system browser. No window
-        // is ever made here.
+        // A link the person opens in a new window (`target="_blank"`, a tap or a key) opens in the system
+        // browser; one the page opens by itself opens nothing. No window is ever made here.
         .on_new_window(move |to, _| {
             if let Some(target) = external_target(&to, &link_site, &link_service) {
+                let by_the_person = asked.asked_for(&to);
                 if let Ok(mut opened) = opened_outside.lock() {
-                    if opened.take(std::time::Instant::now()) {
+                    if opened.take(std::time::Instant::now(), by_the_person) {
                         let _ = crate::commands::launch(&target);
                     }
                 }
@@ -1230,7 +1366,7 @@ pub fn open<R: tauri::Runtime>(
         .inner_size(1100.0, 760.0)
         .build()
         .map_err(|e| format!("Window: {}", e))?;
-    if let Err(e) = no_element_fullscreen(&window) {
+    if let Err(e) = settle(&window, by_the_person) {
         let _ = window.close();
         return Err(format!("Window: {}", e));
     }
@@ -1267,16 +1403,35 @@ fn frame_guards(relay_only: bool) -> Vec<&'static str> {
 
 /// No element full screen, before the page has a click to ask for it. On macOS wry turns it on as it builds the
 /// webview, so it goes off again here, as in an app window. WebView2's only fills the webview: the title stays.
-fn no_element_fullscreen<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> tauri::Result<()> {
+/// And what tells a link the person opened from one the page opened by itself (`ByThePerson`): script windows off
+/// on macOS and Linux, WebView2's word on each request on Windows.
+fn settle<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    by_the_person: ByThePerson,
+) -> tauri::Result<()> {
     #[cfg(target_os = "linux")]
-    let done = window.with_webview(|platform| viewer_webview(&platform.inner()));
-    #[cfg(target_os = "macos")]
-    let done = window.with_webview(|platform| {
-        crate::app_sandbox::webkit::no_element_fullscreen(platform.inner())
+    let done = window.with_webview(move |platform| {
+        if viewer_webview(&platform.inner()) {
+            by_the_person
+                .script_windows_off
+                .store(true, Ordering::SeqCst);
+        }
     });
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "macos")]
+    let done = window.with_webview(move |platform| {
+        crate::app_sandbox::webkit::no_element_fullscreen(platform.inner());
+        if no_script_windows(platform.inner()) {
+            by_the_person
+                .script_windows_off
+                .store(true, Ordering::SeqCst);
+        }
+    });
+    #[cfg(windows)]
+    let done = window
+        .with_webview(move |platform| windows::tell(platform.controller(), by_the_person.asked));
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     let done = {
-        let _ = window;
+        let _ = (window, by_the_person);
         Ok(())
     };
     done
@@ -1948,13 +2103,59 @@ mod tests {
         let mut opened = OpenedOutside::default();
         let start = std::time::Instant::now();
         for n in 0..EXTERNAL_LINKS_PER_WINDOW {
-            assert!(opened.take(start + EXTERNAL_LINK_SPACING * n), "{n}");
+            assert!(opened.take(start + EXTERNAL_LINK_SPACING * n, true), "{n}");
         }
-        assert!(!opened.take(start + EXTERNAL_LINK_SPACING * 100));
+        assert!(!opened.take(start + EXTERNAL_LINK_SPACING * 100, true));
         // And the spacing still holds before the cap.
         let mut fresh = OpenedOutside::default();
-        assert!(fresh.take(start));
-        assert!(!fresh.take(start + Duration::from_millis(1999)));
+        assert!(fresh.take(start, true));
+        assert!(!fresh.take(start + Duration::from_millis(1999), true));
+    }
+
+    #[test]
+    fn a_link_the_page_opens_by_itself_opens_nothing_outside() {
+        let mut opened = OpenedOutside::default();
+        let start = std::time::Instant::now();
+        // As it loads, from a timer, many times over: never, and none of it counts.
+        for n in 0..EXTERNAL_LINKS_PER_WINDOW * 2 {
+            assert!(
+                !opened.take(start + EXTERNAL_LINK_SPACING * n, false),
+                "{n}"
+            );
+        }
+        assert_eq!(opened.count, 0);
+        assert!(opened.take(start, true));
+        assert!(!opened.take(start + EXTERNAL_LINK_SPACING, false));
+        // Before the window knows how to tell the two apart, nothing is the person's.
+        let link = url::Url::parse("https://example.org/").unwrap();
+        assert!(!ByThePerson::default().asked_for(&link));
+    }
+
+    #[test]
+    fn webview2s_word_on_each_new_window_request_says_whether_the_person_made_it() {
+        let url = |s: &str| url::Url::parse(s).unwrap();
+        let mut asked = Asked::default();
+        // A request WebView2 never told of (made before the window's handler was in) is no one's.
+        assert!(!asked.by_the_person(&url("https://example.org/")));
+        asked.tell("https://example.org/".into(), false);
+        asked.tell("https://example.com/docs".into(), true);
+        asked.tell("https://example.org/".into(), true);
+        assert!(asked.by_the_person(&url("https://example.com/docs")));
+        // Each word is taken once.
+        assert!(!asked.by_the_person(&url("https://example.com/docs")));
+        // Oldest first: the script's request, then the tapped one.
+        assert!(!asked.by_the_person(&url("https://example.org/")));
+        assert!(asked.by_the_person(&url("https://example.org/")));
+        assert!(!asked.by_the_person(&url("https://example.org/")));
+        // As `url` writes it, which is what `on_new_window` gets.
+        asked.tell("https://München.de/straße".into(), true);
+        assert!(asked.by_the_person(&url("https://xn--mnchen-3ya.de/stra%C3%9Fe")));
+        // What is never taken does not pile up.
+        for n in 0..ASKED_KEPT * 2 {
+            asked.tell(format!("https://example.org/{n}"), true);
+        }
+        assert_eq!(asked.0.len(), ASKED_KEPT);
+        assert!(!asked.by_the_person(&url("https://example.org/0")));
     }
 
     #[test]
@@ -3141,20 +3342,24 @@ mod download_tests {
     /// The window never goes full screen on its own (WebKitGTK has `enable-fullscreen` on by default): its title
     /// bar, with "— Ghostly", stays.
     #[test]
-    fn a_contacts_page_has_no_element_full_screen() {
+    fn a_contacts_page_has_no_element_full_screen_and_opens_no_window_by_itself() {
         use webkit2gtk::glib::translate::from_glib_full;
         use webkit2gtk::SettingsExt;
         // A WebKitSettings reads GTK's own settings, and GTK stops the process without a display (CI's runners).
         if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
-            eprintln!("a_contacts_page_has_no_element_full_screen: no display, not run");
+            eprintln!("a_contacts_page_has_no_element_full_screen_and_opens_no_window_by_itself: no display, not run");
             return;
         }
         // A plain GObject: no display, so not `Settings::new`, which wants GTK started.
         let settings: webkit2gtk::Settings =
             unsafe { from_glib_full(webkit2gtk::ffi::webkit_settings_new()) };
         assert!(settings.enables_fullscreen(), "WebKitGTK's default");
+        // Nor does a script open a window by itself, with no tap or key in the page (`ByThePerson`), whatever
+        // turned it on before. In this test: two WebKitSettings on two test threads at once crash WebKit.
+        settings.set_javascript_can_open_windows_automatically(true);
         viewer_settings(&settings);
         assert!(!settings.enables_fullscreen());
+        assert!(!settings.is_javascript_can_open_windows_automatically());
     }
 
     /// A contact's page that calls `print()` gets it back at once, and no print dialog is up: WebKitGTK's own is
@@ -3162,7 +3367,9 @@ mod download_tests {
     #[test]
     #[ignore = "needs a display and a process of its own (app_sandbox::print_in)"]
     fn a_contacts_page_shows_no_print_dialog() {
-        let (returned, dialog) = crate::app_sandbox::print_in(viewer_webview);
+        let (returned, dialog) = crate::app_sandbox::print_in(|webview| {
+            viewer_webview(webview);
+        });
         assert!(!dialog, "a print dialog was up");
         assert!(returned, "print() did not return");
     }
