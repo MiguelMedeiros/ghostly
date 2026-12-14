@@ -417,13 +417,6 @@ export class PartGone extends Error {
 }
 
 /**
- * A copy's "last heard" mark as of `now`. One ahead of it was taken before the device clock went back (an NTP step, a
- * clock that ran ahead set right): it counts from now, or the copy's waits (`stallMs`, `stuckMs`, `idleMs`) would last
- * as long as the clock went back, and a move whose other device went quiet would not stop for that long.
- */
-const notAhead = (mark: number, now: number): number => Math.min(mark, now);
-
-/**
  * Sends parts in sealed pieces, at most `HANDOFF_WINDOW` unconfirmed. `stop()` ends a run (the link dropped, a new
  * plan came): it returns `stopped`, and a new run starts from what the taker said it holds.
  */
@@ -462,9 +455,7 @@ export class PartSender {
 
   /** Pieces are out, and none was confirmed for `ms`. */
   stalled(ms: number): boolean {
-    const now = this.now();
-    this.lastProgress = notAhead(this.lastProgress, now);
-    return this.outstanding.length > 0 && now - this.lastProgress > ms;
+    return this.outstanding.length > 0 && this.now() - this.lastProgress > ms;
   }
 
   ack(part: string, offset: number): void {
@@ -534,7 +525,8 @@ export class HandoffGiver {
 
   constructor(private readonly ports: GiverPorts) {
     this.now = ports.now ?? Date.now;
-    this.sender = new PartSender(this.now);
+    // The pause (`stallMs`) counts on the monotonic clock, so a step of the device clock neither holds it nor ends it.
+    this.sender = new PartSender(elapsed);
   }
 
   /**
@@ -765,7 +757,6 @@ export class HandoffGiver {
       this.heardAt = this.now() - (elapsed() - this.heardSteady);
       const copying = this.phase === "pass1" || (this.phase === "pass2" && !this.passDone);
       if (!copying || this.stopped) { clearInterval(this.stuckTimer); return; }
-      this.heardAt = notAhead(this.heardAt, this.now());
       if (this.now() - this.heardAt < HANDOFF_TIMINGS.stuckMs) return;
       clearInterval(this.stuckTimer);
       if (this.peer && this.ports.links.live(this.peer)) this.out(handoffCancelFrame("stalled"));
@@ -1190,7 +1181,7 @@ export class HandoffGiver {
     // A list cut off as an earlier handoff stopped is not part of this one's.
     this.haveBuffer = emptyHave();
     this.offerHellos.clear();
-    this.sender = new PartSender(this.now);
+    this.sender = new PartSender(elapsed);
   }
 
   private reset(failure: HandoffFailure, refused = false): void {
@@ -1674,6 +1665,7 @@ export class HandoffTaker {
     await this.sendHave();
   }
 
+  /** When the last piece arrived, on the monotonic clock (`elapsed`): what the say-again wait counts from. */
   private lastDataAt = 0;
   /** When the giver last sent anything on this handoff. */
   private heardAt = 0;
@@ -1686,15 +1678,13 @@ export class HandoffTaker {
    */
   private watchIdle(): void {
     clearInterval(this.idleTimer);
-    this.lastDataAt = this.now();
+    this.lastDataAt = elapsed();
     this.heard();
     this.idleTimer = setInterval(() => void this.exclusive(async () => {
       // The last frame dated again from the monotonic time since: a step of the device clock either way since then
       // neither holds the stuck wait for as long as the clock went back nor fails the move as stalled at once.
       this.heardAt = this.now() - (elapsed() - this.heardSteady);
       if (this.phase !== "receiving") { clearInterval(this.idleTimer); return; }
-      this.heardAt = notAhead(this.heardAt, this.now());
-      this.lastDataAt = notAhead(this.lastDataAt, this.now());
       // Nothing from the giver for too long, the link up or not (WISP 06 § States and events): the copy stopped. The
       // giver is told when the link lets it; the staged files stay for Try again.
       if (this.now() - this.heardAt >= HANDOFF_TIMINGS.stuckMs) {
@@ -1704,8 +1694,8 @@ export class HandoffTaker {
         return;
       }
       const waiting = [...this.incoming.values()].some((part) => !part.done);
-      if (!waiting || !this.peer || !this.ports.links.live(this.peer) || this.now() - this.lastDataAt < HANDOFF_TIMINGS.idleMs) return;
-      this.lastDataAt = this.now();
+      if (!waiting || !this.peer || !this.ports.links.live(this.peer) || elapsed() - this.lastDataAt < HANDOFF_TIMINGS.idleMs) return;
+      this.lastDataAt = elapsed();
       await this.sendHave();
     }), HANDOFF_TIMINGS.idleMs / 2);
   }
@@ -1813,7 +1803,7 @@ export class HandoffTaker {
     // so the giver goes on with this session's key. A piece that opens and is not the part is caught by its digest.
     if (!piece) { await this.sayAgain(); return; }
     if (part.got + piece.length > part.size) { await this.badPart(part); return; }
-    this.lastDataAt = this.now();
+    this.lastDataAt = elapsed();
     // A write that fails (the disk is full, storage was taken away) ends the handoff at once, said to both screens.
     try { if (part.id) await this.staging!.append(part.id, part.got, piece); else part.chunks!.push(piece); }
     catch { await this.noRoom(); return; }
