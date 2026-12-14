@@ -155,17 +155,32 @@
   color: var(--text);
   overflow-wrap: anywhere;
 }
+/* The store's words read in their own direction (dir="auto") but line up with the page, beside the icon: aligned to
+   their own start, an Arabic title sat at the far edge. Chromium takes the prefixed value only (apps/ui .text-match-parent). */
+.ap-card-title,
+.ap-card-tagline,
+.ap-app-title,
+.ap-head-copy .lead,
+.ap-meta dd {
+  text-align: match-parent;
+  text-align: -webkit-match-parent;
+}
 
 .ap-body {
   display: grid;
   grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
   gap: 0 56px;
 }
+/* A description's line and a license or release notes may hold one long word (a payment address, a code name): it
+   breaks anywhere, or it ran past the screen's edge on a phone, where nothing scrolls sideways to it. A paragraph
+   keeps the publisher's single line breaks (lib/appDescription.ts). */
 .ap-description p {
+  white-space: pre-line;
   font-size: var(--t-body);
   line-height: 1.6;
   color: var(--muted);
   max-width: 40em;
+  overflow-wrap: anywhere;
 }
 .ap-perms {
   display: grid;
@@ -194,6 +209,11 @@
   padding-left: 22px;
   list-style: decimal;
   color: var(--muted);
+}
+/* Step 3 names the app by its title (40 characters): one word that long grew the list to it and took every step off a
+   phone's screen. */
+.ap-steps li {
+  overflow-wrap: anywhere;
 }
 .ap-steps li::marker {
   color: var(--cyan);
@@ -228,6 +248,7 @@
   font-size: 15px;
   color: var(--text);
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 .ap-fingerprint {
   color: var(--cyan);

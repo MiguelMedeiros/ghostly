@@ -25,7 +25,8 @@ afterEach(() => {
 describe("what the extension may do, as the manifest declares it", () => {
   it("asks only for what the peer needs up front", () => {
     // `alarms` wakes the worker to bring the peer back (background.ts); Chrome shows no warning for it.
-    expect(manifest.permissions).toEqual(["offscreen", "storage", "debugger", "alarms"]);
+    // `browsingData`: what a contact's app kept on its viewer origin goes with its chat or the profile (`forgetServices`).
+    expect(manifest.permissions).toEqual(["offscreen", "storage", "debugger", "alarms", "browsingData"]);
     expect(manifest.optional_permissions).toEqual(["notifications", "identity"]);
     expect(manifest).not.toHaveProperty("host_permissions");
   });
@@ -80,12 +81,20 @@ describe("what the extension may do, as the manifest declares it", () => {
 describe("the host the app page runs on", () => {
   const load = () => world.load("page", () => import("../src/host.ts"));
 
-  it("asks Chrome for one local origin, and reports what the person chose", async () => {
+  it("asks Chrome for a local origin's host, with the other loopback names in the same prompt, and reports what the person chose", async () => {
     const { extensionHost } = await load();
     expect(await extensionHost.requestLocalAccess!("http://127.0.0.1/*", "http://127.0.0.1:3400")).toBe(true);
     world.permissionsGranted = false;
-    expect(await extensionHost.requestLocalAccess!("http://localhost/*", "http://localhost:3400")).toBe(false);
-    expect(world.callsTo("permissions.request")).toEqual([[{ origins: ["http://127.0.0.1/*"] }], [{ origins: ["http://localhost/*"] }]]);
+    expect(await extensionHost.requestLocalAccess!("https://localhost/*", "https://localhost:3400")).toBe(false);
+    // The app at localhost may redirect to its own base URL on 127.0.0.1: the peer's fetch follows it only with that host too.
+    expect(world.callsTo("permissions.request")).toEqual([
+      [{ origins: ["http://localhost/*", "http://127.0.0.1/*", "http://[::1]/*"] }],
+      [{ origins: ["https://localhost/*", "https://127.0.0.1/*", "https://[::1]/*"] }],
+    ]);
+    // Every one of them is in the manifest's optional host permissions: Chrome refuses the whole request otherwise.
+    for (const [{ origins }] of world.callsTo("permissions.request") as [{ origins: string[] }][]) {
+      for (const origin of origins) expect(world.manifest.optional_host_permissions).toContain(origin);
+    }
   });
 
   it("says what went wrong when the worker refuses a payment link or a service", async () => {
@@ -105,7 +114,7 @@ describe("the host the app page runs on", () => {
     await extensionHost.openService!(PEER, SERVICE, TAG, false);
     const [tabId] = [...world.tabs.keys()];
     expect(world.session.get(`viewer:${tabId}`)).toMatchObject({
-      page: { lang: "ar", dir: "rtl", unreachable: servicesAr.window.unreachable, failed: servicesAr.window.failed },
+      page: { lang: "ar", dir: "rtl", unreachable: servicesAr.window.unreachable, failed: servicesAr.window.failed, upload: servicesAr.window.upload },
     });
   });
 

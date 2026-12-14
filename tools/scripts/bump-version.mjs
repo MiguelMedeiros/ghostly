@@ -154,6 +154,9 @@ function bump(root, next) {
     process.exit(1);
   }
 
+  // Every file's new text first, then the writes: one that would not change (already at `next`, or a format its pattern
+  // no longer matches) refuses the bump before any file is written.
+  const edits = [];
   function edit(file, replace) {
     const path = join(root, file);
     const before = readFileSync(path, "utf8");
@@ -162,8 +165,7 @@ function bump(root, next) {
       console.error(`✗ ${file}: nothing to change. Is it already at ${next}, or did its format change?`);
       process.exit(1);
     }
-    writeFileSync(path, after);
-    console.log(`✓ ${file}`);
+    edits.push({ file, path, after });
   }
 
   const jsonVersion = (text) => text.replace(/("version":\s*")[^"]+(")/, `$1${next}$2`);
@@ -181,6 +183,10 @@ function bump(root, next) {
       .replace(/ghostly-browser-extension-\d+\.\d+\.\d+\.zip/g, `ghostly-browser-extension-${next}.zip`),
   );
   edit("CHANGELOG.md", () => changelog);
+  for (const { file, path, after } of edits) {
+    writeFileSync(path, after);
+    console.log(`✓ ${file}`);
+  }
   for (const { name } of released) rmSync(join(root, name));
   if (released.length) console.log(`✓ ${CHANGES}/: ${released.length} entries moved into CHANGELOG.md`);
   if (held.length) console.log(`✓ ${CHANGES}/: ${held.length} held for a later release (${held.map((f) => `${f.name}: ${f.release}`).join(", ")})`);

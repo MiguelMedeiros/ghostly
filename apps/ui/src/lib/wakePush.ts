@@ -68,6 +68,8 @@ export interface PushPlatform {
    * message and online notices (never a call's).
    */
   closeNotices?(profile: string, path?: string): Promise<void>;
+  /** Closes every online notice of this profile: each names a contact, which a profile with a lock screen never shows. */
+  closeOnlineNotices?(profile: string): Promise<void>;
 }
 
 /** The device words of the push worker, with `{device}` left in for the worker to fill (`t` interpolates `{{device}}`). */
@@ -307,6 +309,11 @@ export function useWakeTableSync(text: WakeWords): void {
     if (!push || !held) return;
     const profile = activeProfileId();
     let muteEnds: ReturnType<typeof setTimeout> | undefined;
+    // What this run of the effect last wrote, as one string: a message that came, a tick, a read cursor (each says
+    // `session-updated`) mostly change nothing the table holds, and each write was the profile's every row deleted and
+    // put back. Forgotten with the effect (a new subscription, the switch, the words, the lock, a reload): its first
+    // look always writes. A write that failed is forgotten too, so the next look tries again.
+    let written: string | undefined;
     const write = () => {
       clearTimeout(muteEnds);
       // The engine's chats as they are now.
@@ -339,7 +346,11 @@ export function useWakeTableSync(text: WakeWords): void {
           for (const token of group.wakeTokens ?? []) entries.push({ token, path: groupPath(group.id), ...(until !== undefined && { mutedUntil: until }) });
         }
       }
-      void push.syncTable(profile, entries, JSON.parse(words) as WakeWords).catch(() => {});
+      const table = JSON.stringify([profile, entries, words]);
+      if (table !== written) {
+        written = table;
+        void push.syncTable(profile, entries, JSON.parse(words) as WakeWords).catch(() => { if (written === table) written = undefined; });
+      }
       // A mute that ends by itself: the contact is told to wake this chat again when it does, with no state to wait for.
       if (soonest !== Infinity) muteEnds = setTimeout(write, Math.min(Math.max(soonest - Date.now(), 0) + 50, 2 ** 31 - 1));
     };
@@ -357,6 +368,11 @@ export function useWakeTableSync(text: WakeWords): void {
       window.removeEventListener("session-updated", write);
     };
   }, [on, held, words, locked]);
+  // The online notices already up name a contact too: they go when the lock is turned on (or the app starts locked).
+  useEffect(() => {
+    const push = pushPlatform();
+    if (locked && push?.closeOnlineNotices) void push.closeOnlineNotices(activeProfileId()).catch(() => {});
+  }, [locked]);
 
   // A contact that held the subscription was deleted or muted: a new one (new endpoint, new key pair, new tokens for
   // the others), and the old one ends at the push service, so that contact can no longer wake this app. Not for

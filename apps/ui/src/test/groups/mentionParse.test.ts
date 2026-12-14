@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { validMentions } from "@ghostly/core";
+import { carryMentions, MENTION_EVERYONE, validMentions } from "@ghostly/core";
 import { parseMessage, plainText } from "../../lib/parse";
 import {
   composeMentions, filterCandidates, insertMention, markMentions, mentionLabel, mentionQueryAt, mentionViews, moveChosen, PICKER_ROWS,
@@ -56,6 +56,30 @@ describe("which members fit", () => {
     const many = Array.from({ length: 20 }, (_, i) => ({ key: K(String(i)), name: `M${i}`, tag: "" }));
     expect(filterCandidates(many, "m")).toHaveLength(PICKER_ROWS);
   });
+  // A mesh group takes up to 32 members: past the cap, @everyone (offered last) must not be the row that is cut.
+  it("keeps @everyone on a bare @ in a group of any size, last and within the cap", () => {
+    const everyone = { key: MENTION_EVERYONE, name: "everyone", tag: "Notify everyone" };
+    const others = (n: number) => Array.from({ length: n }, (_, i) => ({ key: K(`m${i}`), name: `Member ${i}`, tag: "" }));
+    for (const n of [2, 7, 8, 9, 32]) {
+      const shown = filterCandidates([...others(n), everyone], "");
+      expect(shown).toHaveLength(Math.min(n + 1, PICKER_ROWS));
+      // Last, so the first row (what Enter picks) is a member, and the members kept are the first ones, in order.
+      expect(shown[shown.length - 1]).toBe(everyone);
+      expect(shown.slice(0, -1)).toEqual(others(n).slice(0, Math.min(n, PICKER_ROWS - 1)));
+    }
+    // Without @everyone offered, the cap shows members only.
+    expect(filterCandidates(others(32), "")).toEqual(others(32).slice(0, PICKER_ROWS));
+  });
+  it("keeps @everyone among many members whose name fits too, and only when it fits", () => {
+    const everyone = { key: MENTION_EVERYONE, name: "everyone", tag: "Notify everyone" };
+    const eves = Array.from({ length: 12 }, (_, i) => ({ key: K(`e${i}`), name: `Eve ${i}`, tag: "" }));
+    expect(filterCandidates([...eves, everyone], "e")).toEqual([...eves.slice(0, PICKER_ROWS - 1), everyone]);
+    expect(filterCandidates([...eves, everyone], "ev")).toEqual([...eves.slice(0, PICKER_ROWS - 1), everyone]);
+    // A few members: as before, everyone after the members that fit.
+    expect(filterCandidates([...eves.slice(0, 2), everyone], "e")).toEqual([...eves.slice(0, 2), everyone]);
+    expect(filterCandidates([...eves, everyone], "eve 1").map(c => c.name)).toEqual(["Eve 1", "Eve 10", "Eve 11"]);
+    expect(filterCandidates([...eves, everyone], "x")).toEqual([]);
+  });
 });
 
 describe("the token a choice inserts", () => {
@@ -88,6 +112,24 @@ describe("the mentions of a text about to be sent", () => {
   it("lets a longer token win where two start at the same place", () => {
     const ann = { key: K("n"), label: "Ann" }, annLee = { key: K("l"), label: "Ann Lee" };
     expect(composeMentions("@Ann Lee hi @Ann", [ann, annLee])).toEqual([{ k: K("l"), o: 0, l: 8 }, { k: K("n"), o: 12, l: 4 }]);
+  });
+  // A letter outside the BMP after the name was a lone surrogate to the composer, which named Ann in "@Ann𝒜", and
+  // any later edit then dropped her: the composer and an edit's carry read the next character alike.
+  it("reads the character after a token whole, as an edit's carry does", () => {
+    const ann = { key: K("n"), label: "Ann" };
+    const named: [string, boolean][] = [
+      ["hi @Ann x", true], ["hi @Ann", true], ["hi @Ann, x", true], ["hi @Ann😀 x", true], ["hi @Ann👍🏽 x", true],
+      ["hi @Annabel x", false], ["hi @Ann_ x", false], ["hi @Ann𝒜 x", false], ["hi @Ann𠀀 x", false],
+      ["hi @Ann\u{1E900} x", false], ["hi @Ann\u{104B0} x", false], ["hi @Ann\u{1D7CE} x", false],
+    ];
+    for (const [text, isAnn] of named) {
+      const sent = composeMentions(text, [ann]);
+      expect(sent, text).toEqual(isAnn ? [{ k: K("n"), o: 3, l: 4 }] : []);
+      expect(composeMentions(text, [{ ...ann, at: 3 }]), text).toEqual(sent);
+      // An edit anywhere else keeps exactly what was sent.
+      expect(carryMentions({ text, mentions: sent }, `${text}!`, [], false), text).toEqual(sent);
+      expect(carryMentions({ text: "hi @Ann", mentions: [{ k: K("n"), o: 3, l: 4 }] }, text, [], false), text).toEqual(sent);
+    }
   });
   it("sends at most sixteen", () => {
     expect(composeMentions("@Bob ".repeat(20), [bob])).toHaveLength(16);

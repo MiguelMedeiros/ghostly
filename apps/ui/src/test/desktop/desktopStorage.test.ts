@@ -1,16 +1,31 @@
+import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerFileBytes, resetFileBytes, type FileBytes } from "@ghostly/browser/shared/fileBytes";
-import { readDesktopStorage, storageBreakdown } from "../../lib/desktopStorage";
+import { RECOUNT_AFTER_MS, readDesktopStorage, storageBreakdown, useDesktopStorage } from "../../lib/desktopStorage";
 
 // covers: settings.storage-used
 
+const tauri = vi.hoisted(() => ({
+  invoke: vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(async () => {
+    throw new Error("Not running in Tauri");
+  }),
+}));
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke }));
+
 /**
- * "Storage used" on the Desktop (lib/desktopStorage): the WebView's estimate, the app's settings, and the profile's
- * files on disk as Rust counts them (`file_bytes_usage`), added up; the parts behind the ⓘ.
+ * "Storage used" on the Desktop (lib/desktopStorage): the WebView's estimate, the profiles' SQLite message stores on
+ * disk (`message_store_query` `getDiskUsage`), the app's settings, and the profile's files on disk (`file_bytes_usage`),
+ * added up; the parts behind the ⓘ.
  */
 
 afterEach(() => {
   delete (navigator as { storage?: unknown }).storage;
+  delete (window as unknown as { __TAURI_INTERNALS__?: object }).__TAURI_INTERNALS__;
+  tauri.invoke.mockReset();
+  tauri.invoke.mockImplementation(async () => {
+    throw new Error("Not running in Tauri");
+  });
   resetFileBytes();
 });
 
@@ -29,11 +44,56 @@ describe("the breakdown", () => {
 });
 
 describe("reading it", () => {
-  it("asks the WebView and Rust", async () => {
+  it("asks the WebView and Rust, counting SQLite message stores in app data even when the WebView gives no estimate", async () => {
     Object.defineProperty(navigator, "storage", { configurable: true, value: { estimate: vi.fn(async () => ({ usage: 4096, quota: 1e9 })) } });
+    tauri.invoke.mockImplementation(async (command, args) => {
+      if (command === "message_store_query" && (args?.query as { op?: string } | undefined)?.op === "getDiskUsage") return 2_000_000;
+      throw new Error(`unexpected ${command}`);
+    });
     const usage = vi.fn(async () => ({ files: 10, count: 1, staged: 0 }));
     registerFileBytes("native", async () => ({ kind: "native", usage }) as unknown as FileBytes, true);
-    expect(await readDesktopStorage(50)).toEqual({ app: 4096, local: 50, files: { files: 10, count: 1, staged: 0 } });
+    expect(await readDesktopStorage(50)).toEqual({ app: 2_004_096, local: 50, files: { files: 10, count: 1, staged: 0 } });
+
+    // WebViews that report no IndexedDB estimate still show the SQLite message stores' bytes on disk.
+    Object.defineProperty(navigator, "storage", { configurable: true, value: undefined });
+    expect(await readDesktopStorage(50)).toEqual({ app: 2_000_000, local: 50, files: { files: 10, count: 1, staged: 0 } });
+  });
+
+  it("counts again once the engine has deleted the chats' files, which it does after the page let them go", async () => {
+    vi.useFakeTimers();
+    try {
+      // Rust counts 6 MB of files until the engine deletes them, a moment after Delete all chats changed `local`.
+      let onDisk = 6_000_000;
+      registerFileBytes("native", async () => ({ kind: "native", usage: async () => ({ files: onDisk, count: onDisk ? 1 : 0, staged: 0 }) }) as unknown as FileBytes, true);
+      const { result, rerender } = renderHook(({ local }) => useDesktopStorage(true, local), { initialProps: { local: 900 } });
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      expect(result.current?.files?.files).toBe(6_000_000);
+      rerender({ local: 300 });
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      onDisk = 0;
+      await act(() => vi.advanceTimersByTimeAsync(Math.max(...RECOUNT_AFTER_MS)));
+      expect(result.current).toEqual({ app: null, local: 300, files: { files: 0, count: 0, staged: 0 } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still counts again when a long chat's files go only seconds later, after its messages", async () => {
+    vi.useFakeTimers();
+    try {
+      // A chat's files are deleted once its messages are: in the Linux WebView, 100,000 messages took 7.3 s.
+      let onDisk = 6_000_000;
+      registerFileBytes("native", async () => ({ kind: "native", usage: async () => ({ files: onDisk, count: onDisk ? 1 : 0, staged: 0 }) }) as unknown as FileBytes, true);
+      const { result, rerender } = renderHook(({ local }) => useDesktopStorage(true, local), { initialProps: { local: 900 } });
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      rerender({ local: 300 });
+      await act(() => vi.advanceTimersByTimeAsync(7_500));
+      onDisk = 0;
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(result.current?.files?.files).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("goes on without a part that fails or does not exist", async () => {

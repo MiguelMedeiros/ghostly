@@ -136,6 +136,17 @@ it("the payer records a broadcast as pending, tells the contact the txid, and se
   expect(desk.payment("i4")).toMatchObject({ state: "failed", error: "Another transaction spent these coins" });
 });
 
+it("a request the contact closed while my payment of it waited to confirm reads paid, not closed, once it confirms", async () => {
+  seed("payments", [{ id: "r1", linkId: "l", kind: "request", direction: "in", amount: 300, unit: "sat", state: "pending", createdAt: 1, target: target() }]);
+  const { desk } = setup();
+  await desk.start();
+  await desk.recordBitcoin(review({ requestId: "r1" }));
+  await desk.onPaymentResult("l", { id: "r1", ok: false, closed: true, error: "your contact closed it" });
+  expect(desk.payment("r1")).toMatchObject({ state: "failed", closed: true });
+  await desk.recordBitcoin(review({ requestId: "r1", state: "settled" }));
+  expect(desk.payment("r1")).toMatchObject({ state: "settled", closed: undefined });
+});
+
 it("the payee settles a request from its own wallet: a confirmed receive on the request's address, receipt or not", async () => {
   const createdAt = Date.now(), a = target(), b = target();
   seed("payments", [
@@ -184,6 +195,36 @@ it("one transaction is one received payment: the same receipt under new payment 
   expect(sent.map((s) => s.frame), "the contact is told again that it is paid").toEqual(Array(6).fill({ id: "r1", ok: true }));
 });
 
+it("the money of a paid request is claimed for the others, and a request's own txid only for the others", async () => {
+  const createdAt = Date.now(), tx = (c: string) => c.repeat(64);
+  const [a, b, c] = [target(), target(), target()];
+  seed("payments", [
+    { id: "r1", linkId: "l", kind: "request", direction: "out", amount: 1_000, unit: "sat", state: "pending", createdAt, target: a },
+    { id: "r2", linkId: "l", kind: "request", direction: "out", amount: 1_000, unit: "sat", state: "pending", createdAt, target: b, txid: tx("e") },
+    { id: "r3", linkId: "l", kind: "request", direction: "out", amount: 1_000, unit: "sat", state: "pending", createdAt, target: c },
+    { id: "paid", linkId: "l", kind: "request", direction: "out", amount: 1_000, unit: "sat", state: "settled", createdAt, target: target(), txid: tx("f") },
+  ]);
+  const claimed: Record<string, string[]> = {};
+  const { desk } = setup({ received: async (t, _amount, set) => { claimed[t.address] = [...set].sort(); return t.address === a.address ? { txid: tx("a"), confirmations: 1 } : undefined; } });
+  await desk.start();
+  await desk.reconcileBitcoinReceipts();
+  expect(claimed).toEqual({ [a.address]: [tx("e"), tx("f")], [b.address]: [tx("a"), tx("f")], [c.address]: [tx("a"), tx("e"), tx("f")] });
+});
+
+it("a pass over 200 open requests reads the payments a few times, not once per request", async () => {
+  const createdAt = Date.now();
+  seed("payments", Array.from({ length: 200 }, (_, i) => ({ id: `r${i}`, linkId: "l", kind: "request", direction: "out", amount: 1_000, unit: "sat", state: "pending", createdAt, target: target(), ...(i % 2 ? { txid: i.toString(16).padStart(64, "0") } : {}) })));
+  const { desk, received } = setup();
+  await desk.start();
+  const book = (desk as unknown as { payments: Map<string, StoredPayment> }).payments;
+  const values = book.values.bind(book);
+  let walks = 0;
+  vi.spyOn(book, "values").mockImplementation(() => { walks++; return values(); });
+  await desk.reconcileBitcoinReceipts();
+  expect(received).toHaveBeenCalledTimes(200);
+  expect(walks).toBeLessThanOrEqual(2);
+});
+
 it("a contact's txid is no proof: with a Bitcoin Core source, a request settles only on a receive on its own address", async () => {
   const { BitcoinService } = await import("../src/engine/paymentAdapters/providers/bitcoinService");
   const { BitcoindOnchain, bitcoindRpc } = await import("../src/engine/paymentAdapters/providers/bitcoind");
@@ -204,6 +245,35 @@ it("a contact's txid is no proof: with a Bitcoin Core source, a request settles 
   const paid = node.fund(1_000, asked.address);
   await desk.reconcileBitcoinReceipts();
   expect(desk.payment("r1")).toMatchObject({ state: "settled", txid: paid });
+});
+
+it("a Bitcoin Core source at home on another device is never opened here: no answer to a contact's ask, no address, no request", async () => {
+  const { BitcoinService } = await import("../src/engine/paymentAdapters/providers/bitcoinService");
+  const { BitcoindOnchain, bitcoindRpc } = await import("../src/engine/paymentAdapters/providers/bitcoind");
+  const { MockBitcoind } = await import("./helpers/mockBitcoind");
+  const { setAwayWallets } = await import("../src/engine/paymentAdapters/away");
+  const node = new MockBitcoind();
+  const config = { url: "http://127.0.0.1:18443", wallet: "ghostly", user: "u", password: "test-only-password" };
+  const connects = vi.fn();
+  const descriptor = { ...bitcoindRpc, platforms: ["web" as const], create: (_s: unknown, host: { mode: "testnet" | "mainnet"; signal?: AbortSignal }) => { connects(); return BitcoindOnchain.connect(config, host.mode, node.transport, host.signal); } };
+  const make = () => new BitcoinService("testnet", () => [descriptor], () => ({ platform: "web", cashu: {} as CashuWallet }), vi.fn());
+  const home = make();
+  await home.start(); await home.sources.set("bitcoind", { url: config.url, user: config.user, password: config.password }); await home.stop();
+  // The profile moved to this device; the wallet stayed at home on the Desktop.
+  setAwayWallets(new Map([["bitcoin:testnet", "Desktop"]]));
+  onTestFinished(() => setAwayWallets(new Map()));
+  const service = make();
+  await service.start();
+  connects.mockClear();
+  const { host, sent } = setup();
+  const desk = new PaymentDesk({} as CashuWallet, host, undefined, undefined, undefined, undefined, service);
+  await desk.start();
+  await desk.onPaymentAsk("l", { id: "ask_000001", timestamp: 1, amount: { value: "900", asset: "sat" }, method: "bitcoin", network: "testnet" });
+  expect(sent, "the contact's ask gets no request with the wallet's address").toEqual([]);
+  await expect(desk.request({ linkId: "l", amount: 900, timestamp: 2, method: "bitcoin", network: "testnet" })).rejects.toThrow("Bitcoin can't be used here. Use it on Desktop.");
+  await expect(service.receiveAddress()).rejects.toThrow("Bitcoin can't be used here. Use it on Desktop.");
+  expect(connects, "never connected here").not.toHaveBeenCalled();
+  expect(service.sources.active).toBeUndefined();
 });
 
 it("replays a pending on-chain request and a payment's receipt when the contact reconnects", async () => {

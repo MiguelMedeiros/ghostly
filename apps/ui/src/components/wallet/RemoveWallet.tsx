@@ -3,7 +3,8 @@ import { createPortal } from "react-dom";
 import { removalRisksFunds, walletRemoval, type WalletRemoval } from "@ghostly/browser/shared/walletRemoval";
 import type { WalletNetwork, WalletPlatform, WalletState, WalletType } from "../../lib/platform";
 import { useBackdropDismiss, useBackCloses } from "../../hooks/useDismiss";
-import { useI18n } from "../../contexts/I18nContext";
+import { useI18n, type Translate } from "../../contexts/I18nContext";
+import { listText } from "../../lib/listText";
 import { copySecret } from "../../lib/shareLink";
 import { NetworkTag } from "../NetworkTag";
 import { networkState } from "../walletCardData";
@@ -14,6 +15,7 @@ import { useRun } from "./run";
 import { removalWords } from "./removalWords";
 import { TakeBack } from "./SentEcash";
 import { Block, Button, Notice, Row, Section } from "./ui";
+import { providerLabel } from "./providers/providerText";
 
 /**
  * The last section of a wallet's details: remove it. A card that comes with another wallet (Lightning through the
@@ -45,15 +47,15 @@ export function RemoveWalletSection({ type, network, card, wallet, state, onRemo
           <Button variant="danger" data-testid="wallet-remove" aria-haspopup="dialog" onClick={() => setAsking(true)}>{t("wallet.remove.ask", { label })}</Button>
         </Row>
       )}
-      {asking && <RemoveWalletDialog removal={removal} wallet={wallet.forNetwork(network)} source={sourceName(type, network, state, card)} onClose={() => setAsking(false)} onRemoved={() => { setAsking(false); onRemoved(); }} />}
+      {asking && <RemoveWalletDialog removal={removal} wallet={wallet.forNetwork(network)} source={sourceName(t, type, network, state, card)} onClose={() => setAsking(false)} onRemoved={() => { setAsking(false); onRemoved(); }} />}
     </Section>
   );
 }
 
 /** Where a Lightning or on-chain wallet keeps its money (the source's name), for "the money stays in …". */
-function sourceName(type: WalletType, network: WalletNetwork, state: WalletState, card?: string): string | undefined {
+function sourceName(t: Translate, type: WalletType, network: WalletNetwork, state: WalletState, card?: string): string | undefined {
   const view = networkState(state, network, card), source = type === "lightning" ? view.lightning : type === "bitcoin" ? view.bitcoin : undefined;
-  return source?.alias ?? source?.label ?? undefined;
+  return source?.alias ?? (source?.providerId && source.label ? providerLabel(t, source.providerId, source.label) : source?.label);
 }
 
 /**
@@ -142,7 +144,7 @@ export function RemoveWalletDialog({ removal, wallet, source, lead, onClose, onR
       {returnable.length > 0 && (
         <div className="space-y-2">
           <Notice testId="wallet-remove-returnable">
-            {t("wallet.remove.returnable", { amounts: returnable.map((i) => i.amount).join(", ") })}
+            {t("wallet.remove.returnable", { amounts: listText(returnable.map((i) => i.amount), t) })}
           </Notice>
           {returnable.some((item) => item.paymentId) && (
             <ul className="bg-surface rounded-xl divide-y divide-border text-sm" data-testid="wallet-remove-returnable-items">
@@ -159,6 +161,9 @@ export function RemoveWalletDialog({ removal, wallet, source, lead, onClose, onR
       {removal.pending > 0 && <Notice tone="error" testId="wallet-remove-pending">{t("wallet.remove.pending", { count: removal.pending })}</Notice>}
       {offerBackup && (
         <div className="space-y-2" data-testid="wallet-remove-backup">
+          {/* Copied or none to copy, said: the notice has no role, and the keys stay on Copy ecash. Mounted before the
+              press, emptied at each one so a second copy is said again. */}
+          <p role="status" className="sr-only" data-testid="wallet-remove-notice-said">{notice}</p>
           <h3 className="text-xs font-semibold uppercase tracking-wide text-text-muted">{t("wallet.remove.backupFirst")}</h3>
           {removal.backup === "phrase" ? (
             <div className="bg-surface rounded-xl divide-y divide-border">
@@ -167,7 +172,7 @@ export function RemoveWalletDialog({ removal, wallet, source, lead, onClose, onR
           ) : removal.backup === "tokens" ? (
             <Block>
               <p className="text-xs text-text-secondary">{t("wallet.remove.tokensHint")}</p>
-              <Button data-testid="wallet-remove-copy-tokens" disabled={backup.busy || busy} onClick={() => void backup.run(async () => { const tokens = await wallet.exportTokens(); await copySecret(tokens.map((token) => token.token).join("\n")); setNotice(tokens.length ? t("wallet.remove.tokensCopied") : t("wallet.remove.noTokens")); })}>{t("wallet.remove.copyTokens")}</Button>
+              <Button data-testid="wallet-remove-copy-tokens" disabled={backup.busy || busy} onClick={() => void backup.run(async () => { setNotice(""); const tokens = await wallet.exportTokens(); await copySecret(tokens.map((token) => token.token).join("\n")); setNotice(tokens.length ? t("wallet.remove.tokensCopied") : t("wallet.remove.noTokens")); })}>{t("wallet.remove.copyTokens")}</Button>
             </Block>
           ) : (
             <Notice testId="wallet-remove-no-backup">{t("wallet.remove.noBackup")}</Notice>

@@ -1,6 +1,8 @@
 import { createSocket } from "node:dgram";
 import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { guardViewerAnswer, utf8Encode, viewerServicePolicy, VIEWER_GUARD_HASH, VIEWER_GUARD_SCRIPT, type HeaderList } from "@ghostly/core";
+import { CHROMIUM_SANDBOX } from "../support/chromiumSandbox";
 import { expect, test } from "../support/fixtures";
 
 /**
@@ -14,16 +16,30 @@ import { expect, test } from "../support/fixtures";
  *
  * Not here, as a script in the page cannot do it (`VIEWER_GUARD_SCRIPT`): a frame's window read by its index while the
  * frame's page is on its way, and a `srcdoc` frame in a shadow tree written in the HTML the page itself sends.
+ *
+ * The page server and the STUN socket take free ports: copies of this test run side by side (`--repeat-each`).
  */
-const PAGE_PORT = 6322;
-const STUN_PORT = 6323;
+
+test.use({
+  launchOptions: {
+    chromiumSandbox: CHROMIUM_SANDBOX,
+    args: [
+      "--disable-features=WebRtcHideLocalIpsWithMdns",
+      // Chromium gathers ICE only over this machine's other interfaces, never loopback: with none up at that moment (a
+      // network that drops for a second), a connection made then sends no packet, not even to 127.0.0.1.
+      "--allow-loopback-in-peer-connection",
+    ],
+  },
+});
 
 /** What the contact's pages use (`/try.js`): a connection with the constructor a page found, if it found one. */
-const TRY = `async function attempt(find) {
+const attempts = (stunPort: number) => `async function attempt(find) {
   let made = null;
   try { made = find(); } catch (e) {}
   if (typeof made !== "function") return;
-  const connection = new made({ iceServers: [{ urls: "stun:127.0.0.1:${STUN_PORT}" }] });
+  const connection = new made({ iceServers: [{ urls: "stun:127.0.0.1:${stunPort}" }] });
+  // Kept until the tab closes: one nothing holds may be collected before its first binding request goes.
+  (self.keptConnections = self.keptConnections || []).push(connection);
   connection.createDataChannel("x");
   await connection.setLocalDescription();
 }
@@ -84,16 +100,33 @@ test("a contact's app makes no WebRTC connection of its own in the web app while
 }, async ({ browser }) => {
   let packets = 0;
   const stun = createSocket("udp4");
-  stun.on("message", () => { packets++; });
-  await new Promise<void>((done) => stun.bind(STUN_PORT, "127.0.0.1", done));
+  stun.on("message", (request, from) => {
+    packets++;
+    // Answered as a STUN server answers a binding request (RFC 8489, XOR-MAPPED-ADDRESS). Unanswered, Chromium sent
+    // each case's requests again for 40 s to a server it never heard from, and now and then a case's first request
+    // never came within 15 s.
+    if (request.length < 20 || request.readUInt16BE(0) !== 0x0001) return;
+    const answer = Buffer.alloc(32);
+    answer.writeUInt16BE(0x0101, 0);
+    answer.writeUInt16BE(12, 2);
+    request.copy(answer, 4, 4, 20);
+    answer.writeUInt16BE(0x0020, 20);
+    answer.writeUInt16BE(8, 22);
+    answer.writeUInt16BE(0x0001, 24);
+    answer.writeUInt16BE(from.port ^ 0x2112, 26);
+    answer.writeUInt32BE((from.address.split(".").reduce((word, byte) => word * 256 + Number(byte), 0) ^ 0x2112a442) >>> 0, 28);
+    stun.send(answer, from.port, from.address);
+  });
+  await new Promise<void>((done) => stun.bind(0, "127.0.0.1", done));
+  const tries = attempts(stun.address().port);
   let relayOnly = false;
   // The contact's answer by path, before Ghostly touches it.
   const contact = (path: string): { headers: HeaderList; body: string | Uint8Array; wait?: number } => {
     const page: HeaderList = [["content-type", "text/html; charset=utf-8"]];
     if (path.startsWith("/case/")) return { headers: page, body: html(`<script src="/try.js"></script><script>${CASES[NAMES[Number(path.slice(6))]]}</script>`) };
     // Said UTF-8: without it, a script takes the encoding of the page that asked for it (UTF-16 for `/u16`).
-    if (path === "/try.js") return { headers: [["content-type", "text/javascript; charset=utf-8"]], body: TRY };
-    if (path === "/go.js") return { headers: [["content-type", "text/javascript; charset=utf-8"]], body: `${TRY}\nattempt(() => self.RTCPeerConnection || self.webkitRTCPeerConnection);` };
+    if (path === "/try.js") return { headers: [["content-type", "text/javascript; charset=utf-8"]], body: tries };
+    if (path === "/go.js") return { headers: [["content-type", "text/javascript; charset=utf-8"]], body: `${tries}\nattempt(() => self.RTCPeerConnection || self.webkitRTCPeerConnection);` };
     if (path === "/inner") return { headers: page, body: html(`<script src="/go.js"></script>`) };
     if (path === "/slow") return { headers: page, body: html(""), wait: 700 };
     if (path === "/first") return { headers: page, body: html("") };
@@ -151,24 +184,38 @@ test("a contact's app makes no WebRTC connection of its own in the web app while
       response.end();
     })();
   });
-  await new Promise<void>((done, failed) => { server.once("error", failed); server.listen(PAGE_PORT, "127.0.0.1", () => done()); });
+  await new Promise<void>((done, failed) => { server.once("error", failed); server.listen(0, "127.0.0.1", () => done()); });
+  const pagePort = (server.address() as AddressInfo).port;
   const context = await browser.newContext();
   try {
     for (const [index, name] of NAMES.entries()) {
       if (ENGINE[name] && ENGINE[name] !== browser.browserType().name()) continue;
       for (const on of [false, true]) {
         relayOnly = on;
-        packets = 0;
-        const tab = await context.newPage();
-        await tab.goto(`http://127.0.0.1:${PAGE_PORT}/bridge/${index}`, { waitUntil: "load" });
+        const open = async () => {
+          packets = 0;
+          const tab = await context.newPage();
+          await tab.goto(`http://127.0.0.1:${pagePort}/bridge/${index}`, { waitUntil: "load" });
+          return tab;
+        };
         if (on) {
+          const tab = await open();
           // The same page reached the server within this time with the setting off, a moment ago.
           await tab.waitForTimeout(2_500);
           expect(packets, `Hide my IP on, ${name}: the contact's STUN server is never reached`).toBe(0);
-        } else {
-          await expect.poll(() => packets, { message: `Hide my IP off, ${name}: as before, the connection is made`, timeout: 15_000 }).toBeGreaterThan(0);
+          await tab.close();
+          continue;
         }
-        await tab.close();
+        // The control: the case reaches the server with the setting off. Now and then, about once in a few hundred
+        // cases and any case, a runner's Chromium sends nothing from a fresh tab in 15 s, so the case gets up to three
+        // tabs. The arm above, which must send nothing, still gets one.
+        let reached = false;
+        for (let tab = 0; tab < 3 && !reached; tab++) {
+          const page = await open();
+          reached = await expect.poll(() => packets, { timeout: 15_000 }).toBeGreaterThan(0).then(() => true, () => false);
+          await page.close();
+        }
+        expect(reached, `Hide my IP off, ${name}: as before, the connection is made`).toBe(true);
       }
     }
   } finally {

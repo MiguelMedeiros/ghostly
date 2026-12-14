@@ -4,6 +4,7 @@ import { englishT, type Translate, type TranslationKey } from "../locales/transl
 import { languageTag } from "./documentLanguage";
 import { publicKeyLabel } from "./publicKeyLabel";
 import type { Language } from "./settings";
+import { unitFor } from "./sizeText";
 import { formatAt } from "./time";
 import type { ChatMessage } from "./types";
 
@@ -72,8 +73,9 @@ function decimal(n: number, digits: number, language: Language): string {
 export function formatBytes(n: number, t: Translate = englishT): string {
   const language = languageOf(t);
   const exact = t("messageDetails.unit.bytes", { n: decimal(n, 0, language) });
-  if (n >= 1024 * 1024) return t("messageDetails.unit.megabytes", { n: decimal(n / 1024 / 1024, 1, language), exact });
-  if (n >= 1024) return t("messageDetails.unit.kilobytes", { n: decimal(n / 1024, 1, language), exact });
+  const { value, unit } = unitFor(n, [0, 1, 1]);
+  if (unit === 2) return t("messageDetails.unit.megabytes", { n: decimal(value, 1, language), exact });
+  if (unit === 1) return t("messageDetails.unit.kilobytes", { n: decimal(value, 1, language), exact });
   return exact;
 }
 
@@ -260,12 +262,13 @@ function build(message: ChatMessage, view: MessageDetailsView | null | undefined
     view ? { label: L("textSize"), value: bytes(view.message.textBytes) } : undefined,
   ]);
 
-  // An edited text (WISP 400 § Edits): how often, when last, and every earlier version kept, oldest first.
+  // An edited text (WISP 400 § Edits): how often, when last, and every earlier version kept, oldest first. Only the
+  // first can be the original: a later one's time is its author's to give.
   const edit = message.edit;
   if (edit) add("edits", [
     { label: L("edits"), value: V("edits", { count: edit.seq, time: time(edit.at) }) },
     edit.pending ? group ? { label: L("group"), value: V("groupNotSent") } : { label: L("contact"), value: V("contactNotShown") } : undefined,
-    ...edit.history.map((version): DetailRow => ({ label: t(version.at === shownTime(message) ? "messageDetails.label.original" : "messageDetails.label.before", { time: time(version.at) }), value: version.text, copy: version.text, raw: true })),
+    ...edit.history.map((version, i): DetailRow => ({ label: t(i === 0 && version.at === shownTime(message) ? "messageDetails.label.original" : "messageDetails.label.before", { time: time(version.at) }), value: version.text, copy: version.text, raw: true })),
   ]);
 
   const last = d?.sends?.[d.sends.length - 1];

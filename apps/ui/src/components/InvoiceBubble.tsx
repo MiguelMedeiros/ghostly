@@ -2,14 +2,18 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { MoneyQr } from "./MoneyQr";
 import { parseEngineError, type Bolt11Invoice, type LightningDestination, type PaymentMethodName } from "@ghostly/core";
-import { LightningAddressPay } from "./wallet/LightningAddressPay";
-import { holdsLess, lightningNetworkFor } from "./walletCardData";
+import { lazyPart } from "./LazyPart";
+const LightningAddressPay = lazyPart(
+  () => import("./wallet/LightningAddressPay").then((m) => m.LightningAddressPay),
+  { closeOf: (p) => p.onDone },
+);
+import { CASHU_MINT_SOURCE, holdsLess, lightningNetworkFor } from "./walletCardData";
 import { NetworkTag, satsIn, unitFor } from "./NetworkTag";
 import { useI18n, type Translate } from "../contexts/I18nContext";
 import { ConfirmRealMoney } from "./ConfirmRealMoney";
 import { LightningPayWith, useLightningPayer } from "./LightningPayWith";
 import { usePlatformValue, useWalletPlatform } from "../hooks/useServicesPlatform";
-import { servicesPlatform, type CashuInspection, type WalletNetwork } from "../lib/platform";
+import { servicesPlatform, type CashuInspection, type WalletNetwork, type WalletState } from "../lib/platform";
 import { mintNetwork } from "@ghostly/browser/shared/mints";
 import { cardOn } from "../lib/chatPayments";
 import type { MoneyInText } from "../lib/money";
@@ -26,6 +30,8 @@ import { problemText, type Problem } from "../lib/problemText";
 import { Notice } from "./ui/Notice";
 import { focusLost, working } from "../lib/focus";
 import { getPrefix } from "../lib/storage";
+import { FocusSafeButton } from "./ui/FocusSafeButton";
+import { namesText } from "../lib/listText";
 
 /**
  * The one list every profile of the device kept before: it cannot be told apart by profile, so it goes, unread. Money
@@ -85,7 +91,7 @@ function useSettled(id: string): [boolean, (settled: boolean) => void] {
 }
 
 const button =
-  "px-3 py-1.5 max-md:min-h-11 bg-accent text-on-accent rounded-lg text-xs font-bold hover:bg-accent-hover transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed data-[loading]:opacity-80 data-[loading]:cursor-progress";
+  "px-3 py-1.5 max-md:min-h-11 bg-accent forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] text-on-accent rounded-lg text-xs font-bold hover:bg-accent-hover transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed data-[loading]:opacity-80 data-[loading]:cursor-progress";
 const quiet = "px-3 py-1.5 max-md:min-h-11 bg-black/20 hover:bg-black/30 rounded-lg text-xs font-bold transition-colors cursor-pointer inline-flex items-center";
 
 function Card({ label, tag, amount, unit, otherUnit, lines, qr, children, testId }: {
@@ -105,6 +111,16 @@ function Card({ label, tag, amount, unit, otherUnit, lines, qr, children, testId
   const [showQr, setShowQr] = useState(true);
   // A token of many proofs, or a long invoice, holds more than one QR code: said in words, the card and its actions stay.
   const fits = useMemo(() => qrFits(qr), [qr]);
+  // The code and the QR button take each other's place, and the keys with it: not the page, whose next Tab starts from
+  // the top.
+  const qrCode = useRef<HTMLButtonElement>(null);
+  const qrButton = useRef<HTMLButtonElement>(null);
+  const shownQr = useRef(showQr);
+  useEffect(() => {
+    if (shownQr.current === showQr) return;
+    shownQr.current = showQr;
+    if (focusLost()) (showQr ? qrCode : qrButton).current?.focus({ preventScroll: true });
+  }, [showQr]);
   return (
     <div className="min-w-[230px] max-md:min-w-[min(230px,68vw)] max-w-[min(300px,72vw)] px-1 py-0.5" data-testid={testId}>
       <p className="chat-text-pay-label uppercase tracking-wider text-text-primary/65 m-0 flex items-center gap-2">{label}{tag}</p>
@@ -130,6 +146,7 @@ function Card({ label, tag, amount, unit, otherUnit, lines, qr, children, testId
       {!fits && <p className="chat-text-pay-detail leading-snug m-0 mt-1 text-text-primary/65" data-testid="qr-too-long">{t("payments.invoice.qrTooLong")}</p>}
       {fits && showQr && (
         <button
+          ref={qrCode}
           onClick={() => setShowQr(false)}
           className="block mt-2 bg-white p-2.5 rounded-lg cursor-pointer border-none"
           title={t("payments.invoice.hideQr")}
@@ -140,7 +157,7 @@ function Card({ label, tag, amount, unit, otherUnit, lines, qr, children, testId
       <div className="flex flex-wrap gap-1.5 mt-2">
         {children}
         {fits && !showQr && (
-          <button className={quiet} onClick={() => setShowQr(true)}>QR</button>
+          <button ref={qrButton} className={quiet} onClick={() => setShowQr(true)}>QR</button>
         )}
       </div>
     </div>
@@ -155,6 +172,38 @@ function relativeExpiry(t: Translate, expiresAt: number, now: number): string {
   if (left < 172800) return t("payments.invoice.expiresHours", { n: Math.round(left / 3600) });
   return t("payments.invoice.expiresDays", { n: Math.round(left / 86400) });
 }
+/**
+ * Seconds until `relativeExpiry`'s text changes, or Infinity once it says Expired. The last 90 seconds are told every
+ * 15 seconds, and the expiry itself on time.
+ */
+function expiryChangesIn(expiresAt: number, now: number): number {
+  const left = expiresAt - now;
+  if (left <= 0) return Infinity;
+  if (left < 90) return Math.min(15, left);
+  // Rounded, a count of n units holds down to (n - 0.5) units, and each step ends where the one below starts.
+  const [unit, below] = left < 5400 ? [60, 90] : left < 172800 ? [3600, 5400] : [86400, 172800];
+  const n = Math.round(left / unit);
+  return left - Math.max(Math.ceil((n - 0.5) * unit) - 1, below - 1);
+}
+
+type JournaledOp = NonNullable<WalletState["lightning"]>["recent"][number];
+/**
+ * The newest payment of this invoice the network's Lightning cards journaled (by payment hash), and the card's name.
+ * Not the card's own state: drawn again (another chat and back, a reload) it forgot a payment still in flight, and
+ * offered Pay and Open wallet as if nobody had paid it.
+ */
+function journaledPayment(state: WalletState | null | undefined, invoice: Bolt11Invoice): { op: JournaledOp; card?: string } | undefined {
+  const text = invoice.invoice.toLowerCase();
+  let found: { op: JournaledOp; card?: string } | undefined;
+  for (const card of [...(state?.lightnings ?? []), ...(state?.lightning ? [state.lightning] : [])]) {
+    for (const op of card.recent ?? []) {
+      const same = invoice.paymentHash ? op.paymentHash === invoice.paymentHash : op.invoice.toLowerCase() === text;
+      if (op.direction === "out" && same && (!found || op.createdAt > found.op.createdAt)) found = { op, card: card.name };
+    }
+  }
+  return found;
+}
+const IN_FLIGHT: JournaledOp["state"][] = ["sending", "pending", "unknown"];
 
 /**
  * `peerPubKey`: the contact told once it is paid (a test mint's invoice counts only on the payer's word): the chat's,
@@ -175,23 +224,60 @@ function LightningCard({ invoice, mine, off, peerPubKey }: { invoice: Bolt11Invo
   const known = all?.getState()?.wallets;
   const noWallet = !!known && !known.some((w) => w.type === "lightning" && w.network === network);
   const id = useMemo(() => settledMoneyId(invoice.invoice.toLowerCase()), [invoice.invoice]);
-  const [paid, setPaid] = useSettled(id);
-  // Handed to the mint, which has not settled it yet: paying again could pay twice.
-  const [pending, setPending] = useState(false);
+  const [settledHere, setPaid] = useSettled(id);
+  const [error, setError] = useState<Problem | null>(null);
+  // Handed to the paying card, which has not settled it yet: paying again could pay twice. The wallet's journal says so
+  // for as long as it lasts; until it has this payment (one that started at `pendingSince` or later), the card does.
+  const [pendingSince, setPendingSince] = useState<number | null>(null);
+  const journaled = journaledPayment(onNetwork?.getState(), invoice);
+  const current = journaled && (pendingSince === null || journaled.op.createdAt >= pendingSince) ? journaled.op : undefined;
+  const pending = current ? IN_FLIGHT.includes(current.state) : pendingSince !== null;
+  const paid = settledHere || current?.state === "paid";
+  // The wallet paid it: kept like a payment this card saw through, once the journal's recent list no longer has it.
+  useEffect(() => { if (paid && !settledHere) markSettled(id); }, [paid, settledHere, id]);
+  // Who holds it: the mint only when the Cashu mints pay, else the card by its name.
+  const holder = current ? { source: current.providerId, name: journaled?.card } : { source: wallet?.getState()?.lightning?.providerId, name: wallet?.getState()?.lightning?.name };
+  const pendingAt = !holder.source || holder.source === CASHU_MINT_SOURCE ? t("payments.invoice.pendingAtMint")
+    : holder.name ? t("payments.invoice.pendingAtCard", { card: holder.name }) : t("payments.invoice.pending");
+  // It ended unpaid while shown: Pay comes back, with why.
+  const failedOp = pending ? undefined : current?.state === "failed" ? current : undefined;
+  const wasPending = useRef(pending);
+  useEffect(() => {
+    if (wasPending.current && failedOp) setError(problemText(new Error(failedOp.error ?? "The Lightning payment did not go through."), t));
+    wasPending.current = pending;
+  }, [pending, failedOp, t]);
   // The invoice quoted rides with its quote: Paid is only ever kept for the invoice that was paid.
   const [quote, setQuote] = useState<{ quote: string; mint: string; amount: number; feeReserve: number; id: string } | null>(null);
   /** Real money: Pay opens the second step, and only it pays. */
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<Problem | null>(null);
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
-  const { copied, failed, copy } = useMoneyCopy(invoice.invoice);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 15_000);
-    return () => clearInterval(timer);
-  }, []);
-
+  const { copied, failed, copy, status: copyStatus } = useMoneyCopy(invoice.invoice);
   const expired = invoice.expiresAt <= now;
+  // Drawn again only when the expiry line changes: never once it is paid, pending or expired, when nothing on it does.
+  const clockStill = paid || pending || expired;
+  useEffect(() => {
+    if (clockStill) return;
+    // Back from pending (a payment that failed): the line is worked out from the time it is now.
+    const current = Math.floor(Date.now() / 1000);
+    if (current !== now) {
+      setNow(current);
+      return;
+    }
+    // Checked against the wall clock at least once a minute, without drawing: a timer stands still while the computer
+    // sleeps, and the invoice's expiry does not.
+    const due = now + expiryChangesIn(invoice.expiresAt, now);
+    if (!Number.isFinite(due)) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const wait = () => {
+      const left = due * 1000 - Date.now();
+      if (left <= 0) setNow(Math.floor(Date.now() / 1000));
+      else timer = setTimeout(wait, Math.min(left, 60_000));
+    };
+    wait();
+    return () => clearTimeout(timer);
+  }, [clockStill, invoice.expiresAt, now]);
+
   // More than the paying card says it holds is never approved (read live: it can change while the review is open).
   const over = quote ? holdsLess("lightning", wallet?.getState(), quote.amount) : undefined;
   const run = async (task: () => Promise<void>) => {
@@ -221,12 +307,13 @@ function LightningCard({ invoice, mine, off, peerPubKey }: { invoice: Bolt11Invo
 
   const pay = (payable: { quote: string; mint: string; id: string }, confirmedReal: boolean) =>
     run(async () => {
+      const started = Date.now();
       try {
         if (!(await wallet!.payQuote(payable.quote, payable.mint, undefined, confirmedReal, peerPubKey ? { peerPubKey, invoice: invoice.invoice } : undefined))) {
-          // Pending at the mint: the wallet settles it, or gives the sats back, on its own.
+          // Pending: the wallet settles it, or gives the sats back, on its own.
           setQuote(null);
           setConfirming(false);
-          setPending(true);
+          setPendingSince(started);
           return;
         }
       } catch (e) {
@@ -246,23 +333,25 @@ function LightningCard({ invoice, mine, off, peerPubKey }: { invoice: Bolt11Invo
       tag={<NetworkTag network={network} testId="invoice-network" />}
       amount={invoice.amountSat}
       unit={satsIn(t, network)}
-      lines={[invoice.description, paid ? undefined : relativeExpiry(t, invoice.expiresAt, now), !mine && !paid && noWallet ? t(`payments.invoice.noWallet.${network}`) : undefined]}
+      lines={[invoice.description, paid || pending ? undefined : relativeExpiry(t, invoice.expiresAt, now), !mine && !paid && !pending && noWallet ? t(`payments.invoice.noWallet.${network}`) : undefined]}
       qr={`lightning:${invoice.invoice}`.toUpperCase()}
     >
+      {/* Out of the branches below: the Copy goes while a payment is confirmed, what it says stays. */}
+      {copyStatus}
       {paid ? (
         <span ref={target} tabIndex={-1} className="text-accent-hover chat-text-card-line font-bold self-center focus:outline-none" data-testid="invoice-paid">{t("payments.invoice.paid")}</span>
       ) : pending ? (
-        <span ref={target} tabIndex={-1} className="chat-text-card-line self-center text-text-primary/80 focus:outline-none" data-testid="invoice-pending">{t("payments.invoice.pendingAtMint")}</span>
+        <span ref={target} tabIndex={-1} className="chat-text-card-line self-center text-text-primary/80 focus:outline-none" data-testid="invoice-pending">{pendingAt}</span>
       ) : quote && confirming && over === undefined ? (
-        <ConfirmRealMoney what={t("payments.invoice.confirmWhat", { amount: formatAmount(quote.amount, t.language), fee: formatAmount(quote.feeReserve, t.language) })} busy={busy} onSend={() => pay(quote, true)} onBack={() => setConfirming(false)} />
+        <ConfirmRealMoney what={t("payments.invoice.confirmWhat", { amount: formatAmount(quote.amount, t.language), unit: satsIn(t, network), fee: formatAmount(quote.feeReserve, t.language), feeUnit: satsIn(t, network, quote.feeReserve) })} busy={busy} onSend={() => pay(quote, true)} onBack={() => setConfirming(false)} />
       ) : quote ? (
         // Each step's own buttons (keyed): reused across steps, the Cancel pressed would come back as Copy, focused.
         <Fragment key="quote">
           {over !== undefined && <p className="text-danger-ink chat-text-card-line m-0 basis-full" data-testid="invoice-over">{t("payments.composer.tooMuch", { amount: formatAmount(over, t.language), unit: satsIn(t, network) })}</p>}
           <button ref={target} className={button} disabled={over !== undefined} {...working(busy)} data-testid="invoice-confirm" onClick={() => { if (busy) return; if (network === "mainnet") setConfirming(true); else void pay(quote, false); }}>
-            {busy ? t("payments.invoice.paying") : t("payments.invoice.payWithFee", { amount: formatAmount(quote.amount, t.language), fee: formatAmount(quote.feeReserve, t.language) })}
+            {busy ? t("payments.invoice.paying") : t("payments.invoice.payWithFee", { amount: formatAmount(quote.amount, t.language), unit: satsIn(t, network), fee: formatAmount(quote.feeReserve, t.language) })}
           </button>
-          <button className={quiet} disabled={busy} onClick={() => setQuote(null)}>{t("common.cancel")}</button>
+          <FocusSafeButton className={quiet} disabled={busy} onClick={() => setQuote(null)}>{t("common.cancel")}</FocusSafeButton>
         </Fragment>
       ) : (
         <Fragment key="pay">
@@ -294,7 +383,7 @@ function LightningAddressCard({ destination, mine, off }: { destination: Lightni
   const lightningPayer = useLightningPayer(all?.forNetwork(network));
   const wallet = lightningPayer.payer;
   const [paying, setPaying] = useState(false);
-  const { copied, failed, copy } = useMoneyCopy(destination.text);
+  const { copied, failed, copy, status: copyStatus } = useMoneyCopy(destination.text);
   // Done takes the payment away with the button pressed: the keys go back to Pay, drawn again, not to the page.
   const payOpen = useRef<HTMLButtonElement>(null);
   const wasPaying = useRef(paying);
@@ -307,6 +396,7 @@ function LightningAddressCard({ destination, mine, off }: { destination: Lightni
       <p className="chat-text-pay-label uppercase tracking-wider text-text-primary/65 m-0">{destination.kind === "address" ? t("payments.invoice.lightningAddress") : "LNURL"}</p>
       <p className="m-0 mt-0.5 leading-tight"><span className="text-accent me-1">⚡</span><span className="chat-text-pay-title font-semibold break-all" data-testid="lnurl-text">{destination.text}</span></p>
       <p className="chat-text-pay-detail leading-snug m-0 mt-1 text-text-primary/80">{t("payments.invoice.paysThrough", { domain: destination.domain })}</p>
+      {copyStatus}
       {paying && wallet ? (
         <div className="mt-2"><LightningAddressPay wallet={wallet} text={destination.text} dense onDone={() => setPaying(false)} /></div>
       ) : (
@@ -339,7 +429,7 @@ function CashuCard({ value, mine, offOn, onNetwork }: { value: string; mine: boo
   const [feeKept, setFeeKept] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Problem | null>(null);
-  const { copied, failed, copy } = useMoneyCopy(value, inspection?.kind === "token");
+  const { copied, failed, copy, status: copyStatus } = useMoneyCopy(value, inspection?.kind === "token");
   // Redeemed (or Already spent) takes the place of the Redeem that was pressed, and its keys: not when the token was
   // redeemed before.
   const redeemedLine = useRef<HTMLSpanElement>(null);
@@ -388,9 +478,10 @@ function CashuCard({ value, mine, offOn, onNetwork }: { value: string; mine: boo
         amount={inspection.amount}
         unit={money.unit}
         otherUnit={inspection.unit === "sat" ? undefined : t("payments.invoice.otherUnitRequest", { unit: inspection.unit })}
-        lines={[inspection.description, inspection.mints.length > 0 ? t("payments.invoice.mints", { mints: inspection.mints.map(host).join(", ") }) : undefined]}
+        lines={[inspection.description, inspection.mints.length > 0 ? t("payments.invoice.mints", { mints: namesText(inspection.mints.map(host), t) }) : undefined]}
         qr={value}
       >
+        {copyStatus}
         <button className={quiet} onClick={copy}>{copied ? t("payments.invoice.copied") : t("common.copy")}</button>
         {failed && <MoneyCopyRefused value={value} />}
       </Card>
@@ -412,6 +503,7 @@ function CashuCard({ value, mine, offOn, onNetwork }: { value: string; mine: boo
       lines={[inspection.memo, t("payments.invoice.mint", { mint: host(inspection.mint) }), !inspection.accepted && !mine ? t(otherUnit ? "payments.invoice.onlySat" : "payments.invoice.mintNotAdded") : undefined]}
       qr={value}
     >
+      {copyStatus}
       {redeemed ? (
         <span ref={redeemedLine} tabIndex={-1} className="text-accent-hover chat-text-card-line font-bold self-center focus:outline-none" data-testid="token-redeemed">{feeKept > 0 ? t("payments.invoice.redeemedFee", { fee: formatAmount(feeKept, t.language) }) : t("payments.invoice.redeemed")}</span>
       ) : spent ? (

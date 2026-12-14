@@ -1,6 +1,7 @@
 import { act, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ANNOUNCE_CLEAR_MS, ANNOUNCE_WINDOW_MS, MessageAnnouncer, type Announceable } from "../../components/chat/MessageAnnouncer";
+import { isolate } from "../../lib/ownStatus";
 import { renderApp } from "../render";
 import { hideApps, showApps } from "../apps/showApps";
 import { fakeEngine, paymentView } from "../fakeEngine";
@@ -61,6 +62,18 @@ describe("a new message, read out to a screen reader", () => {
     expect(said.startsWith("Alice: word word")).toBe(true);
     expect(said.endsWith("…")).toBe(true);
     expect(said.length).toBeLessThan(100);
+  });
+
+  it("a long message is cut before an emoji it would cut in half, or a family emoji it would cut into its parts", () => {
+    const { update } = setup(HISTORY);
+    for (const [text, kept] of [[`${"a".repeat(78)}😀 and more`, "a".repeat(78)], [`${"a".repeat(75)}👨‍👩‍👧 and more`, "a".repeat(75)]]) {
+      update([...HISTORY, peer(text)]);
+      wait(ANNOUNCE_WINDOW_MS);
+      const said = region().textContent!;
+      expect(said).toBe(`Alice: ${kept}…`);
+      expect(said).not.toMatch(/\p{Cs}/u);
+      wait(ANNOUNCE_CLEAR_MS);
+    }
   });
 
   it("my own messages, and the chat's notes, are not read out", () => {
@@ -125,7 +138,7 @@ describe("a new message, read out to a screen reader", () => {
       const view = renderApp(<MessageAnnouncer chat="c" linkId="link-1" messages={HISTORY} nameOf={nameOf} />, { language: "zh" });
       view.rerender(<MessageAnnouncer chat="c" linkId="link-1" messages={[...HISTORY, peer(`🧩 Opened Chess 1.2.0 in this chat (Ghostly app)\n${card.url}`, { card })]} nameOf={nameOf} />);
       wait(ANNOUNCE_WINDOW_MS);
-      expect(region()).toHaveTextContent(/^Alice：🧩 应用：Chess 1\.2\.0$/);
+      expect(region().textContent).toBe(`Alice：🧩 应用：${isolate("Chess")} ${isolate("1.2.0")}`);
     } finally { hideApps(); }
   });
 
@@ -172,6 +185,37 @@ describe("a new message, read out to a screen reader", () => {
     update([...HISTORY, sent[2], peer("after a delete")]);
     wait(ANNOUNCE_WINDOW_MS);
     expect(region()).toHaveTextContent(/^Alice: after a delete$/);
+  });
+
+  it("a message deleted within the window is not read out, and one edited within it is read as it stands", () => {
+    const { update } = setup(HISTORY);
+    const secret = peer("my bank pin is 1234");
+    update([...HISTORY, secret]);
+    update(HISTORY);
+    wait(ANNOUNCE_WINDOW_MS);
+    expect(region()).toBeEmptyDOMElement();
+    wait(ANNOUNCE_CLEAR_MS);
+    // Two came, one went: the one left is read out alone.
+    const kept = peer("kept"), gone = peer("gone");
+    update([...HISTORY, kept, gone]);
+    update([...HISTORY, kept]);
+    wait(ANNOUNCE_WINDOW_MS);
+    expect(region()).toHaveTextContent(/^Alice: kept$/);
+    wait(ANNOUNCE_CLEAR_MS);
+    const typo = peer("see you at 9");
+    update([...HISTORY, kept, typo]);
+    update([...HISTORY, kept, { ...typo, text: "see you at 10" }]);
+    wait(ANNOUNCE_WINDOW_MS);
+    expect(region()).toHaveTextContent(/^Alice: see you at 10$/);
+  });
+
+  it("in a group, a member's message deleted within the window is not read out", () => {
+    const { update } = setup(HISTORY);
+    const hi = peer("hi", { member: "a" }), secret = peer("my bank pin is 1234", { member: "b" });
+    update([...HISTORY, hi, secret]);
+    update([...HISTORY, hi]);
+    wait(ANNOUNCE_WINDOW_MS);
+    expect(region()).toHaveTextContent(/^Alice: hi$/);
   });
 
   it("a list with none of the rows known is not read out as news", () => {

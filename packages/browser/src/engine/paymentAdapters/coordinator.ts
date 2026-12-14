@@ -5,6 +5,8 @@ export interface IntentRepository {
   get(id: string): Promise<SavedIntent | undefined>;
   put(intent: SavedIntent): Promise<void>;
   list(): Promise<SavedIntent[]>;
+  /** Every review alone, without what was prepared for it: a sealed `prepared` is not opened. */
+  reviews(): Promise<PaymentReview[]>;
   claim(id: string): Promise<SavedIntent>;
   cancel(id: string): Promise<SavedIntent>;
 }
@@ -36,7 +38,7 @@ export class PaymentCoordinator {
     if(validated.method === "usdt")assertTokenUnits(amount);else assertWholeSats(amount);
     if (!Number.isSafeInteger(feeCap) || feeCap < 0) throw engineError("invalidMaxFee");
     if (context.requestId) {
-      const existing = (await this.repository.list()).find(({review:r}) => r.requestId === context.requestId && r.linkId === context.linkId && !["failed", "cancelled"].includes(r.state));
+      const existing = (await this.repository.reviews()).find((r) => r.requestId === context.requestId && r.linkId === context.linkId && !["failed", "cancelled"].includes(r.state));
       if (existing) throw engineError("requestHasPayment");
     }
     const adapter = this.adapter(validated.method);
@@ -61,7 +63,22 @@ export class PaymentCoordinator {
     }
     await this.repository.put(saved); this.changed(saved.review); return saved.review;
   }); }
-  reconcile(id: string): Promise<PaymentReview> { return this.once(id,async () => {
+  /**
+   * A reconcile asked for while another call on the same payment is under way (the approval, or a status check) may
+   * bring news it started too early to see: the contact saying they took the ecash just after the mint was asked. It
+   * runs once more after that call, shared by every caller meanwhile, instead of taking that call's older answer: the
+   * payer's card waited for the next poll, up to 10 s after the contact had it.
+   */
+  reconcile(id: string): Promise<PaymentReview> {
+    const running=this.active.get(id);
+    if(!running)return this.reconcileNow(id);
+    let next=this.again.get(id);
+    if(!next){next=running.catch(()=>{}).then(()=>{this.again.delete(id);return this.reconcile(id);});this.again.set(id,next);}
+    return next;
+  }
+  /** The reconcile after the one under way, by payment (`reconcile`). */
+  private again = new Map<string, Promise<PaymentReview>>();
+  private reconcileNow(id: string): Promise<PaymentReview> { return this.once(id,async () => {
     const saved = await this.require(id);
     if (!["submitted","unknown"].includes(saved.review.state)) return saved.review;
     // Parked by a copy started from older state: its signed bytes are never sent again, and nothing is asked here.
@@ -95,7 +112,7 @@ export class PaymentCoordinator {
   async dropStale(now: number = Date.now(), unpayable: (review: PaymentReview) => boolean = () => false): Promise<PaymentReview[]> {
     const dropped: PaymentReview[] = [];
     // The whole store once, when nothing has read it yet; after that, the pending reviews alone.
-    if (!this.pending) this.notePending((await this.repository.list()).map(({ review }) => review));
+    if (!this.pending) this.notePending(await this.repository.reviews());
     const pending = this.pending!;
     for (const id of [...pending]) {
       const review = (await this.repository.get(id))?.review;

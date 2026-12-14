@@ -117,6 +117,16 @@ describe("app events", () => {
     ]);
   });
 
+  it("stops reporting messages and close for an unserved app even before any other app opens", async () => {
+    const { frame, seen, serve, profile } = await setup("unserved-mid.jsonl", [CHESS]);
+    frame("c1", { app: "id:c1:chess", o: "open", v: "2.3.0" });
+    serve([]);
+    utimesSync(join(profile, "apps.json"), new Date(Date.now() + 5000), new Date(Date.now() + 5000));
+    frame("c1", { app: "id:c1:chess", d: "after unserve" });
+    frame("c1", { app: "id:c1:chess", o: "close" });
+    expect(seen()).toEqual([{ type: "app.opened", chat: "c1", app: CHESS, version: "2.3.0" }]);
+  });
+
   describe("a contact repeating opens", () => {
     /** Served apps by name, and the engine's stand-in counting the chat app ids it derives (each a hash and an HMAC). */
     const NAMES = ["a", "b", "c", "d", "e"];
@@ -161,14 +171,12 @@ describe("app events", () => {
       ]);
     });
 
-    it("learns again when an open names another version than the one it learned", async () => {
-      const { frame, derived } = await counted("version.jsonl");
-      for (let i = 0; i < 3; i++) frame("c1", { app: "id:c1:a", o: "open", v: "1.0.0" });
+    it("learns nothing again when opens alternate versions: the ids do not depend on one", async () => {
+      const { events, frame, derived } = await counted("version.jsonl");
+      for (let i = 0; i < 400; i++) frame("c1", { app: `id:c1:${NAMES[i % NAMES.length]}`, o: "open", v: i % 2 ? "1.1.0" : "1.0.0" });
       expect(derived()).toBe(NAMES.length);
-      frame("c1", { app: "id:c1:a", o: "open", v: "1.1.0" });
-      frame("c1", { app: "id:c1:a", o: "open", v: "1.1.0" });
-      expect(derived()).toBe(2 * NAMES.length);
-      expect(reads.count).toBe(2);
+      expect(reads.count).toBe(1);
+      expect(events.filter((e) => e.type === "app.opened").map((e) => e.version).slice(0, 2)).toEqual(["1.0.0", "1.1.0"]);
     });
   });
 });

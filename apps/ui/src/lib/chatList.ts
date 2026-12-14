@@ -5,13 +5,12 @@ import { invoicePreview, moreMoneyPreview } from "./parse/money-preview";
 import { englishT, type Translate } from "../locales/translate";
 import { formatAt } from "./time";
 import type { Language } from "./settings";
-import type { ChatFile } from "./types";
 
 /**
  * A voice message's or a video's line in the person's language: the history keeps it in English (`fileMessageText`).
- * Undefined for any other file, whose line is its name.
+ * Undefined for any other file, whose line is its name. A message's file, or its length as a reaction's note keeps it.
  */
-export function filePreview(file: ChatFile | undefined, t: Translate): string | undefined {
+export function filePreview(file: { voice?: { duration: number }; video?: { duration: number } } | undefined, t: Translate): string | undefined {
   if (file?.voice) return t("chat.preview.voice", { duration: formatVoiceDuration(file.voice.duration) });
   if (file?.video) return t("chat.preview.video", { duration: formatVideoDuration(file.video.duration) });
   return undefined;
@@ -55,7 +54,9 @@ export function formatListTime(ts: number, now = Date.now(), language?: Language
   if (minutes < 60) return t("chat.listTime.minutes", { count: minutes });
   if (hours < 24) return t("chat.listTime.hours", { count: hours });
   if (days < 7) return t("chat.listTime.days", { count: days });
-  return formatAt(ts, LIST_DATE, language);
+  // A date from another year says which, as a chat's day labels do: "Dec 3" alone reads as this December.
+  return formatAt(ts, new Date(ts).getFullYear() === new Date(now).getFullYear() ? LIST_DATE : LIST_DATE_YEAR, language);
 }
 /** A row's date, written by one formatter per language (`formatAt`): `toLocaleDateString` built one per row per render. */
 const LIST_DATE: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" };
+const LIST_DATE_YEAR: Intl.DateTimeFormatOptions = { ...LIST_DATE, year: "numeric" };

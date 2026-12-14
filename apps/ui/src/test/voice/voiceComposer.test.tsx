@@ -1,4 +1,4 @@
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VOICE_LIMITS, type VoiceMeta } from "@ghostly/core";
 import { MessageInput } from "../../components/MessageInput";
@@ -354,6 +354,25 @@ describe("hands-free (locked) recording", () => {
     expect(onTyping).toHaveBeenLastCalledWith(false, "recording");
   });
 
+  it("stops telling the contact \"recording\" while the recording is paused, and tells it again on Resume", async () => {
+    const onTyping = vi.fn();
+    composer({ onTyping });
+    await press(mouse);
+    fireEvent.pointerUp(mic(), mouse);
+    fireEvent.click(screen.getByTestId("voice-send"));
+    await wait(1_000);
+    expect(onTyping).toHaveBeenLastCalledWith(true, "recording");
+
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    await wait(0);
+    expect(onTyping).toHaveBeenLastCalledWith(false, "recording");
+    expect(screen.getByTestId("voice-bar")).toHaveAttribute("data-phase", "paused");
+
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    await wait(0);
+    expect(onTyping).toHaveBeenLastCalledWith(true, "recording");
+  });
+
   it("pauses without counting the pause, plays what is recorded so far, and resumes", async () => {
     await locked();
     await wait(2_000);
@@ -442,6 +461,20 @@ describe("hands-free (locked) recording", () => {
     renderApp(<MessageInput onSend={onSend} onSendFile={onSendFile} />, { language: "pt" });
     await press();
     expect(document.querySelector(".sr-only[aria-live='polite']")).toHaveTextContent("Gravando");
+  });
+
+  // A name on a plain span is no name: screen readers read the bare "0:03", recording or paused.
+  it("reads its clock to a screen reader as how long is recorded, recording and paused", async () => {
+    await locked();
+    await wait(3_000);
+    const bar = screen.getByTestId("voice-bar");
+    expect(within(bar).getByText("Recorded 0:03")).toHaveClass("sr-only");
+    expect(screen.getByTestId("voice-timer")).toHaveAttribute("aria-hidden", "true");
+    expect(bar.querySelector("span[aria-label]:not([role])")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    expect(within(bar).getByText("Recorded 0:03")).toHaveClass("sr-only");
+    expect(screen.getByTestId("voice-timer")).toHaveAttribute("aria-hidden", "true");
   });
 
   it("starts from the keyboard, since there is nothing to hold", async () => {
@@ -630,6 +663,24 @@ describe("what each state shows", () => {
     expect(screen.getByTestId("voice-binned")).toBeInTheDocument();
     await wait(1_000);
     expect(screen.queryByTestId("voice-binned")).not.toBeInTheDocument();
+  });
+});
+
+// In a right-to-left language the composer is mirrored (Send at the left): an arrow still pointing right pointed back
+// into the screen's edge. Send points where the message goes, the way the app's Back arrows and chevrons mirror.
+describe("Send's arrow in a right-to-left language", () => {
+  const mirrored = (button: HTMLElement) => button.querySelector("svg")?.classList.contains("rtl:-scale-x-100");
+
+  it("the composer's Send and the voice bar's Send are mirrored; the mic is not", async () => {
+    composer();
+    expect(mirrored(mic())).toBe(false);
+    fireEvent.click(mic());
+    await wait(0);
+    expect(mirrored(screen.getByTestId("voice-send"))).toBe(true);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+
+    fireEvent.change(screen.getByPlaceholderText("Message…"), { target: { value: "hi" } });
+    expect(mirrored(screen.getByRole("button", { name: "Send message" }))).toBe(true);
   });
 });
 

@@ -15,6 +15,16 @@ import { unwrapPasted } from "../src/text";
 const PASTES = [
   "X", "X.", "X,", "(X)", "X!", "(X).", "X?", "X;", "X:", "<X>", "\"X\"", "“X”", "« X »", "«X»", "X…", "[X]", "`X`",
   "code: X", "Join our group: X.", "Here: <X>.", "  X  \n", "Link → X !",
+  // A `/` a link ends with, typed or added by a chat app's linkifier: `inviteRouteCode` drops it from an invite's route.
+  "X/", "X//", "<X/>.",
+  // German, Czech or Danish quotes: "„X“" was "a typo".
+  "„X“", "‚X‘", "»X«", "› X ‹", "Hier: „X“.",
+  // Japanese and Chinese quotes, brackets and full-width marks, a full-width colon with no space after it: "「X」" was "a typo".
+  "「X」", "『X』", "（X）", "【X】", "X。", "X、", "X，", "X！", "X？", "X；", "参加：X", "加入：X。", "リンク：「X」", "参加\u3000X",
+  // Arabic and Spanish marks.
+  "انضم: X،", "X؟", "X؛", "¿X?", "¡X!",
+  // The bidi marks and isolates a right-to-left chat copies with a link.
+  "\u200fX", "X\u200f", "\u200eX\u200e", "\u061cX", "\u2068X\u2069", "\u202bX\u202c",
 ];
 const NOW = Math.floor(Date.now() / 1000);
 const web = (code: string) => `https://ghostly.tools/#${code}`;
@@ -73,5 +83,7 @@ describe("a token pasted with the words around it", () => {
     expect(unwrapPasted("« ghostly1abc »")).toBe("ghostly1abc");
     expect(unwrapPasted("code: `ghostly1abc`?")).toBe("ghostly1abc");
     expect(unwrapPasted("ghostly1abc")).toBe("ghostly1abc");
+    expect(unwrapPasted("https://a.b/#/join/group2/x/y/")).toBe("https://a.b/#/join/group2/x/y");
+    expect(unwrapPasted("See https://ghostly.tools/.")).toBe("https://ghostly.tools/");
   });
 });
