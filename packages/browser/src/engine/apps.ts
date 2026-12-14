@@ -270,6 +270,11 @@ export interface InstalledAppView {
    * removed by a store: `run` judges the installed version only, and a frame that still runs one of these is stopped too.
    */
   stopped?: { digest: string; run: AppRunStatus }[];
+  /**
+   * Install's and an update's Update's answer only: the permissions this call granted that the app's record did not
+   * hold. None when it granted nothing new: the same version installed, or the update accepted, in another tab first.
+   */
+  granted?: AppPermission[];
 }
 
 export interface AppStoreSummary {
@@ -1219,7 +1224,7 @@ export class Apps {
    * version (its mark of another bundle, its files brought back), which do not set the record's store: one
    * changed since `was` (pinned, moved or unpinned meanwhile) is the one written. "version": the write brings a version found under the store as it was, so
    * the record pinned or moved meanwhile is not written at all.
-   * "store": Install's new version, whose store its screen judged against `was`: a store changed since is judged again.
+   * "store": Install's new version or pin, whose store its screen judged against `was`: a store changed since is judged again.
    */
   private async putAppIfUnchanged(app: InstalledApp, was: InstalledApp | undefined, pinned?: "kept" | "version" | "store"): Promise<boolean> {
     const stores = await this.records();
@@ -2252,13 +2257,14 @@ export class Apps {
           const pin = fromStore !== undefined && installed.store !== fromStore;
           if (files || pin) {
             const { pending, ...rest } = installed;
-            // Files only (by URL or card): with the store the record has at the write, as the mark above.
-            if (!(await this.putAppIfUnchanged({ ...(pin ? rest : installed), ...files, ...(pin && { store: fromStore }) }, installed, pin ? undefined : "kept"))) continue;
+            // Files only (by URL or card): with the store the record has at the write, as the mark above. A pin: one
+            // pinned, moved or unpinned while the files were written is judged again, as a new version's is.
+            if (!(await this.putAppIfUnchanged({ ...(pin ? rest : installed), ...files, ...(pin && { store: fromStore }) }, installed, pin ? "store" : "kept"))) continue;
             // A newer version found under the other rule does not wait any more.
             if (pin && pending) await this.removeBundle(pending.bytes, pending.digest);
           }
           this.staged.delete(key);
-          return this.view((await this.app(version.ref))!, stores);
+          return { ...await this.view((await this.app(version.ref))!, stores), granted: [] };
         }
         const files = wrote = await this.writeBundle(digest, bytes);
         // A store's index read while the files were written that revokes or removes it: judged again from the top.
@@ -2274,7 +2280,7 @@ export class Apps {
         if (installed && installed.digest !== digest) await this.removeBundle(installed.bytes, installed.digest);
         if (installed?.pending && next.pending?.digest !== installed.pending.digest && installed.pending.digest !== digest) await this.removeBundle(installed.pending.bytes, installed.pending.digest);
         this.staged.delete(key);
-        return this.view(next, stores);
+        return { ...await this.view(next, stores), granted: added as AppPermission[] };
       }
     } catch (error) {
       if (wrote) await this.removeUnusedBundle(version.ref, wrote.bytes, digest);
@@ -2321,7 +2327,7 @@ export class Apps {
     if (shown !== undefined && !Array.isArray(shown)) fail("permissions", "The permissions shown must be a list");
     const installed = await this.installedOrFail(ref);
     // The update its screen listed is the version installed now (Update pressed in another tab first): it is done.
-    if (!installed.pending && sequence !== undefined && installed.sequence === sequence) return this.view(installed, await this.stores());
+    if (!installed.pending && sequence !== undefined && installed.sequence === sequence) return { ...await this.view(installed, await this.stores()), granted: [] };
     const pending = installed.pending ?? fail("no-update", "No update waits for this app");
     if (sequence !== undefined && pending.sequence !== sequence) fail("permissions-changed", `Another update waits now, which adds ${pending.added.length ? pending.added.join(", ") : "no permission"}; look at it again`);
     const bytes = await this.readBundleBytes(pending.bytes, pending.digest);
@@ -2382,13 +2388,16 @@ export class Apps {
     // not put back on the new version with its data gone, and one changed meanwhile is left as it is.
     if (!(await this.putAppIfUnchanged(next, installed))) return this.acceptedOver(ref, pending.digest);
     await this.removeBundle(installed.bytes, installed.digest);
-    return this.view(next, stores);
+    return { ...await this.view(next, stores), granted: added as AppPermission[] };
   }
-  /** Accept's answer when the app's record changed while it read: uninstalled, this update installed, or another version. */
+  /**
+   * Accept's answer when the app's record changed while it read: uninstalled, this update installed (by another tab:
+   * this call granted nothing), or another version.
+   */
   private async acceptedOver(ref: string, digest: string): Promise<InstalledAppView> {
     const now = await this.app(ref);
     if (!now) fail("not-installed", "This app is not installed");
-    if (now.digest === digest) return this.view(now, await this.stores());
+    if (now.digest === digest) return { ...await this.view(now, await this.stores()), granted: [] };
     fail("no-update", "This update can no longer be installed");
   }
 

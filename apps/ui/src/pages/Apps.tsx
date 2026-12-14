@@ -1,4 +1,4 @@
-import { Fragment, Suspense, lazy, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, Suspense, lazy, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Navigate } from "react-router-dom";
 import { engine } from "@ghostly/browser/platform/engine";
 import type { AppStoreSummary, BuiltInAppOffer, InstalledAppView } from "@ghostly/browser/engine/apps";
@@ -20,7 +20,7 @@ import { AppChatPicker } from "../components/apps/AppChatPicker";
 import { StudioLoading } from "../components/apps/StudioLoading";
 import { NAME, withName } from "../components/apps/aroundName";
 import { useAppsState } from "../lib/apps/flag";
-import { appStopped, refreshInstalledApps, refreshInstalledAppsAfter, useBuiltInApps, useInstalledApps, useInstalledAppsFailure } from "../lib/apps/installed";
+import { appStopped, appsTold, refreshInstalledApps, refreshInstalledAppsAfter, useBuiltInApps, useInstalledApps, useInstalledAppsFailure } from "../lib/apps/installed";
 import { useTryAgain } from "../lib/apps/tryAgain";
 import { kept } from "../lib/apps/kept";
 import { openApp, type OpenAppOptions } from "../lib/apps/open";
@@ -98,6 +98,24 @@ function handOverTarget(to: HandOver): HTMLElement | null {
     if (target) return target;
   }
   return null;
+}
+
+/**
+ * Where an install screen gives the focus back when the control that opened it went while it was open (the app
+ * installed or allowed in another tab, its listing taken down by the page's update check): the listing's row, which
+ * says why its Install went (it takes the focus then too); the app's row in the installed list, its Open first (as
+ * after an install here); the listing's store; else Add. Never the page.
+ */
+function installScreenBack(ref: string, store?: string): RefObject<HTMLElement | null> {
+  return {
+    get current() {
+      const block = store === undefined ? null : document.querySelector(`[data-testid=app-store][data-key="${CSS.escape(store)}"]`);
+      const listing = block?.querySelector<HTMLElement>(`[data-testid=app-listing][data-ref="${CSS.escape(ref)}"][tabindex]`);
+      const row = document.querySelector(rowOf("installed-app", ref));
+      return listing ?? row?.querySelector<HTMLElement>("[data-testid=installed-app-open]") ?? row?.querySelector<HTMLElement>("button")
+        ?? block?.querySelector<HTMLElement>("button:not(:disabled)") ?? document.querySelector<HTMLElement>("[data-testid=apps-add]");
+    },
+  };
 }
 
 /** Drawn again only when its app changed, not for the page's toast, screens or a store's read (each callback is the page's one). */
@@ -312,7 +330,8 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
   alone: boolean;
   installed: readonly InstalledAppView[];
   onInstall: (store: string, listing: AppListing) => void;
-  onChanged: () => void;
+  /** The store changed: `before`, what `appsTold` said as the change began. */
+  onChanged: (before?: number) => void;
   /** Removed: its block, and the Remove that had the focus, are about to go. */
   onRemoved: (store: string) => void;
   onError: (e: unknown) => void;
@@ -348,7 +367,8 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
     setBusy(true); setPending(which);
     // A store removed meanwhile (another tab): said so, and the stores read again, so its block goes rather than staying
     // to say it at each Refresh. The button that had the focus goes with it, as after a Remove here: removed, too.
-    try { await call(); done?.(); onChanged(); } catch (e) {
+    const before = appsTold();
+    try { await call(); done?.(); onChanged(before); } catch (e) {
       onError(e);
       if (appErrorCode(e) === "no-store") { onRemoved(store.key); onChanged(); }
     } finally { setBusy(false); setPending(null); }
@@ -371,18 +391,24 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
   const have = useMemo(() => new Map(installed.map((a) => [a.ref, a])), [installed]);
   const install = useCallback((listing: AppListing) => onInstall(store.key, listing), [onInstall, store.key]);
   const removals = useMemo(() => new Map(store.removed.map((r) => [`${r.ref} ${r.digest}`, r])), [store.removed]);
+  // What is searched is what the row shows: its title, and its tagline or, taken down, the line that says so in its
+  // place (the row's own `removedLine`, read without the marks that isolate the store's name and reason).
   const matching = useMemo(() => {
     const words = filter.trim().toLocaleLowerCase();
-    return words ? listed.filter((l) => `${l.title}\n${l.tagline}`.toLocaleLowerCase().includes(words)) : listed;
-  }, [listed, filter]);
+    const line = (l: AppListing) => {
+      const removed = removals.get(`${l.ref} ${l.digest}`);
+      return removed ? removedLine(store.name ?? "", removed.reason, t).replace(/[\u2066-\u2069]/g, "") : l.tagline;
+    };
+    return words ? listed.filter((l) => `${l.title}\n${line(l)}`.toLocaleLowerCase().includes(words)) : listed;
+  }, [listed, filter, removals, store.name, t]);
   // The installed apps it took down, listed or not: removed, its takedown ends with it (only the person's stores are
   // checked, WISP 1200 § Takedowns), so the question names them. Those it vouches for and did not take down: removed,
-  // it no longer brings their updates or takedowns.
+  // it no longer brings their updates or takedowns. It vouches for the version installed (it lists that digest), or for
+  // the app whose updates are pinned to it, as the engine's `listedBy` says: a listing of another version only is neither.
   const takenDown = useMemo(() => installed.filter((a) => removals.has(`${a.ref} ${a.digest}`)), [installed, removals]);
-  const vouched = useMemo(() => store.apps.flatMap((l) => {
-    const app = have.get(l.ref);
-    return app && !takenDown.includes(app) ? app.title : [];
-  }), [store.apps, have, takenDown]);
+  const vouched = useMemo(() => installed.flatMap((a) => (
+    !takenDown.includes(a) && a.listedBy.some((s) => s.key === store.key) ? a.title : []
+  )), [installed, store.key, takenDown]);
   const read = store.fetchedAt !== undefined || store.apps.length > 0;
   // What its block shows as its name: its link until it is read.
   const storeName = store.name ?? store.url;
@@ -534,6 +560,9 @@ export function Apps() {
   const [installing, setInstalling] = useState<{ store: string; listing: AppListing } | null>(null);
   // A built-in app opened for the first time: its install screen, then it opens.
   const [first, setFirst] = useState<BuiltInAppOffer | null>(null);
+  // The control that opened an install screen can go while it is open: where the focus goes back to then.
+  const installingBack = useMemo(() => installing ? installScreenBack(installing.listing.ref, installing.store) : undefined, [installing]);
+  const firstBack = useMemo(() => first ? installScreenBack(first.ref) : undefined, [first]);
   const [removing, setRemoving] = useState(false);
   const [picking, setPicking] = useState<{ app: InstalledAppView; options?: OpenAppOptions } | null>(null);
   // Installed from a listing or a pasted link: what had the focus is gone, so it goes to the app's row (its Open), not the page.
@@ -619,20 +648,40 @@ export function Apps() {
 
   // A store that reads as before stays the object held, and the list held when all do: the update check and each
   // Refresh read every store again, and a store's block draws its listings again only when its own list changed.
-  const reloadStores = useCallback(() => engine.call("appStoreList").then(
-    (list) => { setStores((held) => kept(held, list, storeKey, withoutReadTime)); setStoresFailure(null); },
-    (e: unknown) => { setStores((s) => s ?? []); setStoresFailure(e); }), []);
-  // A store read again or removed can stop an installed app (a removal) or change who lists it, as one added: both lists again.
-  const storeChanged = useCallback(() => void Promise.all([reloadStores(), refreshInstalledApps()]), [reloadStores]);
+  // Of two reads on their way at once, the one asked last is what shows.
+  const storeReads = useRef(0);
+  const reloadStores = useCallback(() => {
+    const mine = ++storeReads.current;
+    return engine.call("appStoreList").then(
+      (list) => {
+        if (mine !== storeReads.current) return;
+        // A store removed elsewhere (another tab) whose block has the focus: it goes as after a Remove here, to Add.
+        const focused = document.activeElement?.closest<HTMLElement>("[data-testid=app-store]")?.dataset.key;
+        if (focused && !list.some((s) => s.key === focused)) setGone({ store: focused });
+        setStores((held) => kept(held, list, storeKey, withoutReadTime)); setStoresFailure(null);
+      },
+      (e: unknown) => { if (mine !== storeReads.current) return; setStores((s) => s ?? []); setStoresFailure(e); });
+  }, []);
+  // A store read again or removed can stop an installed app (a removal) or change who lists it, as one added: both lists
+  // again. Not when the engine told every page of it meanwhile (`before`, `appsTold`): both are read for that already.
+  const storeChanged = useCallback((before?: number) => {
+    if (before === undefined || appsTold() === before) void Promise.all([reloadStores(), refreshInstalledApps()]);
+  }, [reloadStores]);
   const storeRemoved = useCallback((key: string) => setGone({ store: key }), []);
   const installFrom = useCallback((key: string, listing: AppListing) => setInstalling({ store: key, listing }), []);
+  // Every update check (the engine's scheduled one, another tab's) reads every store again, and another tab's store
+  // Add, Refresh or Remove changes them: the engine tells every page (`apps-checked`), and the stores are read again,
+  // as the installed apps are (`installed.ts`).
+  useEffect(() => (available ? engine.onAppsChecked(() => void reloadStores()) : undefined), [available, reloadStores]);
   useEffect(() => {
     if (!available) return;
     void reloadStores();
     // The update check, as the page opens (WISP 1200 § Updates): nothing goes out while no app is installed. The engine
-    // tells every page that it ran (`apps-checked`), and the installed apps are read again for that, not here a second time.
-    // The stores are read again only after a check that checked an app: with none installed it read no store.
-    void engine.call("appCheckUpdates").then((results) => { if (results.length) void reloadStores(); }, () => {});
+    // tells every page that it ran (`apps-checked`), and both lists are read again for that, not here a second time.
+    // An engine that told nothing: the stores are read again after a check that checked an app (with none installed
+    // it read no store).
+    const before = appsTold();
+    void engine.call("appCheckUpdates").then((results) => { if (results.length && appsTold() === before) void reloadStores(); }, () => {});
   }, [available, reloadStores]);
 
   // The rows' callbacks stay the same across the page's draws (a toast, a screen opening), so a row is drawn again only
@@ -690,12 +739,12 @@ export function Apps() {
       {shown && <InstalledAppDialog app={shown} onClose={() => setDetails(null)} onOpen={open} onUninstalled={() => setGone({ app: shown.ref })} />}
       {picking && <AppChatPicker app={picking.app} options={picking.options} shared={shared(picking.app)} onClose={() => setPicking(null)} />}
       {first && (
-        <AppInstallDialog source={{ builtIn: first.ref }} title={first.title} openAfter onClose={() => setFirst(null)}
+        <AppInstallDialog source={{ builtIn: first.ref }} title={first.title} openAfter onClose={() => setFirst(null)} fallback={firstBack}
           onInstalled={(app) => { setJustInstalled(app.ref); open(app); }} />
       )}
       {installing && (
         <AppInstallDialog source={{ store: installing.store, ref: installing.listing.ref }} title={installing.listing.title} onClose={() => setInstalling(null)}
-          onInstalled={(app) => setJustInstalled(app.ref)} />
+          fallback={installingBack} onInstalled={(app) => setJustInstalled(app.ref)} />
       )}
       {studioOpen && (
         <Suspense fallback={<StudioLoading onClose={() => setStudioOpen(false)} />}>

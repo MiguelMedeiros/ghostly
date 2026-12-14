@@ -299,6 +299,8 @@ const WALLET_REFUSALS: [RegExp, ErrorCode][] = [
   [/^You already paid this request$/, "refused"],
   [/^A Lightning payment for this request is still pending$/, "refused"],
   [/^This request cannot be paid from another wallet$/, "refused"],
+  // Paid again while its first payment is pending: never paid twice. Before, `engine`, which a bot may retry.
+  [/^This invoice is already being paid$/, "refused"],
 ];
 
 /** The engine's names of the ways of paying (payments.ts `METHOD_NAME`), as a person reads them. */
@@ -405,12 +407,13 @@ function walletRefusal(error: unknown): unknown {
  * `wallet redeem` of ecash from a mint that is not one of the wallet's: the engine names the mint's host only and no
  * way on. Its words, then the command that adds the whole mint URL (the token's), for one who trusts that mint: a mint
  * holds the sats, so it is offered, never done. Shell-quoted as any hint's word; a URL no quoting survives is not printed.
+ * `refused` (sending it again changes nothing), `details.reason` `mint_not_added` and the URL in `details.mint`.
  */
 function mintNotAdded(error: unknown): CliError | undefined {
   if (!(error instanceof Error) || !/^Ecash from \S+ is not accepted$/.test(error.message)) return undefined;
   const mint = (error as { mint?: unknown }).mint;
   if (typeof mint !== "string") return undefined;
-  return new CliError("engine", `${error.message}: its mint is not one of yours (if you trust it to hold your sats: ghostly wallet add-mint ${shellWord(mint, "<the token's mint URL>")})`);
+  return new CliError("refused", `${error.message}: its mint is not one of yours (if you trust it to hold your sats: ghostly wallet add-mint ${shellWord(mint, "<the token's mint URL>")})`, { reason: "mint_not_added", mint });
 }
 
 /**
@@ -677,9 +680,11 @@ const WALLETS: Record<string, Method> = {
     // Which wallet pays is named, never guessed from the invoice: test mints issue `lnbc` invoices too, and a guess
     // must never be what makes real money move. Testnet unless `network` says mainnet.
     const n = network(params);
+    // Whole sats, read before the mint or the address's server hears of the payment.
+    const amount = num(params, "amount", 0, { min: 1, whole: true });
+    const maxFee = params.maxFee === undefined ? null : num(params, "maxFee", 0, { whole: true });
     if (!isInvoice(text)) {
       // A Lightning address or an LNURL (`payShape`).
-      const amount = num(params, "amount", 0, { min: 1, whole: true });
       if (!amount) throw new CliError("bad_request", "amount is required to pay a Lightning address or LNURL");
       // Asked before the address's server hears of the payment (and its comment).
       if (n === "mainnet" && !bool(params, "confirmReal")) throw new CliError("confirm", "This pays real money (Mainnet): pass --confirm-real to confirm this payment");
@@ -692,9 +697,8 @@ const WALLETS: Record<string, Method> = {
     await federationsOpen(ctx);
     const quote =await node(ctx).walletQuoteInvoice({ invoice, network: n, ...(card ? { card } : {}) });
     // With an invoice, --amount is what the payer expects it to ask: the invoice's writer never decides past it.
-    const expected = isInvoice(text) ? num(params, "amount", 0, { min: 1, whole: true }) : 0;
+    const expected = isInvoice(text) ? amount : 0;
     if (expected && quote.amount !== expected) throw new CliError("refused", `The invoice asks ${satsText(quote.amount)}, not the ${expected} given with --amount`);
-    const maxFee = params.maxFee === undefined ? null : num(params, "maxFee", 0, { whole: true });
     if (maxFee !== null && quote.feeReserve > maxFee) throw new CliError("refused", `The fee may reach ${satsText(quote.feeReserve)}, more than the ${maxFee} allowed`);
     const paid = await node(ctx).walletPayQuote({ quote: quote.quote, mint: quote.mint, ...(note ? { note } : {}), ...real(params), ...(chat ? { linkId: chat.id, invoice } : {}) });
     const source = (quote as { source?: string }).source ?? quote.mint;
