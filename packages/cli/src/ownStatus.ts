@@ -5,7 +5,7 @@ import { CliError, type ErrorCode, shownValue } from "./errors";
 /**
  * This profile's status (WISP 401 § Presence and status): a text, one emoji, an availability and when it ends, said to
  * every paired contact whose app offers `status/1`: `status set|clear|show`, and the socket's `status.set|clear|get`.
- * These never say presence (active or idle): only a daemon does, and only with `settings set daemonPresence true`
+ * These never set presence (active or idle): only a daemon says it, and only with `settings set daemonPresence true`
  * (daemonPresence.ts); otherwise a headless profile never reads as online. `status show` says which (`presence`).
  */
 
