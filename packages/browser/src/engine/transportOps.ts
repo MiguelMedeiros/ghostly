@@ -144,6 +144,13 @@ export class TransportOps {
    */
   async setTransportPreference({ linkId, preferred, fallback }: { linkId: string; preferred: PairedTransport; fallback: boolean }, chosen?: boolean): Promise<void> {
     if (typeof fallback !== "boolean") throw new Error("Transport unavailable");
+    // A pick out of DHT only that names a transport, still waiting for its listener (`setChatTransport`): the store
+    // names the pick already, while the link runs on what it had until the pick lands and refuses the switch meanwhile.
+    // The store took it all the same, and the chat came back with the other Fallback after a restart. Refused here,
+    // before anything is written; once the pick lands, the switch is taken. An Automatic pick that waits (an app with no
+    // WebRTC waits for every listener) is not: the link takes the switch once the transport Automatic names is up (the
+    // HyperDHT), and with none up the check below refuses it, before anything is written too.
+    if (this.leavingDhtOnly.has(linkId) && this.node.links.get(linkId)?.stored.preferredTransport !== undefined) throw new Error("Transport unavailable");
     this.resumeTurns.now(linkId);
     const live = this.node.links.get(linkId);
     // The transport the chat chose, its listener down for now (Iroh's relay out of reach): the chat waits for it
@@ -233,7 +240,9 @@ export class TransportOps {
           now.stored = { ...now.stored, preferredTransport: had };
           await this.node.storage.patchLink(linkId, { preferredTransport: had });
           this.node.chatChanged(linkId);
-          throw new Error("Transport unavailable");
+          // Said as its listener failed ("Iroh relay unreachable", which the apps say with its next step): "Transport
+          // unavailable" read in English in every language, with nothing to do about it.
+          throw new Error(now.transportErrors?.[preferredTransport] ?? "Transport unavailable");
         }
         applied = true;
       } finally {
@@ -1317,12 +1326,13 @@ export class TransportOps {
         // A blocked contact's ask is refused, which frees the place it took among its app's asks.
         onAppRangeTask: this.node.appOps.appsOn ? task => this.node.deviceOps.blockedChat(live.stored) ? live.link?.failAppRange(task, "gone") : this.node.appRangeAsked(linkId, task) : undefined,
         // Each way of paying is checked where it is used: what this chat does not allow is dropped or refused.
-        // A blocked contact's request, ask or payment is not answered: its ecash stays its own to take back.
+        // A blocked contact's request, ask or payment is not answered: its ecash stays its own to take back. Its result
+        // is heard without its words (`onPaymentResult`): a paid or closed request has no Pay left, our refused ecash comes back.
         onPaymentRequest: (request) => this.node.deviceOps.blockedChat(live.stored) ? undefined : this.node.desk.onPaymentRequest(linkId, request),
         onPaymentAsk: (ask) => this.node.deviceOps.blockedChat(live.stored) ? undefined : this.node.desk.onPaymentAsk(linkId, ask),
         onPayment: (payment) => this.node.deviceOps.blockedChat(live.stored) ? undefined : this.node.desk.onPayment(linkId, payment),
         onPaymentResult: async (result) => {
-          await this.node.desk.onPaymentResult(linkId, result);
+          await this.node.desk.onPaymentResult(linkId, result, { blocked: this.node.deviceOps.blockedChat(live.stored) });
           // Its receipt, whatever the answer (the bubble says taken or refused): the contact's app has the payment.
           void this.node.notePaymentReceipt(linkId, result.id).catch(() => {});
         },

@@ -1,6 +1,7 @@
 import {
   ESCROW_LIMITS,
   ESCROW_ROLES,
+  ESCROW_STATES,
   PlsEscrowError,
   type EscrowCollateralType,
   type EscrowEvidenceWire,
@@ -54,9 +55,15 @@ function toEscrowCliError(error: unknown): never {
       "mismatched_outputs",
       "invalid_timelock",
     ]);
+    // The engine's words send a person to the app's Settings, which a terminal has not: name the CLI's own step. Only
+    // for the network refusal: a Mainnet payout or spend address on a test network is mainnet_disabled too, and
+    // turning Mainnet on would only change that to network_mismatch.
+    const message = error.code === "mainnet_disabled" && /^Mainnet escrow is disabled/u.test(error.message)
+      ? "Mainnet escrow is disabled on this profile. Mainnet moves real bitcoin: only the profile's owner turns it on (ghostly settings set escrowMainnetBeta true). Or use mutinynet, signet or testnet4"
+      : error.message;
     throw new CliError(
       refusedCodes.has(error.code) ? "refused" : "bad_request",
-      error.message,
+      message,
       { reason: error.code },
     );
   }
@@ -265,6 +272,10 @@ export const ESCROW_METHODS: Record<string, Method> = {
   async "escrow.list"(ctx, params) {
     const linkId = optionalScopeLinkId(ctx, params);
     const stateFilter = str(params, "state");
+    // A state the engine has no escrow in by its spelling (`funded`) is refused: before, it answered no escrows.
+    if (stateFilter !== undefined && !(ESCROW_STATES as readonly string[]).includes(stateFilter)) {
+      throw new CliError("bad_request", `state takes ${ESCROW_STATES.slice(0, -1).join(", ")} or ${ESCROW_STATES.at(-1)}, not ${shownValue(stateFilter)}`);
+    }
     try {
       const escrows = await node(ctx).escrowList({ linkId, state: stateFilter });
       return { escrows };

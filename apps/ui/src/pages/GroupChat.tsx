@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { CueChat } from "../lib/cues";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { engine } from "@ghostly/browser/platform/engine";
@@ -82,15 +82,16 @@ import { usePageShown } from "../hooks/usePageShown";
 import { ChatSearchBar, SearchIcon } from "../components/chat/ChatSearch";
 import { PinnedBar } from "../components/chat/PinnedBar";
 import { EscrowBarSlot } from "../components/chat/EscrowBarSlot";
+import { lazyPart } from "../components/LazyPart";
 import { loadSettings } from "../lib/settings";
 // With the app language's escrow card strings (a chunk per language), so the dialog opens in them, not in English.
-const CreateEscrowModal = lazy(async () => {
+const CreateEscrowModal = lazyPart(async () => {
   const [m] = await Promise.all([
     import("../components/CreateEscrowModal"),
     import("../components/escrowCard/i18n").then((i18n) => i18n.loadEscrowCardLocale(loadSettings().language)),
   ]);
-  return { default: m.CreateEscrowModal };
-});
+  return m.CreateEscrowModal;
+}, { dialog: true, closeOf: (p) => p.onClose });
 import { OfflineBanner } from "../components/OfflineBanner";
 import { ReconnectingBanner } from "../components/ReconnectingBanner";
 import { MessageAnnouncer } from "../components/chat/MessageAnnouncer";
@@ -593,7 +594,8 @@ export function GroupChat() {
   const shareBack = useMemo(() => ({ get current() { return shareRef.current ?? noticeRef.current ?? optionsRef.current; } }), []);
   // On a phone held upright (or in a column as narrow on a touch screen, as Chat.tsx does), Back, the picture, the
   // connection, the call and ⋮ stay in the row and Share link is a row of ⋮, so the name keeps its room even at 150%
-  // browser text size.
+  // browser text size. With a mouse it stays in the row in any column (a chat's header, not a group's, takes the
+  // phone's with a mouse in a column of 20 rem or less: usePhoneHeader's `mouse`).
   const [column, setColumn] = useState<HTMLDivElement | null>(null);
   const phoneHeader = usePhoneHeader(column);
   const { settings } = useSettings();
@@ -844,7 +846,8 @@ export function GroupChat() {
   // by a replaced link), I hold a new one, and the group refuses an edit or a deletion of what I wrote before.
   const underMyKey = (m: StoredMessage) => !group.myKey || m.id.startsWith(`${group.myKey}:`);
   // So does a reaction of mine from before (it stays under the old key): one row with it takes no other of mine.
-  let rejoinedAt = 0;
+  // A community's, only when it let me back in under a new key (`myKeySince`): under the same, the old one is still mine.
+  let rejoinedAt = group.myKeySince ?? 0;
   if (group.profile === "mesh") for (const m of messages) if (m.event === "joined" && !m.member) rejoinedAt = Math.max(rejoinedAt, m.timestamp);
   const reactedBefore = (m: StoredMessage) => !!m.reactions?.me?.e && m.reactions.me.at < rejoinedAt;
   // A line under a key I held before is still mine to read ("You renamed the group"), not to change (`underMyKey`).
@@ -1062,7 +1065,8 @@ export function GroupChat() {
       <ReconnectingBanner inChat />
       {!noTimeline && <ChatSearchBar search={search} nameOf={m => m.sender === "me" ? t("chat.reply.you") : m.nick ?? (group.name || t("group.chat.unnamed"))}
         noteLine={note => ownNotes.has(note.id) ? null : groupPayNoteLine(note, group, t, mine)} />}
-      {!noTimeline && <PinnedBar pin={group.pin} index={quoteIndex} onUnpin={canPin ? () => pinMessage(undefined, true) : undefined} returnFocus={optionsRef} />}
+      {!noTimeline && <PinnedBar pin={group.pin} index={quoteIndex} onUnpin={canPin ? () => pinMessage(undefined, true) : undefined} returnFocus={optionsRef}
+        giveWayTo={editing ? `edit:${editing.id}` : replyingTo ? `reply:${replyingTo.id}` : undefined} />}
       {!noTimeline && <EscrowBarSlot linkId={`group:${groupId}`} returnFocus={optionsRef} />}
 
       {connecting && !error &&<div role="status" data-testid="group-connecting" className="px-4 py-2 text-xs bg-surface-alt text-text-secondary border-b border-border">
@@ -1193,11 +1197,7 @@ export function GroupChat() {
       {translateQuestion}
 
       {showMembers && <GroupMembersDialog group={group} focusKey={focusMember} returnFocus={optionsRef} onClose={() => { setShowMembers(false); setFocusMember(undefined); }} />}
-      {showCreateEscrowModal && (
-        <Suspense fallback={null}>
-          <CreateEscrowModal linkId={`group:${groupId}`} onClose={() => setShowCreateEscrowModal(false)} />
-        </Suspense>
-      )}
+      {showCreateEscrowModal && <CreateEscrowModal linkId={`group:${groupId}`} onClose={() => setShowCreateEscrowModal(false)} />}
       {viewingPicture && group.picture && <AvatarViewer src={group.picture} name={group.name || t("group.chat.unnamed")} returnFocus={avatarButton} onClose={() => setViewingPicture(false)} />}
       {sharing && (group.entryLink || shareShown) && <GroupShareDialog group={group} created={sharing === "created"} returnFocus={shareBack} onClose={closeShare} />}
       {confirmLeave && <LeaveGroupDialog group={group} returnFocus={optionsRef} onClose={() => setConfirmLeave(false)}

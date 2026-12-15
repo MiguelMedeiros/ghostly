@@ -245,7 +245,8 @@ const RULES: readonly Rule[] = [
   exact("Native adapter could not start. Reopen this chat to retry.", "errors.transport.adapterFailed"),
   // A chat's or group's transport choice the engine refuses (packages/browser/src/engine/transportOps.ts): one this app
   // does not run, or one whose listener is not up (Iroh's relay out of reach). It showed in English in every language.
-  exact("Transport unavailable", "errors.transport.unavailable", "errors.transport.unavailableNext"),
+  // The chat's link refuses one in longer words (packages/core ghostlink.ts `setTransportPreference`): the same refusal.
+  { match: /^Transport unavailable(?: in this runtime)?$/, key: "errors.transport.unavailable", next: "errors.transport.unavailableNext" },
   // A chat's dial (packages/core ghostlink.ts), the connection panel's line: no transport in common, or none that
   // connected, or a contact whose app cannot switch. The engine's sentence stays behind the ⓘ.
   { match: /^No transport both apps allow is available yet$/, key: "errors.transport.noneInCommon", next: "errors.transport.allowAnotherNext", detail: true },
@@ -290,6 +291,8 @@ const RULES: readonly Rule[] = [
   exact("Calls are not available in this app", "calls.unavailableHere"),
   // engine/node.ts `viewOf`: a blocked contact's chat (`setContactBlocked`).
   exact("You blocked this contact. Unblock them to call", "calls.contactBlocked", "calls.contactBlockedNext"),
+  // engine/fileDesk.ts `BLOCKED_FILE`: Ask again, Resume or Accept on a file still coming from a blocked contact.
+  exact("You blocked this contact. Unblock them to receive it", "calls.contactBlocked", "chat.file.blockedNext"),
   // In a call: why a screen share failed (packages/react useWebRTC.ts `screenShareErrorMessage`), the call window's
   // alert, and why the share button is off (`screenShareUnavailable`; apps/ui/src/desktop/nativeCalls.ts on Linux).
   exact("Screen sharing is blocked. Allow screen recording for this app in your system's privacy settings.", "calls.share.blocked", "calls.share.blockedNext"),
@@ -658,6 +661,14 @@ const RULES: readonly Rule[] = [
   exact("companion-bad-name: Device name must be 64 characters or fewer.", "errors.devices.companionLongName"),
   exact("companion-self-key: Cannot pair this device with its own companion key.", "errors.devices.companionSelfKey", "errors.devices.companionBadKeyNext"),
   { match: /^companion-roster-full: A companion roster holds at most (?<max>\d+) devices\.$/, key: "errors.devices.companionFull", next: "errors.devices.companionFullNext" },
+  // Its other codes (engine/companionPeer.ts): the saved settings and a device no longer paired; any code not read here
+  // goes behind the ⓘ, not shown as thrown.
+  { match: /^companion-not-initialized: /, key: "errors.devices.companionNotSetUp", next: "errors.devices.companionNotSetUpNext" },
+  { match: /^companion-(?:not-found|deviceRevoked): /, key: "errors.devices.companionNotPaired" },
+  { match: /^companion-(?:storeUnavailable|notLoaded): /, key: "errors.devices.companionStoreUnread", next: "errors.devices.companionStoreUnreadNext" },
+  { match: /^companion-corrupt: /, key: "errors.devices.companionStoreDamaged", detail: true },
+  { match: /^companion-unsupportedVersion: /, key: "errors.devices.companionStoreNewer", next: "errors.devices.companionStoreNewerNext" },
+  { match: /^companion-[A-Za-z-]+: /, key: "errors.devices.companionRefused", detail: true },
   exact("Give the profile a name", "errors.profile.giveName"),
   exact("That profile already exists", "errors.profile.exists"),
   { match: /^The first profile cannot be (?:removed|deleted)$/, key: "errors.profile.firstStays" },
