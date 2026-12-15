@@ -59,6 +59,17 @@ const isBellRead = (who: Asker): boolean => !!who.bell && who.background && !who
 const isTurnRead = (who: Asker): boolean => !who.write && !isDoorRead(who) && (who.background || !who.group);
 /** A write that goes first once the budget frees a request (see `WRITE_FIRST_MS`): a chat's or a group's, never a background one. */
 const firstWriter = (who: Asker): "chat" | "group" | null => (!who.write || who.background ? null : who.group ? "group" : "chat");
+/**
+ * A key's reads the budget holds back are traced (`read.held`) once in this long, a clock gone back aside. The Desktop
+ * app's log takes every line and rotates at 2 MiB: a ~1 KB line at each held read, 100 a minute behind a community
+ * door, pushed the pairing traces out of it in 13 minutes.
+ */
+const HELD_TRACE_MS = 60_000;
+/**
+ * At most this many `read.held` lines in `HELD_TRACE_MS`, across keys: one line a minute per key still wrote 100 a
+ * minute with 100 keys held. The holds left out are counted in the next line (`unlisted`).
+ */
+const HELD_TRACE_LINES = 20;
 /** Who asked, in words, for the link trace's tally of a relay's minute (`read.held`). */
 const ASKER_FLAGS = ["door", "bell", "urgent", "signal", "watch", "watchWrite", "departed", "awaited", "resume", "back", "catchUp"] as const;
 const askerLabel = (who: Asker): string =>
@@ -480,6 +491,8 @@ const CATCH_UP_ASKER: Asker = { background: true, group: false, urgent: false, d
 const READ_TURNS_KEPT = 512;
 /** A relay that fails at the network level is left alone for this long. */
 const NETWORK_ERROR_COOLDOWN_MS = 20_000;
+/** The most of a 403's body read for what it says (`originAnswer`): the relay's own is `{"error":"Origin not allowed"}`. */
+const REFUSAL_MAX_BYTES = 1_024;
 /**
  * Relays whose limit per address is far from the others': this client's share of theirs, a minute, in place of
  * `REQUESTS_PER_MINUTE`. relay.pkarr.org (not a default, see docs/RELAYS.md) and pkarr.miguelmedeiros.dev (a default
@@ -573,6 +586,8 @@ export interface RelayTransportOptions {
   pushPingIntervalMs?: number;
   /** Optional stream idle timeout in ms (`PUSH_IDLE_TIMEOUT_MS` by default; `0` disables). */
   pushIdleTimeoutMs?: number;
+  /** Least time between two openings of an SSE push stream for keys watched later (`PUSH_SSE_REOPEN_GAP_MS`). */
+  pushSseReopenGapMs?: number;
   /** Custom WebSocket factory for push streams; pass `null` to disable WebSocket and use SSE directly. */
   createWebSocket?: ((url: string) => RelayWebSocketLike) | null;
   /** Optional observer invoked whenever a relay's push connection state changes. */
@@ -795,6 +810,14 @@ export class RelayTransport implements PkarrTransport {
    */
   private readonly heldBack = new Map<string, { until: number; times: number; since: number }>();
   /**
+   * Per key, when the link trace last said a read of it was held (`HELD_TRACE_MS`), and how many holds of it went
+   * untraced since (`quiet`, in its next line).
+   */
+  private readonly heldTracedAt = new Map<string, { at: number; quiet: number }>();
+  /** When the last `read.held` lines went (`HELD_TRACE_LINES`), and the holds no line said since, of keys with none due. */
+  private heldTraceLines: number[] = [];
+  private heldUnlisted = 0;
+  /**
    * Per relay, the requests of the last minute and who asked for each: kept only while the link trace is on, for the
    * tally a held-back read traces (`read.held`), which says what spent the minute it waits for.
    */
@@ -819,6 +842,8 @@ export class RelayTransport implements PkarrTransport {
   private readonly answeredAt = new Map<string, number>();
   /** Keys whose last read was answered 404: their next read hedges later (`HEDGE_MISSING_MS`). */
   private readonly missing = new Set<string>();
+  /** Relays whose last answer refused this app's origin (`RelayHealth.refused`), until one answers otherwise. */
+  private readonly originRefused = new Set<string>();
   private readonly listeners = new Set<(change?: DiscoveryChange) => void>();
   /** Batch GET settings, per-relay capability cache and open coalescing batches (`${relay} ${lane}`). */
   private readonly batchEnabled: boolean;
@@ -843,6 +868,7 @@ export class RelayTransport implements PkarrTransport {
     reconnectMaxMs: number;
     pingIntervalMs?: number;
     idleTimeoutMs?: number;
+    sseReopenGapMs?: number;
     createWebSocket: ((url: string) => RelayWebSocketLike) | null;
     onRelayState?: (event: RelayPushStateEvent) => void;
   };
@@ -877,6 +903,7 @@ export class RelayTransport implements PkarrTransport {
       reconnectMaxMs: Math.max(10, options.pushReconnectMaxMs ?? PUSH_RECONNECT_MAX_MS),
       pingIntervalMs: options.pushPingIntervalMs,
       idleTimeoutMs: options.pushIdleTimeoutMs,
+      sseReopenGapMs: options.pushSseReopenGapMs,
       createWebSocket: options.createWebSocket === undefined ? defaultPushWebSocket(options.fetch !== undefined) : options.createWebSocket,
       onRelayState: options.onPushState,
     };
@@ -912,7 +939,8 @@ export class RelayTransport implements PkarrTransport {
   discovery(): DiscoveryStatus {
     const relays = this.breaker.health(this.relays).map((health) => {
       const limited = this.rateLimitedFor(health.relay);
-      return health.state === "ok" && limited > 0 ? { ...health, state: "throttled" as const, until: Date.now() + limited, reason: "rate limited (429)" } : health;
+      const shown = health.state === "ok" && limited > 0 ? { ...health, state: "throttled" as const, until: Date.now() + limited, reason: "rate limited (429)" } : health;
+      return this.originRefused.has(health.relay) ? { ...shown, refused: "origin" as const } : shown;
     });
     return { path: this.lastRelay ? { via: "relay", relay: this.lastRelay } : null, relays };
   }
@@ -1148,7 +1176,7 @@ export class RelayTransport implements PkarrTransport {
    * `PkarrTransport.forget`: the packets and dates this client kept under these keys go, on every relay (`written`,
    * `newest`, `lastTimestamp`, `seenTimestamp`, `lastPut`). A spare invite replaced unused left them here for its two keys
    * for good: an idle CLI daemon gained 8 keys an hour (343 in `written` and 690 `lastPut` entries after a day). The maps
-   * that bound themselves (`readAt`, `lastReadFrom`, `heldBack`, `missing`, the turns) and the catch-ups, which go once
+   * that bound themselves (`readAt`, `lastReadFrom`, `heldBack`, `heldTracedAt`, `missing`, the turns) and the catch-ups, which go once
    * put, are left as they are. A later put under one of these keys goes as a key's first.
    */
   forget(keys: Iterable<string>): void {
@@ -1170,8 +1198,21 @@ export class RelayTransport implements PkarrTransport {
     return () => this.listeners.delete(listener);
   }
 
-  private changed(change: DiscoveryChange): void {
+  /** `change` left out: only what `discovery` says changed (a relay's refusal of this app's origin). */
+  private changed(change?: DiscoveryChange): void {
     for (const listener of this.listeners) try { listener(change); } catch { /* a listener that fails must not fail a request */ }
+  }
+
+  /**
+   * The relay answered `status` (`said`: the body of a 403, read): a self-hosted relay whose `GHOSTLY_RELAY_ORIGINS`
+   * leaves this app's origin out answers every request `403 {"error":"Origin not allowed"}` (infra/services/pkarr-relay),
+   * which the breaker counts as a relay down. Kept for Settings to name the origin to add, until it answers otherwise.
+   */
+  private originAnswer(relay: string, status: number, said?: Uint8Array): void {
+    const refuses = status === 403 && !!said && /Origin not allowed/.test(new TextDecoder().decode(said));
+    if (refuses === this.originRefused.has(relay)) return;
+    if (refuses) this.originRefused.add(relay); else this.originRefused.delete(relay);
+    this.changed();
   }
 
   /** What the relay did, for its breaker. */
@@ -1191,6 +1232,7 @@ export class RelayTransport implements PkarrTransport {
     this.batchCapability.prune(keep);
     for (const slot of this.relayReadAt.keys()) if (!keep.has(slot.slice(0, slot.lastIndexOf(" ")))) this.relayReadAt.delete(slot);
     for (const r of this.pushDisconnectedAt.keys()) if (!keep.has(r)) this.pushDisconnectedAt.delete(r);
+    for (const r of this.originRefused) if (!keep.has(r)) this.originRefused.delete(r);
     if (!this.closed) this.pushSubscriber?.setRelays(this.relays);
   }
 
@@ -1869,12 +1911,14 @@ export class RelayTransport implements PkarrTransport {
   private async fetchSingleKey(relay: string, pubKeyZ32: string, signal: AbortSignal): Promise<ReadOutcome> {
     let status = 0;
     try {
-      let payload: Uint8Array | undefined;
+      let payload: Uint8Array | undefined, said: Uint8Array | undefined;
       const response = await this.request(`${relay}/${pubKeyZ32}`, { method: "GET" }, async (r, s) => {
         status = r.status;
         if (r.ok && r.status !== 404) payload = await readRelayBody(r, s);
+        else if (r.status === 403) said = await readRelayBody(r, s, REFUSAL_MAX_BYTES).catch(() => undefined);
       }, signal);
       status = response.status;
+      this.originAnswer(relay, status, said);
       if (response.status === 429) return { kind: "throttled", response };
       if (response.status === 404) return { kind: "missing" };
       // An answer about this key (an off-curve key draws `400 Invalid public key`), not a failure of the relay.
@@ -2100,7 +2144,7 @@ export class RelayTransport implements PkarrTransport {
     };
 
     let status = 0;
-    let rawBody: Uint8Array | undefined;
+    let rawBody: Uint8Array | undefined, said: Uint8Array | undefined;
     try {
       const response = await this.request(
         `${relay}/batch`,
@@ -2115,11 +2159,12 @@ export class RelayTransport implements PkarrTransport {
           if (r.ok) rawBody = await readRelayBody(r, signal, batchResponseMaxBytes(keys.length));
           else if (r.status === 400 || r.status === 413) {
             rawBody = await readRelayBody(r, signal, BATCH_RESPONSE_OVERHEAD_BYTES).catch(() => undefined);
-          }
+          } else if (r.status === 403) said = await readRelayBody(r, signal, REFUSAL_MAX_BYTES).catch(() => undefined);
         },
         fetchController.signal,
       );
       status = response.status;
+      this.originAnswer(relay, status, said);
       detach();
       this.releaseBatchProbe(batch);
 
@@ -2291,10 +2336,28 @@ export class RelayTransport implements PkarrTransport {
 
   /**
    * The link trace's line for a read the budget held back (`read.held`): who asked, for how long, whether it answered
-   * the packet already known, and per relay what spent the last minute (who asked, how many; the keys asked most).
+   * the packet already known, and per relay what spent the last minute (who asked, how many; the keys asked most). Once
+   * per key in `HELD_TRACE_MS`, `HELD_TRACE_LINES` in all: the holds left out are counted in the next line.
    */
   private traceHeld(pubKeyZ32: string, who: Asker, waitMs: number, known: boolean): void {
-    const now = Date.now();
+    const now = Date.now(), last = this.heldTracedAt.get(pubKeyZ32);
+    const recent = (at: number) => now >= at && now - at < HELD_TRACE_MS;
+    // The key's line went less than `HELD_TRACE_MS` ago: its next line counts this hold.
+    if (last && recent(last.at)) { last.quiet++; return; }
+    // The minute's lines are all out, or every key kept had its line within it (none to make room for this one): counted.
+    this.heldTraceLines = within(this.heldTraceLines, now, HELD_TRACE_MS);
+    const oldest = last || this.heldTracedAt.size < READ_TURNS_KEPT ? undefined : this.heldTracedAt.entries().next().value!;
+    if (this.heldTraceLines.length >= HELD_TRACE_LINES || (oldest && recent(oldest[1].at))) {
+      if (last) last.quiet++;
+      else this.heldUnlisted++;
+      return;
+    }
+    if (oldest) { this.heldTracedAt.delete(oldest[0]); this.heldUnlisted += oldest[1].quiet; }
+    this.heldTracedAt.delete(pubKeyZ32);
+    this.heldTracedAt.set(pubKeyZ32, { at: now, quiet: 0 });
+    this.heldTraceLines.push(now);
+    const unlisted = this.heldUnlisted;
+    this.heldUnlisted = 0;
     const spent = this.relays.map((relay) => {
       const list = (this.spentBy.get(relay) ?? []).filter((s) => now - s.at < 60_000);
       const by: Record<string, number> = {}, keys: Record<string, number> = {};
@@ -2302,7 +2365,8 @@ export class RelayTransport implements PkarrTransport {
       const background = within(this.spentBackground.get(relay) ?? [], now, 60_000).length, catchUp = this.catchUpWaiting.get(relay) ?? 0;
       return { n: list.length, background, catchUp, signaling: this.urgentAt + SIGNALING_WINDOW_MS > now, wait: this.heldFor(relay, who, now, pubKeyZ32, false), by, top: Object.entries(keys).sort((a, b) => b[1] - a[1]).slice(0, 6) };
     });
-    traceLink(pubKeyZ32, "read.held", { as: askerLabel(who), waitMs, known, spent });
+    // `quiet`: this key's holds since its line at `lastAt`; `unlisted`: other keys' holds no line said (`HELD_TRACE_LINES`).
+    traceLink(pubKeyZ32, "read.held", { as: askerLabel(who), waitMs, known, quiet: last?.quiet ?? 0, lastAt: last?.at ?? null, unlisted, spent });
   }
 
   private heldBackUntil(pubKeyZ32: string, until: number): void {
@@ -2447,11 +2511,12 @@ export class RelayTransport implements PkarrTransport {
     if (refused) throw refused;
     if (!this.take(relay, who, pubKeyZ32)) throw new DiscoveryBudgetError(this.heldFor(relay, who));
     if (probe) this.breaker.beginAllDown(relay); else this.breaker.begin(relay);
+    let said: Uint8Array | undefined;
     const request = this.request(`${relay}/${pubKeyZ32}`, {
       method: "PUT",
       body: payload as BodyInit,
       headers: replaces === undefined ? undefined : { "If-Match": replaces.toString() },
-    });
+    }, async (r, s) => { if (r.status === 403) said = await readRelayBody(r, s, REFUSAL_MAX_BYTES).catch(() => undefined); });
     sent?.(request.then((r) => r.ok, () => false));
     let response: Response;
     try { response = await request; } catch (error) {
@@ -2461,6 +2526,7 @@ export class RelayTransport implements PkarrTransport {
       // connection dropped on the way may have left the packet there; one never made did not.
       throw new RelayNoAnswerError(`${relay} did not answer`, !connectFailed(error));
     }
+    this.originAnswer(relay, response.status, said);
     // 409, 412 and 428 are the relay working as it should; its rate limit and its own errors count against it.
     if (response.status === 429) this.answered(relay, { kind: "throttled", reason: "rate limited (429)" });
     else if (response.status >= 500) this.answered(relay, { kind: "error", reason: `HTTP ${response.status}` });

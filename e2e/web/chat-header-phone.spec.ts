@@ -166,8 +166,9 @@ test.describe("a received message's long one-word name on a 320px phone", () => 
     await expect(nick).toHaveText(whole);
     await expect(nick).toHaveAttribute("title", whole);
     const at = await nick.evaluate((el) => {
-      // In a group the name is a button (it opens who the member is) and the ellipsis is on it, inside the line.
-      const cut = el.querySelector<HTMLElement>("[data-testid='message-nick-open']") ?? el;
+      // In a group the name is a button (it opens who the member is) and the ellipsis is on the name inside it (on a
+      // phone the button's tap area reaches past the line, which a cutting button would clip).
+      const cut = el.querySelector<HTMLElement>("[data-testid='message-nick-open'] > span") ?? el;
       const line = el.getBoundingClientRect(), bubble = el.closest("[data-message-bubble]")!.getBoundingClientRect();
       // The name's first letter, where it starts reading: inside the box that cuts it, the ellipsis at the other end.
       const text = document.createTreeWalker(cut, NodeFilter.SHOW_TEXT).nextNode()!;

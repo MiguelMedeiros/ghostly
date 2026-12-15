@@ -119,6 +119,8 @@ const ENGINE_CODES: Record<string, ErrorCode> = {
   notEnoughSats: "refused", notEnoughForFee: "refused", mintsNoAnyAmount: "refused", ecashAlreadySpent: "refused", ecashFeeTakesAll: "refused", lightningRefused: "refused", contactNoWallet: "refused", contactNoPayments: "refused",
   serviceShareFull: "refused",
   groupContactBlocked: "refused", groupInviterBlocked: "refused",
+  // A request that already has a payment of mine (a review approved or sent, ecash on its way) is not paid twice.
+  requestHasPayment: "refused", requestPaymentInFlight: "refused",
 };
 /** `details.reason` of an engine error a bot tells apart from others of its code. */
 const ENGINE_REASONS: Record<string, string> = { contactNoWallet: "contact_no_wallet", contactNoPayments: "contact_payments_off", groupContactBlocked: "contact_blocked", groupInviterBlocked: "contact_blocked" };
