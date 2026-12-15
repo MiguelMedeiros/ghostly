@@ -56,6 +56,7 @@
     "notSealedInfo": "Dans la salle, cette app n'a pas pu chiffrer ce que vous envoyez, alors vous êtes parti avant que rien ne parte en clair. Réessayez, ou utilisez un navigateur récent.",
     "offByAdmin": "Coupé par l'admin",
     "p2p": {
+      "cantReach": "Injoignable",
       "full": "Appel complet ({{n}}/{{max}})",
       "fullInfo": "Cet appel relie directement les appareils de chacun, il n'y a donc plus de place. Réessayez quand quelqu'un part.",
       "inCallNames": "Dans l'appel : {{names}}",

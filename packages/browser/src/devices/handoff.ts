@@ -48,7 +48,7 @@ import type { HandoffTakerFacts } from "./handoffWallets";
  */
 export const STOPPED_STEP = "stopped:";
 /** The failures of pass 2 that the screen shows again after the reload. */
-const SHOWN_AFTER_RELOAD = new Set<HandoffFailure>(["stalled", "dropped", "damaged", "cancelled"]);
+const SHOWN_AFTER_RELOAD = new Set<HandoffFailure>(["stalled", "dropped", "damaged", "cancelled", "failed"]);
 /** A take the taker's settle wait gave up waiting for. */
 const NO_ANSWER: unique symbol = Symbol("no answer");
 
@@ -525,7 +525,8 @@ export class HandoffGiver {
 
   constructor(private readonly ports: GiverPorts) {
     this.now = ports.now ?? Date.now;
-    this.sender = new PartSender(this.now);
+    // The pause (`stallMs`) counts on the monotonic clock, so a step of the device clock neither holds it nor ends it.
+    this.sender = new PartSender(elapsed);
   }
 
   /**
@@ -993,7 +994,13 @@ export class HandoffGiver {
     this.haveBuffer = emptyHave();
     const session = this.sessionFor(from);
     if (!session?.key || !session.peer) return;
-    void this.sendPass(session).catch(() => this.reset("failed"));
+    const id = this.id;
+    void this.sendPass(session).catch(() => this.exclusive(async () => {
+      if (this.id !== id || (this.phase !== "pass1" && this.phase !== "pass2")) return;
+      if (this.peer && this.ports.links.live(this.peer)) this.out(handoffCancelFrame("failed"));
+      if (this.phase === "pass2") { this.failure = "failed"; await this.backToActive(); }
+      else this.reset("failed");
+    }));
   }
 
   /** The manifest of this pass and its parts, from what the taker said it holds. */
@@ -1065,8 +1072,9 @@ export class HandoffGiver {
       this.paused = true;
       this.changed();
     }, Math.min(HANDOFF_TIMINGS.stallMs / 4, 30_000));
-    const result = await this.sender.send(out, this.have!.p, session.key!, (frame) => this.out(frame));
-    clearInterval(this.stallTimer);
+    let result: "done" | "stopped";
+    try { result = await this.sender.send(out, this.have!.p, session.key!, (frame) => this.out(frame)); }
+    finally { clearInterval(this.stallTimer); }
     if (result !== "done" || this.stopped) return;
     this.passDone = pass === 2;
     this.changed();
@@ -1157,6 +1165,7 @@ export class HandoffGiver {
     if (this.phase === "released" || this.phase === "failed") return;
     this.sender.stop();
     this.bundleMade = null;
+    clearInterval(this.stallTimer);
     clearInterval(this.stuckTimer);
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
     this.phase = "failed";
@@ -1172,7 +1181,7 @@ export class HandoffGiver {
     // A list cut off as an earlier handoff stopped is not part of this one's.
     this.haveBuffer = emptyHave();
     this.offerHellos.clear();
-    this.sender = new PartSender(this.now);
+    this.sender = new PartSender(elapsed);
   }
 
   private reset(failure: HandoffFailure, refused = false): void {
@@ -1501,7 +1510,7 @@ export class HandoffTaker {
         if (!why || from !== this.peer) return;
         // A cancel after a release counts only once a turn above the released one is on the network (the take finds out).
         if (this.phase === "installing" || this.phase === "settling" || this.phase === "unsettled" || this.phase === "done") return;
-        await this.giveUp(why === "password" ? "password" : why === "damaged" ? "damaged" : why === "stalled" ? "stalled" : "cancelled");
+        await this.giveUp(why === "password" ? "password" : why === "damaged" ? "damaged" : why === "stalled" ? "stalled" : why === "failed" ? "failed" : "cancelled");
         return;
       }
       default: return;
@@ -1656,6 +1665,7 @@ export class HandoffTaker {
     await this.sendHave();
   }
 
+  /** When the last piece arrived, on the monotonic clock (`elapsed`): what the say-again wait counts from. */
   private lastDataAt = 0;
   /** When the giver last sent anything on this handoff. */
   private heardAt = 0;
@@ -1668,7 +1678,7 @@ export class HandoffTaker {
    */
   private watchIdle(): void {
     clearInterval(this.idleTimer);
-    this.lastDataAt = this.now();
+    this.lastDataAt = elapsed();
     this.heard();
     this.idleTimer = setInterval(() => void this.exclusive(async () => {
       // The last frame dated again from the monotonic time since: a step of the device clock either way since then
@@ -1684,8 +1694,8 @@ export class HandoffTaker {
         return;
       }
       const waiting = [...this.incoming.values()].some((part) => !part.done);
-      if (!waiting || !this.peer || !this.ports.links.live(this.peer) || this.now() - this.lastDataAt < HANDOFF_TIMINGS.idleMs) return;
-      this.lastDataAt = this.now();
+      if (!waiting || !this.peer || !this.ports.links.live(this.peer) || elapsed() - this.lastDataAt < HANDOFF_TIMINGS.idleMs) return;
+      this.lastDataAt = elapsed();
       await this.sendHave();
     }), HANDOFF_TIMINGS.idleMs / 2);
   }
@@ -1793,7 +1803,7 @@ export class HandoffTaker {
     // so the giver goes on with this session's key. A piece that opens and is not the part is caught by its digest.
     if (!piece) { await this.sayAgain(); return; }
     if (part.got + piece.length > part.size) { await this.badPart(part); return; }
-    this.lastDataAt = this.now();
+    this.lastDataAt = elapsed();
     // A write that fails (the disk is full, storage was taken away) ends the handoff at once, said to both screens.
     try { if (part.id) await this.staging!.append(part.id, part.got, piece); else part.chunks!.push(piece); }
     catch { await this.noRoom(); return; }

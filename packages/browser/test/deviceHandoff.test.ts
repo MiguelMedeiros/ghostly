@@ -849,7 +849,7 @@ describe("storage that refuses a write", () => {
   });
 
   it("a copy that stopped (pieces lost, no confirmation) goes on: the taker says what it holds again, and the file arrives whole", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], shouldAdvanceTime: true });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"], shouldAdvanceTime: true });
     const w = world();
     const file = w.profile.add("big", bytesOf(HANDOFF_PIECE_BYTES * 30));
     let pieces = 0;
@@ -925,6 +925,69 @@ describe("a copy that stops (WISP 06 § States and events)", () => {
     expect(w.giver.view()!.failure).toBe("stalled");
     expect(w.giverRecords.record.state).toBe("active");
     expect(w.takerRecords.record.state).toBe("standby");
+  });
+
+  it("the device clock set back an hour while the link is up and no piece is confirmed: the giver still pauses after about a minute, not an hour later", async () => {
+    vi.useFakeTimers({ ...FAKE, toFake: [...FAKE.toFake] });
+    const w = world();
+    w.profile.add("big", bytesOf(HANDOFF_PIECE_BYTES * 40));
+    // After a few confirmations the taker's word no longer arrives (its "what I hold" too, which would start a new run);
+    // the link stays up.
+    let acks = 0, silent = false;
+    w.link.meddle = (from, frame) => {
+      if (from === B && frame.t === "handoff-ack" && ++acks > 3) silent = true;
+      return from === B && silent && (frame.t === "handoff-ack" || frame.t === "handoff-have") ? null : frame;
+    };
+    await w.taker.pull(PASSWORD);
+    await until(() => silent);
+    await settle();
+    expect(w.giver.view()?.step).toBe("copying");
+    // An NTP step, or a clock that ran ahead set right by hand: the device clock goes back an hour.
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    // The wait counts on the monotonic clock from the last confirmation (one check every `stallMs / 4`).
+    await vi.advanceTimersByTimeAsync(HANDOFF_TIMINGS.stallMs + HANDOFF_TIMINGS.stallMs / 2 + 5_000);
+    await settle();
+    expect(w.link.live).toBe(true);
+    expect(w.giver.view()?.step).toBe("paused");
+  });
+
+  it("the device clock set back an hour while the link is up and no piece arrives: the taker still says what it holds again after about a minute", async () => {
+    vi.useFakeTimers({ ...FAKE, toFake: [...FAKE.toFake] });
+    const w = world();
+    w.profile.add("big", bytesOf(HANDOFF_PIECE_BYTES * 40));
+    // After a few pieces none arrives any more; the link stays up.
+    let pieces = 0;
+    w.link.meddle = (from, frame) => (from === A && frame.t === "handoff-data" && ++pieces > 3 ? null : frame);
+    await w.taker.pull(PASSWORD);
+    await until(() => pieces > 3);
+    await settle();
+    const haves = w.link.count("handoff-have", B);
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    // The wait counts on the monotonic clock from the last piece (one check every `idleMs / 2`), and ends before `stuckMs`.
+    await vi.advanceTimersByTimeAsync(HANDOFF_TIMINGS.idleMs + HANDOFF_TIMINGS.idleMs / 2 + 10_000);
+    await settle();
+    expect(w.link.live).toBe(true);
+    expect(w.taker.view()?.step).toBe("copying");
+    expect(w.link.count("handoff-have", B)).toBeGreaterThan(haves);
+  });
+
+  it("the device clock set forward an hour while the link is up and pieces stop being confirmed: the giver does not pause at the next check", async () => {
+    vi.useFakeTimers({ ...FAKE, toFake: [...FAKE.toFake] });
+    const w = world();
+    w.profile.add("big", bytesOf(HANDOFF_PIECE_BYTES * 40));
+    let acks = 0, silent = false;
+    w.link.meddle = (from, frame) => {
+      if (from === B && frame.t === "handoff-ack" && ++acks > 3) silent = true;
+      return from === B && silent && (frame.t === "handoff-ack" || frame.t === "handoff-have") ? null : frame;
+    };
+    await w.taker.pull(PASSWORD);
+    await until(() => silent);
+    await settle();
+    expect(w.giver.view()?.step).toBe("copying");
+    vi.setSystemTime(Date.now() + 60 * 60_000);
+    await vi.advanceTimersByTimeAsync(HANDOFF_TIMINGS.stallMs / 4 + 1_000);
+    await settle();
+    expect(w.giver.view()?.step).toBe("copying");
   });
 
   /** A bundle as the app makes it: its head says when it was made, so no two are the same bytes. */
@@ -1039,6 +1102,40 @@ describe("a copy that stops (WISP 06 § States and events)", () => {
     await w.giver.resume();
     expect(w.giver.view()).toMatchObject({ role: "giver", step: "failed", failure: "stalled", key: B, device: "Phone" });
     expect(w.giverRecords.record.handoff).toBeUndefined();
+  });
+
+  it("pass 2 cannot read the frozen profile: the giver cancels, goes back to active at once, and says failed after reload", async () => {
+    const w = world();
+    w.profile.add("f1", bytesOf(100));
+    await w.taker.pull(PASSWORD);
+    await until(() => w.quiesced.length === 1);
+    expect(w.giverRecords.record.state).toBe("releasing");
+    w.profile.bundle = async () => { throw new Error("The database could not be read"); };
+    await reloadGiver(w);
+    await until(() => w.activeAgain === 1 && w.taker.view()?.step === "failed");
+    expect(w.taker.view()!.failure).toBe("failed");
+    expect(w.link.sent.find((s) => s.from === A && s.frame.t === "handoff-cancel")?.frame).toMatchObject({ why: "failed" });
+    expect(w.giverRecords.record.state).toBe("active");
+    expect(w.takerRecords.record.state).toBe("standby");
+
+    w.giver.stop();
+    w.giver = w.makeGiver("active");
+    await w.giver.resume();
+    expect(w.giver.view()).toMatchObject({ role: "giver", step: "failed", failure: "failed", key: B, device: "Phone" });
+    expect(w.giverRecords.record.handoff).toBeUndefined();
+  });
+
+  it("pass 1 cannot read a file: the giver tells the taker at once instead of leaving it to time out", async () => {
+    const w = world();
+    w.profile.add("f1", bytesOf(1_000));
+    w.profile.read = async () => { throw new Error("The file could not be read"); };
+    await w.taker.pull(PASSWORD);
+    await until(() => w.giver.view()?.step === "failed" && w.taker.view()?.step === "failed");
+    expect(w.giver.view()!.failure).toBe("failed");
+    expect(w.taker.view()!.failure).toBe("failed");
+    expect(w.link.sent.find((s) => s.from === A && s.frame.t === "handoff-cancel")?.frame).toMatchObject({ why: "failed" });
+    expect(w.giverRecords.record.state).toBe("active");
+    expect(w.quiesced).toHaveLength(0);
   });
 });
 

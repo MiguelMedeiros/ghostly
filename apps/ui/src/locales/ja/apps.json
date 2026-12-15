@@ -163,6 +163,7 @@
     "unknownPublisher": "不明な発行者",
     "unknownPublisherInfo": "誰でも新しい鍵でアプリに署名できます。発行者を保証できるのは、あなたが追加したストアだけです。鍵を発行者が公開しているものと照合してください。",
     "update": "アップデート",
+    "updateNamed": "{{title}} をアップデート",
     "webkit": "このブラウザでは、アプリが他のサーバーに接続できてしまいます。",
     "webkitInfo": "Safari と iPhone・iPad のすべてのブラウザでは、Ghostly が止められない接続をアプリが開けます。その接続先にはあなたの IP アドレスが伝わります。デスクトップアプリではブロックされます。"
   },
@@ -196,6 +197,7 @@
     "fromStore": "ストアより",
     "indexed": "インデックス",
     "installed": "インストール済み",
+    "installedVersion": "バージョン {{version}} をインストール済み",
     "noMatch": "このストアに一致するアプリはありません。",
     "notRead": "未読み込み",
     "read": "読み込む",

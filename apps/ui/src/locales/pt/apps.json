@@ -163,6 +163,7 @@
     "unknownPublisher": "Publicador desconhecido",
     "unknownPublisherInfo": "Qualquer pessoa pode assinar um app com uma chave nova. Só uma loja que você adicionou pode garantir o publicador dele. Compare a chave com a que o publicador divulga.",
     "update": "Atualizar",
+    "updateNamed": "Atualizar {{title}}",
     "webkit": "Neste navegador, um app ainda pode contatar outros servidores.",
     "webkitInfo": "O Safari e qualquer navegador no iPhone ou iPad deixam um app abrir conexões que o Ghostly não consegue bloquear. Esses servidores ficam sabendo do seu endereço IP. O app para desktop as bloqueia."
   },
@@ -196,6 +197,7 @@
     "fromStore": "Da loja",
     "indexed": "Indexada",
     "installed": "Instalado",
+    "installedVersion": "Versão {{version}} instalada",
     "noMatch": "Nenhum app desta loja corresponde.",
     "notRead": "Ainda não lida",
     "read": "Ler",

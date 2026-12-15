@@ -20,7 +20,7 @@ import type { NostrContactCache, NostrContactView, NostrSocialSettings, NostrSoc
 import type { ProofLedger, ProofAdapter } from "@ghostly/core";
 import type { IdentityDisplay, IdentityLedger, IdentityStatus, IdentityTimelineEntry, SharedIdentity, VerifiedIdentity } from "@ghostly/core";
 import type { DataLinkState, LinkStatus, LiveAttempt, ServiceAd, PairingState, NativeTransport, PairedTransport, TransportDescriptors, TransportWait } from "@ghostly/core";
-import type { CommunityState, GroupByeFrame, GroupCommit, GroupRole, GroupState, GroupStatus } from "@ghostly/core";
+import type { CommunityLeaveFrame, CommunityState, GroupByeFrame, GroupCommit, GroupRole, GroupState, GroupStatus } from "@ghostly/core";
 import type { EscrowSummaryView } from "../engine/escrowOps";
 import type {
   CashuOnchainDestinationSource,
@@ -133,6 +133,11 @@ export interface StoredLink {
    * as the engine starts.
    */
   peerSpoke?: true;
+  /**
+   * 1:1 chats without `peerSpoke`: a start looked through the whole history for the contact's row in the joined line's
+   * words and found none, so the next start does not again (`settleJoinLine`).
+   */
+  joinLooked?: 1;
   /** My messages I deleted for everyone, their removal on its way to the contact (`engine/removals.ts`). */
   removals?: Removal[];
   /** My edits still on their way to the contact whose message I deleted here (`engine/keptEdits.ts`). */
@@ -281,6 +286,11 @@ export interface StoredGroup {
    * from then has my lines under them, still mine.
    */
   myFormerKeys?: string[];
+  /**
+   * A community: let back in under a member key other than the one I held (its link replaced while I was out), when.
+   * The group keeps a reaction of mine from before under the old key, so it is no longer mine to change.
+   */
+  myKeySince?: number;
   /** Removed, then invited again: the removed group as it was, which a Decline puts back (with the history it kept). */
   previous?: StoredGroup;
   /**
@@ -432,6 +442,14 @@ export interface GroupLight {
   of?: string;
 }
 
+/**
+ * A community I left whose chain my app still follows (`leftBehind`, WISP 903 § Leaving, "A role that reaches a
+ * leave"), in a row of its own (settings store, `groupLeftKey`): a restart within the follow resumes it, so a role that
+ * crossed my leave still goes on. `community`: its session's state as it follows, `kept` naming the secret of the
+ * epoch I left in among its secrets; `frame`: my leave; `heard`: whose leaves I heard since. Gone once the follow ends.
+ */
+export interface StoredLeftCommunity { id: string; community: CommunityState; frame: CommunityLeaveFrame; since: number; heard: string[]; kept?: string }
+
 export interface GroupMemberView {
   key: string;
   role: GroupRole;
@@ -516,6 +534,8 @@ export interface GroupView {
   myKey?: string;
   /** Private groups: removed and invited back, the member keys I held before `myKey` (`StoredGroup.myFormerKeys`). */
   myFormerKeys?: string[];
+  /** Communities: let back in under a new member key, since when I hold `myKey` (`StoredGroup.myKeySince`). */
+  myKeySince?: number;
   isAdmin: boolean;
   /**
    * Admin work is off for this group on this device (WISP 06 § Forced takeover): no commit is signed and no door duty
@@ -733,6 +753,13 @@ export interface FileTransferView {
    */
   unoffered?: true;
   pausedBy?: "me" | "peer";
+  /**
+   * files/3, receiving, unfinished, from a contact blocked here (`setContactBlocked`): `paused`, held where it stands
+   * (the contact is answered nothing, as if this app were closed). It is not asked for, resumed or taken while they stay
+   * blocked (`fileAction` refuses, `BLOCKED_FILE`), and it holds no room among the files still coming. Its part stays:
+   * unblocked, it can be asked for again.
+   */
+  blocked?: true;
   /** Bytes per second lately, while moving. */
   rate?: number;
   /** Receiving, `asking`: bytes this device can still take for files, when it says. */

@@ -163,6 +163,7 @@
     "unknownPublisher": "Unknown publisher",
     "unknownPublisherInfo": "Anyone can sign an app with a new key. Only a store you added vouches for its publisher. Compare this key with the publisher's own.",
     "update": "Update",
+    "updateNamed": "Update {{title}}",
     "webkit": "In this browser, an app can still contact other servers.",
     "webkitInfo": "Safari and every iPhone or iPad browser let apps open connections Ghostly cannot block. Those servers learn your IP address. The desktop app blocks them."
   },
@@ -196,6 +197,7 @@
     "fromStore": "From the store",
     "indexed": "Indexed",
     "installed": "Installed",
+    "installedVersion": "Version {{version}} installed",
     "noMatch": "No app in this store matches.",
     "notRead": "Not read yet",
     "read": "Read",
