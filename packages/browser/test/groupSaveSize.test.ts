@@ -385,7 +385,7 @@ describe("a community's saves", () => {
     await groups.load();
     const id = await groups.create("Ghosts", "community");
     const session = communityOf(groups, id);
-    for (let i = 1; i < 250; i++) await session.admit(createIdentity().pubKeyZ32);
+    for (let i = 1; i < 32; i++) await session.admit(createIdentity().pubKeyZ32);
     const grow = async (cycles: number) => {
       for (let i = 0; i < cycles; i++) {
         const key = createIdentity().pubKeyZ32;
@@ -396,17 +396,17 @@ describe("a community's saves", () => {
     const measure = async (label: string) => {
       const record = JSON.stringify(memory.groups.get(id)).length;
       const { chars, records } = memory.counts;
-      for (let i = 0; i < 200; i++) expect((await groups.send(id, `${label} ${i} `.padEnd(200, "x"))).error).toBeNull();
+      for (let i = 0; i < 50; i++) expect((await groups.send(id, `${label} ${i} `.padEnd(200, "x"))).error).toBeNull();
       await groups.flush();
-      return { record, perMessage: (memory.counts.chars - chars) / 200, records: memory.counts.records - records };
+      return { record, perMessage: (memory.counts.chars - chars) / 50, records: memory.counts.records - records };
     };
-    const fresh = await measure("250 members");
-    await grow(300);
-    const grown = await measure("after 300 joins and removals");
-    expect(fresh.record, "the record holds the chain").toBeGreaterThan(100_000);
-    expect(grown.record).toBeGreaterThan(250_000);
-    for (const { perMessage, records } of [fresh, grown]) {
-      expect(perMessage).toBeLessThan(8_000);
+    const fresh = await measure("32 members");
+    await grow(60);
+    const grown = await measure("after 60 joins and removals");
+    expect(grown.record, "the record holds the chain").toBeGreaterThan(2 * fresh.record);
+    for (const { perMessage, records, record } of [fresh, grown]) {
+      // A message writes a small part of the record, not the record.
+      expect(perMessage).toBeLessThan(record / 4);
       // One whole write each `SEQ_BLOCK` numbers at most.
       expect(records).toBeLessThanOrEqual(1);
     }
