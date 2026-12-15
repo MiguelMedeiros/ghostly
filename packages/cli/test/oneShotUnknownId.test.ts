@@ -72,6 +72,10 @@ describe("a one-shot call hangup naming a chat", () => {
     }
     expect(node.startDeferredChats).not.toHaveBeenCalled();
     await expect(startOnceFound(ctx, "call.hangup", { call: "carol" })).rejects.toMatchObject({ code: "not_found" });
+    // A call's id: a one-shot holds none by an id it is given (the daemon's, or none), as `hangup` says once started.
+    await expect(startOnceFound(ctx, "call.hangup", { call: "dfc7797f7080" })).rejects.toMatchObject({
+      code: "unavailable", message: "Calls need the daemon (a call outlives this command): start it with `ghostly daemon --detach`",
+    });
     expect(node.startDeferredChats).not.toHaveBeenCalled();
     await startOnceFound(ctx, "call.hangup", {});
     expect(node.startDeferredChats).toHaveBeenCalledTimes(1);

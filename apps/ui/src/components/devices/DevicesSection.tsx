@@ -23,7 +23,7 @@ import { useFocusKept } from "../../hooks/useFocusKept";
 /** The refusals that come from this device's wallets (WISP 06 § Wallets). */
 const WALLET_REFUSALS = new Set<string>(["wallet", "loading", "mainnet", "expiry", "call"]);
 /** A move that stopped on the way, with the profile still here: Try again moves it. */
-const STOPPED = new Set<string>(["stalled", "dropped", "damaged"]);
+const STOPPED = new Set<string>(["stalled", "dropped", "damaged", "failed"]);
 /**
  * A row's mark, gone when the page is under 10rem wide (a phone at 200 % text): it left the text a column narrower than
  * one word of the link's state ("● Connected"), which does not wrap and ran past the card. The name says the kind.

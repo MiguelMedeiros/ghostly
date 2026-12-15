@@ -160,7 +160,7 @@
 .ps-label { margin: 0; font-size: 14px; font-weight: 600; line-height: 20px; }
 .ps-time { margin: 2px 0 0; font-size: 12px; color: var(--ps-muted); font-variant-numeric: tabular-nums; }
 .ps-slow { margin: 6px auto 0; max-width: 20rem; font-size: 12px; line-height: 17px; color: var(--ps-muted); }
-.ps-failure { margin-top: 8px; font-size: 12px; line-height: 17px; color: var(--ps-danger); }
+.ps-failure { margin-top: 8px; font-size: 12px; line-height: 17px; color: var(--color-danger-ink); }
 .ps-failure p { margin: 0; }
 .ps-detail { margin-top: 4px !important; color: var(--ps-muted); overflow-wrap: anywhere; }
 .ps-retry {

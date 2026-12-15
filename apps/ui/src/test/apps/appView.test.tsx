@@ -521,6 +521,22 @@ describe("a mini-app in a chat (WISP 1200 § Per client, web)", () => {
     expect(back).not.toHaveClass("w-9");
   });
 
+  it("on a phone, the contact's picture is sized in px, as Back and Close are: it stays 36 px at a large text size", async () => {
+    // In rem (`w-9`) it grew with the browser's text size, 72 px at 200 %, and took the 15 px title's room
+    // (e2e/web/apps-panel-text-size-phone.spec.ts measures it in Chromium; happy-dom lays nothing out).
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query: string) => query === MOBILE_QUERY || query === PHONE_HEADER_QUERY
+      ? ({ ...matchMedia(query), matches: true, addEventListener: () => {}, removeEventListener: () => {} } as MediaQueryList) : matchMedia(query));
+    panel();
+    await act(() => open(REF, "link-1"));
+    const app = screen.getByTestId("mini-app");
+    const rem = /^(?:max-\[\d+px\]:)?(?:w|h|size)-(?:9|11)$/;
+    for (const id of ["mini-app-back", "mini-app-avatar", "mini-app-close"]) {
+      expect([...within(app).getByTestId(id).classList].filter((name) => rem.test(name)), id).toEqual([]);
+    }
+    expect(within(app).getByTestId("mini-app-avatar")).toHaveClass("w-[36px]", "h-[36px]");
+  });
+
   it("a full-screen app on a phone is as any app there: over the chat, with Back", async () => {
     windowIs(true);
     view = "full";

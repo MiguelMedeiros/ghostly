@@ -476,6 +476,8 @@ export interface EngineApi {
    * of `react`, or my pin numbered `pin`, the `n` of `pinMessage`): members' edges in a private group, hubs' in a community.
    */
   groupTaken(params: { groupId: string; messageId: string; edit?: number; reaction?: number; pin?: number }): number;
+  /** How many edges of a private group took my newest statement of its metadata (`meta`: a rename): 0 while none did, or in a community. */
+  groupChangeTaken(params: { groupId: string; change: "meta" }): number;
   /** The numbers of my reactions and of my pin in a 1:1 chat that the contact has not confirmed yet. */
   chatUnconfirmed(params: { linkId: string }): { reactions: number[]; pin: number | null };
   groupMessages(params: { groupId: string }): StoredMessage[];
@@ -657,9 +659,10 @@ export interface EngineApi {
   deviceSecretOfferDismiss(): void;
   /**
    * A device that is not the active one reads the turn now (its screen came back to the front) and the pages follow what
-   * it found. What a page may know of it: the kind of outcome and what to show, never a packet or a key.
+   * it found. What a page may know of it: the kind of outcome and what to show, never a packet or a key. `again`: Try
+   * again on a forced takeover that could not check which device is active (`DeviceGateView.unsettled`).
    */
-  deviceTurnCheck(): { kind: string; screen?: string; device?: string; state?: string; result?: string } | null;
+  deviceTurnCheck(params?: { again?: boolean }): { kind: string; screen?: string; device?: string; state?: string; result?: string } | null;
   /** "Your devices are now: ..." answered on a device that took a new secret: OK, or "This is wrong" (`wrong`), which keeps it out. */
   deviceSetNoticeSeen(params: { wrong?: boolean }): void;
   /** Companion peer sync (`companion-sync/1`, WISP 07): enrolled companion peers, cursors, and connection status. */
@@ -850,8 +853,11 @@ export type EngineEvent =
   | { kind: "app-frame"; linkId: string; event: import("@ghostly/core").AppFrameEvent }
   /** The contact's app asks for a range of a file this side's app serves (`appServe`): the page that served it answers. */
   | { kind: "app-range"; linkId: string; range: AppRangeAsk }
-  /** An update check of the installed mini-apps ran (WISP 1200 § Updates, § Takedowns): read them again. */
-  | { kind: "apps-checked" }
+  /**
+   * An update check of the installed mini-apps ran (WISP 1200 § Updates, § Takedowns), or one changed: read them again.
+   * `stores`: whether the stores changed too (read them again then). Absent, from an engine before it: they may have.
+   */
+  | { kind: "apps-checked"; stores?: boolean }
   /**
    * To a client that attached for marks: every history change up to `mark` was sent to it, after its attach and as
    * changes settle. `skipped`, once after its attach: the chats it was sent nothing of, as unchanged since its `since`; each

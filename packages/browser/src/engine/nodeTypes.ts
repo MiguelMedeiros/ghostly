@@ -235,7 +235,7 @@ export const DHT_EDIT_WAITS = "Too long for the DHT packet as an edit: it goes w
 /** A text within 256 bytes the DHT packet cannot carry, in a chat that goes live (`sendChatText`): it waits for the live session. */
 export const DHT_TEXT_WAITS = "Too long for the DHT packet: it is sent when you are live.";
 
-/** How long a deleted chat's session stays up once the ends of its moving files are said, so they get there (as a yield's goodbye). */
+/** How long a deleted chat's session stays up once the ends of its moving files, or its call's hang-up, are said, so they get there (as a yield's goodbye). */
 export const FILES_END_MS = 300;
 
 /** A link event that only asks something and acts on nothing: a deleted chat's link may still ask it (`whileChat`). */
@@ -831,8 +831,12 @@ export interface NodeEvents {
   onAppFrame?(linkId: string, event: AppFrameEvent): void;
   /** The contact's app asks for a range of a file this side's app serves (`app-ranges/1`): a page answers with `appRangeAnswer`. */
   onAppRange?(linkId: string, range: AppRangeAsk): void;
-  /** An update check of the installed mini-apps ran (WISP 1200 § Updates): the pages read them again, and stop those it stopped. */
-  onAppsChecked?(): void;
+  /**
+   * An update check of the installed mini-apps ran (WISP 1200 § Updates), or one was installed, updated, uninstalled or
+   * had its files fetched or dropped: the pages read them again, and stop those it stopped. `stores`: the stores changed
+   * too (the check read them all again, or one was added, read again or removed), and the pages read them again as well.
+   */
+  onAppsChecked?(changed: { stores: boolean }): void;
   /**
    * The device state changed so that this engine may no longer run (WISP 06): another device took the turn. The state
    * is written; the pages show the standby screen and start again into the gate.

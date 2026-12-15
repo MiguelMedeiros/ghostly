@@ -119,7 +119,8 @@ describe("a community's timers after the device clock is set back", { timeout: 3
   it.each([0, HOUR])("set back %i ms: a role that reached my leave goes on within a second or two", async back => {
     let t = 0;
     const on: number[] = [];
-    const c = engine({});
+    // An edge up to bob: a hand-on said with none reaches nobody, so it waits for one.
+    const c = engine({ edges: () => new Map([["bob", "l-bob"]]), linkReady: () => true, sendOnLink: () => {} });
     c.handOn = async () => { on.push(t); };
     const session = { myKey: "me", admin: "me", roster: [["me"], ["bob"]], leftWaitsForSecret: false, catchUp: () => {} };
     c.leftBehind.set("g", { session, frame: {}, since: T0, heard: new Set(), saidAt: T0, askedAt: T0 });
