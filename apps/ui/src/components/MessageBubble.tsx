@@ -1279,9 +1279,11 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
     // a long one-word name ran past the bubble and off a phone's screen. The box that cuts it takes the name's own
     // direction (as the header and a reply's quote do), on the side the app's language puts it: in Arabic a Latin
     // name's ellipsis was on its left, where the name starts, and the bubble showed only its end.
-    <div data-testid="message-nick" data-key={author?.key} title={nick} dir={opensAuthor ? undefined : "auto"} className={`${author ? memberText(author.key) : "text-accent-hover"} chat-text-nick font-medium mb-[2px] min-w-0 truncate [text-align:match-parent]`}>
+    // A name that opens who they are is cut inside its button, not by the box around it: on a phone the button's ::before
+    // takes a tap past its line (index.css `.message-nick-open`), which a cutting box would clip.
+    <div data-testid="message-nick" data-key={author?.key} title={nick} dir={opensAuthor ? undefined : "auto"} className={`${author ? memberText(author.key) : "text-accent-hover"} chat-text-nick font-medium mb-[2px] min-w-0 ${opensAuthor ? "" : "truncate"} [text-align:match-parent]`}>
       {opensAuthor
-        ? <button type="button" data-testid="message-nick-open" dir="auto" onClick={onOpenAuthor} onDoubleClick={e => e.stopPropagation()} aria-haspopup="dialog" className="block max-w-full truncate cursor-pointer [text-align:match-parent] hover:underline">{nickRun}</button>
+        ? <button type="button" data-testid="message-nick-open" dir="auto" onClick={onOpenAuthor} onDoubleClick={e => e.stopPropagation()} aria-haspopup="dialog" className="message-nick-open relative block max-w-full cursor-pointer [text-align:match-parent] hover:underline"><span className="block truncate">{nickRun}</span></button>
         : nickRun}
     </div>
   ) : null;
@@ -1468,7 +1470,7 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
           // a contact's picture waits for a click.
           <div className="clearfix">
             <button type="button" data-testid="image-reveal" onClick={() => setRevealed(picture)}
-              className="chat-text-link text-link underline decoration-dotted cursor-pointer break-all text-start">
+              className="tap-target chat-text-link text-link underline decoration-dotted cursor-pointer break-all text-start">
               {t("chat.showPicture", { host: hostOf(message.text.trim()) })}
             </button>
             {timestampEl}
