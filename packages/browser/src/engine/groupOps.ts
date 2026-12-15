@@ -222,7 +222,7 @@ export class GroupOps {
   readonly groupEdits = new GroupEdits({
     // My removals on their way read as rows of mine with the removal as their edit (`engine/removals.ts`).
     messages: async chat => [...await this.node.storage.getMessages(chat), ...this.groupRemovalRows(chat)],
-    history: async chat => [...await this.edgeOpenHistory(chat), ...this.groupRemovalRows(chat)],
+    history: async chat => [...await this.edgeOpenRows(chat), ...this.groupRemovalRows(chat)],
     // A removal of mine first: its row is gone from the store, and a flush reads each one that waits, every time.
     message: async (chat, id) => this.groupRemovalRow(chat, id) ?? await this.node.storage.getMessage(chat, id),
     patch: async (chat, id, change) => {
@@ -562,22 +562,19 @@ export class GroupOps {
   }
 
 
-  /** A group's history read in flight for edges that opened, by chat: its callers of the moment share it. */
-  readonly edgeOpenReads = new Map<string, Promise<StoredMessage[]>>();
+  /**
+   * A group's whole history, for what an edge that opens hears again: the edges that open together, a member back in a
+   * group of 8 opening 7, read it once, not twice each (`EdgeOpenRows.history`).
+   */
+  edgeOpenHistory(chat: string): Promise<StoredMessage[]> { return this.node.edgeOpenRows.history(chat); }
 
 
   /**
-   * A group's whole history, for what an edge that opens hears again (my latest edits and reactions): the edges that
-   * open together, a member back in a group of 8 opening 7, read it once, not twice each. Ended, the next one reads anew.
+   * A group's rows an edge that opens hears again from (my latest edits and reactions, my "You joined" lines): taken
+   * from one read of its whole history and kept as this device writes its rows (`EdgeOpenRows.rows`). Edges that open
+   * one after another read nothing more.
    */
-  edgeOpenHistory(chat: string): Promise<StoredMessage[]> {
-    let read = this.edgeOpenReads.get(chat);
-    if (!read) {
-      read = this.node.storage.getMessages(chat).finally(() => this.edgeOpenReads.delete(chat));
-      this.edgeOpenReads.set(chat, read);
-    }
-    return read;
-  }
+  edgeOpenRows(chat: string): Promise<StoredMessage[]> { return this.node.edgeOpenRows.rows(chat); }
 
 
   /**
@@ -588,7 +585,7 @@ export class GroupOps {
   async resendGroupReactions(groupId: string, linkId: string): Promise<void> {
     if (this.outsideEdge(linkId)) return;
     // Newest first: what the member is likeliest to have missed lands before anything else of mine in its window.
-    const mine = groupReactionsToResend(await this.edgeOpenHistory(`group:${groupId}`), REACTION_LIMITS.pending);
+    const mine = groupReactionsToResend(await this.edgeOpenRows(`group:${groupId}`), REACTION_LIMITS.pending);
     const link = this.node.links.get(linkId)?.link;
     const say = (batch: WireReaction[]) => {
       for (const reaction of batch) if (!this.sayGroupReaction(groupId, link, { t: GROUP_REACTION_FRAME, g: groupId, ...reaction, ...this.groups.signReaction(groupId, reaction) })) return;
