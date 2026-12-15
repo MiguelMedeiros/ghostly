@@ -924,6 +924,10 @@ export class ChatOps {
     // Its files still moving end on the contact's side too, said on the session before it stops. Closed at once, the
     // channel lost those frames on their way, and the contact's transfers stayed under way for good.
     const filesEnded = this.node.fileDesk.drop(linkId);
+    // So is a call on in it, and one ringing here declined: deleted from a page other than the call's (another tab of
+    // the extension), the call page's own hang-up found no link to cross, and the contact's call went on until its
+    // media gave up.
+    const callEnded = live.link?.endCall({ declineRinging: true }) === true;
     // Gone before its link stops: the link's closing events find no chat to make an outbox or files for again, and
     // nothing the link hears until it stops is taken (`whileChat`). Nor is a row stored for the chat later on.
     this.node.links.delete(linkId);
@@ -946,7 +950,7 @@ export class ChatOps {
     this.reactions.forget(linkId);
     this.chatSearch.forget(linkId);
     this.forgetCardPresses(linkId);
-    if (filesEnded) setTimeout(() => void live.link?.stop(true), FILES_END_MS);
+    if (filesEnded || callEnded) setTimeout(() => void live.link?.stop(true), FILES_END_MS);
     else void live.link?.stop(true);
     void live.caps?.stop();
     this.node.appOps.unshareServicesOf(live.stored.peerPubKeyZ32);
@@ -3186,7 +3190,8 @@ export class ChatOps {
   messagePage(asked: Parameters<typeof node_messagePage>[1]): Promise<MessagePage> { return node_messagePage(this.node, asked); }
   statusCardIndex(): Promise<CardIndexRow[]> { return node_statusCardIndex(this.node); }
 
-  stopTimers(): void {
+  /** Resolves once the contacts' card updates still waiting for their pace are shown. */
+  stopTimers(): Promise<void> {
     if (this.spareTimer) { clearTimeout(this.spareTimer); this.spareTimer = null; }
     for (const timer of this.reactionTimers.values()) clearTimeout(timer);
     this.reactionTimers.clear();
@@ -3198,7 +3203,7 @@ export class ChatOps {
     for (const restore of this.cardRestores.values()) clearTimeout(restore.timer);
     this.cardRestores.clear();
     this.reactions.stop();
-    this.cardEdits.stop();
+    return this.cardEdits.stop();
   }
 
   stopOutboxes(): Promise<PromiseSettledResult<void>[]> {

@@ -8,7 +8,7 @@ import { CliError, localFileError, shownRelay, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
 import { guardText } from "./secretGuard";
 import { groupJson } from "./views";
-import { outOf, waitForLinkTaken } from "./waits";
+import { outOf, waitForGroupChange, waitForLinkTaken } from "./waits";
 
 /**
  * Group administration and pictures (WISP 1100, phase 3): what the app's group menu and profile screen do. The
@@ -231,8 +231,17 @@ export const GROUP_ADMIN_METHODS: Record<string, Method> = {
     const name = groupNameOf(params);
     // Every member reads it, and a community's anyone who opens its link (docs/CLI.md § Safety).
     guardText(name, bool(params, "force"), "group's name", "rename it");
+    const wait = oneOf(params, "wait", ["none", "sent"] as const, ctx.mode === "one-shot" ? "sent" : "none");
+    const ms = num(params, "timeout", 30, { min: 1, max: 3600 }) * 1000;
     await node(ctx).renameGroup({ groupId: group.id, name });
-    return view(ctx, group.id, params);
+    // A private group's members hear it over the edges, which a one-shot opens only now: `wait: sent` (its default) stays
+    // until one took it, or it left before any did. A community's hubs carry it.
+    if (group.profile !== "mesh") return view(ctx, group.id, params);
+    // The name it has already: no new statement goes, so no edge would ever take one, and the wait timed out (exit 4)
+    // where a script renaming on every run had its answer at once.
+    if (name === group.name) return { ...view(ctx, group.id, params), sent: false, edges: 0, unchanged: true };
+    const edges = wait === "sent" ? await waitForGroupChange(ctx, group.id, "meta", ms) : node(ctx).groupChangeTaken({ groupId: group.id, change: "meta" });
+    return { ...view(ctx, group.id, params), sent: edges > 0, edges };
   },
   async "group.rotate"(ctx, params) {
     const group = joined(ctx, params);
