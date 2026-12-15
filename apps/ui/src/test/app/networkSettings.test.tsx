@@ -54,6 +54,37 @@ describe("Settings, Network: Pkarr relays", () => {
     expect(await info(user, screen.getByTestId("network-relays-field"))).toHaveTextContent(/Browsers cannot reach the Mainline DHT/);
   });
 
+  // A self-hosted relay whose GHOSTLY_RELAY_ORIGINS leaves this app out answers 403 "Origin not allowed": taken for a relay down, and never named.
+  it("names a listed relay that refuses this app's origin, with the origin to add, in the app's language; not once it is out of the field or answers", async () => {
+    const SELF = "https://pkarr.self.example";
+    const protocol = "Pkarr relays (HTTP) → Mainline DHT (BEP44)";
+    const refusing = { path: null, relays: [{ relay: RELAYS[0], state: "ok" as const }, { relay: SELF, state: "failing" as const, reason: "HTTP 403", refused: "origin" as const }] };
+    // The field shows the relays as saved when the page opens.
+    fakeEngine.update({ transport: { protocol, relays: [...RELAYS, SELF] }, settings: { relays: [...RELAYS, SELF] } });
+    const { engine, user } = renderApp(<NetworkSettings />);
+    expect(screen.queryByTestId("network-relay-origin")).toBeNull();
+    act(() => engine.update({ transport: { protocol, relays: [...RELAYS, SELF], discovery: refusing } }));
+    expect(screen.getAllByTestId("network-relay-origin").map((note) => note.textContent)).toEqual([
+      `pkarr.self.example does not let this app in (HTTP 403), so nothing is read or written through it. Ask whoever runs it to add ${window.location.origin} to its allowed origins (GHOSTLY_RELAY_ORIGINS).`]);
+    expect([...screen.getByTestId("network-relay-origin").querySelectorAll("bdi")].map((name) => name.textContent)).toEqual(["pkarr.self.example", window.location.origin]);
+    // Taken out of the field: the note is about a relay no longer there.
+    await user.clear(screen.getByTestId("network-relays"));
+    await user.type(screen.getByTestId("network-relays"), RELAYS.join("\n"));
+    expect(screen.queryByTestId("network-relay-origin")).toBeNull();
+    await user.type(screen.getByTestId("network-relays"), `\n${SELF}/`);
+    expect(screen.getByTestId("network-relay-origin")).toBeInTheDocument();
+    act(() => engine.update({ transport: { protocol, relays: [...RELAYS, SELF], discovery: { path: null, relays: [{ relay: SELF, state: "ok" }] } } }));
+    expect(screen.queryByTestId("network-relay-origin")).toBeNull();
+  });
+
+  it("pt: names a relay that refuses this app's origin in the app's language", () => {
+    const SELF = "https://pkarr.self.example";
+    fakeEngine.update({ transport: { protocol: "Pkarr relays (HTTP) → Mainline DHT (BEP44)", relays: [SELF], discovery: { path: null, relays: [{ relay: SELF, state: "failing", refused: "origin" }] } }, settings: { relays: [SELF] } });
+    renderApp(<NetworkSettings />, { language: "pt" });
+    expect(screen.getByTestId("network-relay-origin").textContent).toBe(
+      `pkarr.self.example não deixa este app entrar (HTTP 403), então nada é lido ou escrito por ele. Peça a quem o mantém para adicionar ${window.location.origin} às origens permitidas (GHOSTLY_RELAY_ORIGINS).`);
+  });
+
   // The engine keeps the relays it can read and drops the rest unsaid: next to working ones, a typo looked saved.
   it("names a line that is not a relay next to working ones, in the app's language, and saves nothing", async () => {
     const { engine, user } = renderApp(<NetworkSettings />, { language: "pt" });
@@ -73,6 +104,11 @@ describe("Settings, Network: Pkarr relays", () => {
     await user.type(field, `${RELAYS.join("\n")}\nnot a url`);
     await user.click(screen.getByTestId("network-save"));
     expect(screen.getByTestId("network-error").textContent).toBe("Não é um endereço de relay: not a url");
+    // Two relays pasted on one line with a comma: one host that never resolves, the second relay lost.
+    await user.clear(field);
+    await user.type(field, `${RELAYS[0]}\nhttps://relay-a.example.org,https://relay-b.example.org`);
+    await user.click(screen.getByTestId("network-save"));
+    expect(screen.getByTestId("network-error").textContent).toBe("Não é um endereço de relay: https://relay-a.example.org,https://relay-b.example.org");
     expect(screen.queryByTestId("network-saved")).toBeNull();
     expect(engine.callsTo("updateSettings")).toEqual([]);
     // Fixed, it saves.
@@ -207,7 +243,7 @@ describe("Settings, Network: Iroh relays", () => {
     await user.clear(field);
     await user.type(field, long);
     await user.click(screen.getByTestId("network-save"));
-    expect(field).toHaveAccessibleDescription(`Use um endereço de relay mais curto: ${long}`);
+    expect(field).toHaveAccessibleDescription(`Use um endereço de relay mais curto: https://${"a".repeat(32)}…`);
     expect(field).toHaveFocus();
     await user.clear(field);
     await user.type(field, DEFAULTS.join("\n"));
@@ -215,7 +251,33 @@ describe("Settings, Network: Iroh relays", () => {
     const longWss = `wss://${"a".repeat(60)}.example.com/${"p".repeat(60)}`;
     await user.type(hyperdht, longWss);
     await user.click(screen.getByTestId("network-save"));
-    expect(hyperdht).toHaveAccessibleDescription(`Use um endereço de relay mais curto: ${longWss}`);
+    expect(hyperdht).toHaveAccessibleDescription(`Use um endereço de relay mais curto: wss://${"a".repeat(32)}…`);
+  });
+
+  // Two relays pasted on one line with a comma: `new URL` takes one host with a comma, a relay that never resolves.
+  it("refuses two relays pasted with a comma in the Iroh list, the push relay or the HyperDHT relay, under that field", async () => {
+    const { engine, user } = renderApp(<NetworkSettings />, { language: "pt" });
+    act(() => engine.update({ transport, settings: { relays: RELAYS } }));
+    engine.on("updateSettings", ({ settings }) => {
+      const problem = (settings as { irohRelays?: string[] }).irohRelays?.map(irohRelayProblem).find(Boolean);
+      if (problem) throw new Error(problem);
+    });
+    const push = screen.getByTestId("network-push-relay");
+    await user.type(push, "https://relay,example.org");
+    const hyperdht = screen.getByTestId("network-hyperdht-relay");
+    await user.type(hyperdht, "wss://a.example,wss://b.example");
+    await user.click(screen.getByTestId("network-save"));
+    expect(push).toHaveAccessibleDescription("Não é um endereço de relay: https://relay,example.org");
+    expect(hyperdht).toHaveAccessibleDescription("Não é um endereço de relay: wss://a.example,wss://b.example");
+    expect(engine.callsTo("updateSettings")).toEqual([]);
+    await user.clear(push);
+    await user.clear(hyperdht);
+    const field = screen.getByTestId("network-iroh-relays");
+    await user.clear(field);
+    await user.type(field, "https://a.example,https://b.example");
+    await user.click(screen.getByTestId("network-save"));
+    expect(field).toHaveAccessibleDescription("Não é um endereço de relay: https://a.example,https://b.example");
+    expect(field).toHaveFocus();
   });
 });
 

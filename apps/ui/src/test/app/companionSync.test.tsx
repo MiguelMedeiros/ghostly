@@ -5,6 +5,7 @@ import { engine } from "@ghostly/browser/platform/engine";
 import { applyCompanionReadCursors, resetCompanionReadCursors } from "@ghostly/browser/platform/sync";
 import type { CompanionStatusView, CompanionSyncResultView } from "@ghostly/browser/shared/types";
 import { Sidebar } from "../../components/Sidebar";
+import { CompanionSyncSection } from "../../components/devices/CompanionSyncSection";
 import { UpdateProvider } from "../../contexts/UpdateContext";
 import { groupReadAt } from "../../lib/groups";
 import { hashPassword } from "../../lib/settings";
@@ -128,6 +129,13 @@ describe("Profile Companion Sync lazy UI", () => {
     await user.type(codeInput, pairingUri);
     await user.type(screen.getByTestId("companion-input-name"), "Home Pi");
     await user.click(screen.getByTestId("companion-pair-submit"));
+
+    // Save companion first says which device this is and what it gets; nothing pairs until Pair it.
+    const confirm = await screen.findByTestId("companion-pair-confirm");
+    expect(within(confirm).getByTestId("companion-pair-confirm-name")).toHaveTextContent("Home Pi");
+    expect(confirm).toHaveTextContent("every chat and group");
+    expect(fakeEngine.callsTo("pairCompanion")).toHaveLength(0);
+    await user.click(within(confirm).getByTestId("companion-pair-confirm-submit"));
 
     await waitFor(() => expect(fakeEngine.callsTo("pairCompanion")).toHaveLength(1));
     expect(fakeEngine.callsTo("pairCompanion")[0]).toMatchObject({
@@ -365,6 +373,7 @@ describe("Profile Companion Sync lazy UI", () => {
     const codeInput = await screen.findByTestId("companion-input-code");
     await user.type(codeInput, `ghostly-companion:v1:${SECRET}:${PEER_KEY}:companion`);
     await user.click(screen.getByTestId("companion-pair-submit"));
+    await user.click(await screen.findByTestId("companion-pair-confirm-submit"));
 
     // Pairing is gated on the lock password before calling pairCompanion.
     expect(fakeEngine.callsTo("pairCompanion")).toHaveLength(0);
@@ -429,6 +438,104 @@ describe("Profile Companion Sync lazy UI", () => {
     }
   });
 
+  /** A lock password is set and no companion is paired yet: Pair companion asks for the password after Confirm. */
+  async function seedLockedWithoutCompanions() {
+    localStorage.setItem(
+      "ghostly_app_settings",
+      JSON.stringify({
+        lockScreen: {
+          enabled: true,
+          passwordHash: await hashPassword("correct-horse"),
+          timeoutMinutes: 5,
+        },
+      }),
+    );
+    fakeEngine.on("deviceSet", () => ({ state: "single", devices: [] }));
+    fakeEngine.on("deviceHandoffView", () => null);
+    fakeEngine.on("companionStatus", () =>
+      makeStatus({
+        enabled: false,
+        running: false,
+        deviceId: null,
+        deviceKey: null,
+        cliEnrollCommand: null,
+        scopes: {},
+        scopeCounts: {},
+        bufferedDeltas: 0,
+        companions: [],
+        devices: [],
+      }),
+    );
+    fakeEngine.on("pairCompanion", () => makeStatus());
+  }
+
+  it("drops the password step of a pairing when the pairing form is cancelled", async () => {
+    await seedLockedWithoutCompanions();
+
+    const { user } = renderApp(<Profile />);
+    const card = await screen.findByTestId("profile-companion");
+    await user.click(within(card).getByTestId("companion-open"));
+
+    await user.type(
+      await screen.findByTestId("companion-input-code"),
+      `ghostly-companion:v1:${SECRET}:${PEER_KEY}:companion`,
+    );
+    await user.click(screen.getByTestId("companion-pair-submit"));
+    await user.click(await screen.findByTestId("companion-pair-confirm-submit"));
+    const gate = await screen.findByTestId("companion-password-gate");
+    await user.type(within(gate).getByTestId("companion-lock-password"), "correct-horse");
+
+    await user.click(screen.getByTestId("companion-pair-cancel"));
+    expect(screen.queryByTestId("companion-pair-form")).toBeNull();
+    expect(screen.queryByTestId("companion-password-gate")).toBeNull();
+    expect(fakeEngine.callsTo("pairCompanion")).toHaveLength(0);
+
+    // Reopening the form does not bring back the cancelled pairing's password step.
+    await user.click(screen.getByTestId("companion-pair-open"));
+    expect(await screen.findByTestId("companion-pair-form")).toBeInTheDocument();
+    expect(screen.queryByTestId("companion-password-gate")).toBeNull();
+
+    // Pairing again asks for the password from an empty field.
+    await user.type(
+      screen.getByTestId("companion-input-code"),
+      `ghostly-companion:v1:${SECRET}:${PEER_KEY}:companion`,
+    );
+    await user.click(screen.getByTestId("companion-pair-submit"));
+    await user.click(await screen.findByTestId("companion-pair-confirm-submit"));
+    const askedAgain = await screen.findByTestId("companion-password-gate");
+    expect(within(askedAgain).getByTestId("companion-lock-password")).toHaveValue("");
+    expect(fakeEngine.callsTo("pairCompanion")).toHaveLength(0);
+  });
+
+  it("drops the password step of a pairing when Pair companion closes the form", async () => {
+    await seedLockedWithoutCompanions();
+
+    const { user } = renderApp(<Profile />);
+    const card = await screen.findByTestId("profile-companion");
+    await user.click(within(card).getByTestId("companion-open"));
+
+    await user.type(
+      await screen.findByTestId("companion-input-code"),
+      `ghostly-companion:v1:${SECRET}:${PEER_KEY}:companion`,
+    );
+    await user.click(screen.getByTestId("companion-pair-submit"));
+    await user.click(await screen.findByTestId("companion-pair-confirm-submit"));
+    const gate = await screen.findByTestId("companion-password-gate");
+    await user.type(within(gate).getByTestId("companion-lock-password"), "correct-horse");
+
+    // Pair companion closes the form with the code still typed in: the waiting password step goes with it.
+    await user.click(screen.getByTestId("companion-pair-open"));
+    expect(screen.queryByTestId("companion-pair-form")).toBeNull();
+    expect(screen.queryByTestId("companion-password-gate")).toBeNull();
+    expect(fakeEngine.callsTo("pairCompanion")).toHaveLength(0);
+
+    // Reopening it does not bring the step back either.
+    await user.click(screen.getByTestId("companion-pair-open"));
+    expect(await screen.findByTestId("companion-pair-form")).toBeInTheDocument();
+    expect(screen.queryByTestId("companion-password-gate")).toBeNull();
+    expect(fakeEngine.callsTo("pairCompanion")).toHaveLength(0);
+  });
+
   it("renders cleanly in Arabic RTL when companion sync is active", async () => {
     await loadLocale("ar");
     fakeEngine.on("deviceSet", () => ({ state: "single", devices: [] }));
@@ -440,5 +547,58 @@ describe("Profile Companion Sync lazy UI", () => {
     const peerRow = await screen.findByTestId("companion-peer-row");
     expect(peerRow).toHaveTextContent("Home Pi");
     expect(document.documentElement).toHaveAttribute("dir", "rtl");
+  });
+});
+
+describe("Companion Sync errors and the 5 s background refresh", () => {
+  const later = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+  it("an error one background refresh put up goes once the next refresh works", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "setTimeout"] });
+    try {
+      let calls = 0;
+      fakeEngine.on("companionStatus", () => {
+        calls += 1;
+        if (calls === 2) throw new Error("The engine is restarting");
+        return makeStatus();
+      });
+      renderApp(<CompanionSyncSection />);
+      await later(0);
+      expect(screen.getByTestId("companion-peer-row")).toHaveTextContent("Home Pi");
+      expect(screen.queryByTestId("companion-error")).toBeNull();
+      await later(5_000);
+      expect(calls).toBe(2);
+      expect(screen.getByTestId("companion-error")).toHaveTextContent("The engine is restarting");
+      await later(5_000);
+      expect(calls).toBe(3);
+      expect(screen.queryByTestId("companion-error")).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("an error Sync now put up stays through background refreshes that work, also after one that failed", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "setTimeout"] });
+    try {
+      let calls = 0;
+      fakeEngine.on("companionStatus", () => {
+        calls += 1;
+        if (calls === 2) throw new Error("The engine is restarting");
+        return makeStatus();
+      });
+      fakeEngine.on("syncCompanionNow", () => { throw new Error("Home Pi did not answer"); });
+      renderApp(<CompanionSyncSection />);
+      await later(0);
+      // A background refresh fails, then Sync now fails: the error on screen is Sync now's.
+      await later(5_000);
+      expect(screen.getByTestId("companion-error")).toHaveTextContent("The engine is restarting");
+      act(() => screen.getByTestId("companion-sync-all").click());
+      await later(0);
+      expect(fakeEngine.callsTo("syncCompanionNow")).toHaveLength(1);
+      expect(screen.getByTestId("companion-error")).toHaveTextContent("Home Pi did not answer");
+      // The refreshes after it work: Sync now's error stays.
+      await later(5_000);
+      await later(5_000);
+      expect(calls).toBe(4);
+      expect(screen.getByTestId("companion-error")).toHaveTextContent("Home Pi did not answer");
+    } finally { vi.useRealTimers(); }
   });
 });

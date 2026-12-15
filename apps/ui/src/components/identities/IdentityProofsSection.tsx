@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
 import type { IdentityProofView, LinkView } from "@ghostly/browser/shared/types";
 import type { ApprovalRequest } from "@ghostly/browser/proofs/contract";
@@ -20,8 +20,7 @@ import { deckArrows } from "../deck/arrows";
 import { problemLine } from "../../lib/problemText";
 import { localProvider } from "../../lib/providerWords";
 import { focusLost } from "../../lib/focus";
-import { fillNames } from "../../lib/fillNodes";
-import { listText } from "../../lib/listText";
+import { fillNames, fillNodes, listNodes } from "../../lib/fillNodes";
 import { sourceWords } from "../../lib/providerWords";
 
 type Entry =
@@ -29,6 +28,10 @@ type Entry =
   | { id: string; ghostly?: false; proof: IdentityProofView; card: IdCardContent };
 const PANEL = { id: "identity-panel", tabId: (id: string) => `identity-tab-${id}` };
 const REMOVE = '[data-testid="identity-proof-remove"]';
+/** The deck's chosen card. */
+const CHOSEN = '[role="tab"][aria-selected="true"]';
+/** Why a removal was stopped when the person kept the proof. */
+const KEPT = "kept";
 
 /**
  * What the section reads of the engine's state: the profile's proofs, its DID and Ghostly card, and each chat's link as
@@ -49,9 +52,10 @@ function proofsView(state: NonNullable<typeof engine.state>) {
  * each chat. Then this profile's proofs of other identities. Below the deck, the chosen card's details: for the
  * Ghostly card, what it is and where its name and picture are edited; for a proof, what it proves and how, the
  * chats it is shared in, and removing it. Made once here; each chat then shares them with that contact only when
- * the person chooses (the chat's Identities). Adding one is the page's New (`onAdd`), not a card in the deck.
+ * the person chooses (the chat's Identities). Adding one is the page's New (`onAdd`), not a card in the deck. Renew
+ * is the same add flow, given where its focus goes when Renew has left by the time it closes.
  */
-export function IdentityProofsSection({ onAdd }: { onAdd?: () => void }) {
+export function IdentityProofsSection({ onAdd }: { onAdd?: (returnTo?: RefObject<HTMLElement | null>) => void }) {
   // Only what the section shows of the engine's state: the page stays open, and drew it again on every state.
   const state = useEngineValue(s => s && proofsView(s));
   // Drawn again when a proof expires or enters its last days: its card and panel say so from the clock (proofClock.ts).
@@ -69,6 +73,8 @@ export function IdentityProofsSection({ onAdd }: { onAdd?: () => void }) {
   /** What taking the proof down on its server is doing (an AT Protocol record), and whether it failed. */
   const [removal, setRemoval] = useState<{ progress?: string; failed?: string }>({});
   const removeAbort = useRef<AbortController | null>(null);
+  /** Keep, or another card chosen: the removal stopped by the person (a cancelled approval is a take-down that failed). */
+  const keep = () => removeAbort.current?.abort(KEPT);
   /** The proof whose published part is being taken down (not revoking yet), and the approval it waits for (Pubky). */
   const [takingDown, setTakingDown] = useState<string | null>(null);
   const [approval, setApproval] = useState<ApprovalRequest | null>(null);
@@ -90,9 +96,18 @@ export function IdentityProofsSection({ onAdd }: { onAdd?: () => void }) {
       if (target) { target.focus({ preventScroll: true }); return; }
     }
   });
+  // Renew opens the add flow over this panel, and the proof it makes comes up in its place (`useNewProof`): Renew
+  // leaves with the old proof's panel, before the flow closes or after. Before, the flow gives the focus back here, to
+  // the chosen card, the new proof's; after, Renew has it back and hands it on to that card as it leaves (`handOff`).
+  // Read as the flow closes, not after a render here: the new proof's turn to be chosen can come in the same commit.
+  const chosenCard = useMemo<RefObject<HTMLElement | null>>(() => ({ get current() { return section.current?.querySelector<HTMLElement>(CHOSEN) ?? null; } }), []);
+  // Each "Shared in" row's Open chat and Stop sharing are described by that row's contact name, so a screen reader's
+  // list of buttons says which chat each one acts on; their names stay the visible words.
+  const sharedId = useId();
 
   if (!state) return null;
-  const now = Math.floor(Date.now() / 1000);
+  // Not cut to the second: the proof clock ticks a millisecond past a proof's line, and the card must be past it too.
+  const now = Date.now() / 1000;
   const providers = addableProviders().map(p => p.id);
   const canAdd = providers.length > 0;
   const nameOf = (link: Pick<LinkView, "peerPubKeyZ32">) => contactName(chats.get(link.peerPubKeyZ32)) ?? t("common.unnamedContact", { key: contactTag(link.peerPubKeyZ32) });
@@ -107,7 +122,7 @@ export function IdentityProofsSection({ onAdd }: { onAdd?: () => void }) {
     ...proofs.map((proof): Entry => ({ id: proof.id, proof, card: idCard(proof, { now, refusedBy: refusedBy(proof.id), revoking: revoking === proof.id, t }) })),
   ];
   const entry = entries.find(e => e.id === chosen) ?? entries[0];
-  const select = (id: string) => { removeAbort.current?.abort(); setChosen(id); setRemoving(null); setError(""); setRemoval({}); };
+  const select = (id: string) => { keep(); setChosen(id); setRemoving(null); setError(""); setRemoval({}); };
   /** The proof's provider in the app's language: its removal steps and their lines too. */
   const localOf = (id: string) => { const provider = providerOf(id); return provider && localProvider(provider, t); };
   const act = (key: string, work: () => Promise<unknown>) => { setBusy(key); setError(""); void work().catch(e => setError(problemLine(e, t))).finally(() => setBusy("")); };  /**
@@ -125,10 +140,15 @@ export function IdentityProofsSection({ onAdd }: { onAdd?: () => void }) {
       ? unpublish.run({ id: p.id, subject: p.subject, key: p.key, evidence: p.evidence }, {
         values: {}, signal: controller.signal, onAuthUrl: () => {}, onProgress: progress => setRemoval({ progress }),
         onApproval: request => { if (!controller.signal.aborted) setApproval(request); },
-      }).catch((e: unknown) => { setRemoval({ failed: p.id }); throw e; })
+      }).catch((e: unknown) => { if (controller.signal.reason !== KEPT) setRemoval({ failed: p.id }); throw e; })
       : Promise.resolve();
-    void takenDown.then(() => { setTakingDown(null); setApproval(null); setRevoking(p.id); return engine.call("removeIdentityProof", { id: p.id }); })
-      .then(() => setRemoving(null), e => { if (!controller.signal.aborted) setError(problemLine(e, t)); })
+    // Stopped meanwhile: a take-down past its approval does not stop on the signal, and ends; the proof is not revoked.
+    void takenDown.then(() => {
+      if (controller.signal.aborted) return;
+      setTakingDown(null); setApproval(null); setRevoking(p.id);
+      return engine.call("removeIdentityProof", { id: p.id }).then(() => setRemoving(null));
+    })
+      .catch(e => { if (!controller.signal.aborted) setError(problemLine(e, t)); })
       .finally(() => { setRevoking(null); setTakingDown(null); setApproval(null); setRemoval(r => ({ failed: r.failed })); });
   };
   const tone = (e: Entry) => idCardTone({ provider: e.card.provider, subject: e.card.bound, attested: e.card.attested });
@@ -153,7 +173,7 @@ export function IdentityProofsSection({ onAdd }: { onAdd?: () => void }) {
             <Row leading={<ProviderMark provider={GHOSTLY} />}
               // A name with no space (64 characters fit) breaks inside it: `anywhere`, unlike the row's `break-words`, counts
               // toward the name's min-content width, so this flex item can get narrower than its longest word.
-              label={<span className="flex flex-wrap items-center gap-2"><span data-testid="identity-ghostly-name" className="[overflow-wrap:anywhere]">{ghostly.name}</span>
+              label={<span className="flex flex-wrap items-center gap-2"><span data-testid="identity-ghostly-name" className="[overflow-wrap:anywhere]"><bdi>{ghostly.name}</bdi></span>
                 <StatusPill ok testId="identity-panel-status">{ghostly.statusLabel}</StatusPill></span>}
               hint={<>{ghostly.category}<span className="block">{ghostly.shared}{ghostly.issued ? ` · ${ghostly.validity}` : ""}</span></>} />
             <Block>
@@ -182,11 +202,11 @@ export function IdentityProofsSection({ onAdd }: { onAdd?: () => void }) {
               <p className="text-xs text-text-muted leading-5">
                 <bdi>{sourceWords(p.provider, p.verified.source, t)}</bdi>. {card.attested ? (p.verified.attester ? fillNames(t("identities.mine.attested"), { attester: p.verified.attester }) : t("identities.mine.attestedByProvider")) : t("identities.contact.holderOnly")} {t("identities.mine.checkedWhenMade")}
               </p>
-              {card.refusedBy.length > 0 && <p className="text-xs text-danger" data-testid="identity-proof-refused">{t("identities.mine.refusedBy", { names: listText(card.refusedBy, t) })}</p>}
+              {card.refusedBy.length > 0 && <p className="text-xs text-danger" data-testid="identity-proof-refused">{fillNodes(t("identities.mine.refusedBy"), { names: listNodes(card.refusedBy, t, "long") })}</p>}
               {(card.status === "expired" || card.status === "expiring") && (
                 <div className="flex flex-wrap items-center gap-3">
                   <p className="flex-1 min-w-[12rem] text-xs text-text-muted">{t("identities.mine.renewHint")}</p>
-                  {canAdd && onAdd && <Button data-testid="identity-renew" onClick={onAdd}>{t("identities.mine.renew")}</Button>}
+                  {canAdd && onAdd && <Button data-testid="identity-renew" onClick={e => { handOff.current = { from: e.currentTarget, to: [CHOSEN] }; onAdd(chosenCard); }}>{t("identities.mine.renew")}</Button>}
                 </div>
               )}
             </Block>
@@ -196,11 +216,11 @@ export function IdentityProofsSection({ onAdd }: { onAdd?: () => void }) {
             <Block testId="identity-panel-sharing">
               <p className="text-xs font-medium text-text-secondary">{card.shared}</p>
               {sharedIn.length === 0 ? <p className="text-xs text-text-muted">{t("identities.mine.shareHint")}</p>
-                : sharedIn.map(({ link, status, chat }) => (
+                : sharedIn.map(({ link, status, chat }, i) => (
                   <div key={link.id} data-testid="identity-shared-chat" className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                    <p className="flex-[1_1_10rem] min-w-0 text-sm text-text-primary">{nameOf(link)} <span className="text-xs text-text-muted">· {sharedStatus(status, t)}</span></p>
-                    {chat && <Button onClick={() => nav.conversation(chatPath(chat.id))}>{t("identities.openChat")}</Button>}
-                    {status !== "withdrawal-pending" && <Button data-testid="identity-shared-stop" loading={busy === link.id} disabled={!!busy} onClick={e => {
+                    <p className="flex-[1_1_10rem] min-w-0 text-sm text-text-primary"><bdi id={`${sharedId}-${i}`}>{nameOf(link)}</bdi> <span className="text-xs text-text-muted">· {sharedStatus(status, t)}</span></p>
+                    {chat && <Button aria-describedby={`${sharedId}-${i}`} onClick={() => nav.conversation(chatPath(chat.id))}>{t("identities.openChat")}</Button>}
+                    {status !== "withdrawal-pending" && <Button data-testid="identity-shared-stop" aria-describedby={`${sharedId}-${i}`} loading={busy === link.id} disabled={!!busy} onClick={e => {
                       handOff.current = { from: e.currentTarget, to: ['[data-testid="identity-shared-stop"]', REMOVE] };
                       act(link.id, () => engine.call("withdrawIdentityProof", { linkId: link.id, id: p.id }));
                     }}>{t("identities.stopSharing")}</Button>}
@@ -209,9 +229,9 @@ export function IdentityProofsSection({ onAdd }: { onAdd?: () => void }) {
             </Block>
             <Row label={t("identities.mine.remove")} hint={t("identities.mine.removeHint")}>
               {removing === p.id ? <>
-                <Button variant="danger" data-testid="identity-proof-remove-confirm" loading={busyHere} onClick={e => { handOff.current = { from: e.currentTarget, to: ['[role="tab"][aria-selected="true"]'] }; remove(p); }}>{revoking === p.id ? t("identities.card.revoking") : takingDown === p.id ? t("identities.waiting") : t("identities.mine.removeConfirm")}</Button>
+                <Button variant="danger" data-testid="identity-proof-remove-confirm" loading={busyHere} onClick={e => { handOff.current = { from: e.currentTarget, to: [CHOSEN] }; remove(p); }}>{revoking === p.id ? t("identities.card.revoking") : takingDown === p.id ? t("identities.waiting") : t("identities.mine.removeConfirm")}</Button>
                 {removal.failed === p.id && !busyHere && <Button data-testid="identity-proof-remove-anyway" onClick={e => { handOff.current = { from: e.currentTarget, to: ['[data-testid="identity-proof-remove-confirm"]'] }; remove(p, false); }}>{t("identities.mine.removeAnyway")}</Button>}
-                <Button disabled={revoking === p.id} onClick={e => { handOff.current = { from: e.currentTarget, to: [REMOVE] }; removeAbort.current?.abort(); setRemoving(null); setRemoval({}); }}>{t("identities.mine.keep")}</Button>
+                <Button disabled={revoking === p.id} onClick={e => { handOff.current = { from: e.currentTarget, to: [REMOVE] }; keep(); setRemoving(null); setRemoval({}); }}>{t("identities.mine.keep")}</Button>
               </> : <Button data-testid="identity-proof-remove" onClick={() => setRemoving(p.id)}>{t("identities.mine.remove")}</Button>}
             </Row>
             {removing === p.id && <Block testId="identity-proof-remove-notes">

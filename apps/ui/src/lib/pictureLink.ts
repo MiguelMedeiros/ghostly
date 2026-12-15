@@ -31,7 +31,9 @@ async function sizeOf(blob: Blob): Promise<ImageMeta | undefined> {
 /** `link`'s picture, or null when it cannot be read. Never rejects. */
 export function pictureLinkUrl(link: string): Promise<PictureRead | null> {
   const failed = failedAt.get(link);
-  if (failed !== undefined && Date.now() - failed >= FAILURE_KEPT_MS) {
+  // A failure dated after now (the clock set back since) counts as long ago: the clock would keep it for the whole step.
+  const since = failed === undefined ? 0 : Date.now() - failed;
+  if (failed !== undefined && (since < 0 || since >= FAILURE_KEPT_MS)) {
     read.delete(link);
     failedAt.delete(link);
   }

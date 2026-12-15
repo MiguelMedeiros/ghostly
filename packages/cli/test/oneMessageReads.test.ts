@@ -69,20 +69,21 @@ describe("delete", () => {
     expect(COMMANDS["message delete"]!.usage).toBe("message delete <chat|group> <message> [--everyone [--wait none|confirmed|sent] [--timeout s]] [--purge]");
   });
 
-  it("another member's message in a group says only its author deletes it, not a --everyone that is then refused as not mine", async () => {
+  it("another member's message in a group is refused (exit 1) and says only its author deletes it, not a --everyone that is then refused as not mine", async () => {
     const { ctx, node, store } = fake();
     for (const chat of ["Crew", "g1", "group:g1"])
       for (const purge of [false, true]) {
         const said = `"${chat}" is a group, and "k:0:1" is another member's message in it: only its author deletes a group's message, for everyone`;
-        // `--purge` folds the store all the same (`foldsAnyway`), and the error says so.
+        // `--purge` folds the store all the same (`foldsAnyway`), and the error says so. Refused, as with `--everyone`
+        // and `group edit`: it was not_found (exit 3), as if the message were not there.
         await expect(callApi(ctx, "chat.delete", { chat, message: "k:0:1", ...(purge && { purge }) })).rejects.toMatchObject(purge
-          ? { code: "not_found", message: `The store was folded anyway, so a deleted copy of it is gone from the profile's folder. ${said}`, details: { group: "g1", purged: true } }
-          : { code: "not_found", message: said, details: { group: "g1" } });
+          ? { code: "refused", message: `The store was folded anyway, so a deleted copy of it is gone from the profile's folder. ${said}`, details: { group: "g1", purged: true } }
+          : { code: "refused", message: said, details: { group: "g1" } });
       }
     expect(store.compact).toHaveBeenCalledTimes(3);
     expect(store.compact).toHaveBeenCalledWith({ scrub: true });
     // The --everyone that was offered says the same thing in its own words.
-    await expect(callApi(ctx, "chat.delete", { chat: "Crew", message: "k:0:1", everyone: true })).rejects.toMatchObject({ code: "not_found", message: "\"k:0:1\" is another member's message: only its author deletes a group's message, for everyone" });
+    await expect(callApi(ctx, "chat.delete", { chat: "Crew", message: "k:0:1", everyone: true })).rejects.toMatchObject({ code: "refused", message: "\"k:0:1\" is another member's message: only its author deletes a group's message, for everyone" });
     expect(node.deleteMessage).not.toHaveBeenCalled();
     expect(node.removeMessage).not.toHaveBeenCalled();
   });
@@ -121,7 +122,7 @@ describe("delete --everyone", () => {
     node.removeMessage.mockClear();
     await expect(callApi(ctx, "chat.delete", { chat: "Crew", message: "mine:0:2", everyone: true, wait: "confirmed" })).rejects.toMatchObject({ code: "bad_request" });
     expect(node.removeMessage).not.toHaveBeenCalled();
-    await expect(callApi(ctx, "chat.delete", { chat: "Alice", message: "peer_1", everyone: true })).rejects.toMatchObject({ code: "not_found", message: expect.stringMatching(/only your own/) });
+    await expect(callApi(ctx, "chat.delete", { chat: "Alice", message: "peer_1", everyone: true })).rejects.toMatchObject({ code: "refused", message: expect.stringMatching(/only your own/) });
     // What the engine refuses (a payment, say) is said as such.
     node.removeMessage.mockResolvedValueOnce({ error: "A payment, a request or a notice cannot be deleted for everyone", refused: true } as never);
     await expect(callApi(ctx, "chat.delete", { chat: "Alice", message: "me_1", everyone: true })).rejects.toMatchObject({ code: "refused" });
@@ -135,7 +136,7 @@ describe("delete --everyone", () => {
     expect(node.messagesByWireId).toHaveBeenCalledWith("chat-one", "W1");
     await expect(callApi(ctx, "chat.delete", { chat: "Alice", message: "nope", everyone: true })).rejects.toMatchObject({ code: "not_found", message: 'No message "nope" in this chat (ghostly chat history Alice)' });
     await expect(callApi(ctx, "chat.delete", { chat: "Crew", message: "nope", everyone: true })).rejects.toMatchObject({ code: "not_found" });
-    await expect(callApi(ctx, "chat.delete", { chat: "Crew", message: "k:0:1" })).rejects.toMatchObject({ code: "not_found", message: expect.stringMatching(/another member's message/) });
+    await expect(callApi(ctx, "chat.delete", { chat: "Crew", message: "k:0:1" })).rejects.toMatchObject({ code: "refused", message: expect.stringMatching(/another member's message/) });
     expect(whole()).toBe(0);
   });
 });

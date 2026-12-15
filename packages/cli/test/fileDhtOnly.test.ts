@@ -2,14 +2,16 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { HOLD_LIMITS } from "@ghostly/core";
 import { registerFileBytes } from "@ghostly/browser/shared/fileBytes";
+import { fileStore } from "@ghostly/browser/shared/idb";
 import type { EngineState, LinkView, MessageFile } from "@ghostly/browser/shared/types";
 import { callApi, type ApiContext } from "../src/api";
 import { CliError } from "../src/errors";
 import { NodeFileBytes } from "../src/runtime/fileBytes";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
 import { dhtOnlyChat, dhtOnlyNotice, waitNotice } from "../src/waitNotice";
-import { chatViewOf } from "./support/chatView";
+import { chatViewOf, transfersOf } from "./support/chatView";
 // covers: headless.files, chat.dht.delivery
 
 /**
@@ -39,6 +41,7 @@ function contextFor(link: LinkView, transfers: Record<string, unknown> = {}) {
   const node = {
     chatView: chatViewOf,
     getState: () => ({ links: [link], groups: [], settings: {}, transport: {}, transfers }) as unknown as EngineState,
+    get transfers() { return transfersOf(this); },
     getMessages: vi.fn(async () => []),
     getMessage: vi.fn(async () => undefined),
     fileMessages: vi.fn(async () => files),
@@ -88,6 +91,24 @@ describe("a file in a chat on the DHT only", () => {
     // Without the chat, the command names it by its id, which always finds it.
     const byId = await callApi(ctx, "file.wait", { file: id, timeout: 1 }).then(() => null, (e: unknown) => e) as CliError;
     expect(byId.message).toContain("(ghostly chat transport chat-dht auto)");
+  });
+
+  it("file wait in a chat that holds items: a video its poster keeps out of one held bundle says the note, the same size without one does not", async () => {
+    // Held or not by the engine's rule (`holdsFile`): the video's bytes fit one bundle, with its poster they do not.
+    const poster = "A".repeat(16_384), size = HOLD_LIMITS.maxBundleBytes - 4096 - poster.length + 1;
+    const held = { ...chatOf("dht"), textDelivery: "hold" } as LinkView;
+    const waiting = { transferred: 0, size, direction: "out", state: "transferring", stage: "waiting" };
+    const stored = (id: string, video?: { duration: number; width: number; height: number; poster: string }) => fileStore.put({ id, linkId: "chat-dht", createdAt: 1, direction: "out", wireId: id.slice("chat-dht-out-".length),
+      metadata: { name: "clip.mp4", size, mime: "video/mp4", timestamp: 1, ...(video && { video }) }, transfer: { state: "transferring", transferred: 0, size } });
+    await stored("chat-dht-out-poster", { duration: 1000, width: 64, height: 64, poster });
+    await stored("chat-dht-out-plain");
+    const ctx = contextFor(held, { "chat-dht-out-poster": waiting, "chat-dht-out-plain": waiting });
+    const video = await callApi(ctx, "file.wait", { chat: "Bob", file: "chat-dht-out-poster", timeout: 1 }).then(() => null, (e: unknown) => e) as CliError;
+    expect(video.code).toBe("timeout");
+    expect(video.message).toContain(`(0 of ${size} bytes, ${mine})`);
+    const plain = await callApi(ctx, "file.wait", { chat: "Bob", file: "chat-dht-out-plain", timeout: 1 }).then(() => null, (e: unknown) => e) as CliError;
+    expect(plain.code).toBe("timeout");
+    expect(plain.message).not.toMatch(/only on a live session/);
   });
 
   it("a file send's notice and Ctrl-C on a terminal say the note", () => {

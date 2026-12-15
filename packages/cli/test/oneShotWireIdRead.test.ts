@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { LinkView, StoredMessage } from "@ghostly/browser/shared/types";
-import type { ApiContext } from "../src/api";
+import { startNamedChats as startCalledChats, type ApiContext } from "../src/api";
 import { startNamedChats } from "../src/apiKit";
+import { turnRef } from "../src/turnRefs";
 // covers: headless.one-shot
 
 const CHAT = "chatCarol";
@@ -21,6 +22,9 @@ function oneShot() {
     getState: () => ({ links: [{ id: CHAT, peerPubKeyZ32: "pcarol", peerNick: "carol", createdAt: 1, lastMessageAt: 0 } as unknown as LinkView], groups: [] }),
     getMessage: async (linkId: string, id: string) => rows.find((m) => m.linkId === linkId && m.id === id),
     getMessages: async (linkId: string) => { seen.wholeReads++; return rows.filter((m) => m.linkId === linkId); },
+    chatView: () => undefined,
+    groupView: () => undefined,
+    messagePage: async ({ linkId }: { linkId: string }) => ({ messages: rows.filter((m) => m.linkId === linkId), more: false }),
     startDeferredChat: async (linkId: string) => { seen.started.push(linkId); },
     readDeferredChat: async (linkId: string) => { seen.readOnly.push(linkId); },
     startDeferredGroup: () => {},
@@ -53,5 +57,27 @@ describe("a one-shot on a message named by its wire id", () => {
     const mistyped = oneShot();
     await startNamedChats(mistyped.ctx, "chat.react", { chat: "carol", message: "nosuch", emoji: "👍" });
     expect(mistyped.seen).toEqual({ wholeReads: 1, started: [], readOnly: [CHAT] });
+  });
+});
+
+/**
+ * A one-shot on a message named by an agent turn's id (`t_…`, which `listen --turns` gives) starts its chat, as one
+ * naming the row's id does: no row is kept under the turn's id, so the chat was only read, and `react` or `pin` waited
+ * out its 30 s for a contact that never heard of it (exit 4), where a daemon confirmed it in a second.
+ */
+describe("a one-shot on a message named by an agent turn's id", () => {
+  it("starts the chat, and hands the call the id its message is stored under", async () => {
+    for (const method of ["chat.react", "chat.pin", "chat.edit", "chat.delete", "chat.retry"]) {
+      for (const stored of [`me_${MINE}`, `peer_${THEIRS}`]) {
+        const { ctx, seen } = oneShot();
+        const params = await startCalledChats(ctx, method, { chat: "carol", message: turnRef(CHAT, stored), emoji: "👍" });
+        expect(seen, `${method} ${stored}`).toEqual({ wholeReads: 0, started: [CHAT], readOnly: [] });
+        expect(params).toEqual({ chat: "carol", message: stored, emoji: "👍" });
+      }
+    }
+    // A turn's id that names no message here still starts nothing.
+    const { ctx, seen } = oneShot();
+    await startCalledChats(ctx, "chat.react", { chat: "carol", message: turnRef(CHAT, "peer_gone"), emoji: "👍" });
+    expect(seen.started).toEqual([]);
   });
 });

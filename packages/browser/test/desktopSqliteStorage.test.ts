@@ -580,7 +580,28 @@ function createMockTauriSqliteBridge(baseDir: string): {
             if (messageMatchesSearch(words, norm)) matches.push(row);
           }
         }
-        return stopped && lastInspected ? { messages: matches, nextCursor: lastInspected } : { messages: matches };
+        return stopped && lastInspected ? { messages: matches, nextCursor: lastInspected, scanned } : { messages: matches, scanned };
+      }
+      if (op === "searchChats") {
+        const norm = normalizeSearchQuery(String(q.query));
+        const linkIds = (q.linkIds as string[] | undefined) ?? [];
+        if (!norm || !linkIds.length) return [];
+        if (!h.sealed && [...norm].length >= 3) {
+          const phrase = `"${norm.replaceAll('"', '""')}"`;
+          const probe = h.db
+            .prepare(`SELECT rowid FROM messages_fts WHERE messages_fts MATCH ? LIMIT ${FTS_PROBE_LIMIT}`)
+            .all(`body : ${phrase}`) as { rowid: bigint }[];
+          if (!probe.length) return [];
+        }
+        const hits = new Set<string>();
+        for (const scope of new Set(linkIds)) {
+          const matched = readMessagesForLink(h, scope).some((row) => {
+            const { escrowProtocol: _escrowProtocol, ...words } = row;
+            return messageMatchesSearch(words, norm);
+          });
+          if (matched) hits.add(scope);
+        }
+        return linkIds.filter((id) => hits.has(id));
       }
     }
 
@@ -817,8 +838,27 @@ describeSqlite("DesktopSqliteStoragePort contract, migration, sealing and fallba
     expect(await found("cancelled", { limit: 10 })).toEqual(["chat-1/peer_prose", "group:team/me_said"]);
     expect(await found("taproot escrow", { limit: 10 })).toEqual(["chat-1/peer_prose"]);
     expect(await found(id, { linkId: "chat-2", limit: 1 })).toEqual([]);
-    // A search one row at a time goes on past the hidden line to the row it does find.
+    // Single-page calls refill `limit` past hidden escrow protocol lines without underfilling or returning empty.
+    expect((await port.searchMessages("cancelled", { linkId: "group:team", limit: 1 })).messages.map((m) => m.id)).toEqual([
+      "me_said",
+    ]);
+    expect((await port.searchMessages("cancelled", { limit: 2 })).messages.map((m) => `${m.linkId}/${m.id}`)).toEqual([
+      "chat-1/peer_prose",
+      "group:team/me_said",
+    ]);
+    expect(
+      (await port.searchMessages("cancelled", { linkId: "group:team", limit: 1, maxScan: 50 })).messages.map((m) => m.id),
+    ).toEqual(["me_said"]);
+    // `maxScan: 1` still respects the 1-row scan budget on the first slice and reaches `me_said` on the next cursor step.
+    const firstSlice = await port.searchMessages("cancelled", { linkId: "group:team", limit: 1, maxScan: 1 });
+    expect(firstSlice.messages).toEqual([]);
+    expect(firstSlice.nextCursor?.id).toBe("peer_escrow");
     expect(await found("cancelled", { linkId: "group:team", limit: 1, maxScan: 1 })).toEqual(["group:team/me_said"]);
+    expect(await port.messageStore.searchChats(["chat-1", "chat-2", "group:team"], id)).toEqual(["chat-1"]);
+    expect(await port.messageStore.searchChats(["group:team", "chat-2", "chat-1"], "cancelled")).toEqual([
+      "group:team",
+      "chat-1",
+    ]);
 
     const summary = await port.getMessageSummary("group:team");
     expect(summary.newestRow?.id).toBe("peer_escrow");
@@ -835,6 +875,36 @@ describeSqlite("DesktopSqliteStoragePort contract, migration, sealing and fallba
     expect([alone.newestRow?.id, alone.lastMessage, alone.lastPeerMessage]).toEqual(["peer_escrow", undefined, undefined]);
   });
 
+  it("keeps one search call within maxScan rows when hidden escrow lines fill its pages", async () => {
+    let scanned = 0;
+    const port = desktopSqlite.createDesktopSqliteStoragePort({
+      invoke: async (cmd, args) => {
+        const out = await bridge.invoke(cmd, args);
+        if ((args?.query as { op?: string } | undefined)?.op === "searchMessages") scanned += (out as { scanned: number }).scanned;
+        return out;
+      },
+    });
+    const id = "esc_valid01abcde";
+    const line = formatPlsEscrowBlock(
+      { t: "escrow", v: 1, op: "escrow.cancel", id, ts: 1_760_000_000_000, by: "buyer" },
+      `🚫 Cancelled Taproot escrow ${id}`,
+    );
+    // Newest first: 30 rows that don't match, a hidden escrow line, 30 more, another hidden line, 30 more, then the answer.
+    const rows = [msg("chat-1", { id: "me_said", text: "cancelled the call", sender: "me" })];
+    for (const block of [0, 1, 2]) {
+      for (let i = 0; i < 30; i++) rows.push(msg("chat-1", { id: `filler_${block}_${i}`, text: "see you" }));
+      if (block < 2) rows.push(msg("chat-1", { id: `peer_escrow_${block}`, text: line, escrowProtocol: true }));
+    }
+    await port.messageStore.putMessages(rows);
+
+    const page = await port.searchMessages("cancelled", { linkId: "chat-1", limit: 1, maxScan: 50 });
+    expect(page.messages).toEqual([]);
+    expect(scanned).toBe(50);
+    // The rest is reached on the next cursor step, so results don't change.
+    expect((await port.searchMessages("cancelled", { linkId: "chat-1", limit: 1, cursor: page.nextCursor! })).messages.map((m) => m.id)).toEqual([
+      "me_said",
+    ]);
+  });
   it("migrates existing IndexedDB STORES.messages idempotently in batches on first boot and scrubs IDB once committed", async () => {
     // Seed 25 legacy messages directly into WebView IndexedDB before Desktop SQLite has ever opened.
     for (let i = 1; i <= 20; i++) {
@@ -938,7 +1008,7 @@ describeSqlite("DesktopSqliteStoragePort contract, migration, sealing and fallba
       options: {}, settings: { online: true, nick: "watcher", relays: [], mints: [] }, networkOn: true, links,
       bitcoins: { testnet: { sources: { active: undefined } } },
       groups: { view: () => undefined, views: () => [{ id: "desk", members: [] }] },
-      storage: port, emitState: () => {},
+      storage: port, metaChanged: () => {},
     };
     const ops = new EscrowOps(node as unknown as GhostlyNode);
     bridge.calls.length = 0;
@@ -976,9 +1046,17 @@ describeSqlite("DesktopSqliteStoragePort contract, migration, sealing and fallba
       invoke: stubTauri.invoke,
     });
     await browserFallback.addMessage(msg("web-chat", { id: "w1", timestamp: 10, text: "stored in idb" }));
+    const hiddenId = "esc_fallback01ab";
+    const hiddenLine = formatPlsEscrowBlock(
+      { t: "escrow", v: 1, op: "escrow.cancel", id: hiddenId, ts: 1_760_000_000_000, by: "buyer" },
+      `🚫 Cancelled Taproot escrow ${hiddenId}`,
+    );
+    await browserFallback.addMessage(msg("escrow-chat", { id: "e1", timestamp: 20, text: hiddenLine, escrowProtocol: true }));
     expect(browserFallback.messageStore.usingFallback).toBe(true);
     expect((await browserFallback.getMessage("web-chat", "w1"))?.text).toBe("stored in idb");
-    expect(await idb.wrap((await idb.store(idb.STORES.messages, "readonly")).count())).toBe(1);
+    expect(await browserFallback.messageStore.searchChats(["escrow-chat", "web-chat"], "stored")).toEqual(["web-chat"]);
+    expect(await browserFallback.messageStore.searchChats(["escrow-chat", "web-chat"], hiddenId)).toEqual([]);
+    expect(await idb.wrap((await idb.store(idb.STORES.messages, "readonly")).count())).toBe(2);
 
     // Real errors (locked store, corrupt DB, disk full) are never masked by fallback.
     const failingPort = desktopSqlite.createDesktopSqliteStoragePort({

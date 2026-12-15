@@ -88,9 +88,9 @@ export async function purgeMessage(ctx: ApiContext, message: StoredMessage): Pro
 
 /**
  * `message delete --purge` that the delete answers no to (`not_found`, `refused`): the store folds all the same, so
- * the error says so in its words and `details.purged`. A message no longer here (the contact deleted it for everyone,
- * or a delete here without `--purge` took it) and another member's group message (only its author deletes it, and
- * once they do it is gone here) answered no and folded nothing: what a deleted copy said stayed in `db/journal.bin`
+ * the error says so in its words and `details.purged`. A message no longer here (`not_found`: the contact deleted it
+ * for everyone, or a delete here without `--purge` took it) and a contact's or another member's message (`refused`:
+ * only its author deletes it for everyone) answered no and folded nothing: what a deleted copy said stayed in `db/journal.bin`
  * and rows.db's WAL until the fold within the hour. A usage mistake (`bad_request`) folds nothing.
  */
 export function foldsAnyway(method: Method): Method {
@@ -143,6 +143,49 @@ export async function waitForGroupFrame(ctx: ApiContext, groupId: string, messag
     const out = outOf(group);
     if (out) throw new CliError("refused", `${out}: no member took it, and it no longer goes`, { messageId, ...("edit" in which ? { edits: which.edit } : which) });
     if (performance.now() >= until || stopped(ctx)) throw new CliError("timeout", `${ended(ctx, ms)}: no member's edge took it yet (it stays in the group and goes when one opens). It ${goesOn(ctx)}`, known(ctx, { messageId, ...("edit" in which ? { edits: which.edit } : which) }));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    if (callGone()?.aborted) throw connectionClosed();
+  }
+}
+
+/**
+ * Waits until an edge took my newest change of a private group (`meta`: a rename), as `waitForGroupFrame` waits for a
+ * message: 0 at once with nobody else in the group, refused once I am out of it, a timeout that says the change is kept
+ * and goes when the group next opens. A one-shot rename answered at once and left before any edge was open: the
+ * members heard it only when this profile next started the group.
+ */
+export async function waitForGroupChange(ctx: ApiContext, groupId: string, change: "meta", ms: number): Promise<number> {
+  const until = performance.now() + ms;
+  for (;;) {
+    const taken = node(ctx).groupChangeTaken({ groupId, change });
+    if (taken > 0) return taken;
+    const group = groupIn(ctx, groupId);
+    if (alone(group)) return taken;
+    const out = outOf(group);
+    if (out) throw new CliError("refused", `${out}: no member took it, and it no longer goes`, { group: groupId });
+    if (performance.now() >= until || stopped(ctx)) throw new CliError("timeout", `${ended(ctx, ms)}: no member's edge took it yet (it is kept and goes when the group next opens). It ${goesOn(ctx)}`, known(ctx, { group: groupId }));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    if (callGone()?.aborted) throw connectionClosed();
+  }
+}
+
+/**
+ * Waits until an edge took the community link I just replaced or turned off (`groupLinkTaken`): until one does, every
+ * member still lets people in with the old link. 0 at once with nobody else in the group (nobody to tell), or for a
+ * private group (only the admin's app answers its link). `link`: the new one (null: turned off), said again at a timeout,
+ * which is no failure to make it: a bot that resets again would only replace it once more.
+ */
+export async function waitForLinkTaken(ctx: ApiContext, groupId: string, link: Record<string, unknown>, ms: number): Promise<number> {
+  const until = performance.now() + ms;
+  for (;;) {
+    const taken = node(ctx).groupLinkTaken({ groupId });
+    if (taken === null || taken > 0) return taken ?? 0;
+    const group = groupIn(ctx, groupId);
+    if (!group?.members.some((m) => !m.me)) return 0;
+    if (performance.now() >= until || stopped(ctx)) {
+      const what = link.link ? "the new link" : "the link turned off";
+      throw new CliError("timeout", `${ended(ctx, ms)}: no member's edge took ${what} yet, and until one does the members still let people in with the old link. It ${goesOn(ctx)}`, known(ctx, link));
+    }
     await new Promise((resolve) => setTimeout(resolve, 250));
     if (callGone()?.aborted) throw connectionClosed();
   }
@@ -206,7 +249,8 @@ async function waitForDelivery(ctx: ApiContext, chat: string, messageId: string,
       try {
         const done = look(message);
         if (done) finish(null, done);
-        else if (last) finish(new CliError("timeout", `${ended(ctx, ms)}: the message is ${message?.delivery ?? "not sent yet"} and ${goesOn(ctx, chat)}`, known(ctx, { messageId, delivery: message?.delivery ?? null })));
+        // A message that waits says why (no relay took it, one before it waits): the timeout read as a slow network.
+        else if (last) finish(new CliError("timeout", `${ended(ctx, ms)}: the message is ${message?.delivery ?? "not sent yet"} and ${goesOn(ctx, chat)}${message?.delivery === "waiting" && message.deliveryError ? `. ${message.deliveryError}` : ""}`, known(ctx, { messageId, delivery: message?.delivery ?? null })));
       } catch (error) { finish(error); }
     }, finish);
     const giveUp = () => check(true);

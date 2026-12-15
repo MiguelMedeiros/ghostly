@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { afterAll, expect, it, vi } from "vitest";
-import { GhostLink, createIdentity, createLink, type NativeEndpoint, type PairingState } from "@ghostly/core";
+import { GhostLink, createIdentity, createLink, type BoundChannel, type NativeEndpoint, type PairingState } from "@ghostly/core";
 import { db } from "../src/engine/db";
 import { createIrohWebEndpoint, type IrohWasm } from "../src/platform/irohWeb";
 import { IROH_PEER, nativePeer } from "./helpers/nativePeer";
@@ -27,7 +27,7 @@ const seed = (n: number) => Buffer.alloc(32, n).toString("base64url");
 const opened: NativeEndpoint[] = [];
 afterAll(async () => { await Promise.all(opened.map(endpoint => endpoint.close())); });
 
-async function pair(endpoints: [NativeEndpoint, NativeEndpoint], name: string) {
+async function pair(endpoints: [NativeEndpoint, NativeEndpoint], name: string, files = false) {
   const invitation = createLink();
   const params = [invitation.mine, invitation.invite];
   const identities = [createIdentity(), createIdentity()];
@@ -41,6 +41,7 @@ async function pair(endpoints: [NativeEndpoint, NativeEndpoint], name: string) {
       pairing: { credentials: { seedB64: identities[i].seedB64 }, pinPeer: (key, signed) => db.pinPeer(id, key, signed) },
       native: { preferred: "iroh/1", fallback: false, peerDescriptors: { "iroh/1": endpoints[1 - i].descriptor }, peerTransports: ["iroh/1"] },
       transport: { publish: vi.fn(), resolve: async () => null, describe: () => ({ protocol: "unused local test discovery", relays: [] }) },
+      ...(files ? { largeFilesSupport: true, binaryFilesSupport: true } : {}),
       createPeerConnection: () => { throw new Error("WebRTC must not be used"); }, localFetch: vi.fn(), getServices: () => [], getHostedHttpService: () => undefined,
       events: {
         onPairingState: state => { states[i] = state; },
@@ -73,6 +74,70 @@ it.skipIf(!RELAY)("two browsers pair and chat over Iroh through a relay, with th
     await Promise.all(links.map(link => link.stop(false)));
   }
 }, 40000);
+
+it.skipIf(!RELAY)("two browsers send binary messages over Iroh beside text, and agree files/4 on it", async () => {
+  const web = await Promise.all([48, 49].map(n => createIrohWebEndpoint(seed(n), { relays: [RELAY!], load: loadNode })));
+  opened.push(...web);
+  const accepted = new Promise<BoundChannel>(resolve => { web[1].onConnection = resolve; });
+  const [{ channel: dialled }, { channel: listening }] = await Promise.all([web[0].connect(web[1].descriptor), accepted]);
+  expect(dialled.binary && listening.binary).toBe(true);
+  const frames: (string | Uint8Array)[] = [];
+  listening.onMessage = data => frames.push(data);
+  // A whole frame's budget of bytes, every value a byte can take, between two text frames (one not ASCII).
+  const bytes = Uint8Array.from({ length: 60 * 1024 }, (_, i) => (i * 7) % 256);
+  dialled.send("before");
+  dialled.send(bytes);
+  dialled.send("after: ç👻");
+  await vi.waitFor(() => expect(frames).toHaveLength(3));
+  expect(frames[0]).toBe("before");
+  expect(frames[1]).toBeInstanceOf(Uint8Array);
+  expect(Buffer.from(frames[1] as Uint8Array).equals(Buffer.from(bytes))).toBe(true);
+  expect(frames[2]).toBe("after: ç👻");
+  dialled.close();
+
+  // Over a paired session, both offer files/4: a file's chunks go as their bytes, not as base64url text.
+  const { links, states } = await pair([web[0], web[1]], "iroh-web-files", true);
+  try {
+    await links[0].connect(15000);
+    await vi.waitFor(() => expect(states.map(s => s.status)).toEqual(["ready", "ready"]), { timeout: 15000 });
+    await vi.waitFor(() => expect(links.map(link => link.supportsBinaryFiles)).toEqual([true, true]));
+  } finally {
+    await Promise.all(links.map(link => link.stop(false)));
+  }
+}, 40000);
+
+it("sends bytes as a binary message and hands one received over as bytes", async () => {
+  const sent: [string, string | Uint8Array][] = [];
+  let deliver!: (data: string | Uint8Array) => void;
+  const inbox: (string | Uint8Array)[] = [Uint8Array.of(1, 2, 3), "text"];
+  const conn = {
+    binding: () => ({ transport: "iroh/1" as const, context: "00", identities: ["a", "b"] as [string, string] }),
+    send: async (text: string) => { sent.push(["text", text]); },
+    sendBinary: async (bytes: Uint8Array) => { sent.push(["binary", bytes]); },
+    recv: () => inbox.length ? Promise.resolve(inbox.shift()) : new Promise<string | Uint8Array>(resolve => { deliver = resolve; }),
+    rtt: () => -1, close() {}, free() {},
+  };
+  const relay = "http://127.0.0.1:47085/";
+  const load = async (): Promise<IrohWasm> => ({ IrohNode: { start: async () => ({
+    address: () => ({ id: "c".repeat(64), relay, addresses: [] }), connect: async () => conn,
+    accept: () => new Promise<undefined>(() => {}), close: async () => {}, free() {},
+  }) } });
+  const endpoint = await createIrohWebEndpoint(seed(50), { relays: [relay], load });
+  opened.push(endpoint);
+  const { channel } = await endpoint.connect({ id: "d".repeat(64), relay, addresses: [] });
+  expect(channel.binary).toBe(true);
+  const received: (string | Uint8Array)[] = [];
+  channel.onMessage = data => received.push(data);
+  channel.send(Uint8Array.of(9, 8));
+  channel.send("hi");
+  expect(channel.bufferedAmount).toBe(4);
+  await channel.drained();
+  expect(sent).toEqual([["binary", Uint8Array.of(9, 8)], ["text", "hi"]]);
+  await vi.waitFor(() => expect(received).toEqual([Uint8Array.of(1, 2, 3), "text"]));
+  deliver(Uint8Array.of(4));
+  await vi.waitFor(() => expect(received).toHaveLength(3));
+  expect(received[2]).toEqual(Uint8Array.of(4));
+});
 
 /**
  * Iroh compares relay URLs as text, so one server spelled two ways (n0's hosts with and without the trailing dot of

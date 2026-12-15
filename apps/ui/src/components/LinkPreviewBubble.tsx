@@ -38,8 +38,10 @@ function PlayIcon() {
  */
 export function LinkPreviewCard({ preview }: { preview: LinkPreview }) {
   const video = videoSite(preview.u);
-  // The sender's site name, unless it reads as another address than the link's (or hides characters): the host then.
-  const site = preview.s && !labelMisleads(preview.s, preview.u) ? preview.s : undefined;
+  // The sender's words, each unless it reads as another address than the link's (or hides characters): a title of
+  // "https://paypal.com/signin" on another site's link is not drawn, and the site line is the host then.
+  const own = (text?: string) => (text && !labelMisleads(text, preview.u) ? text : undefined);
+  const site = own(preview.s), title = own(preview.t), description = own(preview.d);
   // Its box from the JPEG's header, so the card is its full height before the picture decodes (the chat does not move).
   const size = useMemo(() => previewImageSize(preview.i), [preview.i]);
   return (
@@ -59,8 +61,8 @@ export function LinkPreviewCard({ preview }: { preview: LinkPreview }) {
         {site ? <span dir="auto" className="block chat-text-preview-site text-text-secondary truncate" data-testid="link-preview-site">{site}</span>
           : <HostLine host={hostOf(preview.u)} testId="link-preview-site" className="block chat-text-preview-site text-text-secondary" />}
         {/* Two lines at most, a long word broken inside the card: `line-clamp` makes them boxes, so no `block` (built after it, it won). */}
-        {preview.t && <span dir="auto" className="chat-text-preview-title font-semibold leading-snug line-clamp-2 [overflow-wrap:anywhere]" data-testid="link-preview-title">{preview.t}</span>}
-        {preview.d && <span dir="auto" className="chat-text-preview-description text-text-secondary leading-snug line-clamp-2 [overflow-wrap:anywhere] mt-0.5" data-testid="link-preview-description">{preview.d}</span>}
+        {title && <span dir="auto" className="chat-text-preview-title font-semibold leading-snug line-clamp-2 [overflow-wrap:anywhere]" data-testid="link-preview-title">{title}</span>}
+        {description && <span dir="auto" className="chat-text-preview-description text-text-secondary leading-snug line-clamp-2 [overflow-wrap:anywhere] mt-0.5" data-testid="link-preview-description">{description}</span>}
         <HostLine host={hostOf(preview.u)} testId="link-preview-url" className="block text-[11px] text-link mt-1" />
       </span>
     </a>
@@ -135,16 +137,19 @@ export function LocationCard({ place }: { place: Place }) {
         <>
           <button type="button" data-testid="location-show-map"
             onClick={(e) => { setMapFocus(document.activeElement === e.currentTarget); setShowMap(true); }}
-            className="mt-1.5 text-[12.5px] text-link underline decoration-dotted cursor-pointer">
+            className="tap-target mt-1.5 text-[12.5px] text-link underline decoration-dotted cursor-pointer">
             {t("chat.location.showMap")}
           </button>
           <span className="block text-[11px] text-text-secondary leading-snug">{t("chat.location.showMapHint")}</span>
         </>
       )}
-      <div className="mt-1.5 flex gap-3 text-[12.5px]">
-        <a {...externalLinkProps(open)} data-testid="location-open" className="text-link underline">{t("chat.location.open")}</a>
+      {/* On a phone or a touch screen (`touch:`) each link is 44px tall and at least as wide, side by side (a centred 44px
+          area of each would take the other's edge): the row takes the room under the hint and the card's bottom padding,
+          and grows by the rest. */}
+      <div data-testid="location-links" className="mt-1.5 flex gap-3 text-[12.5px] touch:mt-0 touch:-mb-2 touch:gap-4">
+        <a {...externalLinkProps(open)} data-testid="location-open" className="text-link underline touch:min-h-11 touch:min-w-[44px] touch:py-3">{t("chat.location.open")}</a>
         {open !== openStreetMapUrl(place) && /^https?:/.test(place.source) && hostOf(place.source) !== hostOf(open) && (
-          <a {...externalLinkProps(place.source)} className="min-w-0 text-link underline">
+          <a {...externalLinkProps(place.source)} data-testid="location-source-link" className="min-w-0 text-link underline touch:min-h-11 touch:min-w-[44px] touch:py-3">
             <HostLine host={hostOf(place.source)} testId="location-source" className="block" />
           </a>
         )}
