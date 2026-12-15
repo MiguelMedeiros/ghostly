@@ -97,6 +97,20 @@ describe('external Nostr signers', () => {
     const controller=new AbortController(); controller.abort(); const work=vi.fn();
     await expect(withNostrSigner({signal:controller.signal,onAuth:vi.fn()},work)).rejects.toThrow(); expect(work).not.toHaveBeenCalled();
   });
+  // Node's WebSocket fires `error` again from the close() nostr-tools makes in its `error` handler: a relay that refused
+  // the connection recursed to "Maximum call stack size exceeded", thrown out of the event as an uncaught exception.
+  it('ends in nostr-tools\' words when the bunker relay refuses the connection, with nothing thrown past it', async () => {
+    const fixture = await startTestBunker(0);
+    await fixture.close();
+    const uncaught = vi.fn();
+    process.on('uncaughtException', uncaught);
+    try {
+      await expect(withNostrSigner({ bunker:fixture.bunker,signal:new AbortController().signal,onAuth:vi.fn() }, signer => signer.getPublicKey()))
+        .rejects.toThrow(/^nostr-tools\/nip46: /);
+      await new Promise(r => setTimeout(r, 100));
+      expect(uncaught).not.toHaveBeenCalled();
+    } finally { process.off('uncaughtException', uncaught); }
+  });
 });
 
 describe('NIP-07 permission and cancellation', () => {
