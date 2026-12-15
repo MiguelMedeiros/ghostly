@@ -156,8 +156,9 @@ async function setOnline(actor: Actor, online: boolean): Promise<void> {
 
 /** DHT only is one of the connection choices; off leaves it for Automatic (a browser's one transport). */
 async function dhtOnly(actor: Actor, on: boolean): Promise<void> {
-  const menu = actor.page.getByTestId("connection-menu");
-  if ((await menu.getAttribute("open")) === null) await actor.page.getByTestId("connection-options").click();
+  const menu = actor.page.getByTestId("connection-menu"), trigger = actor.page.getByTestId("connection-options");
+  if ((await menu.getAttribute("open")) === null) await trigger.click();
+  if ((await menu.getAttribute("open")) === null) await trigger.click();
   const panel = actor.page.getByRole("dialog", { name: either("Connection options") });
   const choice = panel.getByRole("radio", { name: either("DHT only") });
   const back = panel.getByRole("radio", { name: either("Automatic") }).or(panel.getByRole("radio", { name: "WebRTC", exact: true })).first();
@@ -273,6 +274,7 @@ export const transport: Block = {
     for (const p of [a, b]) {
       await openChat(p);
       await p.page.getByTestId("connection-options").click();
+      if ((await p.page.getByTestId("connection-menu").getAttribute("open")) === null) await p.page.getByTestId("connection-options").click();
       const dialog = p.page.getByRole("dialog", { name: either("Connection options") });
       // A browser has WebRTC only: the native transports are there, and refused.
       await expect(dialog.getByRole("radio", { name: "WebRTC", exact: true })).toBeEnabled();

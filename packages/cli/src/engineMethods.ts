@@ -248,7 +248,7 @@ export const ENGINE_PARAMS: Readonly<Record<string, string>> = {
   deviceRename: "{ key, name }",
   deviceNewSecret: "",
   deviceSecretOfferDismiss: "",
-  deviceTurnCheck: "",
+  deviceTurnCheck: "{ again? }?",
   deviceSetNoticeSeen: "{ wrong? }",
   companionStatus: "{ showSecret? }",
   pairCompanion: "CompanionPairParams",

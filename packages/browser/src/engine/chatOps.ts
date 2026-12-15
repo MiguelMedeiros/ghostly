@@ -7,7 +7,7 @@ import { arrivalKey, claimedTime, heardTime, receivedTimestamp, shownTime, typin
 import { INVITE_TAKEN, sanitizeDisplayText } from "@ghostly/core";
 import { REACTION_LIMITS, ReactionWindow, queueReaction, validReactionNumber } from "@ghostly/core";
 import { COMMUNITY_PIN_FRAME, PIN_LIMITS, pinIsNewer, type WirePin } from "@ghostly/core";
-import { parseLinkPreview, pairedMessageFrame, pairedMessageFits, pairedEditFits, PAIRED_FRAME_TOO_LARGE, MESSAGE_PACED, type LinkPreview, HOLD_LIMITS, MAX_DHT_TEXT_BYTES } from "@ghostly/core";
+import { parseLinkPreview, pairedMessageFrame, pairedMessageFits, pairedEditFits, PAIRED_FRAME_TOO_LARGE, MESSAGE_PACED, type LinkPreview, HOLD_LIMITS, MAX_DHT_TEXT_BYTES, heldFileBytes } from "@ghostly/core";
 import { GhostLink, utf8Encode, emptyLinkRecords, createRelayPayload, type Identity, DHT_TEXT_BYTES, DHT_MESSAGE_TTL, LIMITS, createChatInvite, createIdentity, decodeInviteCode, inviteOwnership, OwnInviteError, encodeInviteCode, identityFromSeedB64, randomBytes, toBase64Url, type LinkParams } from "@ghostly/core";
 import { SavedMessages } from "./saved";
 import { ChatTextSearch } from "./chatSearch";
@@ -25,6 +25,7 @@ import { canEdit, canRemove, isJoinNotice, takesPeerEdit, withEdit } from "../sh
 import { isPurePlsEscrowEnvelope } from "../shared/plsEscrowFilter";
 import { CardEditPacer, EditBuffer, EditQueue } from "./edits";
 import { QuotePurges, QuoteSweeps, removalNumber, removalRow, withRemoval, type Removal, type RemovedQuotes } from "./removals";
+import { keptEdit, keptEditRow, withKeptEdit, withoutKeptEdit, type KeptEdit } from "./keptEdits";
 import { composeDetails, pathSnapshot, withSend, type PathSnapshot } from "./messageDetails";
 import { idbStoragePort, type MessageSearchCursor, type MessageSearchPage, type StoragePort } from "./db";
 import { settleAhead } from "./arrival";
@@ -35,6 +36,7 @@ import { mayPinIn, myPin, pinnedRow, type PinsHost } from "./pins";
 import { parsePayLink } from "./communityPay";
 import { NotSent, Outbox } from "./outbox";
 import { CLOCK_SAMPLES, writtenAt } from "./attention";
+import { waitLeft } from "./clockWait";
 import { withRemovedRef, withDeletedId, CARD_RESTORE_MOST, CARD_RESTORE_MS, UNRESOLVED_QUOTES_MAX, cardRestoreTiming, REACTION_RESEND_MS, DHT_EDIT_WAITS, DHT_TEXT_WAITS, FILES_END_MS, REACTION_NOTES_KEPT, BUTTON_PRESS_MS, CARD_PRESSES_MAX, type LiveLink, pkarrSeenAt, waitsForLive, cardDue, isOutboxPending, byMessageTimeAndId, contactJoinRow, CHAT_BOOT_WINDOW, CHAT_BOOT_MAX_ROWS, contactJoinRowStored, participationKeyOf, linkFilesFrom, type SpareInvite, SPARE_INVITE_WARM_EVERY_MS, SPARE_INVITE_WARM_AFTER_TAKE_MS, SPARE_INVITE_MIN_AGE_MS, SPARE_INVITE_MAX_AGE_MS, WARM_DATED_BACK_MS, newLiveLink, linkPinShown, LIMITED_MODE_ERROR, PAYMENT_LINE_ID, wireReply, dhtByChoice, cardToSend, removes, cardCapability, outgoingFileId, TIMER_MAX_MS } from "./nodeTypes";
 import type { GhostlyNode } from "./node";
 export interface HistoryReaderSelf {
@@ -417,8 +419,18 @@ export class ChatOps {
       const groupId = chat.startsWith("group:") ? chat.slice("group:".length) : undefined;
       return groupId && !this.node.groups.isCommunityGroup(groupId) ? this.node.membership(groupId)?.me : undefined;
     },
+    keySince: chat => {
+      const groupId = chat.startsWith("group:") ? chat.slice("group:".length) : undefined;
+      return groupId && this.node.groups.isCommunityGroup(groupId) ? this.node.groups.record(groupId)?.myKeySince : undefined;
+    },
     // A 1:1 chat keeps it on its record, written with `reactionsOut` (`react`); a group on its own, written with each one.
     lastMine: chat => chat.startsWith("group:") ? this.node.groups.record(chat.slice("group:".length))?.reactionsLast : this.node.links.get(chat)?.stored.reactionsLast,
+    // A private group keeps it on its record from the join, or from the first read of its history.
+    joinedKept: (chat, key) => {
+      const kept = chat.startsWith("group:") ? this.node.groups.record(chat.slice("group:".length))?.joinedUnder : undefined;
+      return kept?.key === key ? kept.at : undefined;
+    },
+    keepJoined: (chat, key, at) => { if (chat.startsWith("group:")) this.node.groups.keepJoined(chat.slice("group:".length), key, at); },
   });
 
   /** Updates `reactionNotes` (`lastReaction`) when a reaction or removal arrives over `companion-sync/1`. */
@@ -666,7 +678,7 @@ export class ChatOps {
     // files/3 transfers go on where they stopped, once the chat is live again. One that ended before is settled in its
     // message, so the chat connecting reads nothing for it; only a sent one whose receipt never came is looked at then.
     const unreceipted = new Set(fileMessages.flatMap(m => m.sender === "me" && m.file && m.delivery !== "delivered" ? [m.file.id] : []));
-    this.node.fileDesk.restore(stored.id, storedFiles, unreceipted);
+    this.node.fileDesk.restore(stored.id, storedFiles, unreceipted, this.node.deviceOps.blockedChat(stored));
     const files = linkFilesFrom(stored.id, storedFiles, fileMessages);
     const newest = messages[messages.length - 1]?.timestamp ?? 0;
     // A chat left unstarted at start keeps its live link: what this run did with it since stays.
@@ -693,7 +705,7 @@ export class ChatOps {
     // So are the cards due to go again: a session that opens reads no history for them when there are none.
     this.node.links.get(stored.id)!.cardsDue = Promise.resolve(new Set([...olderCardsDue, ...messages.filter(cardDue).map(m => m.id)]));
     // And my edits and removals on their way: the session that opens first reads those rows alone, not the history again.
-    this.node.editsFor(stored.id).learn([...olderEditsById.values(), ...messages, ...(stored.removals ?? []).map(r => removalRow(stored.id, r))]);
+    this.node.editsFor(stored.id).learn([...olderEditsById.values(), ...messages, ...(stored.removals ?? []).map(r => removalRow(stored.id, r)), ...(stored.keptEdits ?? []).map(k => keptEditRow(stored.id, k))]);
     this.node.links.get(stored.id)!.pkarrSeenAt = pkarrSeenAt(messages);
     // What the contact's clock was when the chat was last live: its first message of this run is read by it.
     for (const message of messages.slice(-4 * CLOCK_SAMPLES)) this.node.clockSample(message);
@@ -1596,7 +1608,7 @@ export class ChatOps {
     let state = this.cardRestores.get(linkId);
     if (!state) this.cardRestores.set(linkId, state = { at: -Infinity, busy: false, again: false });
     if (state.busy) { state.again = true; return; }
-    const wait = state.at + cardRestoreTiming.everyMs - Date.now();
+    const wait = waitLeft(state.at, cardRestoreTiming.everyMs, Date.now());
     if (wait > 0) {
       state.timer ??= setTimeout(() => { state.timer = undefined; if (this.cardRestores.get(linkId) === state) this.restoreCardsSoon(linkId); }, wait);
       void flush();
@@ -1615,13 +1627,19 @@ export class ChatOps {
   editsFor(linkId: string): EditQueue {
     let queue = this.editQueues.get(linkId);
     if (!queue) {
-      // My removals on their way read as rows of mine with an edit pending (`engine/removals.ts`).
+      // My removals on their way read as rows of mine with an edit pending (`engine/removals.ts`), and so do my edits
+      // whose message I deleted here (`engine/keptEdits.ts`).
       const removals = () => this.node.links.get(linkId)?.stored.removals ?? [];
+      const kept = () => this.node.links.get(linkId)?.stored.keptEdits ?? [];
       queue = new EditQueue({
-        read: async () => [...await this.node.storage.getMessages(linkId), ...removals().map(r => removalRow(linkId, r))],
+        read: async () => [...await this.node.storage.getMessages(linkId), ...removals().map(r => removalRow(linkId, r)), ...kept().map(k => keptEditRow(linkId, k))],
         rows: async ids => {
           const found = await this.node.storage.getMessagesById(linkId, ids);
-          return found.map((row, i) => { const removal = row ? undefined : removals().find(r => r.id === ids[i]); return row ?? (removal && removalRow(linkId, removal)); });
+          return found.map((row, i) => {
+            if (row) return row;
+            const removal = removals().find(r => r.id === ids[i]), edit = removal ? undefined : kept().find(k => k.id === ids[i]);
+            return removal ? removalRow(linkId, removal) : edit && keptEditRow(linkId, edit);
+          });
         },
         ready: () => {
           const live = this.node.links.get(linkId), link = live?.link;
@@ -1645,6 +1663,14 @@ export class ChatOps {
             await this.writeDeletions(linkId, { removals: live.stored.removals }, true);
             return;
           }
+          // An edit of a message deleted here confirmed (or given up on): nothing of the message is left here.
+          const kept = live?.stored.keptEdits?.find(k => k.id === messageId);
+          if (live && kept) {
+            if (kept.e !== seq) return;
+            live.stored = { ...live.stored, keptEdits: withoutKeptEdit(live.stored.keptEdits, messageId) };
+            await this.writeDeletions(linkId, { keptEdits: live.stored.keptEdits }, true);
+            return;
+          }
           const updated = await this.node.storage.patchMessage(linkId, messageId, current => {
             if (!current.edit?.pending || current.edit.seq !== seq) return null;
             const { pending: _done, ...edit } = current.edit;
@@ -1662,6 +1688,31 @@ export class ChatOps {
   }
 
 
+  /**
+   * An edit of mine the contact has not confirmed, of a message I delete here (`keptEdit`): it still goes, kept with the
+   * chat's row until confirmed or given up on (`engine/keptEdits.ts`). Told before the row goes, so a look of the edit
+   * queue in between reads the row or this.
+   */
+  private keepEdit(live: LiveLink, kept: KeptEdit): void {
+    live.stored = { ...live.stored, keptEdits: withKeptEdit(live.stored.keptEdits, kept) };
+    void this.writeDeletions(live.stored.id, { keptEdits: live.stored.keptEdits }).catch(() => {});
+    this.node.editsFor(live.stored.id).edited(kept.id);
+  }
+
+
+  /**
+   * A purge leaves none of a message's words here: an edit of it kept after a delete here (`keepEdit`) goes too, and
+   * off the DHT floor, so it never reaches the contact (as before it was kept).
+   */
+  private async dropKeptEdit(linkId: string, messageId: string): Promise<void> {
+    const live = this.node.links.get(linkId), kept = live?.stored.keptEdits?.find(k => k.id === messageId);
+    if (!live || !kept) return;
+    live.stored = { ...live.stored, keptEdits: withoutKeptEdit(live.stored.keptEdits, messageId) };
+    await this.writeDeletions(linkId, { keptEdits: live.stored.keptEdits });
+    if (!live.link || live.link.dhtHolds(kept.wireId)) await this.node.fileOps.withdrawFromFloor(live, kept.wireId);
+  }
+
+
   async retryMessage({ linkId, messageId }: { linkId: string; messageId: string }): Promise<void> {
     const live = this.node.links.get(linkId);
     if (!live?.stored.profile) throw new Error("Retry is only available for paired chat messages");
@@ -1672,7 +1723,7 @@ export class ChatOps {
       if (!this.node.deviceOps.holdingFor(live)) throw new Error("Held messages need S3 storage (Profile → Backups) and a contact that allows them.");
       await this.node.storage.updateDelivery(linkId, messageId, "sending");
       await this.node.messagesChanged(linkId, [messageId]);
-      const item = message.file ? { kind: "file" as const, id: message.file.id.slice(`${linkId}-out-`.length), ref: message.file.id, bytes: message.file.size }
+      const item = message.file ? { kind: "file" as const, id: message.file.id.slice(`${linkId}-out-`.length), ref: message.file.id, bytes: heldFileBytes(message.file) }
         : message.paymentId ? { kind: "pay-req" as const, id: message.paymentId, ref: message.paymentId, bytes: 1024 }
         : { kind: "text" as const, id: message.wireId ?? messageId.replace(/^me_/, ""), bytes: new TextEncoder().encode(message.text).length };
       await this.node.hold.hold(linkId, { ...item, messageId, timestamp: message.timestamp });
@@ -1868,7 +1919,7 @@ export class ChatOps {
     const { everyone, done } = this.deleting(at);
     await done;
     // A waiting file's offer leaves the floor after its row went (`forgetMessage`): a one-shot ends once it left.
-    await Promise.allSettled(this.node.fileOps.leavingFloor);
+    await Promise.allSettled(this.node.fileOps.leavingFloor.values());
     return { everyone };
   }
 
@@ -1918,6 +1969,9 @@ export class ChatOps {
     const edits = this.node.editsFor(linkId);
     edits.edited(messageId);
     void edits.flush().catch(() => {});
+    // A waiting file's offer leaves the DHT floor after its row went (`forgetMessage`), its removal already on its way:
+    // the delete answers once it left, as before, so a one-shot that ends with this answer leaves no offer there.
+    if (message.file?.id.startsWith(out)) await this.node.fileOps.leavingFloor.get(message.file.id.slice(out.length))?.catch(() => {});
     return { error: null };
   }
 
@@ -1988,7 +2042,7 @@ export class ChatOps {
   }
 
 
-  writeDeletions(linkId: string, patch: Pick<Partial<StoredLink>, "removals" | "deletedIds" | "removedRefs" | "pendingEdits" | "pendingOutbox" | "pendingCardsDue" | "unresolvedQuotes" | "unresolvedQuotesOverflowed">, relaxed = false): Promise<void> {
+  writeDeletions(linkId: string, patch: Pick<Partial<StoredLink>, "removals" | "keptEdits" | "deletedIds" | "removedRefs" | "pendingEdits" | "pendingOutbox" | "pendingCardsDue" | "unresolvedQuotes" | "unresolvedQuotesOverflowed">, relaxed = false): Promise<void> {
     const waiting = this.deletionWrites.get(linkId);
     if (waiting) { Object.assign(waiting.patch, patch); waiting.relaxed &&= relaxed; return waiting.done; }
     const entry = { patch: { ...patch } as Partial<StoredLink>, relaxed, done: Promise.resolve() };
@@ -2073,7 +2127,9 @@ export class ChatOps {
     // A text of mine still on the DHT floor, or an edit of it, leaves it (`withdrawDht`): the floor went on saying it for
     // minutes to a contact whose removal never goes there, and the chat's row kept its words. Awaited last, once the row
     // is gone: the floor's queue may hold a read of the away contact's mailbox (3 to 10 s), which the row waited out.
-    const withdrawn = message?.sender === "me" && message.wireId && (!live.link || live.link.dhtHolds(message.wireId)) ? this.node.fileOps.withdrawFromFloor(live, message.wireId) : undefined;
+    // Not one the contact has whose edit it has not confirmed (a delete here): that edit still goes, there too (`keptEdits`).
+    const keep = !removed && !live.stored.group ? keptEdit(message) : undefined;
+    const withdrawn = !keep && message?.sender === "me" && message.wireId && (!live.link || live.link.dhtHolds(message.wireId)) ? this.node.fileOps.withdrawFromFloor(live, message.wireId) : undefined;
     // A row of the contact's in the joined line's words that goes here was stored first: no later one is that line.
     if (message && contactJoinRow(message) && !live.stored.group && !live.stored.peerSpoke) {
       this.node.contactSpoke.add(live);
@@ -2106,6 +2162,7 @@ export class ChatOps {
       await removeStored(message.file.id);
       this.node.transfers.delete(message.file.id);
     }
+    if (keep) this.keepEdit(live, keep);
     await this.node.storage.deleteMessage(linkId, messageId);
     // The line of a payment of mine gone: ecash not taken yet is offered back on the Wallet page (`sentWithoutLine`).
     if (message?.sender === "me" && message.paymentId) this.node.walletOps.awaitingSoon();
@@ -2227,10 +2284,12 @@ export class ChatOps {
   /**
    * The replies of a chat or a group that quote `message`, gone here, lose its line now, not at the sweep that comes
    * within `QUOTE_SWEEP_MS` (or never, for a delete here): the CLI's `message delete --purge`, before the store folds.
-   * Purges of one chat at once share its reads (`QuotePurges`).
+   * Purges of one chat at once share its reads (`QuotePurges`). An edit of it kept to go after a delete here goes too
+   * (`dropKeptEdit`): a purge leaves none of its words in the chat's row.
    */
   async forgetQuotesOf(message: StoredMessage): Promise<void> {
     await this.quotePurges.purge(message.linkId, message.id, replyRef(message));
+    await this.dropKeptEdit(message.linkId, message.id);
     // A group's saved state, without the frame it kept of the message (`Groups.removed`), written now: saved within a
     // second otherwise, after the fold, which kept the state before it.
     if (message.linkId.startsWith("group:")) await this.node.groups.flush();
@@ -2845,12 +2904,12 @@ export class ChatOps {
   /**
    * At the start, before anything reads a history: received rows an earlier version stored under a time that has not
    * come yet take a place before now (`settleAhead`). One row is read when nothing is ahead, which is every start but
-   * the first after the update.
+   * the first after the update. Answers the newest row's time once settled (0: none), for a chat left unstarted.
    */
-  async settleHistory(linkId: string): Promise<void> {
+  async settleHistory(linkId: string): Promise<number> {
     const now = Date.now();
     const newest = (await this.node.storage.getMessagePage(linkId, { limit: 1 })).messages[0];
-    if (!newest || newest.timestamp <= now) return;
+    if (!newest || newest.timestamp <= now) return newest?.timestamp ?? 0;
     const tail: StoredMessage[] = [];
     for (let before: { timestamp: number; id: string } | undefined; ;) {
       const page = await this.node.storage.getMessagePage(linkId, { limit: CHAT_BOOT_WINDOW, before });
@@ -2860,6 +2919,7 @@ export class ChatOps {
       before = { timestamp: oldest.timestamp, id: oldest.id };
     }
     for (const row of settleAhead(tail, now)) await this.node.storage.putMessage(row);
+    return (await this.node.storage.getMessagePage(linkId, { limit: 1 })).messages[0]?.timestamp ?? 0;
   }
 
 
@@ -2952,10 +3012,11 @@ export class ChatOps {
   /**
    * A chat stored before `peerSpoke` was kept, as the engine starts: the contact's oldest row left there in the joined
    * line's words is that line (as it was drawn before), and no later row of theirs is. Done once: the chat is marked.
-   * When `more` is true (older history precedes `messages`), walks oldest-first via `getMessagePageAfter`.
+   * When `more` is true (older history precedes `messages`), walks oldest-first via `getMessagePageAfter`: once, a walk
+   * that found none marks the chat (`joinLooked`).
    */
   async settleJoinLine(stored: StoredLink, messages: StoredMessage[], more = false): Promise<StoredLink> {
-    if (stored.peerSpoke || stored.group) return stored;
+    if (stored.peerSpoke || stored.group || (more && stored.joinLooked)) return stored;
     let first: StoredMessage | undefined;
     if (!more) {
       const at = messages.findIndex(contactJoinRow);
@@ -2969,7 +3030,13 @@ export class ChatOps {
         after = { timestamp: last.timestamp, id: last.id };
       }
     }
-    if (!first) return stored;
+    if (!first) {
+      if (!more) return stored;
+      // Their line coming later is taken as it is stored (`firstContactRow`), one synced from my other device at the next
+      // start (`contactRowSynced`).
+      await this.node.storage.patchLink(stored.id, { joinLooked: 1 }, true);
+      return { ...stored, joinLooked: 1 };
+    }
     if (!first.joinLine) {
       await this.node.storage.patchMessage(stored.id, first.id, () => ({ joinLine: true }));
       const inWindow = messages.findIndex(m => m.id === first!.id);
@@ -2977,6 +3044,18 @@ export class ChatOps {
     }
     await this.node.storage.patchLink(stored.id, { peerSpoke: true });
     return { ...stored, peerSpoke: true };
+  }
+
+
+  /**
+   * A row of a 1:1 chat stored from my other device, not through `storeNewMessage`: the contact's in the joined line's
+   * words, in a chat looked through already (`settleJoinLine`), has it looked through again at the next start.
+   */
+  async contactRowSynced(linkId: string, message: StoredMessage): Promise<void> {
+    const live = this.node.links.get(linkId);
+    if (!live?.stored.joinLooked || live.stored.peerSpoke || !contactJoinRow(message)) return;
+    live.stored = { ...live.stored, joinLooked: undefined };
+    await this.node.storage.patchLink(linkId, { joinLooked: undefined });
   }
 
 

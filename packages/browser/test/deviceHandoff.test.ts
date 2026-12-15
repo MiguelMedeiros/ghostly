@@ -849,7 +849,7 @@ describe("storage that refuses a write", () => {
   });
 
   it("a copy that stopped (pieces lost, no confirmation) goes on: the taker says what it holds again, and the file arrives whole", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], shouldAdvanceTime: true });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"], shouldAdvanceTime: true });
     const w = world();
     const file = w.profile.add("big", bytesOf(HANDOFF_PIECE_BYTES * 30));
     let pieces = 0;
@@ -925,6 +925,69 @@ describe("a copy that stops (WISP 06 § States and events)", () => {
     expect(w.giver.view()!.failure).toBe("stalled");
     expect(w.giverRecords.record.state).toBe("active");
     expect(w.takerRecords.record.state).toBe("standby");
+  });
+
+  it("the device clock set back an hour while the link is up and no piece is confirmed: the giver still pauses after about a minute, not an hour later", async () => {
+    vi.useFakeTimers({ ...FAKE, toFake: [...FAKE.toFake] });
+    const w = world();
+    w.profile.add("big", bytesOf(HANDOFF_PIECE_BYTES * 40));
+    // After a few confirmations the taker's word no longer arrives (its "what I hold" too, which would start a new run);
+    // the link stays up.
+    let acks = 0, silent = false;
+    w.link.meddle = (from, frame) => {
+      if (from === B && frame.t === "handoff-ack" && ++acks > 3) silent = true;
+      return from === B && silent && (frame.t === "handoff-ack" || frame.t === "handoff-have") ? null : frame;
+    };
+    await w.taker.pull(PASSWORD);
+    await until(() => silent);
+    await settle();
+    expect(w.giver.view()?.step).toBe("copying");
+    // An NTP step, or a clock that ran ahead set right by hand: the device clock goes back an hour.
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    // The wait counts on the monotonic clock from the last confirmation (one check every `stallMs / 4`).
+    await vi.advanceTimersByTimeAsync(HANDOFF_TIMINGS.stallMs + HANDOFF_TIMINGS.stallMs / 2 + 5_000);
+    await settle();
+    expect(w.link.live).toBe(true);
+    expect(w.giver.view()?.step).toBe("paused");
+  });
+
+  it("the device clock set back an hour while the link is up and no piece arrives: the taker still says what it holds again after about a minute", async () => {
+    vi.useFakeTimers({ ...FAKE, toFake: [...FAKE.toFake] });
+    const w = world();
+    w.profile.add("big", bytesOf(HANDOFF_PIECE_BYTES * 40));
+    // After a few pieces none arrives any more; the link stays up.
+    let pieces = 0;
+    w.link.meddle = (from, frame) => (from === A && frame.t === "handoff-data" && ++pieces > 3 ? null : frame);
+    await w.taker.pull(PASSWORD);
+    await until(() => pieces > 3);
+    await settle();
+    const haves = w.link.count("handoff-have", B);
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    // The wait counts on the monotonic clock from the last piece (one check every `idleMs / 2`), and ends before `stuckMs`.
+    await vi.advanceTimersByTimeAsync(HANDOFF_TIMINGS.idleMs + HANDOFF_TIMINGS.idleMs / 2 + 10_000);
+    await settle();
+    expect(w.link.live).toBe(true);
+    expect(w.taker.view()?.step).toBe("copying");
+    expect(w.link.count("handoff-have", B)).toBeGreaterThan(haves);
+  });
+
+  it("the device clock set forward an hour while the link is up and pieces stop being confirmed: the giver does not pause at the next check", async () => {
+    vi.useFakeTimers({ ...FAKE, toFake: [...FAKE.toFake] });
+    const w = world();
+    w.profile.add("big", bytesOf(HANDOFF_PIECE_BYTES * 40));
+    let acks = 0, silent = false;
+    w.link.meddle = (from, frame) => {
+      if (from === B && frame.t === "handoff-ack" && ++acks > 3) silent = true;
+      return from === B && silent && (frame.t === "handoff-ack" || frame.t === "handoff-have") ? null : frame;
+    };
+    await w.taker.pull(PASSWORD);
+    await until(() => silent);
+    await settle();
+    expect(w.giver.view()?.step).toBe("copying");
+    vi.setSystemTime(Date.now() + 60 * 60_000);
+    await vi.advanceTimersByTimeAsync(HANDOFF_TIMINGS.stallMs / 4 + 1_000);
+    await settle();
+    expect(w.giver.view()?.step).toBe("copying");
   });
 
   /** A bundle as the app makes it: its head says when it was made, so no two are the same bytes. */
@@ -1039,6 +1102,40 @@ describe("a copy that stops (WISP 06 § States and events)", () => {
     await w.giver.resume();
     expect(w.giver.view()).toMatchObject({ role: "giver", step: "failed", failure: "stalled", key: B, device: "Phone" });
     expect(w.giverRecords.record.handoff).toBeUndefined();
+  });
+
+  it("pass 2 cannot read the frozen profile: the giver cancels, goes back to active at once, and says failed after reload", async () => {
+    const w = world();
+    w.profile.add("f1", bytesOf(100));
+    await w.taker.pull(PASSWORD);
+    await until(() => w.quiesced.length === 1);
+    expect(w.giverRecords.record.state).toBe("releasing");
+    w.profile.bundle = async () => { throw new Error("The database could not be read"); };
+    await reloadGiver(w);
+    await until(() => w.activeAgain === 1 && w.taker.view()?.step === "failed");
+    expect(w.taker.view()!.failure).toBe("failed");
+    expect(w.link.sent.find((s) => s.from === A && s.frame.t === "handoff-cancel")?.frame).toMatchObject({ why: "failed" });
+    expect(w.giverRecords.record.state).toBe("active");
+    expect(w.takerRecords.record.state).toBe("standby");
+
+    w.giver.stop();
+    w.giver = w.makeGiver("active");
+    await w.giver.resume();
+    expect(w.giver.view()).toMatchObject({ role: "giver", step: "failed", failure: "failed", key: B, device: "Phone" });
+    expect(w.giverRecords.record.handoff).toBeUndefined();
+  });
+
+  it("pass 1 cannot read a file: the giver tells the taker at once instead of leaving it to time out", async () => {
+    const w = world();
+    w.profile.add("f1", bytesOf(1_000));
+    w.profile.read = async () => { throw new Error("The file could not be read"); };
+    await w.taker.pull(PASSWORD);
+    await until(() => w.giver.view()?.step === "failed" && w.taker.view()?.step === "failed");
+    expect(w.giver.view()!.failure).toBe("failed");
+    expect(w.taker.view()!.failure).toBe("failed");
+    expect(w.link.sent.find((s) => s.from === A && s.frame.t === "handoff-cancel")?.frame).toMatchObject({ why: "failed" });
+    expect(w.giverRecords.record.state).toBe("active");
+    expect(w.quiesced).toHaveLength(0);
   });
 });
 
@@ -1738,6 +1835,81 @@ describe("pass 2 and the release", () => {
     await until(() => w.reloads === 1);
     const pass2 = w.link.sent.filter((s) => s.frame.t === "handoff-manifest" && s.frame.pass === 2).flatMap((s) => readHandoffManifest(s.frame)!.parts.map((p) => p[0]));
     expect(pass2.sort()).toEqual(["db/peer", `file/${late.sha256}`].sort());
+  });
+
+  /** The profile's file `gone` is deleted (a chat or a message deleted, here or for everyone) as the first piece of `first` is read in pass 1. */
+  function deleteDuringPass1(w: World, first: string, gone: string): void {
+    const read = w.profile.read.bind(w.profile);
+    let deleted = false;
+    w.profile.read = async (id, offset, length) => {
+      if (id === first && !deleted) { deleted = true; w.profile.files_.delete(gone); }
+      return read(id, offset, length);
+    };
+  }
+
+  /** `fullPull`, said as soon as the giver fails instead of waiting out the pass. */
+  async function pullThrough(w: World): Promise<void> {
+    await w.taker.pull(PASSWORD);
+    await until(() => w.quiesced.length === 1 || w.giver.view()?.step === "failed");
+    expect(w.giver.view()?.failure).toBeUndefined();
+    await reloadGiver(w);
+    await until(() => w.reloads === 1);
+    await reloadTaker(w);
+    await until(() => w.reloads === 2);
+  }
+
+  it("a file deleted while pass 1 runs is left out, and the move goes on", async () => {
+    const w = world();
+    w.profile.add("a-first", bytesOf(HANDOFF_PIECE_BYTES * 3));
+    const gone = w.profile.add("b-deleted", bytesOf(2_000));
+    const kept = w.profile.add("c-kept", bytesOf(2_000));
+    deleteDuringPass1(w, "a-first", "b-deleted");
+    // It was "That file is not on this device" from the source: the giver failed at once and said nothing, and the taker
+    // was told the move was cancelled a minute later.
+    await pullThrough(w);
+    expect(w.link.count("handoff-cancel")).toBe(0);
+    expect(w.giverRecords.record.state).toBe("standby");
+    const restored = w.storage.spaces.get(w.takerRecords.record.profile!)!.restored!;
+    expect(restored.files.map((file) => file.id).sort()).toEqual(["a-first", "c-kept"]);
+    expect(restored.files.find((file) => file.id === "c-kept")!.sha256).toBe(kept.sha256);
+    // What was begun for it here is not kept in the staged profile.
+    expect(w.storage.spaces.get(w.takerRecords.record.profile!)!.files.has("b-deleted")).toBe(false);
+    // Pass 2 is made from the frozen profile, which no longer has it.
+    const pass2 = w.link.sent.filter((s) => s.frame.t === "handoff-manifest" && s.frame.pass === 2).flatMap((s) => readHandoffManifest(s.frame)!.parts.map((p) => p[0]));
+    expect(pass2).not.toContain(`file/${gone.sha256}`);
+  });
+
+  it("a file still in the profile that cannot be read fails the move, as before: it is not left out", async () => {
+    const w = world();
+    w.profile.add("a-first", bytesOf(2_000));
+    w.profile.read = async () => { throw new Error("The disk did not answer"); };
+    await w.taker.pull(PASSWORD);
+    await until(() => w.giver.view()?.step === "failed");
+    expect(w.giver.view()?.failure).toBe("failed");
+    expect(w.quiesced).toHaveLength(0);
+  });
+
+  it("a deleted record whose bytes another record still has is sent from that one", async () => {
+    const w = world();
+    w.profile.add("a-first", bytesOf(HANDOFF_PIECE_BYTES * 3));
+    // One file in two chats: its part is read under the last record of it, and that chat is deleted.
+    const bytes = bytesOf(5_000);
+    const twin = w.profile.add("b-twin-kept", bytes);
+    w.profile.add("c-twin-deleted", bytes);
+    deleteDuringPass1(w, "a-first", "c-twin-deleted");
+    const reads: string[] = [];
+    const read = w.profile.read.bind(w.profile);
+    w.profile.read = async (id, offset, length) => { reads.push(id); return read(id, offset, length); };
+    await pullThrough(w);
+    expect(reads).toContain("c-twin-deleted");
+    expect(w.link.count("handoff-cancel")).toBe(0);
+    const restored = w.storage.spaces.get(w.takerRecords.record.profile!)!.restored!;
+    expect(restored.files.map((file) => file.id).sort()).toEqual(["a-first", "b-twin-kept"]);
+    expect(w.storage.spaces.get(w.takerRecords.record.profile!)!.files.get("b-twin-kept")).toEqual(bytes);
+    expect(restored.files.find((file) => file.id === "b-twin-kept")!.sha256).toBe(twin.sha256);
+    // Whole by the end of pass 1: not sent again while the giver is frozen.
+    const pass2 = w.link.sent.filter((s) => s.frame.t === "handoff-manifest" && s.frame.pass === 2).flatMap((s) => readHandoffManifest(s.frame)!.parts.map((p) => p[0]));
+    expect(pass2).toEqual(["db/peer"]);
   });
 
   it("a taker that heard no release asks again, and the giver on standby sends the same release", async () => {
