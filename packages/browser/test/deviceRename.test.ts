@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { fromBase64Url, identityFromSeed, readTurnPacket, sign, toBase64Url, turnKeys, type Identity, type TurnRecord } from "@ghostly/core";
+import { fromBase64Url, identityFromSeed, readTurnPacket, sign, toBase64Url, turnKeys, turnName, type Identity, type TurnRecord } from "@ghostly/core";
 import { amend, firstRecord, transition, type DevicePatch, type DeviceRecord, type StoredDeviceState } from "../src/devices/state";
 import { TurnKeeper, type TurnStore } from "../src/devices/turn";
-import { RenameRefusal, renameDevice, renamedDeviceName } from "../src/devices/rename";
+import { RenameRefusal, distinctDeviceName, renameDevice, renamedDeviceName } from "../src/devices/rename";
 import { deviceSetView } from "../src/devices/links";
 import { FakeTurnNetwork } from "./helpers/turnNetwork";
 // covers: devices.screens
@@ -134,6 +134,17 @@ describe("renaming a device", () => {
     expect(renamedDeviceName("Mãe 👩‍💻")).toBe("Mãe 👩‍💻");
     expect(renamedDeviceName("می‌خوام")).toBe("می‌خوام");
     expect(() => renamedDeviceName(42)).toThrow(RenameRefusal);
+  });
+
+  it("a name another device has gets a number, and a name of one emoji too long to sit beside it becomes Device 2", () => {
+    expect(distinctDeviceName("Linux app", ["Linux app"])).toBe("Linux app 2");
+    expect(distinctDeviceName("A".repeat(16), ["A".repeat(16)])).toBe(`${"A".repeat(14)} 2`);
+    const flag = "\u{1F3F3}️‍⚧️";
+    expect(turnName(flag)).toBe(flag);
+    const joined = distinctDeviceName(flag, [flag]);
+    expect(joined).toBe("Device 2");
+    expect(turnName(joined)).toBe(joined);
+    expect(distinctDeviceName(flag, [flag, "Device 2"])).toBe("Device 3");
   });
 
   it("refuses a joiner or a variation selector that joins nothing: the name would look like one it is not", () => {

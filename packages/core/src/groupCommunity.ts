@@ -1016,7 +1016,8 @@ export interface CommunityState {
   nicks: Record<string, string>;
   /**
    * Member → the time of the frame its name in `nicks` came from, or of the moment an edge last said it (`setNick`): a
-   * name from an older frame is not taken. Absent in older states.
+   * name from an older frame is not taken. A time past `COMMUNITY_LIMITS.lastingAheadMs` ahead of my clock is kept, but
+   * gives way to a frame within it. Absent in older states.
    */
   nickAt?: Record<string, number>;
   /** Recent frames from everyone (mine included), oldest first. */
@@ -2772,6 +2773,21 @@ export class CommunitySession {
     });
   }
 
+  /** What `followAfterLeave` brings back (the secret of the epoch I left in), for the app to keep while it follows. */
+  get leftKept(): { h: string; s: string } | undefined { return this.following ? this.leftSecret : undefined; }
+
+  /**
+   * A community I left and followed (`leave(true)`), on the app's next start: it follows its chain again from what the
+   * app kept of it, with the secret of the epoch I left in (`leftKept`), as `followAfterLeave` does.
+   */
+  resumeFollowing(kept: { h: string; s: string } | undefined): Promise<void> {
+    return this.serialize(async () => {
+      if (this.state.status !== "left") return;
+      this.following = true;
+      this.leftSecret = kept;
+    }).then(() => this.followAfterLeave());
+  }
+
   /**
    * After I left, a chain that names me the admin (a hand-over that crossed my leave): the role goes on to
    * `pick(<the member who handed it to me>)` with a `role` commit of mine, as an admin's leave hands it. Who handed it is
@@ -3562,9 +3578,13 @@ export class CommunitySession {
     if ([text !== undefined, isObject(parsed.x), isObject(parsed.p)].filter(Boolean).length !== 1) return false;
     const nick = typeof parsed.nick === "string" ? sanitizeNick(parsed.nick) : undefined;
     // Only from a frame newer than the one the name I hold came from: a catch-up's older message, or one said again
-    // under a newer commit, never brings back a name the member changed since.
+    // under a newer commit, never brings back a name the member changed since. A time further ahead of my clock than
+    // `COMMUNITY_LIMITS.lastingAheadMs` (as for `keepLasting`) still orders that member's frames, but gives way to a frame
+    // within it: the member's clock was set right.
+    const nickBound = (this.hooks.clock?.() ?? Date.now()) + COMMUNITY_LIMITS.lastingAheadMs;
+    const nickAt = this.state.nickAt?.[raw.s] ?? 0;
     let renamed = false;
-    if (nick && raw.ts > (this.state.nickAt?.[raw.s] ?? 0)) {
+    if (nick && (raw.ts > nickAt || (nickAt > nickBound && raw.ts <= nickBound))) {
       (this.state.nickAt ??= {})[raw.s] = raw.ts;
       if (this.state.nicks[raw.s] !== nick) { this.state.nicks[raw.s] = nick; renamed = true; this.hooks.changed(); }
     }

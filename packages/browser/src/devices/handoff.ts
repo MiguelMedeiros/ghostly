@@ -525,7 +525,8 @@ export class HandoffGiver {
 
   constructor(private readonly ports: GiverPorts) {
     this.now = ports.now ?? Date.now;
-    this.sender = new PartSender(this.now);
+    // The pause (`stallMs`) counts on the monotonic clock, so a step of the device clock neither holds it nor ends it.
+    this.sender = new PartSender(elapsed);
   }
 
   /**
@@ -1180,7 +1181,7 @@ export class HandoffGiver {
     // A list cut off as an earlier handoff stopped is not part of this one's.
     this.haveBuffer = emptyHave();
     this.offerHellos.clear();
-    this.sender = new PartSender(this.now);
+    this.sender = new PartSender(elapsed);
   }
 
   private reset(failure: HandoffFailure, refused = false): void {
@@ -1664,6 +1665,7 @@ export class HandoffTaker {
     await this.sendHave();
   }
 
+  /** When the last piece arrived, on the monotonic clock (`elapsed`): what the say-again wait counts from. */
   private lastDataAt = 0;
   /** When the giver last sent anything on this handoff. */
   private heardAt = 0;
@@ -1676,7 +1678,7 @@ export class HandoffTaker {
    */
   private watchIdle(): void {
     clearInterval(this.idleTimer);
-    this.lastDataAt = this.now();
+    this.lastDataAt = elapsed();
     this.heard();
     this.idleTimer = setInterval(() => void this.exclusive(async () => {
       // The last frame dated again from the monotonic time since: a step of the device clock either way since then
@@ -1692,8 +1694,8 @@ export class HandoffTaker {
         return;
       }
       const waiting = [...this.incoming.values()].some((part) => !part.done);
-      if (!waiting || !this.peer || !this.ports.links.live(this.peer) || this.now() - this.lastDataAt < HANDOFF_TIMINGS.idleMs) return;
-      this.lastDataAt = this.now();
+      if (!waiting || !this.peer || !this.ports.links.live(this.peer) || elapsed() - this.lastDataAt < HANDOFF_TIMINGS.idleMs) return;
+      this.lastDataAt = elapsed();
       await this.sendHave();
     }), HANDOFF_TIMINGS.idleMs / 2);
   }
@@ -1801,7 +1803,7 @@ export class HandoffTaker {
     // so the giver goes on with this session's key. A piece that opens and is not the part is caught by its digest.
     if (!piece) { await this.sayAgain(); return; }
     if (part.got + piece.length > part.size) { await this.badPart(part); return; }
-    this.lastDataAt = this.now();
+    this.lastDataAt = elapsed();
     // A write that fails (the disk is full, storage was taken away) ends the handoff at once, said to both screens.
     try { if (part.id) await this.staging!.append(part.id, part.got, piece); else part.chunks!.push(piece); }
     catch { await this.noRoom(); return; }

@@ -2,12 +2,13 @@ import { execFile } from "node:child_process";
 import { openAsBlob } from "node:fs";
 import { access, constants, copyFile, link, open, rename, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
-import { GROUP_FILE_LIMITS, HOLD_LIMITS, LIMITS, NO_PICTURE_METADATA, NO_AUDIO_METADATA, NO_VIDEO_METADATA, PLAYABLE_AUDIO, VOICE_LIMITS, baseMime, claimedTime, parseVoiceMeta, randomBytes, readImageMeta, sanitizeFileName, sanitizeMime, toBase64Url, voiceDownloadName, withoutAudioMetadata, withoutPictureMetadata, withoutVideoMetadata, type VoiceMeta } from "@ghostly/core";
+import { GROUP_FILE_LIMITS, LIMITS, NO_PICTURE_METADATA, NO_AUDIO_METADATA, NO_VIDEO_METADATA, PLAYABLE_AUDIO, VOICE_LIMITS, baseMime, claimedTime, holdsFile, parseVoiceMeta, randomBytes, readImageMeta, sanitizeFileName, sanitizeMime, toBase64Url, voiceDownloadName, withoutAudioMetadata, withoutPictureMetadata, withoutVideoMetadata, type VoiceMeta } from "@ghostly/core";
 import { FILE_BYTES_STEP, fileBytes, fileBytesOf, type FileBytes } from "@ghostly/browser/shared/fileBytes";
 import { fileStore, type StoredFile } from "@ghostly/browser/shared/idb";
 import { endedFileTransfer, removeStored, waitingGroupFile } from "@ghostly/browser/shared/storedFiles";
 import type { EngineState, FileTransferView, GroupView, LinkView, MessageFile, StoredMessage } from "@ghostly/browser/shared/types";
 import { groupFileId } from "@ghostly/browser/engine/groupFiles";
+import { BLOCKED_FILE } from "@ghostly/browser/engine/fileDesk";
 import { childEnv } from "./childEnv";
 import { bool, chatOf, chatOrGroup, findChatOrGroup, given, groupById, groupPrefixed, keptForJoin, list, noFile, nobodyJoined, node, num, oneOf, oneShotWaits, sentAt, state, str, waitForState, type ApiContext, type Method, type Params } from "./apiKit";
 import { dhtOnlyOf, groupSendRefused, notHere } from "./api";
@@ -102,7 +103,7 @@ function stageWords(transfer: FileTransferView, dhtOnly?: string): string {
     case "waiting": return transfer.note ?? dhtOnly ?? "waiting for a connection to the contact";
     case "asking": return transfer.direction === "in" ? "waiting for you to take it (file accept)" : "waiting for the contact to take it";
     case "queued": return "waiting its turn";
-    case "paused": return transfer.pausedBy === "peer" ? "paused by the contact" : "paused here (file resume)";
+    case "paused": return transfer.blocked ? "held: you blocked this contact (unblock them to receive it)" : transfer.pausedBy === "peer" ? "paused by the contact" : "paused here (file resume)";
     case "verifying": return "every byte here, checking it";
     default: return String(transfer.stage);
   }
@@ -120,12 +121,13 @@ function withWaitingFor(transfer: FileTransferView | undefined): (FileTransferVi
 /**
  * Why a file in a 1:1 chat waits however long a command waits for it (waitNotice.ts `fileWaitsNote`), or undefined: the
  * chat is on the DHT only, and a file goes on a live session only. Read as the chat is now. `ref`: how the commands it
- * names call the chat. A chat nobody joined says that instead (`keptForJoin`). One that holds a file of `size` for the
- * contact (WISP 404, on the DHT only too) sends it without a live session, as node.ts `sendFile` decides: nothing said.
+ * names call the chat. A chat nobody joined says that instead (`keptForJoin`). One that holds the file for the contact
+ * (WISP 404, on the DHT only too) sends it without a live session, as fileOps.ts `sendFile` decides by the same rule
+ * (`holdsFile`, a video's poster counted): nothing said.
  */
-function fileWaitsLive(ctx: ApiContext, linkId: string, ref: string, size: number): string | undefined {
+function fileWaitsLive(ctx: ApiContext, linkId: string, ref: string, file: { size: number; video?: { poster?: string } }): string | undefined {
   const link = node(ctx).chatView(linkId);
-  if (link?.textDelivery === "hold" && size <= HOLD_LIMITS.maxBundleBytes - 4096) return undefined;
+  if (link?.textDelivery === "hold" && holdsFile(file)) return undefined;
   return link && !nobodyJoined(link) ? fileWaitsNote(dhtOnlyOf(link, ctx), ref) : undefined;
 }
 
@@ -134,9 +136,9 @@ function fileWaitsLive(ctx: ApiContext, linkId: string, ref: string, size: numbe
  * is kept in the chat, going on as a text does (waits.ts), said so with its ids. In a chat on the DHT only it does not go
  * by itself: said why, and what ends it (`fileWaitsLive`). Anything else is the error as it was.
  */
-export function fileKept(ctx: ApiContext, error: unknown, at: { linkId: string; ref: string; messageId: string; file: { id: string; size: number } }): unknown {
+export function fileKept(ctx: ApiContext, error: unknown, at: { linkId: string; ref: string; messageId: string; file: { id: string; size: number; video?: { poster?: string } } }): unknown {
   if (!(error instanceof CliError) || error.code !== "timeout") return error;
-  const note = fileWaitsLive(ctx, at.linkId, at.ref, at.file.size);
+  const note = fileWaitsLive(ctx, at.linkId, at.ref, at.file);
   // Said already where the transfer stands (`file wait`'s timeout), it is not said twice.
   const why = !note ? ` and ${goesOn(ctx, at.linkId)}` : error.message.includes(note) ? "" : `. ${note}`;
   return new CliError("timeout", `${error.message}. It is kept here${why}`, { ...error.details, chat: at.linkId, messageId: at.messageId, file: at.file.id });
@@ -441,7 +443,8 @@ export async function waitForFile(ctx: ApiContext, params: Params, stopping?: Ab
   };
   const transfer = await waitForState(ctx, (s) => ended(s.transfers[fileId]), ms, `file ${fileId} to arrive`, stopping, () => ended(transferOf(ctx, fileId))).catch((error: unknown) => {
     const now = transferOf(ctx, fileId);
-    const note = now?.stage === "waiting" && "chat" in where ? fileWaitsLive(ctx, linkId, ref ?? linkId, now.size) : undefined;
+    // Held or not as the engine chose it: the transfer has only the size, the file's record its video's poster.
+    const note = now?.stage === "waiting" && "chat" in where ? fileWaitsLive(ctx, linkId, ref ?? linkId, { size: now.size, video: stored?.metadata?.video }) : undefined;
     if (error instanceof CliError && error.code === "timeout" && now) throw new CliError("timeout", `${error.message} (${now.transferred} of ${now.size} bytes${now.stage ? `, ${stageWords(now, note)}` : ""})`, { file: fileId, transferred: now.transferred, size: now.size, stage: now.stage ?? null, ...(error.details?.reason ? { reason: error.details.reason } : {}) });
     throw error;
   });
@@ -675,6 +678,11 @@ export const FILE_METHODS: Record<string, Method> = {
     }
     // Paused by the contact: only their resume moves it. The engine takes these and does nothing, and it stays paused.
     const view = transferOf(ctx, fileId);
+    // Still coming from a contact blocked here: held where it stands, nothing of it is said to them (the engine refuses
+    // these too). Before, it answered as if the file went on (exit 0), and it stayed under way for good.
+    if ((action === "accept" || action === "resume" || action === "request") && view?.blocked && view.direction === "in") {
+      throw new CliError("refused", BLOCKED_FILE, { reason: "blocked" });
+    }
     if ((action === "resume" || action === "request" || action === "resend") && view?.stage === "paused" && view.pausedBy === "peer") {
       throw new CliError("refused", "Paused by the contact: it goes on when they resume it");
     }
