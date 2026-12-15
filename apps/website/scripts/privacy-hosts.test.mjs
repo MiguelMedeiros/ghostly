@@ -75,3 +75,11 @@ test("the privacy page and /developers name every resolver a domain lookup may a
     assert.deepEqual([...at].sort((a, b) => a - b), at, `${file} names the resolvers in the order they are asked: "${sentence}"`);
   }
 });
+
+test("the privacy page names the wallet services contacted before the wallet is opened", () => {
+  const wallets = read("apps/website/app/privacy/page.tsx").split("<Term>Wallets.</Term>")[1].split("</li>")[0].replace(/\s+/g, " ");
+  for (const service of ["Cashu", "ethereum.publicnode.com", "Spark", "Breez", "Spark operators", "Lightspark"]) {
+    assert.ok(wallets.includes(service), `missing first-run service: ${service}`);
+  }
+  assert.match(wallets, /before you open/i);
+});
