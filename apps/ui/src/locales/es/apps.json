@@ -100,6 +100,7 @@
     "storageInfo": "Ghostly guarda los archivos de cada app en este dispositivo. Las ventanas privadas, como la Navegación privada de Safari, no lo permiten, y un disco lleno también lo impide.",
     "storeChanged": "Cambió de dónde recibe esta app sus actualizaciones. Revísala de nuevo antes de instalarla.",
     "storeKey": "Esa tienda está firmada con otra clave.",
+    "takenDownNext": "Esa versión fue retirada. El enlace tiene ahora otra: revísala antes de instalarla.",
     "tooLarge": "Demasiado grande.",
     "unlistedVersion": "El enlace tiene una versión que esta tienda aún no lista.",
     "updateFilesGone": "Los archivos de la actualización ya no están. Ghostly los vuelve a buscar en la próxima comprobación.",
