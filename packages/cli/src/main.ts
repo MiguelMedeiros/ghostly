@@ -2171,7 +2171,8 @@ async function callPipeCommand(argv: string[]): Promise<void> {
  * The command's words when the line asks for help (`help <words>`, or `--help`/`--help=true`/`-h` before any `--`), else
  * null. `--help=false` asks for none: the command runs. A `-h` or `--help` that is an option's value, as the parser
  * reads it (`profile set --name --help`, `edit … --text "$NEW"`), asks for none either: it printed the help with exit 0
- * and changed nothing.
+ * and changed nothing. A `help` line takes the global options and its topic's own: any other option, or a global one
+ * with no value, is a usage error (thrown).
  */
 function helpAsked(argv: readonly string[]): string[] | null {
   const end = argv.indexOf("--");
@@ -2185,7 +2186,37 @@ function helpAsked(argv: readonly string[]): string[] | null {
       if (!option) rest.push(head[i]);
       else if (option.type !== "boolean" && !head[i].includes("=")) i++;
     }
-    return words(rest);
+    const topic = words(rest);
+    // The rest of the line is parsed as every command's is: a global option with no value (`help -p`) or an unknown
+    // one (`help --jsn chat`) is a usage error, not the whole command list. The topic's own options stay its words:
+    // `help send --wait` is send's help, as `send --wait --help` is, and they name the option an unknown one meant.
+    const own = Object.fromEntries(Object.entries(optionsOf(topic)).filter(([name]) => !Object.hasOwn(GLOBAL_OPTIONS, name)));
+    const ownOption = (word: string) => {
+      if (globalOption(word)) return false;
+      if (/^-[^-]$/.test(word)) return Object.values(own).some((o) => o.short === word[1]);
+      const name = word.startsWith("--") ? word.slice(2).split("=")[0] : undefined;
+      return name !== undefined && (Object.hasOwn(own, name) || (name.startsWith("no-") && own[name.slice(3)]?.type === "boolean"));
+    };
+    // An own option's value is left out with it, taken as is even when it starts with `-` (`help send --reply -p` is
+    // send's help, as `send --reply -p --help` is), as the branch below skips it. A global option keeps its value the
+    // same way, as the topic loop above reads it: `help send -p --wait` is send's help for profile `--wait`.
+    const line: string[] = [];
+    for (let i = 1; i < head.length; i++) {
+      const word = head[i];
+      const global = globalOption(word);
+      if (global) {
+        line.push(word);
+        if (global.type !== "boolean" && !word.includes("=") && i + 1 < head.length) line.push(head[++i]);
+        continue;
+      }
+      if (!ownOption(word)) { line.push(word); continue; }
+      const option = word.startsWith("--") ? own[word.slice(2)] : Object.values(own).find((o) => o.short === word[1]);
+      if (!option || option.type === "boolean") continue;
+      if (option.optionalValue && !(i + 1 < head.length && head[i + 1] !== "" && Number.isFinite(Number(head[i + 1])))) continue;
+      i++;
+    }
+    parseArgs(line, own, undefined, { command: "help" });
+    return topic;
   }
   const options = optionsOf(words(head));
   for (let i = 0; i < head.length; i++) {
