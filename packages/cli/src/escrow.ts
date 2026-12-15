@@ -40,6 +40,20 @@ function requiredScopeLinkId(ctx: ApiContext, params: Params): string {
   return chatOrGroup(ctx, ref).linkId;
 }
 
+/**
+ * A spend's `feeRate` (release, refund, arbitrate, sweep), in sat/vB. One under the relay floor is refused as the engine
+ * refuses it (`refused`, `fee_below_relay_floor`), before the engine is asked anything; one that is not a number is a
+ * `bad_request`, as before.
+ */
+function spendFeeRate(params: Params): number | undefined {
+  if (params.feeRate === undefined) return undefined;
+  const floor = ESCROW_LIMITS.minRelaySatPerVb;
+  if (typeof params.feeRate === "number" && Number.isFinite(params.feeRate) && params.feeRate < floor) {
+    throw new CliError("refused", `feeRate must be >= ${floor} sat/vB`, { reason: "fee_below_relay_floor" });
+  }
+  return num(params, "feeRate", 1.2, { min: floor });
+}
+
 function toEscrowCliError(error: unknown): never {
   if (error instanceof CliError) throw error;
   if (error instanceof PlsEscrowError) {
@@ -50,7 +64,7 @@ function toEscrowCliError(error: unknown): never {
       "invalid_transition",
       "invalid_signature",
       "incomplete_signatures",
-      "fee_below_floor",
+      "fee_below_relay_floor",
       "fee_above_cap",
       "mismatched_outputs",
       "invalid_timelock",
@@ -285,7 +299,8 @@ export const ESCROW_METHODS: Record<string, Method> = {
   },
 
   async "escrow.fund"(ctx, params) {
-    // A misspelt `feeRate`, `autoApproveSats` or `waitApproval` is refused, naming it: dropped, the call went on with the default.
+    // A misspelt `maxFee`, `autoApproveSats` or `waitApproval` is refused, naming it: dropped, the call went on with the
+    // default. So is `feeRate`: the connected wallet prices the deposit, and a rate given here was never used.
     takesOnly(params, "escrow.fund");
     const id = str(params, "escrow", true);
     const linkId = optionalScopeLinkId(ctx, params);
@@ -296,7 +311,6 @@ export const ESCROW_METHODS: Record<string, Method> = {
         linkId,
         amountSats: params.amount !== undefined ? num(params, "amount", 0, { min: 1, whole: true }) : undefined,
         txHex: str(params, "txHex"),
-        feeRate: params.feeRate !== undefined ? num(params, "feeRate", 1.2, { min: 1 }) : undefined,
         allowSharedAddress: bool(params, "allowSharedAddress"),
         esploraUrl: str(params, "esplora"),
         ownerLinkId: str(params, "ownerChat"),
@@ -325,7 +339,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
         proposalId: str(params, "proposalId"),
         deliveryDigest: str(params, "deliveryDigest"),
         deliveryFileId: str(params, "deliveryFileId"),
-        feeRate: params.feeRate !== undefined ? num(params, "feeRate", 1.2, { min: 1 }) : undefined,
+        feeRate: spendFeeRate(params),
         maxFeePercent: params.maxFeePercent !== undefined ? num(params, "maxFeePercent", 10, { min: 0.1, max: 10 }) : undefined,
         esploraUrl: str(params, "esplora"),
         ownerLinkId: str(params, "ownerChat"),
@@ -351,7 +365,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
         id,
         linkId,
         proposalId: str(params, "proposalId"),
-        feeRate: params.feeRate !== undefined ? num(params, "feeRate", 1.2, { min: 1 }) : undefined,
+        feeRate: spendFeeRate(params),
         maxFeePercent: params.maxFeePercent !== undefined ? num(params, "maxFeePercent", 10, { min: 0.1, max: 10 }) : undefined,
         useCsvRecovery: bool(params, "csvRecovery"),
         esploraUrl: str(params, "esplora"),
@@ -410,7 +424,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
         ...(outputs.length > 0 && { outputs }),
         restTo: str(params, "restTo"),
         proposalId: str(params, "proposalId"),
-        feeRate: params.feeRate !== undefined ? num(params, "feeRate", 1.2, { min: 1 }) : undefined,
+        feeRate: spendFeeRate(params),
         maxFeePercent: params.maxFeePercent !== undefined ? num(params, "maxFeePercent", 10, { min: 0.1, max: 10 }) : undefined,
         esploraUrl: str(params, "esplora"),
         ownerLinkId: str(params, "ownerChat"),
@@ -450,7 +464,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
         id,
         linkId,
         toAddress,
-        feeRate: params.feeRate !== undefined ? num(params, "feeRate", 1.2, { min: 1 }) : undefined,
+        feeRate: spendFeeRate(params),
         maxFeePercent: params.maxFeePercent !== undefined ? num(params, "maxFeePercent", 10, { min: 0.1, max: 10 }) : undefined,
         esploraUrl: str(params, "esplora"),
         ownerLinkId: str(params, "ownerChat"),
