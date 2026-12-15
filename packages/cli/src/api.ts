@@ -1368,8 +1368,9 @@ const METHODS: Record<string, Method> = {
   async "group.leave"(ctx, params) {
     const group = groupOf(ctx, params);
     const ref = str(params, "group", true);
-    // Not in yet: nothing to leave, and nothing deleted by being refused, so no --yes is asked first.
-    const yet = notInYet(group, ref, true);
+    // A private group not in yet: nothing to leave (the engine has no session for it, "Group not found"), and nothing
+    // deleted by being refused, so no --yes is asked first. A community knocked at is left: its leave forgets the knock.
+    const yet = group.profile !== "community" ? notInYet(group, ref, true) : undefined;
     if (yet) throw new CliError("refused", yet);
     if (!bool(params, "yes")) throw new CliError("confirm", "Leaving a group deletes its history and files on this device; pass --yes (yes: true over the socket) to go on");
     const { admin } = await node(ctx).leaveGroup({ groupId: group.id }).catch((error) => { throw leaveRefused(ctx, group, ref, error); });
@@ -1664,8 +1665,8 @@ function nobodyForLeave(ctx: ApiContext, group: GroupView, ref: string, error: u
 /**
  * `group leave` the engine refused, said with the CLI's next step: an admin alone online "make someone the admin", the
  * app's words, `unavailable`: it goes once a member is online (before, `engine`, which a bot may take for a failure).
- * A community nobody is connected to (`nobodyForLeave`) keeps the engine's code. An invitation not joined yet never
- * gets here: `group.leave` refuses it first.
+ * A community nobody is connected to (`nobodyForLeave`) keeps the engine's code. A private group's invitation not
+ * joined yet never gets here: `group.leave` refuses it first. A community knocked at does, and its leave forgets it.
  */
 function leaveRefused(ctx: ApiContext, group: GroupView, ref: string, error: unknown): unknown {
   if (!(error instanceof Error)) return error;

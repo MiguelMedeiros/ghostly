@@ -850,6 +850,21 @@ describe("a group not joined yet, said the same by every command", () => {
     }
   });
 
+  it("a community knocked at is still left with --yes: its engine forgets the knock", async () => {
+    // Only a private group not in yet is refused before the engine: a community's leave forgets a knock and answers
+    // left. Refused, it pointed at `group decline`, which for a member knocking back in says to leave it instead.
+    const community = { ...knocking, profile: "community" } as unknown as GroupView;
+    const ctx = notIn(community);
+    const node = (ctx as unknown as { runtime: { server: { node: Record<string, unknown> } } }).runtime.server.node;
+    const leaveGroup = vi.fn(async () => ({}));
+    Object.assign(node, { leaveGroup });
+    // It deletes what the knock kept, so --yes is still asked first.
+    await expect(callApi(ctx, "group.leave", { group: community.id }), "no --yes").rejects.toMatchObject({ code: "confirm" });
+    expect(leaveGroup).not.toHaveBeenCalled();
+    await expect(callApi(ctx, "group.leave", { group: community.id, yes: true })).resolves.toEqual({ left: community.id });
+    expect(leaveGroup).toHaveBeenCalledWith({ groupId: community.id });
+  });
+
   it("edit and delete --everyone say it too, not that the message is not there", async () => {
     // Found in a bug hunt: an invitation holds no message, so both answered "No message … in group" (not_found, exit 3),
     // as if the id were mistyped, where send, react and pin named the way in.
