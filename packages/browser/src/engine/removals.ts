@@ -1,5 +1,6 @@
 import { MAX_REMOVAL_NUMBER, REMOVED_TEXT } from "@ghostly/core";
 import type { StoredMessage } from "../shared/types";
+import { waitLeft } from "./clockWait";
 
 /*
  * My messages I deleted for everyone (WISP 400 § Delete for everyone), on their way. The message goes from this device at
@@ -77,7 +78,7 @@ export class QuoteSweeps {
   private next(chat: string): void {
     const state = this.chats.get(chat);
     if (!state?.due.size || state.busy || state.timer) return;
-    const wait = state.at + quoteSweepTiming.ms - this.now();
+    const wait = waitLeft(state.at, quoteSweepTiming.ms, this.now());
     if (wait > 0) { state.timer = setTimeout(() => { state.timer = undefined; this.next(chat); }, wait); return; }
     const removed = state.due;
     state.due = new Map();
