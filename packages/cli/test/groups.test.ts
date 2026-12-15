@@ -40,6 +40,7 @@ function fake(messages: StoredMessage[] = []) {
     messagePage: vi.fn(async (params: { limit?: number; before?: string | number }) => pageOf(messages, params)),
     sendGroupMessage: vi.fn(async () => ({ error: null, messageId: "mekey:0:7" })),
     groupTaken: vi.fn(() => 0),
+    groupChangeTaken: vi.fn(() => 0),
     removeGroupMember: vi.fn(async () => undefined),
     rotateGroup: vi.fn(async () => undefined),
     renameGroup: vi.fn(async () => undefined),
@@ -84,11 +85,22 @@ describe("a one-shot group join", () => {
   it("after 60 s not in, says so and the next step; the knock is kept for a daemon", async () => {
     vi.useFakeTimers();
     try {
-      const { ctx } = oneShot();
-      const answer = callApi(ctx, "group.join", { link: LINK });
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(await answer).toEqual({ group: "g9", joined: false, stage: "knocking",
-        warning: "Not in yet: no member's app has let you in. A member's app lets you in only while this profile is running: keep it running (ghostly daemon --detach), then ghostly group show g9" });
+      const daemon = "Not in yet: no member's app has let you in. A member's app lets you in only while this profile is running: keep it running (ghostly daemon --detach), then ghostly group show g9";
+      const after60 = async (joined: GroupView) => {
+        const { ctx } = oneShot("one-shot", joined);
+        const answer = callApi(ctx, "group.join", { link: LINK });
+        await vi.advanceTimersByTimeAsync(60_000);
+        return answer;
+      };
+      // Found in a bug hunt: a link replaced (or turned off) reaches nobody and nothing says so; the line named only a
+      // daemon, which knocks for an hour at a link nobody reads. The app says the other cause after 2 minutes.
+      expect(await after60(knocking("knocked"))).toEqual({ group: "g9", joined: false, stage: "knocked",
+        warning: `${daemon}. If the link was replaced or turned off, nobody answers it: ask someone in the group for the current link, then ghostly group join <link>` });
+      // Not for a knock not out yet (the network), one a member answered (the link reached them), or one others wait
+      // with (a slow door): the line stays as it was.
+      for (const joined of [knocking("knocking"), knocking("answered"), { ...knocking("knocked"), invitation: { ...knocking("knocked").invitation!, waiting: 2 } },
+        { ...knocking("knocked"), invitation: { ...knocking("knocked").invitation!, othersKnocked: true } }] as GroupView[])
+        expect(await after60(joined), JSON.stringify(joined.invitation)).toEqual({ group: "g9", joined: false, stage: joined.invitation!.stage, warning: daemon });
     } finally { vi.useRealTimers(); }
   });
 
@@ -335,6 +347,41 @@ describe("group rename", () => {
       await expect(callApi(ctx, "group.rename", { group: "Crew", name }), JSON.stringify(name)).rejects.toMatchObject({ code: "bad_request" });
     expect(node.renameGroup).toHaveBeenCalledTimes(1);
     expect(COMMANDS["group rename"].params!(parseArgs(["Crew", "Book", "club"], {}), { group: "Crew", name: "Book club" })).toEqual({ group: "Crew", name: "Book club" });
+  });
+
+  // Before: with no daemon it answered the new name at once, exit 0, and left before any edge was open;
+  // the member online kept the old name until this profile next started the group.
+  it("a one-shot waits until a member's edge took the new name, and says so; a daemon answers at once", async () => {
+    const { ctx, node } = fake();
+    expect(await callApi(ctx, "group.rename", { group: "Crew", name: "Book club" })).toMatchObject({ id: "g1", sent: false, edges: 0 });
+    node.groupChangeTaken.mockImplementation(() => 1);
+    expect(await callApi(ctx, "group.rename", { group: "Crew", name: "Book club" })).toMatchObject({ sent: true, edges: 1 });
+    expect(node.groupChangeTaken).toHaveBeenLastCalledWith({ groupId: "g1", change: "meta" });
+    const oneShot = Object.assign(ctx, { mode: "one-shot" });
+    node.groupChangeTaken.mockImplementation(() => 0);
+    setTimeout(() => node.groupChangeTaken.mockImplementation(() => 2), 300);
+    expect(await callApi(oneShot, "group.rename", { group: "Crew", name: "Book club" })).toMatchObject({ sent: true, edges: 2 });
+    node.groupChangeTaken.mockImplementation(() => 0);
+    await expect(callApi(oneShot, "group.rename", { group: "Crew", name: "Book club", timeout: 1 }))
+      .rejects.toMatchObject({ code: "timeout", message: expect.stringMatching(/kept and goes when the group next opens/), details: { group: "g1" } });
+    expect(await callApi(oneShot, "group.rename", { group: "Crew", name: "Book club", wait: "none" })).toMatchObject({ sent: false, edges: 0 });
+    expect(COMMANDS["group rename"].params!(parseArgs(["Crew", "Book", "--wait", "sent", "--timeout", "5"], COMMANDS["group rename"].options!), { group: "Crew", name: "Book" })).toMatchObject({ wait: "sent", timeout: 5 });
+  });
+
+  // Found in review: the name the group has already publishes no new statement, so the one-shot waited its 30 s and
+  // exited 4, "kept and goes", with nothing pending; a script that renames on every run broke.
+  it("a one-shot to the name the group has already answers at once, unchanged", async () => {
+    const { ctx, node } = fake();
+    expect(await callApi(Object.assign(ctx, { mode: "one-shot" }), "group.rename", { group: "Crew", name: "Crew", timeout: 30 })).toMatchObject({ name: "Crew", sent: false, edges: 0, unchanged: true });
+    expect(node.renameGroup).toHaveBeenCalledWith({ groupId: "g1", name: "Crew" });
+    expect(node.groupChangeTaken).not.toHaveBeenCalled();
+  });
+
+  it("a one-shot in a group with nobody else in it answers at once: no edge will ever take it", async () => {
+    const { ctx, node } = fake();
+    const alone = { ...group, members: group.members.filter((m) => m.me) } as GroupView;
+    node.getState = () => ({ links: [], groups: [alone], settings: {}, transport: {} }) as unknown as EngineState;
+    expect(await callApi(Object.assign(ctx, { mode: "one-shot" }), "group.rename", { group: "Crew", name: "Book club", timeout: 30 })).toMatchObject({ sent: false, edges: 0 });
   });
 });
 
@@ -713,6 +760,14 @@ describe("group call", () => {
     expect(params(["Thursday", "--no-e2ee"])).toEqual({ group: "Thursday", e2ee: false });
     expect(() => params(["Thursday", "--clear", "--e2ee"])).toThrow("--clear removes the call node: not with --e2ee or --no-e2ee");
     expect(() => params(["Thursday", "--e2ee", "--no-e2ee"])).toThrow("--e2ee or --no-e2ee, not both");
+    // No https origin, or one past the limit, is wrong whatever the profile holds: a usage error before it opens, with
+    // the value not repeated. Before: bad_request (exit 1) from the API. Another spelling is left to the API (above).
+    const longOrigin = `https://${"a".repeat(200)}.com`;
+    for (const sfu of ["not-a-url", "http://call.example.com", "wss://call.example.com", "call.example.com", ""]) {
+      expect(() => params(["Thursday", "--sfu", sfu, "--no-e2ee"]), sfu).toThrow(expect.objectContaining({ code: "usage", message: "--sfu takes the call node's https origin, like https://call.example.com" }));
+    }
+    expect(() => params(["Thursday", "--sfu", longOrigin])).toThrow(expect.objectContaining({ code: "usage", message: "--sfu is too long: a call node is an https origin of at most 200 characters" }));
+    for (const sfu of ["https://Call.Example.com:443", "https://call.example.com/", "https://call.example.com:8443"]) expect(params(["Thursday", "--sfu", sfu]), sfu).toEqual({ group: "Thursday", sfu });
   });
 });
 
@@ -807,9 +862,9 @@ describe("a group not joined yet, said the same by every command", () => {
       const node = (ctx as unknown as { runtime: { server: { node: Record<string, unknown> } } }).runtime.server.node;
       const removeMessage = vi.fn(async () => ({ error: null, e: 1 }));
       Object.assign(node, { getMessage: vi.fn(async () => undefined), editMessage: vi.fn(async () => ({ error: "You are not in this group", refused: true })), removeMessage });
-      // Same code as before (not_found, exit 3): only the words change.
-      await expect(callApi(ctx, "group.edit", { group: ref, message: "m1", text: "fixed" }), ref).rejects.toMatchObject({ code: "not_found", message });
-      await expect(callApi(ctx, "chat.delete", { chat: `group:${held.id}`, message: "m1", everyone: true }), ref).rejects.toMatchObject({ code: "not_found", message: message.replace(`'${ref}'`, `group:${held.id}`) });
+      // Refused (exit 1), as react and pin: it was not_found (exit 3), as if the message were missing.
+      await expect(callApi(ctx, "group.edit", { group: ref, message: "m1", text: "fixed" }), ref).rejects.toMatchObject({ code: "refused", message });
+      await expect(callApi(ctx, "chat.delete", { chat: `group:${held.id}`, message: "m1", everyone: true }), ref).rejects.toMatchObject({ code: "refused", message: message.replace(`'${ref}'`, `group:${held.id}`) });
       expect(removeMessage).not.toHaveBeenCalled();
     }
   });
@@ -867,7 +922,7 @@ describe("an invitation that will not go on by itself", () => {
     const invited = (invitation: Record<string, unknown>) => ({ ...group, status: undefined, isAdmin: false, members: [], canSend: false, entryLink: undefined,
       invitation: { linkId: "l1", contact: "", admin: "anakey", members: 2, accepted: false, ...invitation } }) as unknown as GroupView;
     expect(groupJson(invited({ accepted: true, viaLink: true, stage: "knocked", unanswered: true })).invitation)
-      .toEqual({ chat: null, accepted: true, viaLink: true, stage: "knocked", unanswered: true,
+      .toEqual({ chat: null, accepted: true, viaLink: true, stage: "knocked", unanswered: true, since: 1,
         note: "You opened its link and nobody let you in: ghostly group accept g1 knocks again, ghostly group decline g1 drops it" });
     expect(groupJson(invited({ linkId: "chat-ana", takenBack: true })).invitation)
       .toEqual({ chat: "chat-ana", accepted: false, viaLink: false, stage: null, takenBack: true });
@@ -879,12 +934,41 @@ describe("an invitation that will not go on by itself", () => {
   // named the way to stop knocking.
   it("a link join's invitation carries a note that says it knocks at the link and how to stop it", () => {
     const knock = (invitation: Record<string, unknown>) => groupJson({ ...group, id: "g9", status: undefined, isAdmin: false, members: [], canSend: false, entryLink: undefined,
-      invitation: { linkId: "fhm4bwkoccyq54h5", contact: "", admin: "", members: 0, accepted: true, viaLink: true, ...invitation } } as unknown as GroupView);
+      invitation: { linkId: "fhm4bwkoccyq54h5", contact: "", admin: "", members: 0, accepted: true, viaLink: true, since: Date.now(), ...invitation } } as unknown as GroupView);
     // Its `chat` was the engine's id for the knock, which `chat show` does not know.
     expect(knock({ stage: "knocked" })).toMatchObject({ status: "invited", statusReason: null, invitation: { chat: null, viaLink: true, stage: "knocked",
       note: "You opened its link and knock until a member's app lets you in (stage says how far): ghostly group decline g9 stops it" } });
     // A contact's invitation has nothing to add: it is one.
     expect(groupJson({ ...group, status: undefined, invitation: { linkId: "chat-ana", contact: "Ana", admin: "anakey", members: 2, accepted: false } } as unknown as GroupView).invitation).not.toHaveProperty("note");
+  });
+
+  // Found in a bug hunt: a join on a replaced link stayed "knocked" for the hour with no word and no start time, where
+  // the app says after 2 minutes that the link may have been replaced (GroupChat.tsx `LONG_KNOCK_MS`).
+  it("a link join still knocked after 2 minutes says the link may have been replaced, and when the knock started", async () => {
+    const t0 = 1_700_000_000_000;
+    const invited = (invitation: Record<string, unknown>) => ({ ...group, status: undefined, isAdmin: false, members: [], canSend: false, entryLink: undefined, createdAt: t0 - 5_000,
+      invitation: { linkId: "l1", contact: "", admin: "", members: 0, accepted: true, viaLink: true, stage: "knocked", since: t0, ...invitation } }) as unknown as GroupView;
+    const stale = "Still no answer after 2 minutes. If the link was replaced or turned off, nobody answers it: ask someone in the group for the current link, then ghostly group join <link>";
+    expect(groupJson(invited({}), false, t0 + 119_999).invitation).toEqual({ chat: null, accepted: true, viaLink: true, stage: "knocked", since: t0,
+      note: "You opened its link and knock until a member's app lets you in (stage says how far): ghostly group decline g1 stops it" });
+    expect(groupJson(invited({}), false, t0 + 120_000).invitation).toEqual({ chat: null, accepted: true, viaLink: true, stage: "knocked", since: t0, note: stale });
+    // A private group's knock has no `since`: timed from the group's creation, as the app does.
+    expect(groupJson(invited({ since: undefined }), false, t0 + 116_000).invitation).toMatchObject({ since: t0 - 5_000, note: stale });
+    // Others waiting with it: a slow door, not a dead link.
+    expect(groupJson(invited({ waiting: 2 }), false, t0 + 200_000).invitation).toMatchObject({ note: "Still waiting: the group lets people in a few at a time" });
+    expect(groupJson(invited({ othersKnocked: true }), false, t0 + 200_000).invitation).toMatchObject({ note: "Still waiting: the group lets people in a few at a time" });
+    // Past knocking, or knocks stopped (`unanswered` says it): no note.
+    for (const more of [{ stage: "admitted" }, { stage: "answered" }, { stage: "replaced" }, { unanswered: true }])
+      expect(groupJson(invited(more), false, t0 + 200_000).invitation?.note).not.toBe(stale);
+    // A contact's invitation knocks nowhere: neither.
+    expect(groupJson(invited({ viaLink: false }), false, t0 + 200_000).invitation).not.toHaveProperty("since");
+    // group show says it on stderr too, as a person reads it.
+    const { ctx, node } = fake();
+    node.getState = () => ({ links: [], groups: [{ ...invited({}), invitation: { ...invited({}).invitation!, since: Date.now() - 180_000 } }], settings: {}, transport: {} }) as unknown as EngineState;
+    expect(await callApi(ctx, "group.get", { group: group.id })).toMatchObject({ warning: stale });
+    // Before the 2 minutes, nothing on stderr.
+    node.getState = () => ({ links: [], groups: [{ ...invited({}), invitation: { ...invited({}).invitation!, since: Date.now() - 60_000 } }], settings: {}, transport: {} }) as unknown as EngineState;
+    expect(await callApi(ctx, "group.get", { group: group.id })).not.toHaveProperty("warning");
   });
 });
 
