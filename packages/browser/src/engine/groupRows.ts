@@ -210,6 +210,9 @@ export class GroupRows {
       ...(raw.getMessageSummary && { getMessageSummary: (linkId, options) => raw.getMessageSummary!(linkId, options) }),
       ...(raw.getCommunitySeqs && { getCommunitySeqs: () => raw.getCommunitySeqs!() }),
       ...(raw.putCommunitySeq && { putCommunitySeq: (groupId, counter) => this.putCommunitySeq(groupId, counter) }),
+      ...(raw.getGroupsLeft && { getGroupsLeft: () => raw.getGroupsLeft!() }),
+      ...(raw.putGroupLeft && { putGroupLeft: left => raw.putGroupLeft!(left) }),
+      ...(raw.deleteGroupLeft && { deleteGroupLeft: groupId => raw.deleteGroupLeft!(groupId) }),
     };
   }
 

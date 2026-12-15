@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { GROUP_HAVE_FRAME, REMOVED_TEXT, createIdentity, type GroupSession } from "@ghostly/core";
 import { db } from "../src/engine/db";
 import { Groups, type GroupStore, type GroupsHost } from "../src/engine/groups";
-import { SEQ_BLOCK } from "../src/engine/groupRows";
+import { GroupRows, SEQ_BLOCK } from "../src/engine/groupRows";
 import { openRows } from "../src/engine/sealedRows";
 import { STORES, clearProfileStores, committed, groupLightKey, groupLiveKey, store, wrap } from "../src/shared/idb";
 import type { CommunitySeq, GroupLight, GroupLive, StoredGroup } from "../src/shared/types";
@@ -517,5 +517,28 @@ describe("a community's saves", () => {
     expect(session.state.chain.length).toBe(before.community!.chain.length);
     expect(session.state.seq).toBe(before.community!.seq);
     expect(numberOf((await now.groups.send(id, "new")).messageId)).toBe(3);
+  });
+
+  it("every other read and write of the database reaches it through the store the communities are given", async () => {
+    // Required: a member added to `GroupStore` has to be named here, and is then checked to come through.
+    const calls: string[] = [];
+    const stub = (name: string) => async () => { calls.push(name); return undefined as never; };
+    const raw: Required<GroupStore> = {
+      getGroups: stub("getGroups"), putGroup: stub("putGroup"), deleteGroup: stub("deleteGroup"), getMessages: stub("getMessages"),
+      getMessage: stub("getMessage"), getMessagePage: stub("getMessagePage"), getFramedMessages: stub("getFramedMessages"),
+      getMessageSummary: stub("getMessageSummary"), getGroupLive: stub("getGroupLive"), putGroupLive: stub("putGroupLive"),
+      getGroupLight: stub("getGroupLight"), putGroupLight: stub("putGroupLight"), getCommunitySeqs: stub("getCommunitySeqs"),
+      putCommunitySeq: stub("putCommunitySeq"), getGroupsLeft: stub("getGroupsLeft"), putGroupLeft: stub("putGroupLeft"),
+      deleteGroupLeft: stub("deleteGroupLeft"),
+    };
+    // The small rows are the rows' own (`GroupRows`): what a session saves goes through `putGroup`.
+    const own = ["getGroupLive", "putGroupLive", "getGroupLight", "putGroupLight"];
+    const given = new GroupRows(raw).store as unknown as Record<string, unknown>;
+    for (const name of Object.keys(raw).filter(name => !own.includes(name))) {
+      expect(given[name], name).toBeTypeOf("function");
+      calls.length = 0;
+      await (given[name] as (...args: unknown[]) => Promise<unknown>)({ id: "g" }, { id: "g", seq: 1, seqH: "h" });
+      expect(calls, name).toContain(name);
+    }
   });
 });
