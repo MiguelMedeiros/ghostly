@@ -521,7 +521,7 @@
       "fedimint": "Ecash de una federación a la que te unes con su código de invitación.",
       "intro": "Cada billetera vive en una red. Las monedas de prueba y el dinero real nunca se mezclan.",
       "lightning": "Tu propia billetera o nodo Lightning: NWC, LND, Core Lightning y más.",
-      "spark": "Una billetera Spark (Breez) en Bitcoin, con tu clave de API de Breez.",
+      "spark": "Una billetera Spark (Breez) en Bitcoin.",
       "sparkTestnet": "Una billetera Spark (Breez), en regtest.",
       "usdt": "USDT en Ethereum.",
       "usdtTestnet": "USDT de prueba en Sepolia."
