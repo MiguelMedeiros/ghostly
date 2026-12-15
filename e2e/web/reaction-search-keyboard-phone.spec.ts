@@ -105,3 +105,49 @@ for (const phone of [{ width: 874, height: 402, keyboard: 200, menu: "popover" }
     await expect(row.getByTestId("reaction-chip")).toHaveCount(1);
   });
 }
+
+/**
+ * The picker in use stands over the screen, capped to the room above the keyboard, and stays there each time it is
+ * fitted again: measured with that cap on, a scroll of the list under it (a new message), its ⋮ just above the
+ * screen, drew it beside the ⋮ at its full height, its field above the screen, and the next fit put it back.
+ */
+test("on a phone on its side 874×402: the reaction picker in use stays above the keyboard as the list scrolls under it", { tag: ["@feature:app.mobile-layout", "@feature:chat.reactions", "@feature:app.emoji-picker"] }, async ({ peer }) => {
+  const { page } = await peer("react-side-scroll", { mobile: true, viewport: { width: 874, height: 402 } });
+  await iosKeyboard(page);
+  await page.getByTitle("New Chat").first().click();
+  const input = page.getByPlaceholder("Message…");
+  for (let i = 1; i <= 30; i++) {
+    await input.fill(`message ${i}.`);
+    await input.press("Enter");
+  }
+  const rows = page.locator(".chat-wallpaper [data-message-row]");
+  await expect(rows.filter({ hasText: "message 30." }).getByTestId("message-react-action")).toBeAttached();
+  await input.blur();
+
+  const row = rows.filter({ hasText: "message 12." }).last();
+  const options = row.getByTestId("message-options");
+  await options.click();
+  await page.getByTestId("message-react").click();
+  await page.getByTestId("reaction-more").click();
+  const picker = page.getByTestId("reaction-picker");
+  await expect(picker).toHaveAttribute("data-menu", "popover");
+  const search = picker.getByTestId("expression-search");
+  await search.focus();
+  await keyboard(page, 200);
+  await search.fill("heart");
+
+  const visible = 402 - 200;
+  const above = async () => { const box = (await picker.boundingBox())!; return box.y >= 0 && box.y + box.height <= visible + 1; };
+  await expect.poll(above).toBe(true);
+
+  // The list scrolls under it: the ⋮'s bottom 30px above the top of the screen. Fitted again on that scroll, then on a resize.
+  await options.evaluate(button => {
+    const list = button.closest<HTMLElement>("[data-message-list]")!;
+    list.scrollTop += button.getBoundingClientRect().bottom + 30;
+  });
+  await expect.poll(async () => Math.abs(await options.evaluate(button => button.getBoundingClientRect().bottom) + 30) <= 2).toBe(true);
+  await expect.poll(above).toBe(true);
+  await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+  await expect.poll(above).toBe(true);
+  await expect(search).toBeFocused();
+});

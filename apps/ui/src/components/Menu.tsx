@@ -134,7 +134,13 @@ function OpenMenu({ open, onClose, anchorRef, testId, id, align: edge = "end", p
       const cap = menu.style.maxHeight, scrolled = menu.scrollTop;
       menu.style.maxHeight = "";
       if (portal) {
+        // Without the reaction picker's own cap from an earlier fit too (`--menu-room`, index.css): measured at the
+        // earlier room, a picker in use could find that it fits beside an opener just out of view, and was drawn there
+        // at its full height, its field above the screen and its end under the keyboard.
+        const kept = menu.style.getPropertyValue("--menu-room");
+        menu.style.removeProperty("--menu-room");
         const rect = menu.getBoundingClientRect(), opener = opening(anchor);
+        if (kept) menu.style.setProperty("--menu-room", kept);
         menu.style.maxHeight = cap;
         menu.scrollTop = scrolled;
         const { up, room } = side(opener, rect.height, box);
