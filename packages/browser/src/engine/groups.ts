@@ -227,10 +227,13 @@ export const editKey = (id: string, e: number) => `${id}#e${e}`;
 export const reactionKey = (n: number) => `#r${n}`;
 /** The key my pin (or unpin) numbered `n` goes by in `FramesTaken`: one pin per group, its number newer each time. */
 export const pinKey = (n: number) => `#p${n}`;
+/** The key my statement of a private group's metadata (its name, picture, hubs) under commit `e`, revision `r`, goes by in `FramesTaken`. */
+export const metaKey = (e: number, r: number) => `#m${e}.${r}`;
 
 /**
  * Which of my frames an edge took (handed to an open session), per group: what `ghostly group send --wait sent` waits
- * for. A message by its id, an edit by `editKey`, a reaction by `reactionKey`, a pin by `pinKey`. A group has no
+ * for. A message by its id, an edit by `editKey`, a reaction by `reactionKey`, a pin by `pinKey`, a rename (or any
+ * statement of the group's metadata) by `metaKey`: what a one-shot `group rename` waits for. A group has no
  * receipts: this is as far as the author can see.
  */
 export class FramesTaken {
@@ -246,7 +249,7 @@ export class FramesTaken {
 /** Where groups and their history are kept: the engine's database, or a test's memory. */
 export interface GroupStore {
   getGroups(): Promise<StoredGroup[]>;
-  /** `live`: a private group's small row too, in the same write (`null` deletes it); only with `putGroupLive`. */
+  /** `live`: a group's small row too, private or community, in the same write (`null` deletes it); only with `putGroupLive`. */
   putGroup(group: StoredGroup, live?: GroupLive | null): Promise<void>;
   deleteGroup(groupId: string): Promise<void>;
   getMessages(linkId: string): Promise<StoredMessage[]>;
@@ -262,7 +265,7 @@ export interface GroupStore {
   /** Bounded newest-back summary read (`lastMessage`, `lastPeerMessage`, `lastMentionMessage`) for boot and `unmark`. */
   getMessageSummary?(linkId: string, options?: MessageSummaryOptions): Promise<ChatMessageSummary>;
   /**
-   * The private groups' small rows (`engine/groupRows.ts`): what a message changes is written there alone. A store
+   * The groups' small rows, private and community (`engine/groupRows.ts`): what a message changes is written there alone. A store
    * without them writes the whole record at every save, as before.
    */
   getGroupLive?(): Promise<Map<string, GroupLive>>;
@@ -1194,14 +1197,14 @@ export class Groups {
   /** Files and voice messages in every group, private or community (WISP 503 · Group Files). */
   readonly files?: GroupFileDesk;
 
-  /** Where private groups are written: a message writes the group's small row, a commit its record too (`GroupRows`). */
+  /** Where groups are written, private or community: a message writes the group's small row, a commit its record too (`GroupRows`). */
   private readonly rows: GroupRows;
   private readonly store: GroupStore;
 
   constructor(private readonly host: GroupsHost, store: GroupStore = db, private readonly timings: EntryTimings = ENTRY_TIMINGS, communityTimings: CommunityTimings = COMMUNITY_TIMINGS, random?: () => number, hubTimings: MeshHubTimings = MESH_HUB_TIMINGS) {
     this.rows = new GroupRows(store);
     this.store = this.rows.store;
-    this.communities = new Communities(host, store, communityTimings, random);
+    this.communities = new Communities(host, this.store, communityTimings, random);
     this.hubs = new MeshHubs(host, { stored: id => this.stored.get(id), save: group => { if (this.stored.get(group.id) === group) void this.store.putGroup(group).catch(() => {}); } }, hubTimings);
     this.typings = new GroupTypings(host);
     this.meshCalls = new GroupMeshCalls(host, () => this.now());
@@ -1551,6 +1554,15 @@ export class Groups {
   taken(groupId: string, messageId: string, edit?: number, reaction?: number, pin?: number): number {
     const key = pin ? pinKey(pin) : reaction ? reactionKey(reaction) : edit ? editKey(messageId, edit) : messageId;
     return this.isCommunity(groupId) ? this.communities.taken(groupId, key) : this.frames.count(groupId, key);
+  }
+  /**
+   * How many edges of a private group took my newest statement of its metadata (`change: "meta"`: a rename, a picture,
+   * hubs) so far. 0 while none did, when the newest is not mine, and in a community.
+   */
+  changeTaken(groupId: string, change: "meta"): number {
+    const session = this.sessions.get(groupId), meta = change === "meta" ? session?.state.meta : undefined;
+    if (!session || !meta || meta.by !== session.myKey || this.isCommunity(groupId)) return 0;
+    return this.frames.count(groupId, metaKey(meta.e, meta.r));
   }
   /**
    * How many edges took the new link (or the link turned off) I made for a community in this run, or null when I made
@@ -4119,6 +4131,9 @@ export class Groups {
           const id = session.messageIdOf(frame);
           this.frames.add(state.id, frame.t === GROUP_EDIT_FRAME ? editKey(id, frame.v) : id);
         }
+        // My statement of the group's name (or picture, or hubs), said when it was made or handed again to an edge whose
+        // sync holds an older one: what a one-shot `group rename` waits for, or it ends before any edge was open.
+        if (frame.t === "group-meta" && frame.by === session.myKey) this.frames.add(state.id, metaKey(frame.e, frame.r));
         return true;
       },
       message: async m => {

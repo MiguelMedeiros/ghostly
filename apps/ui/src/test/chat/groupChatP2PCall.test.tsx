@@ -106,6 +106,17 @@ describe("a private group's call in its page", () => {
     await waitFor(() => expect(screen.queryByTestId("p2p-group-call-join")).toBeNull());
   });
 
+  it("in a private group on hubs, the header's button is off and says why: the app's host passes the hubs on", async () => {
+    fakeEngine.update({ groups: [group({ hubs: { hub: false } })] });
+    const { user } = page();
+    const join = await screen.findByTestId("p2p-group-call-join");
+    expect(join).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByTestId("p2p-group-call-info")).toBeInTheDocument();
+    await user.click(join);
+    expect(await screen.findByText("Calls aren't available in this group yet")).toBeInTheDocument();
+    expect(mesh.starts).toBe(0);
+  });
+
   it("runs the call over the engine, and keeps it in its small window while another chat is open", async () => {
     fakeEngine.update({ groups: [group({ p2pCall: call() })] });
     page();
