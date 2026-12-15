@@ -197,6 +197,7 @@ export const ENGINE_PARAMS: Readonly<Record<string, string>> = {
   sendGroupMessage: "{ groupId, text, mentions?, replyTo?, card? }",
   pressButton: "{ linkId, messageId, buttonId }",
   groupTaken: "{ groupId, messageId, edit?, reaction?, pin? }",
+  groupChangeTaken: "{ groupId, change }",
   chatUnconfirmed: "{ linkId }",
   groupMessages: "{ groupId }",
   messagePage: "{ linkId, limit?, before?, after? }",
