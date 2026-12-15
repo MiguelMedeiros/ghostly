@@ -166,6 +166,16 @@ const transferOf = (ctx: ApiContext, fileId: string): FileTransferView | undefin
 const recordView = (stored: StoredFile | undefined): FileTransferView | undefined => stored?.transfer as FileTransferView | undefined;
 
 /**
+ * A file a light backup left out (WISP 05 § Light backups): its record is marked, and its bytes are not here. It is not
+ * in this backup for every file command, never a file all here to save, list as done, or ask for again. One coming to
+ * this device that the engine has under way again (still coming when the backup was made) is not: it comes whole, and
+ * the mark goes then. A sent one stays left out: its bytes were only here, and nothing brings them back.
+ */
+const leftOutOf = (ctx: ApiContext, stored: StoredFile | undefined): boolean =>
+  !!stored?.leftOut && (stored.direction === "out" || transferOf(ctx, stored.id)?.state !== "transferring");
+const notInBackup = () => new CliError("not_found", "Not in this backup: the light backup this profile was restored from left the file out");
+
+/**
  * What a file id may start with as its chat's or group's: the id before each `-in-` or `-out-` in it, shortest first
  * (an id may hold a dash, and so may the file id's random end).
  */
@@ -446,6 +456,8 @@ export async function waitForFile(ctx: ApiContext, params: Params, stopping?: Ab
   const { linkId, where } = fileChat(ctx, params, fileId);
   const stored = await fileStore.get(fileId);
   if (!stored && !transferOf(ctx, fileId)) throw noFile(fileId);
+  // One a light backup left out never comes: it answered done at once, as if it were here to save.
+  if (leftOutOf(ctx, stored)) throw notInBackup();
   const ms = num(params, "timeout", 300, { min: 1, max: 86_400 }) * 1000;
   // A received file that waits for this person's `file accept` (over 25 MiB, or a group's file that did not come by
   // itself) does not move however long this waits: said at once, naming the command. Before, it waited out its
@@ -598,8 +610,11 @@ export const FILE_METHODS: Record<string, Method> = {
     // A file that finished before this run has no transfer in the engine's state: its record says it is done. Nor has a
     // group's file waiting for a Download: its record says it is not here. Nor has a chat's file sent to a contact who is
     // away, until they are back: its record says how far it went, and it waits for them. Nor has one that ended failed,
-    // declined or cancelled before this run (or long enough ago in it): its record says how (`endedFileTransfer`).
+    // declined or cancelled before this run (or long enough ago in it): its record says how (`endedFileTransfer`). One a
+    // light backup left out (`leftOutOf`) is none of these: its row says `leftOut: true` and no transfer, never done.
+    const leftOut = new Set<string>();
     const keptOf = async (linkId: string) => new Map((await fileStore.listForLink(linkId).catch(() => [])).flatMap((f) => {
+      if (leftOutOf(ctx, f)) { leftOut.add(f.id); return []; }
       const kept = endedFileTransfer(f) ?? (f.transfer?.state === "done" ? { ...f.transfer, direction: f.direction }
         : !("group" in target) && f.transfer?.state === "transferring" && f.direction === "out" ? { ...f.transfer, direction: f.direction, stage: "waiting" as const, waitingFor: "contact" as const }
         : waitingGroupFile(f));
@@ -609,7 +624,8 @@ export const FILE_METHODS: Record<string, Method> = {
     // every one of them each time (75 ms), with the daemon's other calls waiting behind it.
     const linkId = "group" in target ? `group:${target.group.id}` : target.link.id;
     const kept = await keptOf(linkId);
-    const files = filesOf(await node(ctx).fileMessages(linkId), (id) => withWaitingFor(views.get(id) ?? kept.get(id)));
+    const files = filesOf(await node(ctx).fileMessages(linkId), (id) => leftOut.has(id) ? undefined : withWaitingFor(views.get(id) ?? kept.get(id)))
+      .map((row) => leftOut.has(row.file.id) ? { ...row, leftOut: true } : row);
     return "group" in target ? { group: target.group.id, files } : { chat: target.link.id, files };
   },
 
@@ -624,8 +640,11 @@ export const FILE_METHODS: Record<string, Method> = {
     const { linkId, where } = fileChat(ctx, params, fileId);
     const action = oneOf(params, "action", ACTIONS, "accept");
     // One all here has no transfer in the engine's state, only its record; the engine takes any action on it and does nothing.
+    // One a light backup left out read as all here too: it is not in this backup, and its sender is not asked again.
     const refuseAllHere = async () => {
-      if ((transferOf(ctx, fileId) ?? (await fileStore.get(fileId).catch(() => undefined))?.transfer)?.state === "done") throw new CliError("refused", action === "accept" || action === "request" || action === "resume" ? "Nothing to ask for: the file is all here" : "Nothing to stop: the file is all here");
+      const stored = await fileStore.get(fileId).catch(() => undefined);
+      if (leftOutOf(ctx, stored)) throw notInBackup();
+      if ((transferOf(ctx, fileId) ?? stored?.transfer)?.state === "done") throw new CliError("refused", action === "accept" || action === "request" || action === "resume" ? "Nothing to ask for: the file is all here" : "Nothing to stop: the file is all here");
     };
     if ("group" in where) {
       if (action === "resend") throw new CliError("bad_request", "A group's file is downloaded (file accept) or asked for again (file request)");
@@ -645,6 +664,10 @@ export const FILE_METHODS: Record<string, Method> = {
     // no record. Said as `file save` and `file wait` say it; `request` read the missing transfer as "all here" before,
     // and the other actions answered the engine's "No such file transfer".
     if (!transferOf(ctx, fileId) && !(await fileStore.get(fileId).catch(() => undefined))) throw noFile(fileId);
+    // A sent file a light backup left out keeps the record it had, `transferring` too if it still waited for the contact,
+    // but its bytes are not here, so it will not go: not in this backup, rather than "not sent yet" below.
+    if (fileId.startsWith(`${linkId}-out-`) && action !== "accept" && action !== "decline" && action !== "request"
+      && leftOutOf(ctx, await fileStore.get(fileId).catch(() => undefined))) throw notInBackup();
     // Sent while the contact was away and nothing holds it: it waits in the chat's outbox (WISP 500), not as a transfer,
     // so the engine has none to act on. Its Cancel sending is the message's delete. Before, cancel and pause answered the
     // engine's "No such file transfer", and resend "it arrived whole" of a file that never left.
@@ -668,8 +691,10 @@ export const FILE_METHODS: Record<string, Method> = {
     if (action === "resend" || action === "request") {
       const outgoing = fileId.startsWith(`${linkId}-out-`);
       if (outgoing !== (action === "resend")) throw new CliError("bad_request", outgoing ? "A file sent from here is sent again: file resend" : "A received file is asked for again: file request");
+      const stored = await fileStore.get(fileId).catch(() => undefined);
+      if (leftOutOf(ctx, stored)) throw notInBackup();
       // One that ended long ago has no transfer in the engine's state: its record says how (`endedFileTransfer`).
-      const transfer = transferOf(ctx, fileId) ?? endedFileTransfer(await fileStore.get(fileId).catch(() => undefined));
+      const transfer = transferOf(ctx, fileId) ?? endedFileTransfer(stored);
       if (!transfer || transfer.state === "done") throw new CliError("refused", outgoing ? "Nothing to send again: it arrived whole" : "Nothing to ask for: the file is all here");
       if (transfer.state === "failed" && (!outgoing || !transfer.retry)) throw endedFile(fileId, where, transfer, outgoing);
     } else {
@@ -737,7 +762,7 @@ export const FILE_METHODS: Record<string, Method> = {
     if (bool(params, "wait") && (await fileStore.get(fileId))?.direction !== "out") await FILE_METHODS["file.wait"](ctx, { file: fileId, timeout: params.timeout });
     const stored = await fileStore.get(fileId);
     if (!stored?.metadata) throw noFile(fileId);
-    if (stored.leftOut) throw new CliError("not_found", "Not in this backup: the light backup this profile was restored from left the file out");
+    if (leftOutOf(ctx, stored)) throw notInBackup();
     // A sent file's bytes were staged whole at send: its transfer is the contact's download, not bytes missing here.
     // A group's file waiting for a Download has no transfer in the engine's state: its record says it waits. Nor has a
     // 1:1 file that ended long ago: its record says how (`endedFileTransfer`).
