@@ -389,6 +389,9 @@ export const GROUP_LIGHT_RANGE = (): IDBKeyRange => IDBKeyRange.bound(groupLight
 /** A community's counter, ahead of its record after a fleeting frame (`CommunitySeq`): the profile's too. */
 export const communitySeqKey = (groupId: string): string => `communitySeq:${groupId}`;
 export const COMMUNITY_SEQ_RANGE = (): IDBKeyRange => IDBKeyRange.bound(communitySeqKey(""), `${communitySeqKey("")}￿`);
+/** A community I left whose chain my app still follows (`StoredLeftCommunity`): the profile's too. */
+export const groupLeftKey = (groupId: string): string => `groupLeft:${groupId}`;
+export const GROUP_LEFT_RANGE = (): IDBKeyRange => IDBKeyRange.bound(groupLeftKey(""), `${groupLeftKey("")}￿`);
 /**
  * Companion sync's saved state (`engine/companionPeer.ts`), the profile's too: a small row (identity, roster, cursors)
  * and one row per scope beside it, so a message rewrites its own chat's row and not every chat's. `companionSync` (in
@@ -529,6 +532,7 @@ async function clearStoresOf(db: IDBDatabase): Promise<void> {
     settings.delete(GROUP_LIVE_RANGE());
     settings.delete(GROUP_LIGHT_RANGE());
     settings.delete(COMMUNITY_SEQ_RANGE());
+    settings.delete(GROUP_LEFT_RANGE());
     settings.delete(COMPANION_SYNC_RANGE());
     const read = settings.get("settings");
     read.onsuccess = () => {

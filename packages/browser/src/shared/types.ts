@@ -20,7 +20,7 @@ import type { NostrContactCache, NostrContactView, NostrSocialSettings, NostrSoc
 import type { ProofLedger, ProofAdapter } from "@ghostly/core";
 import type { IdentityDisplay, IdentityLedger, IdentityStatus, IdentityTimelineEntry, SharedIdentity, VerifiedIdentity } from "@ghostly/core";
 import type { DataLinkState, LinkStatus, LiveAttempt, ServiceAd, PairingState, NativeTransport, PairedTransport, TransportDescriptors, TransportWait } from "@ghostly/core";
-import type { CommunityState, GroupByeFrame, GroupCommit, GroupRole, GroupState, GroupStatus } from "@ghostly/core";
+import type { CommunityLeaveFrame, CommunityState, GroupByeFrame, GroupCommit, GroupRole, GroupState, GroupStatus } from "@ghostly/core";
 import type { EscrowSummaryView } from "../engine/escrowOps";
 import type {
   CashuOnchainDestinationSource,
@@ -133,6 +133,11 @@ export interface StoredLink {
    * as the engine starts.
    */
   peerSpoke?: true;
+  /**
+   * 1:1 chats without `peerSpoke`: a start looked through the whole history for the contact's row in the joined line's
+   * words and found none, so the next start does not again (`settleJoinLine`).
+   */
+  joinLooked?: 1;
   /** My messages I deleted for everyone, their removal on its way to the contact (`engine/removals.ts`). */
   removals?: Removal[];
   /** My edits still on their way to the contact whose message I deleted here (`engine/keptEdits.ts`). */
@@ -438,6 +443,14 @@ export interface GroupLight {
   joinedUnder?: StoredGroup["joinedUnder"];
   of?: string;
 }
+
+/**
+ * A community I left whose chain my app still follows (`leftBehind`, WISP 903 § Leaving, "A role that reaches a
+ * leave"), in a row of its own (settings store, `groupLeftKey`): a restart within the follow resumes it, so a role that
+ * crossed my leave still goes on. `community`: its session's state as it follows, `kept` naming the secret of the
+ * epoch I left in among its secrets; `frame`: my leave; `heard`: whose leaves I heard since. Gone once the follow ends.
+ */
+export interface StoredLeftCommunity { id: string; community: CommunityState; frame: CommunityLeaveFrame; since: number; heard: string[]; kept?: string }
 
 export interface GroupMemberView {
   key: string;
