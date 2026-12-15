@@ -7,6 +7,28 @@ import { WebSocketServer } from 'ws'
 // rate windows, cache TTLs, or circuit-breaker cooldowns.
 const monotonicNow = () => performance.now()
 
+/**
+ * A wall clock (ms) for packet dates that never runs back while the relay runs: the host's clock, or the latest time
+ * it read carried forward by the monotonic clock when the host's is now behind that. The far-ahead rule
+ * (`comparePacketSeq`) needs wall time, and a host clock set back (by hand, a restored VM, a step after a resume) would
+ * make every packet dated by a right clock look far ahead and lose to the older one the relay holds.
+ */
+export function forwardWallClock (wallNow = () => Date.now(), monoNow = monotonicNow) {
+  let wall = wallNow()
+  let mono = monoNow()
+  return () => {
+    const nowWall = wallNow()
+    const nowMono = monoNow()
+    const carried = wall + Math.max(0, nowMono - mono)
+    if (nowWall >= carried) {
+      wall = nowWall
+      mono = nowMono
+      return nowWall
+    }
+    return Math.floor(carried)
+  }
+}
+
 /** Mainline DHT (BEP44) caps the value of a mutable item at 1000 bytes. */
 export const MAX_DNS_PACKET_BYTES = 1000
 /** Minimum valid DNS header length (12 bytes). */
@@ -561,8 +583,12 @@ function addressByteBuckets (bytesPerSecond, burstBytes, tracked) {
       if (buckets.size >= tracked && !buckets.has(key)) buckets.delete(dropCandidate(now))
       const prev = buckets.get(key)
       const tokens = prev ? refilled(prev, now) : burstBytes
-      if (tokens < cost) {
-        const deficit = cost - tokens
+      // A cost above the burst (a big batch under a small GHOSTLY_RELAY_BURST_BYTES_PER_IP) passes once the bucket is
+      // full and leaves it below zero, as the HyperDHT relay's byte budget does: the address pays the excess off at
+      // bytesPerSecond before its next spend, instead of a cost that never fits and a Retry-After that never comes true.
+      const need = Math.min(cost, burstBytes)
+      if (tokens < need) {
+        const deficit = need - tokens
         const rate = Math.max(1, bytesPerSecond)
         const retryAfterMs = Math.max(10, Math.ceil((deficit / rate) * 1000))
         const retryAfterSec = Math.max(1, Math.ceil(deficit / rate))
@@ -735,6 +761,17 @@ function createSemaphore (max, maxQueue) {
   }
 }
 
+/**
+ * Holds a stream's writes until the current tick ends, so the frames written in one synchronous stretch reach the
+ * socket in one system call rather than one each (a 256-key WebSocket snapshot was 256 writes). An SSE response
+ * needs none: Node's HTTP response already joins the writes of one tick, and corking it undoes that in Node 22.
+ */
+function corkForTick (stream) {
+  if (!stream || stream.writableCorked) return
+  stream.cork()
+  process.nextTick(() => stream.uncork())
+}
+
 /** Reads an HTTP response body up to `maxBytes` strictly, cancelling the stream if exceeded. */
 async function readBoundedResponse (response, maxBytes) {
   const cl = Number(response.headers.get('content-length'))
@@ -886,6 +923,9 @@ export function startRelay ({
       ? Math.max(limits.maxCacheEntries * 16, limits.maxCacheEntries)
       : Math.max(limits.maxHighWaterEntries, limits.maxCacheEntries)
   const highWater = createSegmentedLru(highWaterMax)
+  // The wall time every packet-order check reads (forwardWallClock): a host clock set back never turns this relay's
+  // packets dated now into far-ahead ones.
+  const wallNow = forwardWallClock()
   const validKeys = createSegmentedLru(VALID_Z32_CACHE_MAX)
   const negativeCache = createNegativeCache(limits.maxCacheEntries, limits.negativeCacheTtlMs)
   const reqCounts = minuteCounts(limits.requestsPerMinute, limits.trackedIps)
@@ -1111,7 +1151,7 @@ export function startRelay ({
    * any negative 404 cache entry, and fans out to subscribers when newer.
    * Returns `{ status: 'newer' | 'same' | 'stale', seq }`.
    */
-  function storeAndFanout (key, verified, nowMono = monotonicNow(), nowWall = Date.now()) {
+  function storeAndFanout (key, verified, nowMono = monotonicNow(), nowWall = wallNow()) {
     const existing = knownGuard(key)
     const cmp = comparePacketSeq(existing, verified, nowWall)
     if (cmp === 'stale') return { status: 'stale', seq: existing.seq }
@@ -1178,7 +1218,7 @@ export function startRelay ({
   function retainedFallback (key) {
     const retained = cache.peek(key)
     const guard = highWater.get(key)
-    if (retained && (!guard || comparePacketSeq(guard, retained) !== 'stale')) {
+    if (retained && (!guard || comparePacketSeq(guard, retained, wallNow()) !== 'stale')) {
       return { status: 'ok', payload: retained.payload, seq: retained.seq }
     }
     return null
@@ -1918,7 +1958,7 @@ export function startRelay ({
     if (breakers.length === 0 && !checkIfMatch(ifMatch, cache.peek(key))) {
       return refuse('precondition', 412, { error: 'Precondition failed' })
     }
-    const cmp = comparePacketSeq(existing, verified)
+    const cmp = comparePacketSeq(existing, verified, wallNow())
     if (cmp === 'stale') {
       return refuse('stale', 409, { error: 'Stale packet' })
     }
@@ -2214,7 +2254,7 @@ export function startRelay ({
         results[key] = { status: 'precondition_failed' }
         continue
       }
-      const cmp = comparePacketSeq(existing, verified)
+      const cmp = comparePacketSeq(existing, verified, wallNow())
       if (cmp === 'stale') {
         results[key] = { status: 'stale' }
         continue
@@ -2466,7 +2506,10 @@ export function startRelay ({
         idleTimer: null,
         open: () => ws.readyState === 1,
         buffered: () => ws.bufferedAmount,
-        write: (frame, flushed) => { ws.send(frame, flushed) },
+        write: (frame, flushed) => {
+          corkForTick(ws._socket)
+          ws.send(frame, flushed)
+        },
         dropSlow: () => {
           refusals.refuse('slow consumer')
           ws.close(1008, 'Slow consumer')

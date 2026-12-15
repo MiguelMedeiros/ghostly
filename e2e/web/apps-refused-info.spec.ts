@@ -30,11 +30,16 @@ async function useLanguage(page: Page, language: string): Promise<void> {
   await expect(page.locator("html")).toHaveAttribute("dir", language === "ar" ? "rtl" : "ltr");
 }
 
-/** The app's bundle with its first file's path made too long: refused before its signature is read. */
+/**
+ * The app's bundle as a newer version, with its first file's path made too long: refused before its signature is read.
+ * Newer, so the peek at the link's first bytes lets it through to the whole read: under the card's own version number it
+ * would be refused from the peek as another copy of the version the card named, a refusal with no ⓘ.
+ */
 function withLongPath(bytes: Uint8Array): Uint8Array {
   const at = APP_BUNDLE_MAGIC.length;
   const length = new DataView(bytes.buffer, bytes.byteOffset).getUint32(at);
-  const manifest = JSON.parse(new TextDecoder().decode(bytes.subarray(at + 4, at + 4 + length))) as { files: { path: string }[] };
+  const manifest = JSON.parse(new TextDecoder().decode(bytes.subarray(at + 4, at + 4 + length))) as { sequence: number; files: { path: string }[] };
+  manifest.sequence += 1;
   manifest.files[0]!.path = PATH;
   return assembleAppBundle(canonicalJsonBytes(manifest), new Uint8Array(), []);
 }

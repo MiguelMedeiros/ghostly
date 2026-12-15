@@ -33,6 +33,12 @@ let asked = 0;
 /** How many reads the engine's tell asked (`refreshInstalledAppsAfter`). */
 let told = 0;
 
+/**
+ * How many times the engine's tell had the list read: one that moved while work ran says the engine told the pages of
+ * it, so what that work changed is being read already (the Apps page's stores, after a store's Add, Refresh, Remove).
+ */
+export const appsTold = (): number => told;
+
 /** An app is the same app from one read to the next by its ref. */
 const byRef = (app: { ref: string }) => app.ref;
 /**
@@ -75,8 +81,21 @@ export async function refreshInstalledAppsAfter<T>(work: () => Promise<T>, alsoR
     if (alsoRefused && told === before) void refreshInstalledApps();
     throw e;
   }
-  await (told !== before ? loading : refreshInstalledApps());
+  await readInstalledAppsSince(before);
   return done;
+}
+
+/** How many reads the engine's tell asked so far: what `readInstalledAppsSince` is given before work it may tell of. */
+export function installedAppsTold(): number {
+  return told;
+}
+
+/**
+ * The list read after work begun when `installedAppsTold` was `since` (an Open, which fetches an app's missing files):
+ * the read the engine's tell asked meanwhile, else a read of its own. Not a second whole list once the engine told.
+ */
+export function readInstalledAppsSince(since: number): Promise<void> {
+  return told !== since ? loading ?? Promise.resolve() : refreshInstalledApps();
 }
 
 /** For tests: forget what was read. */
