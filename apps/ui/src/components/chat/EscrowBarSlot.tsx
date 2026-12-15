@@ -1,14 +1,15 @@
-import { Suspense, lazy, type RefObject } from "react";
+import { type RefObject } from "react";
 import { useEngineValue } from "../../lib/engineState";
 import { loadSettings } from "../../lib/settings";
+import { lazyPart } from "../LazyPart";
 
 // With the app language's card strings (a chunk per language), so the bar's first frame is in them, not in English.
-const LazyActiveEscrowBar = lazy(async () => {
+const LazyActiveEscrowBar = lazyPart(async () => {
   const [m] = await Promise.all([
     import("../ActiveEscrowBar"),
     import("../escrowCard/i18n").then((i18n) => i18n.loadEscrowCardLocale(loadSettings().language)),
   ]);
-  return { default: m.ActiveEscrowBar };
+  return m.ActiveEscrowBar;
 });
 
 /**
@@ -27,9 +28,5 @@ export function EscrowBarSlot({
     Boolean(linkId && state?.escrows?.some((item) => item.linkId === linkId)),
   );
   if (!linkId || !hasEscrow) return null;
-  return (
-    <Suspense fallback={null}>
-      <LazyActiveEscrowBar linkId={linkId} returnFocus={returnFocus} />
-    </Suspense>
-  );
+  return <LazyActiveEscrowBar linkId={linkId} returnFocus={returnFocus} />;
 }
