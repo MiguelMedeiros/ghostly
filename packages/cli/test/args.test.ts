@@ -579,11 +579,14 @@ describe("the argument parser", () => {
     for (const [name, argv] of [
       ["escrow fund", ["e1"]], ["escrow release", ["e1"]], ["escrow refund", ["e1"]], ["escrow arbitrate", ["e1"]], ["escrow sweep", ["e1", "tb1qx"]],
     ] as const) {
-      usage(name, [...argv, "--fee-rate", "0.5"], "--fee-rate takes a fee rate in sat/vB from 1 up, not 0.5");
       usage(name, [...argv, "--auto-approve-sats", "-1"], "--auto-approve-sats takes a whole number of sats from 0 up, not -1");
       usage(name, [...argv, "--timeout", "0"], "--timeout takes a number of seconds from 1 to 3600, not 0");
-      expect(params(name, [...argv, "--fee-rate", "2", "--auto-approve-sats", "0", "--timeout", "3600"])).toMatchObject({ feeRate: 2, autoApproveSats: 0, timeout: 3600 });
-      if (name !== "escrow fund") usage(name, [...argv, "--max-fee-percent", "20"], "--max-fee-percent takes a percent from 0.1 to 10, not 20");
+      expect(params(name, [...argv, "--auto-approve-sats", "0", "--timeout", "3600"])).toMatchObject({ autoApproveSats: 0, timeout: 3600 });
+      // `escrow fund` takes no --fee-rate: the connected wallet prices the deposit.
+      if (name === "escrow fund") continue;
+      usage(name, [...argv, "--fee-rate", "0.5"], "--fee-rate takes a fee rate in sat/vB from 1 up, not 0.5");
+      expect(params(name, [...argv, "--fee-rate", "2"])).toMatchObject({ feeRate: 2 });
+      usage(name, [...argv, "--max-fee-percent", "20"], "--max-fee-percent takes a percent from 0.1 to 10, not 20");
     }
     usage("escrow fund", ["e1", "--amount", "0"], "--amount takes a whole number of sats from 1 up, not 0");
     usage("escrow fund", ["e1", "--max-fee", "0.5"], "--max-fee takes a whole number of sats from 0 up, not 0.5");
