@@ -221,9 +221,9 @@ export const GROUP_ADMIN_METHODS: Record<string, Method> = {
     // Refused here as `group call` refuses a private group: the engine's refusal came out as `engine`, read as a fault.
     if (group.profile === "community") throw new CliError("refused", `${group.name} is a community: it chooses its hubs by itself; group hub is for a private group past 16 members`);
     adminOnly(group, "Only the admin can choose the group's hubs");
-    const role = str(params, "role") ?? "auto";
-    if (!["pin", "exclude", "auto"].includes(role)) throw new CliError("bad_request", "role is pin, exclude or auto");
-    await node(ctx).setGroupHub({ groupId: group.id, key: member(ctx, group, params, role === "pin").key, role: role === "auto" ? null : role as "pin" | "exclude" });
+    // Left out is auto; given empty (an unset variable in a script) is refused, never read as left out and so as auto.
+    const role = oneOf(params, "role", ["pin", "exclude", "auto"] as const, "auto");
+    await node(ctx).setGroupHub({ groupId: group.id, key: member(ctx, group, params, role === "pin").key, role: role === "auto" ? null : role });
     return view(ctx, group.id, params);
   },
   async "group.rename"(ctx, params) {

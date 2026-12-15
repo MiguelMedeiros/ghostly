@@ -215,8 +215,9 @@ function chatOrGroup(method: string, params: Record<string, unknown>): boolean {
   // it comes over the group's edges only, and with the groups unstarted the wait ran out with no byte here.
   if (method.startsWith("file.") && typeof params.file === "string" && params.file.startsWith("group-")) return true;
   // And `pin`'s and `forward --to`'s: a group's pin or forwarded copy goes over the same edges (the pin never went,
-  // and a forward's wait could only time out).
-  return method === "chat.pin" || method === "chat.forward";
+  // and a forward's wait could only time out). So does `file send`'s: a group's file is announced over them (its
+  // message never left the device, and the answer, exit 0, said nothing of it).
+  return method === "chat.pin" || method === "chat.forward" || method === "file.send";
 }
 
 /**
@@ -1830,7 +1831,7 @@ async function engineCommand(argv: string[]): Promise<void> {
   const confirmReal = parsed.options["confirm-real"] === true;
   if (confirmReal && params && typeof params === "object") (params as Record<string, unknown>).confirmedReal = true;
   const yes = parsed.options.yes === true;
-  let result = await withSession(g, (s) => s.call("engine.call", { method, params, confirmReal, yes, force: parsed.options.force === true }), { offline: ENGINE_READS.includes(method) });
+  let result = await withSession(g, (s) => s.call("engine.call", { method, params, confirmReal, yes, showSecret, force: parsed.options.force === true }), { offline: ENGINE_READS.includes(method) });
   if (method === "getState" && !showSecret && result && typeof result === "object") {
     const { hideStateSecrets } = await engineApi();
     result = hideStateSecrets(result as Parameters<typeof hideStateSecrets>[0]);
