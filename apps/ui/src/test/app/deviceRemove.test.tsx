@@ -413,15 +413,25 @@ describe("Remove, on the active device", () => {
 
   it("Get them now pressed from the keyboard: fetched, its warning goes and the keyboard focus goes to Remove, not to the page", async () => {
     let fetched!: (set: DeviceSetView) => void;
-    const { user, engine, button } = await toLater(() => new Promise((resolve) => { fetched = resolve; }));
+    const { user, engine, dialog, button } = await toLater(() => new Promise((resolve) => { fetched = resolve; }));
     act(() => button.focus());
     await user.keyboard("{Enter}");
     await screen.findByTestId("device-remove-fetching");
     expect(button).toHaveFocus();
+    // The focus as the warning leaves the page: moved later, by an effect after the commit, a check in between (a
+    // loaded test run, a screen reader) found it on the page.
+    const went = new Promise<Element | null>((resolve) => {
+      const watch = new MutationObserver(() => {
+        if (screen.queryByTestId("device-remove-later")) return;
+        watch.disconnect();
+        resolve(document.activeElement);
+      });
+      watch.observe(dialog, { childList: true, subtree: true });
+    });
     // Fetched: the next read of the set no longer lists them, and the warning goes with the focused button.
     engine.on("deviceSet", () => activeSet());
     await act(async () => { fetched(activeSet()); });
-    await waitFor(() => expect(screen.queryByTestId("device-remove-later")).toBeNull(), { timeout: 5_000 });
+    expect(await went).toBe(screen.getByTestId("device-remove-go"));
     expect(screen.getByTestId("device-remove-go")).toHaveFocus();
   });
 

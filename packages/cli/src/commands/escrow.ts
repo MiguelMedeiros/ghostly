@@ -1,13 +1,14 @@
+import { ESCROW_STATES } from "@ghostly/core";
 import { CliError } from "../errors";
 import { PROPOSE_LIMITS } from "../escrowLimits";
-import { type Command, force, here, sats } from "./shared";
-import type { OptionSpec } from "../args";
+import { type Command, force, here, inRange, sats, timeout } from "./shared";
+import type { OptionSpec, Parsed } from "../args";
 
 const chatOpt: OptionSpec = { type: "string", description: "Chat or group (id, prefix, name, or group:<id>)" };
-const esploraOpt: OptionSpec = { type: "string", description: "Custom Testnet/Signet Esplora base URL (https://..., or http://127.0.0.1 for regtest)" };
+const esploraOpt: OptionSpec = { type: "string", description: "Custom Esplora base URL for the contract's network (https://..., or http://127.0.0.1 for regtest)" };
 const ownerGateOptions: Record<string, OptionSpec> = {
   "owner-chat": { type: "string", description: "Private 1:1 owner chat for WISP 406 Approve/Reject buttons (must match escrowOwnerChat when set)" },
-  "auto-approve-sats": { type: "number", description: "Stricter per-call auto-approve cap in test sats (clamped to <= escrowAutoApproveSats)" },
+  "auto-approve-sats": { type: "number", description: "Stricter per-call auto-approve cap in sats on test networks (clamped to <= escrowAutoApproveSats; Mainnet always asks the owner)" },
   "approval-id": { type: "string", description: "Approved WISP 406 approval id to consume" },
   confirm: { type: "boolean", description: "Confirm interactive owner approval when no ownerChat is configured" },
   "wait-approval": { type: "boolean", description: "Wait in-place for the owner's WISP 406 Approve/Reject tap" },
@@ -23,18 +24,31 @@ function nonEmptyFlag(options: Record<string, unknown>, flag: string, label: str
   return typeof v === "string" ? v : undefined;
 }
 
+/**
+ * The number flags in the API's own ranges, as usage errors that name the flag before the profile opens. Before, the
+ * API answered once it had opened, exit 1, in its parameter's words ("feeRate must be a number from 1 to
+ * 9007199254740991" for `--fee-rate 0.5`).
+ */
+const UP = Number.MAX_SAFE_INTEGER;
+const feeRate = (options: Parsed["options"]) => inRange(options, "fee-rate", "a fee rate in sat/vB", 1, UP);
+const maxFeePercent = (options: Parsed["options"]) => inRange(options, "max-fee-percent", "a percent", 0.1, 10);
+const satsFlag = (options: Parsed["options"], flag: string, min: number) => inRange(options, flag, "a whole number of sats", min, UP, true);
+const missingReason = (): never => {
+  throw new CliError("usage", "Missing --reason: ghostly escrow dispute <escrow> --reason <text> (or the reason on stdin with --stdin)");
+};
+
 /** WISP 208 2-of-3 Taproot escrow and signed pls-market/1 commands, in strict alphabetical order. */
 export const commands: Record<string, Command> = {
   "escrow arbitrate": {
     method: "escrow.arbitrate",
     args: ["escrow"],
     usage: "escrow arbitrate <escrow> [--chat <chat|group>] [--award buyer|seller] [--output address:sats]... [--rest-to <address>] [--proposal-id <id>] [--fee-rate n] [--max-fee-percent n] [--esplora <url>] [--owner-chat <chat>] [--auto-approve-sats n] [--approval-id <id>] [--confirm] [--wait-approval] [--timeout s]",
-    summary: "Propose a 1-of-2 arbitrator dispute ruling (full award or custom split outputs) on Testnet/Signet",
+    summary: "Propose a 1-of-2 arbitrator dispute ruling (full award or custom split outputs) on a test network or opt-in Mainnet Beta",
     options: {
       chat: chatOpt,
       award: { type: "string", choices: ["buyer", "seller"], description: "Award full collateral (minus miner fee) to buyer or seller" },
       output: { type: "list", description: "Explicit split payout output as <address>:<sats> (repeatable)" },
-      "rest-to": { type: "string", description: "Send remaining collateral minus miner fee to this Testnet/Signet address" },
+      "rest-to": { type: "string", description: "Send remaining collateral minus miner fee to this address on the contract's network" },
       "proposal-id": { type: "string", description: "Explicit sp_... proposal id" },
       "fee-rate": { type: "number", description: "Miner fee rate in sat/vB (>= 1)" },
       "max-fee-percent": { type: "number", description: "Maximum miner fee cap as percentage of collateral (<= 10)" },
@@ -48,15 +62,15 @@ export const commands: Record<string, Command> = {
       output: options.output,
       restTo: nonEmptyFlag(options, "rest-to", "an address"),
       proposalId: nonEmptyFlag(options, "proposal-id", "a proposal id"),
-      feeRate: options["fee-rate"],
-      maxFeePercent: options["max-fee-percent"],
+      feeRate: feeRate(options),
+      maxFeePercent: maxFeePercent(options),
       esplora: nonEmptyFlag(options, "esplora", "an Esplora URL"),
       ownerChat: nonEmptyFlag(options, "owner-chat", "an owner chat"),
-      autoApproveSats: options["auto-approve-sats"],
+      autoApproveSats: satsFlag(options, "auto-approve-sats", 0),
       approvalId: nonEmptyFlag(options, "approval-id", "an approval id"),
       confirm: options.confirm === true,
       waitApproval: options["wait-approval"] === true,
-      timeout: options.timeout,
+      timeout: timeout(options),
     }),
   },
 
@@ -83,7 +97,7 @@ export const commands: Record<string, Command> = {
   "escrow dispute": {
     method: "escrow.dispute",
     args: ["escrow"],
-    usage: "escrow dispute <escrow> [--chat <chat|group>] [--reason <text>] [--stdin] [--evidence name:sha256:size]... [--split role:sats]... [--force]",
+    usage: "escrow dispute <escrow> (--reason <text> | --stdin) [--chat <chat|group>] [--evidence name:sha256:size]... [--split role:sats]... [--force]",
     summary: "Open a dispute on a funded Taproot escrow with reason and optional SHA-256 evidence descriptors",
     options: {
       chat: chatOpt,
@@ -93,10 +107,11 @@ export const commands: Record<string, Command> = {
       split: { type: "list", description: "Requested split as buyer:<sats> or seller:<sats>" },
       force,
     },
+    // A dispute needs its reason: without one the API answered "reason is required" (exit 1) after the profile opened.
     params: ({ options }, a) => ({
       escrow: a.escrow,
       chat: nonEmptyFlag(options, "chat", "a chat or group"),
-      reason: options.reason,
+      reason: options.stdin === true ? options.reason : nonEmptyFlag(options, "reason", "a reason") ?? missingReason(),
       stdin: options.stdin === true ? true : undefined,
       evidence: options.evidence,
       split: options.split,
@@ -108,10 +123,10 @@ export const commands: Record<string, Command> = {
     method: "escrow.fund",
     args: ["escrow"],
     usage: "escrow fund <escrow> [--chat <chat|group>] [--amount <sats>] [--tx-hex <hex>] [--stdin] [--max-fee <sats>] [--allow-shared-address] [--esplora <url>] [--owner-chat <chat>] [--auto-approve-sats n] [--approval-id <id>] [--confirm] [--wait-approval] [--timeout s]",
-    summary: "Fund a verified 2-of-3 Taproot escrow on Signet, Mutinynet, Testnet4 or Regtest (gated by WISP 406 owner approval)",
+    summary: "Fund a verified 2-of-3 Taproot escrow on Signet, Mutinynet, Testnet4, Regtest or opt-in Mainnet Beta (gated by WISP 406 owner approval)",
     options: {
       chat: chatOpt,
-      amount: { type: "number", description: "Deposit amount in test sats (default: contract collateral)" },
+      amount: { type: "number", description: "Deposit amount in sats (default: contract collateral)" },
       "tx-hex": { type: "string", description: "Pre-signed raw funding transaction hex (or pass via --stdin)" },
       stdin: { type: "boolean", description: "Read raw funding transaction hex from stdin" },
       "max-fee": { type: "number", description: "With --confirm: the miner fee the preview showed, in sats; a deposit the wallet now prices higher is not sent and is asked again" },
@@ -122,18 +137,18 @@ export const commands: Record<string, Command> = {
     params: ({ options }, a) => ({
       escrow: a.escrow,
       chat: nonEmptyFlag(options, "chat", "a chat or group"),
-      amount: options.amount,
+      amount: satsFlag(options, "amount", 1),
       txHex: nonEmptyFlag(options, "tx-hex", "transaction hex"),
       stdin: options.stdin === true ? true : undefined,
-      maxFee: options["max-fee"],
+      maxFee: satsFlag(options, "max-fee", 0),
       allowSharedAddress: options["allow-shared-address"] === true,
       esplora: nonEmptyFlag(options, "esplora", "an Esplora URL"),
       ownerChat: nonEmptyFlag(options, "owner-chat", "an owner chat"),
-      autoApproveSats: options["auto-approve-sats"],
+      autoApproveSats: satsFlag(options, "auto-approve-sats", 0),
       approvalId: nonEmptyFlag(options, "approval-id", "an approval id"),
       confirm: options.confirm === true,
       waitApproval: options["wait-approval"] === true,
-      timeout: options.timeout,
+      timeout: timeout(options),
     }),
   },
 
@@ -145,7 +160,7 @@ export const commands: Record<string, Command> = {
     options: {
       chat: chatOpt,
       role: { type: "string", choices: ["buyer", "seller", "arbitrator"], description: "Contract role to claim (buyer, seller or arbitrator)" },
-      "payout-address": { type: "string", description: "Testnet/Signet payout address for settlement" },
+      "payout-address": { type: "string", description: "Payout address on the contract's network for settlement" },
       "allow-shared-address": { type: "boolean", description: "Allow reusing an address with prior UTXOs" },
       esplora: esploraOpt,
     },
@@ -171,7 +186,8 @@ export const commands: Record<string, Command> = {
     summary: "List PLS Taproot escrows in a chat, group or across the profile, newest update first",
     options: {
       chat: chatOpt,
-      state: { type: "string", description: "Filter by lifecycle state (proposed, joined, funded_mempool, funded_confirmed, settling, disputed, settled, cancelled)" },
+      // A typo (`--state funded`) is a usage error: before, it matched nothing and printed no escrows, exit 0.
+      state: { type: "string", choices: ESCROW_STATES, description: "Filter by lifecycle state (proposed, joined, funded_mempool, funded_confirmed, settling, disputed, settled, cancelled)" },
     },
     params: ({ options }) => ({
       chat: nonEmptyFlag(options, "chat", "a chat or group"),
@@ -215,7 +231,7 @@ export const commands: Record<string, Command> = {
       summary: { type: "string", description: "Short summary (up to 280 characters)" },
       description: { type: "string", description: "Detailed description (up to 2000 characters, or pass via --stdin)" },
       stdin: { type: "boolean", description: "Read --description from stdin" },
-      "price-sats": { type: "number", description: "Fee or price in test sats (0 or positive integer)" },
+      "price-sats": { type: "number", description: "Fee or price in sats (0 or positive integer)" },
       force,
     },
     params: ({ options }, a) => {
@@ -231,7 +247,7 @@ export const commands: Record<string, Command> = {
         summary: options.summary,
         description: options.description,
         stdin: options.stdin === true ? true : undefined,
-        priceSats: options["price-sats"],
+        priceSats: satsFlag(options, "price-sats", 0),
         force: options.force === true,
       };
     },
@@ -247,7 +263,7 @@ export const commands: Record<string, Command> = {
       id: { type: "string", description: "Explicit esc_... contract id" },
       network: { type: "string", description: "mutinynet (default), signet, testnet4, testnet, regtest or bitcoin (bitcoin requires settings set escrowMainnetBeta true)" },
       "collateral-type": { type: "string", choices: ["taproot-v0", "taproot-csv-v1"], description: "taproot-v0 or taproot-csv-v1" },
-      "seller-bond": { type: "number", description: "Optional seller bond in test sats (default 0)" },
+      "seller-bond": { type: "number", description: "Optional seller bond in sats (default 0)" },
       "min-confirmations": { type: "number", description: `Confirmations before funded_confirmed (${PROPOSE_LIMITS.minConfirmations.min} to ${PROPOSE_LIMITS.minConfirmations.max}, default 1)` },
       "timelock-blocks": { type: "number", description: `Relative CSV safety timelock in blocks (${PROPOSE_LIMITS.timelockBlocks.min} to ${PROPOSE_LIMITS.timelockBlocks.max}: 0 keeps taproot-v0, 1 or more enables taproot-csv-v1)` },
       "deadline-at": { type: "number", description: "Advisory delivery deadline timestamp in ms" },
@@ -259,7 +275,7 @@ export const commands: Record<string, Command> = {
       role: { type: "string", choices: ["buyer"], description: "Proposer role: buyer (sellers post offers via escrow market post and join via escrow join)" },
       seller: { type: "string", description: "Pinned seller Ghostly peer/member key (or * in groups)" },
       arbitrator: { type: "string", description: "Pinned arbitrator Ghostly peer/member key (default *)" },
-      "payout-address": { type: "string", description: "Testnet/Signet payout address for buyer" },
+      "payout-address": { type: "string", description: "Payout address on --network for buyer" },
       "allow-shared-address": { type: "boolean", description: "Allow reusing an address with prior UTXOs" },
       esplora: esploraOpt,
       force,
@@ -274,10 +290,10 @@ export const commands: Record<string, Command> = {
         id: nonEmptyFlag(options, "id", "an escrow id"),
         network: nonEmptyFlag(options, "network", "a network"),
         collateralType: options["collateral-type"],
-        sellerBond: options["seller-bond"],
-        minConfirmations: options["min-confirmations"],
-        timelockBlocks: options["timelock-blocks"],
-        deadlineAt: options["deadline-at"],
+        sellerBond: satsFlag(options, "seller-bond", 0),
+        minConfirmations: inRange(options, "min-confirmations", "a whole number", PROPOSE_LIMITS.minConfirmations.min, PROPOSE_LIMITS.minConfirmations.max, true),
+        timelockBlocks: inRange(options, "timelock-blocks", "a number of blocks", PROPOSE_LIMITS.timelockBlocks.min, PROPOSE_LIMITS.timelockBlocks.max, true),
+        deadlineAt: inRange(options, "deadline-at", "a time in milliseconds", 0, UP, true),
         terms: options.terms,
         termsFile: here(options["terms-file"]),
         termsHash: nonEmptyFlag(options, "terms-hash", "a 64-hex SHA-256 digest"),
@@ -312,16 +328,16 @@ export const commands: Record<string, Command> = {
       escrow: a.escrow,
       chat: nonEmptyFlag(options, "chat", "a chat or group"),
       proposalId: nonEmptyFlag(options, "proposal-id", "a proposal id"),
-      feeRate: options["fee-rate"],
-      maxFeePercent: options["max-fee-percent"],
+      feeRate: feeRate(options),
+      maxFeePercent: maxFeePercent(options),
       csvRecovery: options["csv-recovery"] === true,
       esplora: nonEmptyFlag(options, "esplora", "an Esplora URL"),
       ownerChat: nonEmptyFlag(options, "owner-chat", "an owner chat"),
-      autoApproveSats: options["auto-approve-sats"],
+      autoApproveSats: satsFlag(options, "auto-approve-sats", 0),
       approvalId: nonEmptyFlag(options, "approval-id", "an approval id"),
       confirm: options.confirm === true,
       waitApproval: options["wait-approval"] === true,
-      timeout: options.timeout,
+      timeout: timeout(options),
     }),
   },
 
@@ -346,15 +362,15 @@ export const commands: Record<string, Command> = {
       proposalId: nonEmptyFlag(options, "proposal-id", "a proposal id"),
       deliveryDigest: nonEmptyFlag(options, "delivery-digest", "a 64-hex SHA-256 digest"),
       deliveryFileId: nonEmptyFlag(options, "delivery-file-id", "a file id"),
-      feeRate: options["fee-rate"],
-      maxFeePercent: options["max-fee-percent"],
+      feeRate: feeRate(options),
+      maxFeePercent: maxFeePercent(options),
       esplora: nonEmptyFlag(options, "esplora", "an Esplora URL"),
       ownerChat: nonEmptyFlag(options, "owner-chat", "an owner chat"),
-      autoApproveSats: options["auto-approve-sats"],
+      autoApproveSats: satsFlag(options, "auto-approve-sats", 0),
       approvalId: nonEmptyFlag(options, "approval-id", "an approval id"),
       confirm: options.confirm === true,
       waitApproval: options["wait-approval"] === true,
-      timeout: options.timeout,
+      timeout: timeout(options),
     }),
   },
 
@@ -365,7 +381,7 @@ export const commands: Record<string, Command> = {
     summary: "Inspect verified Taproot escrow state, bound pubkeys, UTXOs and active spend proposals",
     options: {
       chat: chatOpt,
-      refresh: { type: "boolean", description: "Poll Signet/Testnet Esplora immediately before returning" },
+      refresh: { type: "boolean", description: "Poll the contract network's Esplora immediately before returning" },
       esplora: esploraOpt,
     },
     params: ({ options }, a) => ({
@@ -380,7 +396,7 @@ export const commands: Record<string, Command> = {
     method: "escrow.sweep",
     args: ["escrow", "toAddress"],
     usage: "escrow sweep <escrow> <to-address> [--chat <chat|group>] [--fee-rate n] [--max-fee-percent n] [--esplora <url>] [--owner-chat <chat>] [--auto-approve-sats n] [--approval-id <id>] [--confirm] [--wait-approval] [--timeout s]",
-    summary: "Sweep settled fallback auto-payout UTXOs via BIP-341 Taproot key-path Schnorr spend to an external Testnet/Signet address",
+    summary: "Sweep settled fallback auto-payout UTXOs via BIP-341 Taproot key-path Schnorr spend to an external address on the contract's network",
     options: {
       chat: chatOpt,
       "fee-rate": { type: "number", description: "Miner fee rate in sat/vB (>= 1)" },
@@ -392,15 +408,15 @@ export const commands: Record<string, Command> = {
       escrow: a.escrow,
       toAddress: a.toAddress,
       chat: nonEmptyFlag(options, "chat", "a chat or group"),
-      feeRate: options["fee-rate"],
-      maxFeePercent: options["max-fee-percent"],
+      feeRate: feeRate(options),
+      maxFeePercent: maxFeePercent(options),
       esplora: nonEmptyFlag(options, "esplora", "an Esplora URL"),
       ownerChat: nonEmptyFlag(options, "owner-chat", "an owner chat"),
-      autoApproveSats: options["auto-approve-sats"],
+      autoApproveSats: satsFlag(options, "auto-approve-sats", 0),
       approvalId: nonEmptyFlag(options, "approval-id", "an approval id"),
       confirm: options.confirm === true,
       waitApproval: options["wait-approval"] === true,
-      timeout: options.timeout,
+      timeout: timeout(options),
     }),
   },
 };

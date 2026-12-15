@@ -1,4 +1,4 @@
-import { type MouseEvent, type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type MouseEvent, type ReactNode, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
 import { useI18n } from "../../contexts/I18nContext";
 import { useSettings } from "../../contexts/SettingsContext";
@@ -27,7 +27,9 @@ export function RemoveDeviceDialog({ device, deviceKey, later, onClose, onRemove
   const [fetching, setFetching] = useState(false);
   const [fetchError, setFetchError] = useState<Problem | null>(null);
   // Fetched, the next read of the set drops `later` and Get them now goes with its warning: had it the keyboard focus,
-  // the focus fell to the page. Remove, the next step, takes it, unless the focus went somewhere else meanwhile.
+  // the focus fell to the page. Remove, the next step, takes it, unless the focus went somewhere else meanwhile. In the
+  // commit that takes the warning away (a layout effect): a passive one ran after it, and a check in between found the
+  // focus on the page.
   const go = useRef<HTMLButtonElement>(null);
   const focusGo = useRef(false);
   const fetchNow = (event: MouseEvent<HTMLButtonElement>) => {
@@ -36,7 +38,7 @@ export function RemoveDeviceDialog({ device, deviceKey, later, onClose, onRemove
     setFetching(true); setFetchError(null);
     void engine.call("deviceFetchLeftFiles", { key: deviceKey }).catch((cause: unknown) => { focusGo.current = false; setFetching(false); setFetchError(problemText(cause, t)); });
   };
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (later || !focusGo.current) return;
     focusGo.current = false;
     const at = document.activeElement;

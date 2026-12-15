@@ -116,6 +116,11 @@ export interface NetworkSettings {
    */
   pushRelayRefused?: { http: number; text?: string };
   /**
+   * The Pkarr relays of `relays` whose last answer refused this app's origin (a self-hosted relay's `403 Origin not
+   * allowed`, `RelayHealth.refused`), which only whoever runs them can let in. Absent while none does.
+   */
+  relaysRefusingOrigin?: string[];
+  /**
    * "Hide my IP from contacts" (WISP 100 § Relay only): calls, chat connections and group links go through the TURN
    * server only, and this app's own direct Iroh and HyperDHT endpoints are not offered. Needs `turn`. Where the DHT
    * is reached directly (Desktop), reads and writes then go through the Pkarr relays alone, and nothing goes to the
@@ -153,6 +158,11 @@ export interface FileTransferState {
   /** Present for files that can be paused, resumed and cancelled (files/3). */
   direction?: "in" | "out";
   pausedBy?: "me" | "peer";
+  /**
+   * files/3, receiving from a contact blocked here, unfinished: `paused`, held where it stands until they are unblocked.
+   * Not asked for, resumed or taken meanwhile (the engine refuses), and it holds no room among the files still coming.
+   */
+  blocked?: true;
   /** Bytes per second lately. */
   rate?: number;
   /** Receiving, `asking`: bytes this device can still take for files, when it says. */
@@ -667,7 +677,8 @@ export interface ServicesPlatform {
   transfersRestored?(): boolean;
   /**
    * A transfer the engine shows none of, read from the file's record: a group's file waiting for its person's Download
-   * (the engine keeps no transfer for it). Null for any other file.
+   * (the engine keeps no transfer for it), a 1:1 file that ended failed, declined or cancelled before this run or long
+   * enough ago in it. Null for any other file.
    */
   storedTransfer?(fileId: string): Promise<FileTransferState | null>;
   /** files/3: answers an offer, or pauses, resumes, cancels, sends again or asks again for a transfer. */
