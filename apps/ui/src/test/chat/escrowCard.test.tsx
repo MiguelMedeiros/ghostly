@@ -33,6 +33,7 @@ import {
   MAX_ESCROW_EVIDENCE_BYTES,
   computeTextSha256Hex,
   evaluateEscrowCardSecurity,
+  formatEscrowSats,
   inspectActiveProposal,
   safeHttpsUrl,
   selectActionableProposal,
@@ -49,7 +50,9 @@ import {
   plsEscrowPreviewLine,
   showsCard,
 } from "../../lib/statusCards";
+import { englishT, translateWith } from "../../locales/translate";
 import { linkView } from "../fakeEngine";
+import { LOCALES } from "../i18n/locales";
 import { renderApp } from "../render";
 
 // Every language's card strings, loaded the way the bar and the create dialog load the app language's with their
@@ -194,8 +197,7 @@ describe("EscrowCard status helpers and zero-spam MessageBubble filtering", () =
     expect(cardLine(parsed as EscrowCardModel)).toBe(
       "🔒 Landing page copy and SVG illustrations",
     );
-    const fakeT = ((k: string) => k) as never;
-    expect(cardLabel(fakeT, parsed as EscrowCardModel)).toContain("85,000 sats");
+    expect(cardLabel(englishT, parsed as EscrowCardModel)).toMatch(/Landing page copy and SVG illustrations\u2069? · 85,000 sats$/);
 
     // 1. Pure `card.kind === "escrow"` row (matching `statusCardText`) renders nothing in scrolling timeline when ingested in `state.escrows`
     const cardMsg = {
@@ -385,6 +387,35 @@ describe("EscrowCard status helpers and zero-spam MessageBubble filtering", () =
       }
       view.unmount();
     }
+  });
+});
+
+describe("a Protected Payment card's screen-reader label", () => {
+  const label = (language: Language, amountSats: number) =>
+    cardLabel(translateWith(LOCALES[language], language), makeCard({ amountSats }));
+  const sats = (language: Language, count: number) => translateWith(LOCALES[language], language)("wallet.sats.mainnet", { count });
+
+  it("groups the amount as the reader's language does, as the card shows it, never the English way", () => {
+    // "85,000" in French, Portuguese, Spanish or Italian reads as 85 point zero zero zero.
+    expect(label("pt", 85_000)).toMatch(/ · 85\.000 sats$/);
+    expect(label("es", 85_000)).toMatch(/ · 85\.000 sats$/);
+    expect(label("it", 85_000)).toMatch(/ · 85\.000 sats$/);
+    expect(label("fr", 85_000)).toMatch(/ · 85[\s\u202f]000 sats$/);
+    for (const language of ["fr", "pt", "es", "it"] as const) {
+      expect(label(language, 1_234_567)).not.toContain("1,234,567");
+      expect(label(language, 85_000)).toContain(` · ${formatEscrowSats(85_000, language)} ${sats(language, 85_000)}`);
+    }
+    expect(label("en", 85_000)).toMatch(/ · 85,000 sats$/);
+  });
+
+  it("says the word for the count in the reader's language: one sat, many sats", () => {
+    expect(label("en", 1)).toMatch(/ · 1 sat$/);
+    expect(label("en", 2)).toMatch(/ · 2 sats$/);
+    for (const language of LANGUAGE_OPTIONS.map((o) => o.value)) {
+      expect(label(language, 1)).toMatch(new RegExp(` · 1 ${sats(language, 1)}$`));
+      expect(label(language, 1_000)).toContain(` ${sats(language, 1_000)}`);
+    }
+    expect(sats("pt", 1)).toBe("sat");
   });
 });
 
@@ -2271,6 +2302,35 @@ describe("ActiveEscrowBar sticky top contract bar, smart selection, 1-click Join
     expect(barAlert).toHaveTextContent(ptTranslator("errors.duplicate_pubkey"));
     expect(screen.getByTestId("active-escrow-bar")).toHaveAttribute("data-expanded", "true");
     errBarRender.unmount();
+  });
+
+  it("Back (Android's back gesture) closes the open dropdown alone, the chat under it kept", async () => {
+    sessionStorage.clear();
+    history.replaceState(null, "", "#/group/grp_sticky");
+    const { user, engine, unmount } = renderApp(<ActiveEscrowBar linkId="group:grp_sticky" />);
+    engine.on("escrowStatus", () => {
+      throw new Error("not cached");
+    });
+    engine.setState({ escrows: [makeSummary()] });
+
+    const toggle = await screen.findByTestId("active-escrow-toggle");
+    await user.click(toggle);
+    const bar = screen.getByTestId("active-escrow-bar");
+    expect(bar).toHaveAttribute("data-expanded", "true");
+    await waitFor(() =>
+      expect(typeof (history.state as Record<string, unknown> | null)?.ghostlyLayer).toBe("number"),
+    );
+    // The focus on a control inside the dropdown: it unmounts with it, so the focus comes back to the toggle.
+    const inside = screen.getByTestId("active-escrow-dropdown").querySelector("button");
+    expect(inside).not.toBeNull();
+    inside!.focus();
+    expect(document.activeElement).toBe(inside);
+
+    history.back();
+    await waitFor(() => expect(bar).toHaveAttribute("data-expanded", "false"));
+    expect(location.hash).toBe("#/group/grp_sticky");
+    await waitFor(() => expect(document.activeElement).toBe(toggle));
+    unmount();
   });
 });
 
