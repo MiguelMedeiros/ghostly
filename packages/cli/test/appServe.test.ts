@@ -1,21 +1,24 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { appRef, type AppManifest } from "@ghostly/core";
+import { dirname, join, resolve } from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { appRef, canonicalJsonBytes, readAppBundle, seedSigner, signAppRevocation, type AppManifest } from "@ghostly/core";
 import type { EngineClientSink } from "@ghostly/browser/engine/server";
 import type { RpcResponse } from "@ghostly/browser/shared/rpc";
 import { callApi, type ApiContext } from "../src/api";
-import { servedApps } from "../src/appServe";
+import { publishApp } from "../src/apps";
+import { servedApps, type ServedApp } from "../src/appServe";
 import { profilePaths } from "../src/profiles";
 import type { Runtime } from "../src/runtime/engine";
 import { isolatedNetworkEnv } from "./support/network";
 // covers: headless.daemon
 
 /*
- * `app serve` (WISP 1200 § A bot on the other side): a profile serves an app from its signed bundle, each permission
- * the manifest asks answered by a `--grant`, and its engine then offers apps/1 with no store. The bundles are the
- * core's test vectors (packages/core/test/vectors/app-bundle.json).
+ * `app serve` (WISP 1200 § A bot on the other side): a profile serves an app from its signed bundle, chat and name
+ * answered by a `--grant` when the manifest asks them (internet and files never granted), and its engine then offers
+ * apps/1 with no store. The bundles are the core's test vectors (packages/core/test/vectors/app-bundle.json), and one
+ * published here that asks for chat and internet.
  */
 
 type Segment = { hex: string } | { fill: string; size: number };
@@ -25,9 +28,15 @@ const vectors = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../core
 };
 const bytesOf = (segments: Segment[]) => new Uint8Array(Buffer.concat(segments.map((s) => ("hex" in s ? Buffer.from(s.hex, "hex") : Buffer.alloc(s.size, Number.parseInt(s.fill, 16))))));
 const vector = (name: string) => vectors.valid.find((v) => v.name.startsWith(name))!;
+/** The key that signed the vectors (packages/core/test/appBundle.test.ts), which alone revokes their versions. */
+const publisher = seedSigner(new Uint8Array(createHash("sha256").update("ghostly apps vectors: publisher").digest()));
 
 const dirs: string[] = [];
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 function profile(apps = false) {
   const dir = mkdtempSync(join(tmpdir(), "ghostly-serve-"));
   dirs.push(dir);
@@ -83,6 +92,24 @@ describe("app serve", () => {
     expect(served.granted).toEqual(["chat"]);
   });
 
+  it("serves an app that asks for chat and internet with --grant chat alone: internet is never granted here", async () => {
+    const { dir, ctx } = profile();
+    const read = readAppBundle(bytesOf(plain.bytes));
+    if (!read.ok) throw new Error("the entry-only vector does not read");
+    const { publisher: _p, files: _f, ghostlyApp: _g, ...draft } = read.bundle.manifest;
+    const source = mkdtempSync(join(tmpdir(), "ghostly-serve-net-"));
+    const keys = mkdtempSync(join(tmpdir(), "ghostly-serve-key-"));
+    dirs.push(source, keys);
+    writeFileSync(join(source, "ghostly-app.json"), JSON.stringify({ ...draft, permissions: ["chat", "internet"] }));
+    for (const [path, bytes] of read.bundle.files) { mkdirSync(dirname(join(source, path)), { recursive: true }); writeFileSync(join(source, path), bytes); }
+    const out = join(keys, "net.ghostlyapp");
+    await publishApp(source, join(keys, "publisher.pem"), out, undefined, dir);
+    await expect(callApi(ctx, "app.serve", { bundle: out, grant: ["chat", "internet"] })).rejects.toMatchObject({ code: "refused", message: expect.stringContaining("internet cannot be granted") });
+    expect(servedApps(dir)).toEqual([]);
+    const { served } = await callApi(ctx, "app.serve", { bundle: out, grant: ["chat"] }) as { served: { permissions: string[]; granted: string[] } };
+    expect(served).toMatchObject({ permissions: ["chat", "internet"], granted: ["chat"] });
+  });
+
   it("refuses a card url with a query or fragment: a private file's read token would go to contacts", async () => {
     const { dir, ctx, file } = profile();
     const url = "https://raw.githubusercontent.com/ana/chess/main/app.ghostlyapp";
@@ -133,6 +160,63 @@ describe("app serve", () => {
     expect(await callApi(ctx, "app.unserve", { ref: served.ref.split("/")[1] })).toEqual({ unserved: served.ref, apps: 0, offered: true, restart: true });
     expect(servedApps(dir)).toEqual([]);
     expect(await callApi(ctx, "app.served")).toEqual({ apps: [], offered: true, restart: true });
+  });
+
+  it("marks a served version its publisher revoked since, with the reason, and leaves the others as they were", async () => {
+    const { ctx, file } = profile();
+    const m = full.read.manifest;
+    const bundle = file("full", full.bytes);
+    await callApi(ctx, "app.serve", { bundle, grant: ["chat", "name"] });
+    expect(await callApi(ctx, "app.served")).toMatchObject({ apps: [{ ref: appRef(m.publisher, m.name) }] });
+    expect(((await callApi(ctx, "app.served")) as { apps: Record<string, unknown>[] }).apps[0]).not.toHaveProperty("revoked");
+    // `app revoke --up-to` writes this beside the bundle it was served from.
+    const revocation = await signAppRevocation({ ghostlyRevoke: 1, app: appRef(m.publisher, m.name), upTo: m.sequence, reason: "Leaks the board" }, publisher);
+    writeFileSync(join(dirname(bundle), "ghostly-revoke.json"), canonicalJsonBytes([revocation] as never));
+    expect(await callApi(ctx, "app.served")).toMatchObject({ apps: [{ ref: appRef(m.publisher, m.name), version: m.version, revoked: true, reason: "Leaks the board" }] });
+  });
+
+  it("waits 10 s, not app serve's 60 s, for a ghostly-revoke.json host that never answers, then says whether it is revoked is unknown", async () => {
+    const { dir, ctx } = profile();
+    const m = full.read.manifest;
+    const files = ["https://raw.githubusercontent.com/ana/chess/HEAD/ghostly-revoke.json", "https://cdn.jsdelivr.net/gh/ana/chess@0123456789abcdef0123456789abcdef01234567/ghostly-revoke.json"];
+    const app: ServedApp = {
+      ref: appRef(m.publisher, m.name), title: m.title, version: m.version, sequence: m.sequence, digest: full.read.digest,
+      permissions: ["chat", "name"], granted: ["chat", "name"], servedAt: 1, revocations: files,
+    };
+    writeFileSync(join(dir, "apps.json"), JSON.stringify([app]));
+    // The wait asked is recorded and run short here; the host answers only when it is given up on.
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const waits: number[] = [];
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => { waits.push(ms); return timeout(20); });
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", (url: string, init: RequestInit) => new Promise((_, reject) => {
+      asked.push(url);
+      init.signal!.addEventListener("abort", () => reject(init.signal!.reason));
+    }));
+    const listed = (await callApi(ctx, "app.served")) as { apps: Record<string, unknown>[] };
+    expect(listed.apps).toHaveLength(1);
+    expect(listed.apps[0]).not.toHaveProperty("revoked");
+    expect(listed.apps[0]!.revocationUnknown).toMatch(/whether its publisher revoked this version is unknown: .* did not answer in 10 s/);
+    expect(asked.sort()).toEqual([...files].sort());
+    expect(waits).toEqual([10_000, 10_000]);
+  });
+
+  it("lists every app when one's ghostly-revoke.json cannot be read, marking only that one, and a missing list as no revocation", async () => {
+    const { dir, ctx } = profile();
+    const m = full.read.manifest;
+    const at = (file: string): ServedApp => ({
+      ref: appRef(m.publisher, file), title: m.title, version: m.version, sequence: m.sequence, digest: full.read.digest,
+      permissions: ["chat", "name"], granted: ["chat", "name"], servedAt: 1, revocations: [`https://raw.githubusercontent.com/ana/${file}/HEAD/ghostly-revoke.json`],
+    });
+    writeFileSync(join(dir, "apps.json"), JSON.stringify([at("busy"), at("gone"), at("broken")]));
+    vi.stubGlobal("fetch", async (url: string) => (url.includes("/busy/") ? new Response("busy", { status: 503 }) : url.includes("/gone/") ? new Response("no", { status: 404 }) : new Response("[1]", { status: 200 })));
+    const { apps } = (await callApi(ctx, "app.served")) as { apps: Record<string, unknown>[] };
+    expect(apps.map((a) => a.ref)).toEqual(["busy", "gone", "broken"].map((name) => appRef(m.publisher, name)));
+    expect(apps[0]!.revocationUnknown).toContain("whether its publisher revoked this version is unknown");
+    expect(apps[1]).not.toHaveProperty("revocationUnknown");
+    expect(apps[1]).not.toHaveProperty("revoked");
+    expect(apps[2]!.revocationUnknown).toContain("is not a valid ghostly-revoke.json");
+    for (const app of apps) expect(app).not.toHaveProperty("revoked");
   });
 
   it("asks for no restart while the list and the engine agree", async () => {

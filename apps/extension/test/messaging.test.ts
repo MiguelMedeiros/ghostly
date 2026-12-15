@@ -90,17 +90,28 @@ describe("the service worker keeps one peer", () => {
     }
   });
 
-  it("waits for the peer to be ready before saying the engine is there", async () => {
-    let ready!: () => void;
-    // The peer the worker started as it loaded went away; the next one is slow to be ready.
+  it("waits for the chats to be restored before saying the engine is there, not for every link to start", async () => {
+    let restored!: () => void;
+    // The peer the worker started as it loaded went away; the next one is slow to restore its chats, and its links are
+    // still starting (paced, seconds at hundreds of chats) when the page is let in: they never finish here.
     world.endOffscreen();
-    engineControl().ready = new Promise<void>((resolve) => (ready = resolve));
+    engineControl().restored = new Promise<void>((resolve) => (restored = resolve));
+    engineControl().ready = new Promise<void>(() => {});
     let answered = false;
     const reply = send({ target: "background", type: "ensure-engine" }).then((r) => ((answered = true), r));
     await settle();
     expect(answered).toBe(false);
-    ready();
+    restored();
     expect(await reply).toEqual({ ok: true });
+
+    // The page connects then, and is sent the chats as they are (`attach`'s `restored`); what it sends goes to the peer.
+    const { extensionHost } = await world.load("page", () => import("../src/host.ts"));
+    const connection = await extensionHost.connect(() => {}, () => {});
+    const server = engineControl().servers.at(-1)!;
+    expect(server.attachedWith).toEqual([[undefined, { newest: 400, marks: true, since: undefined, restored: true }]]);
+    connection.send({ id: 1, method: "sendMessage", params: { linkId: "chat-1", text: "hi" } } as never);
+    await settle();
+    expect(server.handled.map((h) => h.request)).toEqual([{ id: 1, method: "sendMessage", params: { linkId: "chat-1", text: "hi" } }]);
   });
 });
 
@@ -204,7 +215,7 @@ describe("the page and the peer talk over the 'ui' port", () => {
     const { extensionHost } = await world.load("page", () => import("../src/host.ts"));
     const connection = await extensionHost.connect(() => {}, () => {});
     const server = engine();
-    expect(server.attachedWith).toEqual([[undefined, { newest: 400, marks: true, since: undefined }]]);
+    expect(server.attachedWith).toEqual([[undefined, { newest: 400, marks: true, since: undefined, restored: true }]]);
 
     connection.send({ kind: "history", linkId: "chat-1" });
     await settle();
@@ -218,7 +229,7 @@ describe("the page and the peer talk over the 'ui' port", () => {
     const { extensionHost } = await world.load("page", () => import("../src/host.ts"));
     await extensionHost.connect(() => {}, () => {}, { epoch: "8f9c2c5e-4a51-4f43-9d6b-0a1c2b3d4e5f", mark: 1234 });
     const server = engine();
-    expect(server.attachedWith).toEqual([[undefined, { newest: 400, marks: true, since: { epoch: "8f9c2c5e-4a51-4f43-9d6b-0a1c2b3d4e5f", mark: 1234 } }]]);
+    expect(server.attachedWith).toEqual([[undefined, { newest: 400, marks: true, since: { epoch: "8f9c2c5e-4a51-4f43-9d6b-0a1c2b3d4e5f", mark: 1234 }, restored: true }]]);
   });
 
   it.each(["ui ", "ui epoch", "ui epoch -1", "ui epoch 1 2", "uix epoch 1"])("ignores a port named %j", async (name) => {

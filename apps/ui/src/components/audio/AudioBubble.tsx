@@ -242,9 +242,9 @@ export function AudioBubble({ file, sender, peerName: named, highlight }: { file
   const controls = moving && !!transfer.direction && !!platform?.fileAction;
   const offered = controls && transfer.direction === "in" && transfer.stage === "asking";
   const noRoom = offered && typeof transfer.room === "number" && transfer.room < file.size;
-  const pausedHere = moving && transfer.stage === "paused" && transfer.pausedBy !== "peer";
-  // Sent whole: too late to pause or cancel, the contact keeps it.
-  const canPause = controls && !offered && !pausedHere && transfer.stage !== "verifying" && transfer.stage !== "preparing" && transfer.stage !== "asking" && !sentWhole(transfer);
+  const pausedHere = moving && transfer.stage === "paused" && transfer.pausedBy !== "peer" && !transfer.blocked;
+  // Sent whole: too late to pause or cancel, the contact keeps it. Held for a blocked contact: nothing to pause or resume.
+  const canPause = controls && !offered && !pausedHere && !transfer.blocked && transfer.stage !== "verifying" && transfer.stage !== "preparing" && transfer.stage !== "asking" && !sentWhole(transfer);
   const canCancel = controls && !sentWhole(transfer);
   const canRetry = canRetryFile(file, transfer, platform);
   const stuck = platform?.fileAction ? stalledAction(transfer, t) : null;
@@ -310,7 +310,10 @@ export function AudioBubble({ file, sender, peerName: named, highlight }: { file
             value={known ? position : 0}
             disabled={!known}
             onChange={(event) => seek(Number(event.currentTarget.value))}
-            className="block w-full h-3 my-0.5 accent-accent cursor-pointer disabled:cursor-default disabled:opacity-50"
+            // On a phone or a touch screen (`touch:`, as `tap-target` on Play and Save) a tap lands on 44 px of it, and it
+            // still takes 16 px of the column (44 − 2 × 14): the bubble keeps its height. An <input> has no ::after for
+            // `tap-target`. The speed pill and ⓘ below are drawn over it.
+            className="block w-full h-3 my-0.5 touch:h-[44px] touch:-my-3.5 accent-accent cursor-pointer disabled:cursor-default disabled:opacity-50"
           />
           {/* At least a line high; the status wraps (cut with …, it lost its end: how far the file is, its size). */}
           <div className="flex items-center gap-1.5 min-h-[18px] chat-text-media-meta text-text-primary/75" data-testid="audio-meta">
@@ -362,7 +365,7 @@ export function AudioBubble({ file, sender, peerName: named, highlight }: { file
         <p className={`chat-text-media-line m-0 mt-1 px-1 ${problem === "not-yet" ? "text-text-primary/75" : "text-danger-ink"}`} role={problem === "not-yet" ? undefined : "alert"} data-testid="audio-problem">
           {problemText}{" "}
           {(problem === "unsupported" || problem === "too-large" || problem === "no-room" || (!playable && ready)) && (
-            <button type="button" data-testid="audio-download" onClick={save} className="underline text-inherit bg-transparent border-none p-0 cursor-pointer">{t("chat.message.download")}</button>
+            <button type="button" data-testid="audio-download" onClick={save} className="tap-target underline text-inherit bg-transparent border-none p-0 cursor-pointer">{t("chat.message.download")}</button>
           )}
         </p>
       )}
