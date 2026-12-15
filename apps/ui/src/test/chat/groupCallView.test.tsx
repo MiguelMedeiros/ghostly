@@ -91,6 +91,30 @@ describe("the group call grid", () => {
     rerenderWith(state(0, { participants: [person("ana", { mic: false }), person("bo")], activeSpeaker: "ana" }));
     expect(tiles().filter((t) => t.dataset.speaking === "true").map((t) => t.dataset.identity)).toEqual(["ana"]);
   });
+
+  it("says on a face this device is still connecting to them, or can't reach them, and nothing once reached or in a node's room", () => {
+    const call = (ana: GroupCallParticipant["reaching"], bo: GroupCallParticipant["reaching"]) =>
+      state(0, { participants: [person("ana", { reaching: ana }), person("bo", { reaching: bo }), person("cy")] });
+    const { rerenderWith } = view(call("connecting", "failed"));
+    const byId = (id: string) => tiles().find((t) => t.dataset.identity === id)!;
+    const reach = (id: string) => within(byId(id)).queryByTestId("group-call-reach");
+    expect(reach("ana")).toHaveTextContent("Connecting...");
+    expect(reach("ana")).toHaveAttribute("data-reach", "connecting");
+    expect(reach("bo")).toHaveTextContent("Can't reach");
+    expect(reach("bo")).toHaveAttribute("data-reach", "failed");
+    // Read with the name, on the tile.
+    expect(byId("bo")).toHaveTextContent("BoCan't reach");
+    // A call node's room says nothing of it (`reaching` unset), nor does your own tile.
+    expect(reach("cy")).toBeNull();
+    expect(within(tiles()[0]).queryByTestId("group-call-reach")).toBeNull();
+    rerenderWith(call("connected", "connected"));
+    expect(screen.queryByTestId("group-call-reach")).toBeNull();
+  });
+
+  it("says it in the app's language", () => {
+    renderApp(<GroupCallView call={state(0, { participants: [person("ana", { reaching: "failed" })] })} groupName="Community" onToggleMic={vi.fn()} onToggleCamera={vi.fn()} onToggleScreen={vi.fn()} onLeave={vi.fn()} />, { language: "ar" });
+    expect(screen.getByTestId("group-call-reach")).toHaveTextContent("تعذّر الوصول");
+  });
 });
 
 describe("a shared screen", () => {
