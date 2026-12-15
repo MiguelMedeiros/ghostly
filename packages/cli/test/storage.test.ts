@@ -328,32 +328,50 @@ describe("persistent IndexedDB", () => {
     expect(await read(second.transaction("messages").objectStore("messages").getAllKeys())).toEqual([["c", "9"]]);
   });
 
-  it("replays a long journal after a crash in about the time of a normal start, indexes right", async () => {
-    const dir = folder();
-    const store = await openPersistentIndexedDb(dir);
-    (await db(store.factory)).close();
-    await store.close();
+  it("replays a long journal after a crash in time linear in its length, indexes right", async () => {
     // What a daemon killed mid-chat leaves: every message written, then each one written again (a status, a receipt).
-    const { serialize } = await import("node:v8");
+    const crashed = async (n: number) => {
+      const dir = folder();
+      const store = await openPersistentIndexedDb(dir);
+      (await db(store.factory)).close();
+      await store.close();
+      const entry = (ops: unknown[]) => { const body = serialize(ops); const header = Buffer.alloc(4); header.writeUInt32BE(body.length); return Buffer.concat([header, body]); };
+      const put = (linkId: string, id: number) => ({ db: "ghostly", store: "messages", kind: "put", key: [linkId, String(id)], value: { linkId, id: String(id), text: "x".repeat(20) } });
+      const journal: Buffer[] = [];
+      for (let i = 0; i < n; i++) journal.push(entry([put("a", i)]));
+      for (let i = 0; i < n; i++) journal.push(entry([put("a", i)]));
+      journal.push(entry([{ db: "ghostly", store: "messages", kind: "delete", key: ["a", "0"] }, put("b", 1)]));
+      writeFileSync(join(dir, "journal.bin"), Buffer.concat(journal));
+      return dir;
+    };
+    const start = async (dir: string) => {
+      const started = performance.now();
+      const store = await openPersistentIndexedDb(dir);
+      return { took: performance.now() - started, store };
+    };
+    // A journal 4 times as long, in the same run: a replay that walks the store or an index at each write (#1640) takes
+    // about 16 times as long, one that does not at most 4. Not a time of its own: a busy CI runner took 2.3 s for a start
+    // of 0.1 s on a desktop. The best of 3 each: a pause of the runner lengthens one start, not every one. Both journals
+    // stay under the megabyte a start folds past (short texts): the two starts take the same path.
     const n = 2000;
-    const entry = (ops: unknown[]) => { const body = serialize(ops); const header = Buffer.alloc(4); header.writeUInt32BE(body.length); return Buffer.concat([header, body]); };
-    const put = (linkId: string, id: number) => ({ db: "ghostly", store: "messages", kind: "put", key: [linkId, String(id)], value: { linkId, id: String(id), text: "x".repeat(200) } });
-    const journal: Buffer[] = [];
-    for (let i = 0; i < n; i++) journal.push(entry([put("a", i)]));
-    for (let i = 0; i < n; i++) journal.push(entry([put("a", i)]));
-    journal.push(entry([{ db: "ghostly", store: "messages", kind: "delete", key: ["a", "0"] }, put("b", 1)]));
-    writeFileSync(join(dir, "journal.bin"), Buffer.concat(journal));
-
-    const started = performance.now();
-    const factory = await open(dir);
-    const took = performance.now() - started;
-    const second = await db(factory);
+    let short = Infinity, long = Infinity, last: PersistentIndexedDb | undefined;
+    for (let round = 0; round < 3; round++) {
+      const a = await start(await crashed(n / 4));
+      await a.store.close();
+      short = Math.min(short, a.took);
+      const b = await start(await crashed(n));
+      long = Math.min(long, b.took);
+      await last?.close();
+      last = b.store;
+    }
+    opened.push(last!);
+    const second = await db(last!.factory);
     const messages = second.transaction("messages").objectStore("messages");
     expect(await read(messages.count())).toBe(n);
     expect(await read(messages.index("byLink").count("a"))).toBe(n - 1);
     expect(await read(messages.index("byLink").getAllKeys("b"))).toEqual([["b", "1"]]);
-    expect(took).toBeLessThan(1500);
-  });
+    expect(long / short).toBeLessThan(8);
+  }, 60_000);
 
   it("ignores a torn last journal entry (the process died mid-write)", async () => {
     const dir = folder();
