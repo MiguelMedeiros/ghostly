@@ -2209,10 +2209,17 @@ function helpAsked(argv: readonly string[]): string[] | null {
       return name !== undefined && (Object.hasOwn(own, name) || (name.startsWith("no-") && own[name.slice(3)]?.type === "boolean"));
     };
     // An own option's value is left out with it, taken as is even when it starts with `-` (`help send --reply -p` is
-    // send's help, as `send --reply -p --help` is), as the branch below skips it.
+    // send's help, as `send --reply -p --help` is), as the branch below skips it. A global option keeps its value the
+    // same way, as the topic loop above reads it: `help send -p --wait` is send's help for profile `--wait`.
     const line: string[] = [];
     for (let i = 1; i < head.length; i++) {
       const word = head[i];
+      const global = globalOption(word);
+      if (global) {
+        line.push(word);
+        if (global.type !== "boolean" && !word.includes("=") && i + 1 < head.length) line.push(head[++i]);
+        continue;
+      }
       if (!ownOption(word)) { line.push(word); continue; }
       const option = word.startsWith("--") ? own[word.slice(2)] : Object.values(own).find((o) => o.short === word[1]);
       if (!option || option.type === "boolean") continue;

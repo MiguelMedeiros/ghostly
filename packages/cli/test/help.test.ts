@@ -318,6 +318,7 @@ describe("help", () => {
       [["help", "chat", "--prety"], unknown("--prety", "--pretty")],
       [["help", "send", "--wiat"], unknown("--wiat", "--wait")],
       [["help", "send", "--reply", "m", "-p"], "--profile needs a value"],
+      [["help", "send", "--home=x", "--wiat"], unknown("--wiat", "--wait")],
       [["help", "--wait", "send"], unknown("--wait")],
       [["help", "--pretty=yes"], "--pretty takes no value"],
     ] as const) {
@@ -337,6 +338,11 @@ describe("help", () => {
       [["help", "send", "--reply", "-p"], "Usage: ghostly send "],
       [["help", "send", "--reply", "-x"], "Usage: ghostly send "],
       [["help", "send", "--reply", "--home"], "Usage: ghostly send "],
+      // So is a global option's, as on `send -p --wait --help`: the profile is named `--wait`.
+      [["help", "send", "-p", "--wait"], "Usage: ghostly send "],
+      [["help", "send", "-p", "--reply", "m"], "Usage: ghostly send "],
+      [["help", "-p", "--wait", "send"], "Usage: ghostly send "],
+      [["help", "--home", "--reply", "send"], "Usage: ghostly send "],
       [["help", "chat", "history", "--limit", "5"], "Usage: ghostly chat history "],
       [["help", "--", "-x"], "Usage: ghostly <command>"],
     ] as const) {
