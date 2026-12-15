@@ -56,10 +56,11 @@ export type P2PGroupCallOut = "full" | "elsewhere" | "refused";
 export type CreateP2PGroupCall = (active: boolean, options: P2PGroupCallOptions) => GroupCall;
 
 /**
- * What the call reads of its group: who is in it and how each is named (`authorName`), and its call. Not who is
- * typing, nor each member's `missing`, `online` or edge, which change all through a call and draw nothing in it.
+ * What the call reads of its group: who is in it and how each is named (`authorName`), its call, and whether it runs
+ * on hubs (no call there yet). Not who is typing, nor each member's `missing`, `online` or edge, which change all
+ * through a call and draw nothing in it.
  */
-export type P2PGroupCallGroup = Pick<GroupView, "id" | "name" | "picture" | "profile" | "status" | "myKey" | "formerNames" | "p2pCall"> & {
+export type P2PGroupCallGroup = Pick<GroupView, "id" | "name" | "picture" | "profile" | "status" | "myKey" | "formerNames" | "p2pCall" | "hubs"> & {
   members: Pick<GroupMemberView, "key" | "me" | "nick">[];
 };
 

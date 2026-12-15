@@ -100,6 +100,9 @@ describe("a private group on hubs", () => {
     expect(screen.getByTestId("group-call")).toBeInTheDocument();
     again({ group: onHubs() });
     expect(screen.getByTestId("group-call")).toBeInTheDocument();
+    // The call that goes on keeps its header button as it was: not dimmed, with no ⓘ saying calls are off here.
+    expect(join()).not.toHaveAttribute("aria-disabled");
+    expect(screen.queryByTestId("p2p-group-call-info")).not.toBeInTheDocument();
     expect(left).not.toHaveBeenCalled();
     await waitFor(() => expect(anyCallOn()).toBe(true));
     await user.click(screen.getByTestId("group-call-leave"));
