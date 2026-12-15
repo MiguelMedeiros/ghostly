@@ -116,12 +116,16 @@ export function asCliError(error: unknown): CliError {
  */
 const ENGINE_CODES: Record<string, ErrorCode> = {
   mintUnreachable: "unavailable", lnurlUnreachable: "unavailable", hostUnreachable: "unavailable", networkUnreachable: "unavailable", usdtRpcUnavailable: "unavailable", mintFailedInvoice: "unavailable",
+  // A mint that failed `pay`'s quote or `wallet faucet` (a 500, no answer): try again later, as `wallet receive`'s.
+  mintFailedQuote: "unavailable", mintFailedFaucet: "unavailable",
   groupCallBusy: "unavailable", groupCallFailed: "unavailable",
   groupCallNotMember: "refused", groupNoCall: "refused", groupCallRefused: "refused",
   hostTimedOut: "timeout", networkTimedOut: "timeout",
   invalidMintUrl: "bad_request", mintNotHttps: "bad_request", invalidMaxFee: "bad_request",
   notEnoughSats: "refused", notEnoughForFee: "refused", mintsNoAnyAmount: "refused", ecashAlreadySpent: "refused", ecashFeeTakesAll: "refused", lightningRefused: "refused", contactNoWallet: "refused", contactNoPayments: "refused",
   serviceShareFull: "refused",
+  // A request that already has a payment of mine (a review approved or sent, ecash on its way) is not paid twice.
+  requestHasPayment: "refused", requestPaymentInFlight: "refused",
 };
 /** `details.reason` of an engine error a bot tells apart from others of its code. */
 const ENGINE_REASONS: Record<string, string> = { contactNoWallet: "contact_no_wallet", contactNoPayments: "contact_payments_off" };
