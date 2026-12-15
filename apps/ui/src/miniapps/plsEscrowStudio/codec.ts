@@ -621,7 +621,8 @@ export type ParsePlsEscrowBlockResult =
     };
 
 // Any address-like token in the paste keeps the funding warning, even when no block could be read.
-const ADDRESS_LIKE = /\b(?:bc|tb|bcrt)1[02-9ac-hj-np-z]{11,}|\b[123mn][1-9A-HJ-NP-Za-km-z]{25,34}\b/i;
+// Bounded quantifiers only: an open `{11,}` overflows V8's regex stack on one multi-MiB run of bech32 characters.
+const ADDRESS_LIKE = /\b(?:bc|tb|bcrt)1[02-9ac-hj-np-z]{11}|\b[123mn][1-9A-HJ-NP-Za-km-z]{25,34}\b/i;
 function noBlockUnlessAddress(input: unknown): { noBlock?: true } {
   return typeof input === "string" && ADDRESS_LIKE.test(input) ? {} : { noBlock: true };
 }

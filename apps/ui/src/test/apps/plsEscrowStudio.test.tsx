@@ -418,6 +418,30 @@ describe("PLS Escrow Studio views, validation, Taproot derivation, market & evid
     expect(screen.getByTestId("pls-verify-error-notice-details")).toHaveTextContent("invalid_frame:");
   });
 
+  it("refuses a ~6 MiB run of bech32 characters as invalid_frame without throwing, and clears an earlier verified result", async () => {
+    // One long `tb1qqq…` run must not overflow the regex stack while the paste is scanned for an address.
+    const huge = "tb1" + "q".repeat(6 * 1024 * 1024);
+    let parsed: ReturnType<typeof parsePlsEscrowBlock> | undefined;
+    expect(() => {
+      parsed = parsePlsEscrowBlock(huge);
+    }).not.toThrow();
+    expect(parsed).toMatchObject({ ok: false, code: "invalid_frame" });
+    expect(parsed).not.toHaveProperty("noBlock");
+
+    const { user } = renderApp(<PlsEscrowStudio initialMode="advanced" onClose={() => {}} />);
+    await user.click(screen.getByTestId("pls-load-golden"));
+    await user.click(screen.getByTestId("pls-tab-inspector"));
+    await user.click(screen.getByTestId("pls-verify-load-current"));
+    expect(screen.getByTestId("pls-verify-result")).toHaveAttribute("data-verified", "true");
+
+    fireEvent.change(screen.getByTestId("pls-verify-textarea"), { target: { value: huge } });
+    fireEvent.click(screen.getByTestId("pls-verify-submit"));
+    const refused = screen.getByTestId("pls-verify-result");
+    expect(refused).toHaveAttribute("data-verified", "false");
+    expect(refused).toHaveAttribute("data-error-code", "invalid_frame");
+    expect(refused).toHaveTextContent("Address verification failed. Do not fund this address.");
+  }, 20_000);
+
   it("names a payout field without its hint when it refuses a Mainnet address", async () => {
     renderApp(<PlsEscrowStudio initialMode="advanced" onClose={() => {}} />);
     fireEvent.change(screen.getByTestId("pls-input-seller-address"), {
