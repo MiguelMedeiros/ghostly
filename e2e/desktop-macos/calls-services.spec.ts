@@ -367,6 +367,7 @@ test("two Desktop apps on a Mac pair, call with media both ways, share a screen,
         // Until the choice shows: the row takes clicks again, then the click, once per round.
         await expect(async () => {
           if ((await p.app.attribute('[data-testid="connection-menu"]', "open")) === null) await p.app.click('[data-testid="connection-options"]');
+          if ((await p.app.attribute('[data-testid="connection-menu"]', "open")) === null) await p.app.click('[data-testid="connection-options"]');
           await test.step(`${p.name}'s connection menu takes a choice`, () =>
             expect.poll(() => takes(p, row), { timeout: 30_000, message: `${p.name}'s connection menu is still busy with the choice before` }).toBe(true));
           if ((await p.app.attribute(choice, "aria-checked")) !== String(on)) await p.app.click(row);

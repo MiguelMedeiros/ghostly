@@ -7,6 +7,7 @@ import { FILE_LIMITS } from "@ghostly/core";
 import { WALLET_NETWORKS, type GroupMention } from "@ghostly/core";
 import { firstDeviceSetSecret } from "@ghostly/core";
 import { isZ32Key } from "@ghostly/core";
+import { canonicalJson } from "@ghostly/core";
 import { GROUP_WAKE_RECEIVE_LIMIT, GroupWakeLimiter, RateWindow, WAKE_CALL_INTERVAL_MS, WAKE_ONLINE_BATCH, WAKE_ONLINE_BATCH_MS, WAKE_ONLINE_DELAY_MS, WAKE_ONLINE_INTERVAL_MS, WakeLimiter, groupWakeFrame, groupWakes, parseGroupWakeFrame, checkPushEndpoint, newWakeToken, vapidKeysMatch, wakeRequest, type PushRequest, type WakeKind, type WakeTarget } from "@ghostly/core";
 import { fileMessageText, type PaymentRequest } from "@ghostly/core";
 import { utf8Encode, LIMITS, RTC_CONFIG, contactRtcConfig, type DeviceKind, fromBase64Url, type TurnNetwork, turnKeys, randomBytes, toBase64Url, type PkarrTransport } from "@ghostly/core";
@@ -37,7 +38,7 @@ import { lightningPaying } from "./paymentAdapters/providers/lightningService";
 import { COUNTER_RAISE_KEY, GROUP_ADMIN_OFF_KEY, PENDING_RAISE_KEY, applyCounterRaise, isCounterRaise, isGroupAdminOff, isPendingRaise, type PendingRaise } from "../devices/raise";
 import { FILE_BYTES_STEP, fileBytes } from "../shared/fileBytes";
 import { readStored, removeStored, storedSize } from "../shared/storedFiles";
-import type { CompanionPairParams, CompanionStatusView, CompanionSyncResultView, MessageFile, StoredLink, NetworkWalletsView, WalletView } from "../shared/types";
+import type { CompanionPairParams, CompanionStatusView, CompanionSyncResultView, MessageFile, StoredLink, StoredMessage, NetworkWalletsView, WalletView } from "../shared/types";
 import type { PushRelayRefused, WakeSubscription } from "../shared/types";
 import { receivedPairedReply, replyRef } from "../shared/replies";
 import { pinOfFormerMember, pinnedRow } from "./pins";
@@ -156,16 +157,12 @@ export class DeviceOps {
         return true;
       },
       noteSyncedMessage: async (linkId, message, previous) => {
-        await this.node.storage.putMessage(message);
         if (linkId.startsWith("group:")) {
+          await this.node.storage.putMessage(message);
           await this.node.groups.noteSyncedMessage(linkId.slice(6), message, previous);
           this.node.historyChanged(linkId);
         } else {
-          const live = this.node.links.get(linkId);
-          if (live) {
-            live.lastMessageAt = Math.max(live.lastMessageAt, message.timestamp);
-            this.node.chatChanged(linkId);
-          }
+          await this.syncedChatMessage(linkId, message);
         }
       },
       noteSyncedDelete: async (linkId, messageId, existed) => {
@@ -378,6 +375,19 @@ export class DeviceOps {
 
   restoreTimer: ReturnType<typeof setTimeout> | null = null;
 
+  /**
+   * A 1:1 chat's row synced from my other device: stored, and a contact row in the "joined" words clears the chat's
+   * `joinLooked` so the next start looks for it again.
+   */
+  async syncedChatMessage(linkId: string, message: StoredMessage): Promise<void> {
+    await this.node.storage.putMessage(message);
+    await this.node.chatOps.contactRowSynced(linkId, message);
+    const live = this.node.links.get(linkId);
+    if (live) {
+      live.lastMessageAt = Math.max(live.lastMessageAt, message.timestamp);
+      this.node.chatChanged(linkId);
+    }
+  }
 
   /**
    * Reads the turn at the address of the first device-set secret, from the DID key this copy holds: what the restore
@@ -769,10 +779,25 @@ export class DeviceOps {
     const chats = [...this.node.links.values()].filter(({ stored }) => stored.profile && !stored.group && stored.peerPubKeyZ32 === peerPubKeyZ32);
     // A contact told to forget the subscription may keep it anyway: as for a muted chat, the app replaces it.
     if (blocked && chats.some(({ stored }) => stored.wakeToken)) await this.node.rotateWake();
-    const next = blocked ? [...list, peerPubKeyZ32] : list.filter(key => key !== peerPubKeyZ32);
+    // Read again: another call may have changed the list while the wake rotated.
+    const now = blockedKeys(this.node.settings.blockedContacts);
+    const next = blocked ? (now.includes(peerPubKeyZ32) ? now : [...now, peerPubKeyZ32]) : now.filter(key => key !== peerPubKeyZ32);
+    // Here before the write, as every other settings write saves the whole of `settings` and would leave it out.
+    const before = this.node.settings.blockedContacts;
     this.node.settings = { ...this.node.settings, blockedContacts: next };
     if (!next.length) delete this.node.settings.blockedContacts;
-    await this.node.storage.putSettings(this.node.settings);
+    const mine = this.node.settings.blockedContacts;
+    try {
+      await this.node.storage.putSettings(this.node.settings);
+    } catch (error) {
+      // Not saved, so not kept here either: a block held for this session alone, and a second try found it already there
+      // and saved nothing. Unless another call changed the list since: that one's list stays.
+      if (this.node.settings.blockedContacts === mine) {
+        this.node.settings = { ...this.node.settings, blockedContacts: before };
+        if (!before) delete this.node.settings.blockedContacts;
+      }
+      throw error;
+    }
     for (const live of chats) {
       // Its apps here stop reaching it, and theirs read as closed (open again once unblocked).
       this.node.appOps.appsBlocked(live.stored.id, live, blocked);
@@ -783,7 +808,11 @@ export class DeviceOps {
       await this.node.shareWake(live.stored.id);
     }
     for (const live of this.node.links.values()) {
-      if (!live.stored.group && live.stored.peerPubKeyZ32 === peerPubKeyZ32) this.node.chatChanged(live.stored.id);
+      if (!live.stored.group && live.stored.peerPubKeyZ32 === peerPubKeyZ32) {
+        // Its files still coming are held (or go on) where they stand, and hold the room again or no more.
+        this.node.fileDesk.blockChanged(live.stored.id);
+        this.node.chatChanged(live.stored.id);
+      }
     }
     // Its shared services: answers still on their way stop, and every link advertises again (none to it while blocked).
     this.node.appOps.servicesChanged();
@@ -1191,9 +1220,11 @@ export class DeviceOps {
     if (!window.take()) return;
     const target = parseGroupWakeFrame(frame, live.stored.group!);
     if (target === undefined) return;
+    // Said again each time the edge opens: the same target is not written again. No view shows an edge's target, so
+    // the group is not drawn again for it.
+    if (canonicalJson(target ?? null) === canonicalJson(live.stored.peerWake ?? null)) return;
     live.stored = { ...live.stored, peerWake: target ?? undefined };
     void this.node.storage.patchLink(linkId, { peerWake: target ?? undefined });
-    this.node.chatChanged(linkId);
   }
 
 
@@ -1203,13 +1234,14 @@ export class DeviceOps {
    */
   wakeMentioned(groupId: string, text: string, mentions: readonly GroupMention[]): void {
     if (!mentions.length || !this.node.networkOn || this.node.groups.isCommunityGroup(groupId)) return;
-    const edges = this.node.groupOps.memberEdges(groupId);
+    const edges = this.node.groupOps.memberEdges(groupId), takenAt = Date.now();
     const wakes = groupWakes({
-      group: groupId, mentions, text, limiter: this.groupWakeLimiter,
+      group: groupId, mentions, text, limiter: this.groupWakeLimiter, now: takenAt,
       target: member => { const id = edges.get(member); return id ? this.node.links.get(id)?.stored.peerWake && id : undefined; },
       reachable: member => this.node.groups.reachable(groupId, member),
     });
-    for (const { target: linkId } of wakes) this.postWake(linkId, this.node.links.get(linkId)!.stored.peerWake!, "message");
+    // One that did not reach the push service is not the member's wake-up, as a contact's (`wakePeer`).
+    for (const { member, target: linkId } of wakes) this.postWake(linkId, this.node.links.get(linkId)!.stored.peerWake!, "message", () => this.groupWakeLimiter.missed(member, takenAt));
   }
 
 

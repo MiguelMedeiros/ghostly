@@ -427,12 +427,14 @@ export interface WebLinkedFilesOptions {
   ask?: (app: string, folder: boolean, accept: string[], signal?: AbortSignal) => Promise<Picked | null>;
   /** Asks the person to let the browser read kept picks again (`grant` asks it); by default the sheet, which goes on `signal`. */
   askAgain?: (app: string, name: string, more: number, grant: () => Promise<boolean>, signal?: AbortSignal) => Promise<boolean>;
+  /** The clock of the pause after a cancelled pick: one that never goes back, so the device clock set back does not
+   * stretch it. Tests set it. */
   now?: () => number;
   /** The profile's other tabs: told when this one drops an app's links, and heard when one of them does. */
   tabs?: LinkedFilesTabs | null;
 }
 
-export function webLinkedFiles({ text, picker = browserPicker(), store = null, ask, askAgain, now = Date.now, tabs = null }: WebLinkedFilesOptions): LinkedFilesHost {
+export function webLinkedFiles({ text, picker = browserPicker(), store = null, ask, askAgain, now = () => performance.now(), tabs = null }: WebLinkedFilesOptions): LinkedFilesHost {
   const apps = new Map<string, Map<string, Link>>();
   /** Each kept pick by id, with whether the browser lets it be read now and how many of its entries are not forgotten. */
   const picks = new Map<string, { stored: StoredPick; granted: boolean; left: number }>();

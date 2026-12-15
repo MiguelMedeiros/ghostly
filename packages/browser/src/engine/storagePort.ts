@@ -10,6 +10,7 @@ import type {
   MessagePage,
   Settings,
   StoredGroup,
+  StoredLeftCommunity,
   StoredLink,
   StoredMessage,
   StoredService,
@@ -217,6 +218,10 @@ export interface StoragePort {
   /** A community's counter, written alone for a fleeting frame (`CommunitySeq`); `deleteGroup` deletes it. */
   getCommunitySeqs(): Promise<Map<string, CommunitySeq>>;
   putCommunitySeq(groupId: string, seq: CommunitySeq): Promise<void>;
+  /** The communities I left whose chain my app still follows (`StoredLeftCommunity`): a restart resumes the follow. */
+  getGroupsLeft(): Promise<StoredLeftCommunity[]>;
+  putGroupLeft(left: StoredLeftCommunity): Promise<void>;
+  deleteGroupLeft(groupId: string): Promise<void>;
   deleteGroup(groupId: string): Promise<void>;
 
   // -- Services ------------------------------------------------------------------------------------------------------

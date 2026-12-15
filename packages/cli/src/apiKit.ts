@@ -191,13 +191,24 @@ export function cleanName(name: string, max: number): string | undefined {
 }
 
 /**
+ * UTF-16 units of a name as given, per character of its bound, past which nothing of it is read: what cleaning drops
+ * (spaces, invisible characters) never takes that many, so a 64-character name is refused past 4096 units.
+ */
+export const RAW_PER_CHARACTER = 64;
+
+/**
  * `name` as `cleanName` stores it, or the one refusal every name kind gives (`bad_request`), so a chat's, the profile's
  * and a group's name read alike. `subject` starts the sentence ("A chat's name", "nick"); `empty` follows "needs a
  * character that shows" (what an empty name does instead, when it does something). Too long says the count as stored,
  * in code points as the engine counts, and the largest character of several code points in it (a joined emoji or a
- * flag counts as several): the person sees what to cut, and a bot reads `details.length` and `details.max`.
+ * flag counts as several): the person sees what to cut, and a bot reads `details.length` and `details.max`. A name
+ * far past `max` as given (`RAW_PER_CHARACTER` UTF-16 units a character) is refused before it is cleaned, counted as
+ * given: a 10 MiB name was cleaned whole first, seconds the daemon answered no one else.
  */
 export function shownName(name: string, max: number, subject: string, empty = ""): string {
+  if (name.length > max * RAW_PER_CHARACTER) {
+    throw new CliError("bad_request", `${subject} is up to ${max} characters as stored (this one is ${name.length} as given)`, { given: name.length, max });
+  }
   const clean = cleanName(name, Infinity) ?? "";
   const length = [...clean].length;
   if (length > max) {
@@ -244,14 +255,29 @@ export function findChat(links: readonly LinkView[], ref: string, groups: readon
  * command takes one by its id" named none, and `group auto on --from` takes chats.
  */
 function noChat(ref: string, groups: readonly GroupView[], onlyChat?: string): CliError {
-  // A name two groups share is still a group's: it read `No chat "Crew"`, as if nothing had it.
-  // Their ids too, as `findGroup`'s refusal carries them, for a script that reads them.
+  // A name two groups share is still a group's: it read `No chat "Crew"`, as if nothing had it. Their ids too, as
+  // `findGroup`'s refusal carries them, for a script that reads them. `bad_request` (exit 1), as `findGroup` refuses it
+  // for every group command: a name to make precise, not a thing missing (docs/CLI.md).
   const shared = groupsSharing(ref, groups);
-  if (shared) return new CliError("not_found", `${shownValue(ref)} names more than one group, not a chat${onlyChat ? `: ${onlyChat}` : ""} (ghostly chat list)`, { matches: shared });
+  if (shared) {
+    const refusal = new CliError("bad_request", `${shownValue(ref)} names more than one group, not a chat${onlyChat ? `: ${onlyChat}` : ""} (ghostly chat list)`, { matches: shared });
+    sharedNameRefusals.add(refusal);
+    return refusal;
+  }
   const group = groupNamed(ref, groups);
   if (group) return new CliError("not_found", `${shownValue(ref)} is a group, not a chat (ghostly chat list)`, { group: group.id });
   return new CliError("not_found", `No chat ${shownValue(ref)} (ghostly chat list)`);
 }
+
+/**
+ * `noChat`'s refusals of a name more than one group has. A name more than one chat has is refused with the same code
+ * and a `details.matches` too (`chatBy`, with the chats' ids), so a chat command with a group twin (`notAGroup`) tells
+ * the two apart here, and answers only the first with its twin.
+ */
+const sharedNameRefusals = new WeakSet<CliError>();
+
+/** Whether `error` is `noChat`'s refusal of a name more than one group has (no chat has it). */
+export const groupsNotChat = (error: unknown): boolean => error instanceof CliError && sharedNameRefusals.has(error);
 
 /** A chat or group ref as a next step shows it: as given, quoted only when it holds more than a word (see `shellWord`). */
 const shownRef = (place: RefPlace) => shellWord(place.ref, place.group ? "<group>" : "<chat>");
@@ -337,13 +363,18 @@ export function findOwnNamedChat(links: readonly LinkView[], ref: string, groups
   return chat.link;
 }
 
+/** The most distinct refs `call auto on --from` and `group auto on --from` (`call.auto`, `group.auto`) take at once. */
+export const AUTO_FROM_CHATS = 256;
+
 /**
  * `findOwnNamedChat` for each chat a grant names (`call auto` / `group auto on --from`), each chat once: a ref given twice
  * is read once, and a chat named by its id and its label too is kept once: 50,000 copies of one ref from a script were
- * each resolved (8 s of the daemon's thread), and `call auto` kept them all.
+ * each resolved (8 s of the daemon's thread), and `call auto` kept them all. More than `AUTO_FROM_CHATS` distinct refs
+ * are refused before any is read: each is a lookup over every chat.
  */
 export function findOwnNamedChats(links: readonly LinkView[], refs: readonly string[], groups: readonly GroupView[] = [], onlyChat?: string): LinkView[] {
   const unique = new Set(refs);
+  if (unique.size > AUTO_FROM_CHATS) throw new CliError("bad_request", `At most ${AUTO_FROM_CHATS} chats in --from; got ${unique.size}.`);
   const chats = new Map<string, LinkView>();
   for (const ref of unique) {
     const link = findOwnNamedChat(links, ref, groups, onlyChat);
