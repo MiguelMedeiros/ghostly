@@ -2,12 +2,13 @@ import { execFile } from "node:child_process";
 import { openAsBlob } from "node:fs";
 import { access, constants, copyFile, link, open, rename, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
-import { GROUP_FILE_LIMITS, HOLD_LIMITS, LIMITS, NO_PICTURE_METADATA, NO_AUDIO_METADATA, NO_VIDEO_METADATA, PLAYABLE_AUDIO, VOICE_LIMITS, baseMime, claimedTime, parseVoiceMeta, randomBytes, readImageMeta, sanitizeFileName, sanitizeMime, toBase64Url, voiceDownloadName, withoutAudioMetadata, withoutPictureMetadata, withoutVideoMetadata, type VoiceMeta } from "@ghostly/core";
+import { GROUP_FILE_LIMITS, LIMITS, NO_PICTURE_METADATA, NO_AUDIO_METADATA, NO_VIDEO_METADATA, PLAYABLE_AUDIO, VOICE_LIMITS, baseMime, claimedTime, holdsFile, parseVoiceMeta, randomBytes, readImageMeta, sanitizeFileName, sanitizeMime, toBase64Url, voiceDownloadName, withoutAudioMetadata, withoutPictureMetadata, withoutVideoMetadata, type VoiceMeta } from "@ghostly/core";
 import { FILE_BYTES_STEP, fileBytes, fileBytesOf, type FileBytes } from "@ghostly/browser/shared/fileBytes";
 import { fileStore, type StoredFile } from "@ghostly/browser/shared/idb";
 import { endedFileTransfer, removeStored, waitingGroupFile } from "@ghostly/browser/shared/storedFiles";
 import type { EngineState, FileTransferView, GroupView, LinkView, MessageFile, StoredMessage } from "@ghostly/browser/shared/types";
 import { groupFileId } from "@ghostly/browser/engine/groupFiles";
+import { BLOCKED_FILE } from "@ghostly/browser/engine/fileDesk";
 import { childEnv } from "./childEnv";
 import { bool, chatOf, chatOrGroup, findChatOrGroup, groupById, groupPrefixed, keptForJoin, list, noFile, nobodyJoined, node, num, oneOf, oneShotWaits, sentAt, state, str, waitForState, type ApiContext, type Method, type Params } from "./apiKit";
 import { dhtOnlyOf, groupSendRefused, notHere } from "./api";
@@ -19,7 +20,7 @@ import { guardText } from "./secretGuard";
 import { endTyping } from "./typing";
 import { measureVoice } from "./voicePeaks";
 import { fileWaitsNote } from "./waitNotice";
-import { goesOn } from "./waits";
+import { goesOn, nobodyElseIn, waitForGroupFrame } from "./waits";
 
 /**
  * Files and voice notes in a chat (WISP 1100, phase 3), as the app's composer sends them (packages/browser
@@ -102,7 +103,7 @@ function stageWords(transfer: FileTransferView, dhtOnly?: string): string {
     case "waiting": return transfer.note ?? dhtOnly ?? "waiting for a connection to the contact";
     case "asking": return transfer.direction === "in" ? "waiting for you to take it (file accept)" : "waiting for the contact to take it";
     case "queued": return "waiting its turn";
-    case "paused": return transfer.pausedBy === "peer" ? "paused by the contact" : "paused here (file resume)";
+    case "paused": return transfer.blocked ? "held: you blocked this contact (unblock them to receive it)" : transfer.pausedBy === "peer" ? "paused by the contact" : "paused here (file resume)";
     case "verifying": return "every byte here, checking it";
     default: return String(transfer.stage);
   }
@@ -120,12 +121,13 @@ function withWaitingFor(transfer: FileTransferView | undefined): (FileTransferVi
 /**
  * Why a file in a 1:1 chat waits however long a command waits for it (waitNotice.ts `fileWaitsNote`), or undefined: the
  * chat is on the DHT only, and a file goes on a live session only. Read as the chat is now. `ref`: how the commands it
- * names call the chat. A chat nobody joined says that instead (`keptForJoin`). One that holds a file of `size` for the
- * contact (WISP 404, on the DHT only too) sends it without a live session, as node.ts `sendFile` decides: nothing said.
+ * names call the chat. A chat nobody joined says that instead (`keptForJoin`). One that holds the file for the contact
+ * (WISP 404, on the DHT only too) sends it without a live session, as fileOps.ts `sendFile` decides by the same rule
+ * (`holdsFile`, a video's poster counted): nothing said.
  */
-function fileWaitsLive(ctx: ApiContext, linkId: string, ref: string, size: number): string | undefined {
+function fileWaitsLive(ctx: ApiContext, linkId: string, ref: string, file: { size: number; video?: { poster?: string } }): string | undefined {
   const link = node(ctx).chatView(linkId);
-  if (link?.textDelivery === "hold" && size <= HOLD_LIMITS.maxBundleBytes - 4096) return undefined;
+  if (link?.textDelivery === "hold" && holdsFile(file)) return undefined;
   return link && !nobodyJoined(link) ? fileWaitsNote(dhtOnlyOf(link, ctx), ref) : undefined;
 }
 
@@ -134,9 +136,9 @@ function fileWaitsLive(ctx: ApiContext, linkId: string, ref: string, size: numbe
  * is kept in the chat, going on as a text does (waits.ts), said so with its ids. In a chat on the DHT only it does not go
  * by itself: said why, and what ends it (`fileWaitsLive`). Anything else is the error as it was.
  */
-export function fileKept(ctx: ApiContext, error: unknown, at: { linkId: string; ref: string; messageId: string; file: { id: string; size: number } }): unknown {
+export function fileKept(ctx: ApiContext, error: unknown, at: { linkId: string; ref: string; messageId: string; file: { id: string; size: number; video?: { poster?: string } } }): unknown {
   if (!(error instanceof CliError) || error.code !== "timeout") return error;
-  const note = fileWaitsLive(ctx, at.linkId, at.ref, at.file.size);
+  const note = fileWaitsLive(ctx, at.linkId, at.ref, at.file);
   // Said already where the transfer stands (`file wait`'s timeout), it is not said twice.
   const why = !note ? ` and ${goesOn(ctx, at.linkId)}` : error.message.includes(note) ? "" : `. ${note}`;
   return new CliError("timeout", `${error.message}. It is kept here${why}`, { ...error.details, chat: at.linkId, messageId: at.messageId, file: at.file.id });
@@ -290,9 +292,11 @@ async function replyRefused(ctx: ApiContext, params: Params, linkId: string, rep
 
 /**
  * A file announced in a group (WISP 503): its bytes staged under a group file id with their digest, as a chat's are, then
- * the announcement. This device is its first holder and serves the members who ask.
+ * the announcement. This device is its first holder and serves the members who ask. A group has no receipts: `waitMs`
+ * (`wait: sent`) waits until a member's edge took the announcement, and `edges` and `sent` say how many did, as for
+ * `group send`.
  */
-async function sendToGroup(ctx: ApiContext, params: Params, group: GroupView, path: string, name: string, picked: number, gone: AbortSignal | undefined) {
+async function sendToGroup(ctx: ApiContext, params: Params, group: GroupView, path: string, name: string, picked: number, gone: AbortSignal | undefined, waitMs?: number) {
   // Said as `help file send` says the cap, with the file and its size: a 1:1 chat has no cap, which is the way out.
   if (picked > GROUP_FILE_LIMITS.maxBytes) {
     throw new CliError("refused", `Too large for a group: ${name} is ${megabytes(picked)}, a group takes up to ${GROUP_FILE_LIMITS.maxBytes / 1_048_576} MiB (send it in a 1:1 chat)`, { reason: "too_large", size: picked, max: GROUP_FILE_LIMITS.maxBytes });
@@ -330,7 +334,21 @@ async function sendToGroup(ctx: ApiContext, params: Params, group: GroupView, pa
     const missing = replyTo ? await replyRefused(ctx, params, `group:${group.id}`, replyTo, result.error) : undefined;
     throw missing || (result.refused ? new CliError("refused", result.error) : groupSendRefused(result.error));
   }
-  return { group: group.id, messageId: result.messageId ?? null, file: { id: fileId, name: file.name, size, mime, ...(voice ? { voice: true } : {}), ...(image ? { image } : {}) }, ...(warning ? { warning } : {}) };
+  const messageId = result.messageId ?? null;
+  // A timeout names the file as the 1:1 chat's does: a bot that retries finds it there instead of sending a second copy.
+  const edges = !messageId ? 0 : waitMs !== undefined ? await waitForGroupFrame(ctx, group.id, messageId, undefined, waitMs).catch((error: unknown) => {
+    if (error instanceof CliError && error.code === "timeout") throw new CliError("timeout", error.message, { ...error.details, group: group.id, messageId, file: fileId });
+    throw error;
+  }) : node(ctx).groupTaken({ groupId: group.id, messageId });
+  // A one-shot leaves now. What no edge took leaves with it: the members hear of the file once this profile is online
+  // again. What an edge took, they fetch from here, its only holder: a file larger than the moment before the one-shot
+  // closed waits for this profile to be online too (a 4 MB file stayed at 0 bytes on the member's side).
+  const fetched = "Members fetch the file from this device: they get it while this profile is online (`ghostly daemon --detach`)";
+  const note = !messageId || ctx.mode !== "one-shot" || nobodyElseIn(ctx, group.id) ? undefined : edges ? fetched : `No member's edge took it yet: it ${goesOn(ctx)}`;
+  return {
+    group: group.id, messageId, sent: edges > 0, edges, file: { id: fileId, name: file.name, size, mime, ...(voice ? { voice: true } : {}), ...(image ? { image } : {}) }, ...(warning ? { warning } : {}),
+    ...(note ? { note } : {}),
+  };
 }
 
 /** Bytes a file system takes in one name: 255 on ext4, btrfs, APFS (NTFS counts 255 UTF-16 units, within this too). */
@@ -441,7 +459,8 @@ export async function waitForFile(ctx: ApiContext, params: Params, stopping?: Ab
   };
   const transfer = await waitForState(ctx, (s) => ended(s.transfers[fileId]), ms, `file ${fileId} to arrive`, stopping, () => ended(transferOf(ctx, fileId))).catch((error: unknown) => {
     const now = transferOf(ctx, fileId);
-    const note = now?.stage === "waiting" && "chat" in where ? fileWaitsLive(ctx, linkId, ref ?? linkId, now.size) : undefined;
+    // Held or not as the engine chose it: the transfer has only the size, the file's record its video's poster.
+    const note = now?.stage === "waiting" && "chat" in where ? fileWaitsLive(ctx, linkId, ref ?? linkId, { size: now.size, video: stored?.metadata?.video }) : undefined;
     if (error instanceof CliError && error.code === "timeout" && now) throw new CliError("timeout", `${error.message} (${now.transferred} of ${now.size} bytes${now.stage ? `, ${stageWords(now, note)}` : ""})`, { file: fileId, transferred: now.transferred, size: now.size, stage: now.stage ?? null, ...(error.details?.reason ? { reason: error.details.reason } : {}) });
     throw error;
   });
@@ -510,13 +529,13 @@ export const FILE_METHODS: Record<string, Method> = {
     await access(path, constants.R_OK);
     // A one-shot leaves once its command is done, and the transfer with it: in a chat it stays until the contact has the
     // whole file, as `send` stays until its message went out. Before, it left in under a second with nothing sent, and
-    // the contact saw the file only with a later command that stayed online long enough. A group's file, or one to a chat
-    // nobody joined yet: none. To a group `sent` is a usage error that says why, as the parser's own refusal of a value
-    // is (not `oneOf`'s "one of none").
-    if ("group" in target && params.wait === "sent") throw new CliError("usage", "--wait sent is for a 1:1 chat: in a group each member's app fetches the file itself, so there is nothing to wait for (leave out --wait)");
-    const wait = oneOf(params, "wait", "group" in target ? ["none"] as const : ["none", "sent"] as const, !("group" in target) && oneShotWaits(ctx, target.link.id) ? "sent" : "none");
-    const seconds = num(params, "timeout", 300, { min: 1, max: 86_400 });
-    if ("group" in target) return sendToGroup(ctx, params, target.group, path, name, info.size, call?.gone);
+    // the contact saw the file only with a later command that stayed online long enough. A group's stays until a member's
+    // edge took its message, as `group send --wait sent` does (it left with no word that nothing went). A chat nobody
+    // joined yet: none.
+    const wait = oneOf(params, "wait", ["none", "sent"] as const, "group" in target ? (ctx.mode === "one-shot" ? "sent" : "none") : oneShotWaits(ctx, target.link.id) ? "sent" : "none");
+    // A group's waits for an edge, as `group send --wait sent` does, and as long (30 s); a chat's for the whole file.
+    const seconds = num(params, "timeout", "group" in target ? 30 : 300, { min: 1, max: 86_400 });
+    if ("group" in target) return sendToGroup(ctx, params, target.group, path, name, info.size, call?.gone, wait === "sent" ? seconds * 1000 : undefined);
     const { link } = target;
     if (link.profile && link.dataLink === "open" && !link.capabilities?.files) throw new CliError("unavailable", "The contact's app takes no files");
     // Only a session open now says what the contact's app takes: with none (the contact away), the file waits and goes
@@ -675,6 +694,11 @@ export const FILE_METHODS: Record<string, Method> = {
     }
     // Paused by the contact: only their resume moves it. The engine takes these and does nothing, and it stays paused.
     const view = transferOf(ctx, fileId);
+    // Still coming from a contact blocked here: held where it stands, nothing of it is said to them (the engine refuses
+    // these too). Before, it answered as if the file went on (exit 0), and it stayed under way for good.
+    if ((action === "accept" || action === "resume" || action === "request") && view?.blocked && view.direction === "in") {
+      throw new CliError("refused", BLOCKED_FILE, { reason: "blocked" });
+    }
     if ((action === "resume" || action === "request" || action === "resend") && view?.stage === "paused" && view.pausedBy === "peer") {
       throw new CliError("refused", "Paused by the contact: it goes on when they resume it");
     }

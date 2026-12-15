@@ -48,7 +48,7 @@ import type { HandoffTakerFacts } from "./handoffWallets";
  */
 export const STOPPED_STEP = "stopped:";
 /** The failures of pass 2 that the screen shows again after the reload. */
-const SHOWN_AFTER_RELOAD = new Set<HandoffFailure>(["stalled", "dropped", "damaged", "cancelled"]);
+const SHOWN_AFTER_RELOAD = new Set<HandoffFailure>(["stalled", "dropped", "damaged", "cancelled", "failed"]);
 /** A take the taker's settle wait gave up waiting for. */
 const NO_ANSWER: unique symbol = Symbol("no answer");
 
@@ -411,6 +411,11 @@ const sinceStamp = (stamp: number, now: number): number => (stamp > now ? Infini
 
 export interface OutPart { name: string; size: number; read(offset: number, length: number): Promise<Uint8Array> }
 
+/** What a part's `read` throws once its file is gone from the profile (deleted while pass 1 ran): the part is not sent. */
+export class PartGone extends Error {
+  constructor() { super("The file is gone from the profile"); }
+}
+
 /**
  * Sends parts in sealed pieces, at most `HANDOFF_WINDOW` unconfirmed. `stop()` ends a run (the link dropped, a new
  * plan came): it returns `stopped`, and a new run starts from what the taker said it holds.
@@ -434,7 +439,9 @@ export class PartSender {
       while (offset < part.size) {
         while (this.outstanding.length >= HANDOFF_WINDOW && run === this.run) await new Promise<void>((resolve) => this.wake.push(resolve));
         if (run !== this.run) return "stopped";
-        const piece = await part.read(offset, Math.min(HANDOFF_PIECE_BYTES, part.size - offset));
+        let piece: Uint8Array;
+        // Gone from the profile: the next part. The other device does not wait for it once a manifest no longer names it.
+        try { piece = await part.read(offset, Math.min(HANDOFF_PIECE_BYTES, part.size - offset)); } catch (error) { if (error instanceof PartGone) break; throw error; }
         if (run !== this.run) return "stopped";
         if (!piece.length) throw new Error("A part is shorter than it says");
         try { out(handoffDataFrame(part.name, offset, sealHandoffPiece(key, part.name, offset, piece))); } catch { this.stop(); return "stopped"; }
@@ -518,7 +525,8 @@ export class HandoffGiver {
 
   constructor(private readonly ports: GiverPorts) {
     this.now = ports.now ?? Date.now;
-    this.sender = new PartSender(this.now);
+    // The pause (`stallMs`) counts on the monotonic clock, so a step of the device clock neither holds it nor ends it.
+    this.sender = new PartSender(elapsed);
   }
 
   /**
@@ -986,7 +994,13 @@ export class HandoffGiver {
     this.haveBuffer = emptyHave();
     const session = this.sessionFor(from);
     if (!session?.key || !session.peer) return;
-    void this.sendPass(session).catch(() => this.reset("failed"));
+    const id = this.id;
+    void this.sendPass(session).catch(() => this.exclusive(async () => {
+      if (this.id !== id || (this.phase !== "pass1" && this.phase !== "pass2")) return;
+      if (this.peer && this.ports.links.live(this.peer)) this.out(handoffCancelFrame("failed"));
+      if (this.phase === "pass2") { this.failure = "failed"; await this.backToActive(); }
+      else this.reset("failed");
+    }));
   }
 
   /** The manifest of this pass and its parts, from what the taker said it holds. */
@@ -1010,8 +1024,23 @@ export class HandoffGiver {
     const send = fileParts(files.filter((file) => !held.has(file.sha256) && !isLater(file, later)));
     const byDigest = new Map(files.map((file) => [file.sha256, file]));
     const out: OutPart[] = send.map(([partName, size, digest]) => {
-      const file = byDigest.get(digest)!;
-      return { name: partName, size, read: (offset, length) => this.ports.source.read(file.id, offset, length) };
+      let file = byDigest.get(digest)!;
+      return {
+        name: partName, size,
+        read: async (offset, length) => {
+          try { return await this.ports.source.read(file.id, offset, length); } catch {
+            // Pass 1 runs while the profile is in use: a chat or a message deleted meanwhile (here, or for everyone by a
+            // contact) takes its file. A record of the same bytes still listed is read (this one again, should it still
+            // be there: a read that fails twice fails the move); none left, the part is gone and the move goes on without
+            // it (pass 2's manifest, made from the frozen profile, does not name it). It was "That file is not on this
+            // device", and the whole move failed (bug hunt, 2026-11-28).
+            const other = (await this.ports.source.files()).find((listed) => listed.sha256 === digest && listed.size === size);
+            if (!other) throw new PartGone();
+            file = other;
+            return this.ports.source.read(file.id, offset, length);
+          }
+        },
+      };
     });
     const parts = [...send];
     if (pass === 2) {
@@ -1043,8 +1072,9 @@ export class HandoffGiver {
       this.paused = true;
       this.changed();
     }, Math.min(HANDOFF_TIMINGS.stallMs / 4, 30_000));
-    const result = await this.sender.send(out, this.have!.p, session.key!, (frame) => this.out(frame));
-    clearInterval(this.stallTimer);
+    let result: "done" | "stopped";
+    try { result = await this.sender.send(out, this.have!.p, session.key!, (frame) => this.out(frame)); }
+    finally { clearInterval(this.stallTimer); }
     if (result !== "done" || this.stopped) return;
     this.passDone = pass === 2;
     this.changed();
@@ -1135,6 +1165,7 @@ export class HandoffGiver {
     if (this.phase === "released" || this.phase === "failed") return;
     this.sender.stop();
     this.bundleMade = null;
+    clearInterval(this.stallTimer);
     clearInterval(this.stuckTimer);
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
     this.phase = "failed";
@@ -1150,7 +1181,7 @@ export class HandoffGiver {
     // A list cut off as an earlier handoff stopped is not part of this one's.
     this.haveBuffer = emptyHave();
     this.offerHellos.clear();
-    this.sender = new PartSender(this.now);
+    this.sender = new PartSender(elapsed);
   }
 
   private reset(failure: HandoffFailure, refused = false): void {
@@ -1479,7 +1510,7 @@ export class HandoffTaker {
         if (!why || from !== this.peer) return;
         // A cancel after a release counts only once a turn above the released one is on the network (the take finds out).
         if (this.phase === "installing" || this.phase === "settling" || this.phase === "unsettled" || this.phase === "done") return;
-        await this.giveUp(why === "password" ? "password" : why === "damaged" ? "damaged" : why === "stalled" ? "stalled" : "cancelled");
+        await this.giveUp(why === "password" ? "password" : why === "damaged" ? "damaged" : why === "stalled" ? "stalled" : why === "failed" ? "failed" : "cancelled");
         return;
       }
       default: return;
@@ -1634,6 +1665,7 @@ export class HandoffTaker {
     await this.sendHave();
   }
 
+  /** When the last piece arrived, on the monotonic clock (`elapsed`): what the say-again wait counts from. */
   private lastDataAt = 0;
   /** When the giver last sent anything on this handoff. */
   private heardAt = 0;
@@ -1646,7 +1678,7 @@ export class HandoffTaker {
    */
   private watchIdle(): void {
     clearInterval(this.idleTimer);
-    this.lastDataAt = this.now();
+    this.lastDataAt = elapsed();
     this.heard();
     this.idleTimer = setInterval(() => void this.exclusive(async () => {
       // The last frame dated again from the monotonic time since: a step of the device clock either way since then
@@ -1662,8 +1694,8 @@ export class HandoffTaker {
         return;
       }
       const waiting = [...this.incoming.values()].some((part) => !part.done);
-      if (!waiting || !this.peer || !this.ports.links.live(this.peer) || this.now() - this.lastDataAt < HANDOFF_TIMINGS.idleMs) return;
-      this.lastDataAt = this.now();
+      if (!waiting || !this.peer || !this.ports.links.live(this.peer) || elapsed() - this.lastDataAt < HANDOFF_TIMINGS.idleMs) return;
+      this.lastDataAt = elapsed();
       await this.sendHave();
     }), HANDOFF_TIMINGS.idleMs / 2);
   }
@@ -1698,6 +1730,14 @@ export class HandoffTaker {
         if ((digestOfId.get(id) ?? digest) !== digest) { this.out(handoffCancelFrame("damaged")); await this.giveUp("damaged"); return; }
         digestOfId.set(id, digest);
       }
+    }
+    // A part an earlier manifest named that this one does not, and not here whole: its file went from the giver's
+    // profile while pass 1 ran (`PartGone`). Waited for, pass 2 was never verified.
+    const named = new Set(parts.map((part) => part[0]));
+    for (const [partName, part] of [...this.incoming]) {
+      if (part.done || named.has(partName)) continue;
+      this.incoming.delete(partName);
+      if (part.id) await this.staging!.discard(part.id).catch(() => {});
     }
     this.copyStarted = true;
     this.pass = manifest.pass;
@@ -1763,7 +1803,7 @@ export class HandoffTaker {
     // so the giver goes on with this session's key. A piece that opens and is not the part is caught by its digest.
     if (!piece) { await this.sayAgain(); return; }
     if (part.got + piece.length > part.size) { await this.badPart(part); return; }
-    this.lastDataAt = this.now();
+    this.lastDataAt = elapsed();
     // A write that fails (the disk is full, storage was taken away) ends the handoff at once, said to both screens.
     try { if (part.id) await this.staging!.append(part.id, part.got, piece); else part.chunks!.push(piece); }
     catch { await this.noRoom(); return; }

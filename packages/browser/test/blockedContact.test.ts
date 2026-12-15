@@ -1,10 +1,10 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createIdentity, type GhostLinkOptions } from "@ghostly/core";
+import { cashuRequestPayload, createIdentity, ENDPOINT, type GhostLinkOptions } from "@ghostly/core";
 import { GhostlyNode } from "../src/engine/node";
 import { db } from "../src/engine/db";
 import { STORES, fileStore, transact } from "../src/shared/idb";
-import type { StoredLink } from "../src/shared/types";
+import type { StoredLink, StoredPayment } from "../src/shared/types";
 // covers: chat.paired.block
 
 /**
@@ -313,6 +313,40 @@ describe("a blocked contact", () => {
     expect(request).toHaveBeenCalledTimes(1);
   });
 
+  it("still closes or settles its own requests taken before the block, in the app's words, not its own", async () => {
+    const chat = row();
+    const { node, linkOf } = await started(chat);
+    const peer = linkOf(chat.id).options.events;
+    for (const [i, id] of ["r1", "r2"].entries()) {
+      await peer.onPaymentRequest({ id, timestamp: Date.now() + i, amount: { value: "21", asset: "sat" }, network: "testnet",
+        endpoints: [[ENDPOINT.cashu, cashuRequestPayload(["https://testnut.cashu.space"])]] } as never);
+    }
+    await node.setContactBlocked({ peerPubKeyZ32: chat.peerPubKeyZ32, blocked: true });
+    await peer.onPaymentResult({ id: "r1", ok: false, closed: true, error: "Pay me at another place" } as never);
+    await peer.onPaymentResult({ id: "r2", ok: true } as never);
+    const requests = node["desk"].records().filter((p) => p.linkId === chat.id && p.kind === "request");
+    // Neither keeps a Pay: one would pay a removed wallet, the other pay twice.
+    expect(requests.map(({ id, state, closed, error, payeeConfirmed }) => ({ id, state, closed, error, payeeConfirmed })).sort((a, b) => a.id.localeCompare(b.id))).toEqual([
+      { id: "r1", state: "failed", closed: true, error: "your contact closed it", payeeConfirmed: undefined },
+      { id: "r2", state: "settled", closed: undefined, error: undefined, payeeConfirmed: true },
+    ]);
+    for (const paymentId of ["r1", "r2"]) {
+      await expect(node["desk"].payRequest({ linkId: chat.id, paymentId, confirmedReal: true })).rejects.toThrow("This request is no longer open");
+    }
+  });
+
+  it("refuses our payment without its words: the ecash comes back, with the app's own reason", async () => {
+    const chat = row();
+    const { node, linkOf } = await started(chat);
+    const sent: StoredPayment = { id: "p", linkId: chat.id, kind: "payment", direction: "out", amount: 10, unit: "sat", state: "pending", createdAt: 1, token: "cashuBtoken", mint: "https://testnut.cashu.space" };
+    node["desk"]["payments"].set(sent.id, sent);
+    const redeem = vi.spyOn(node["wallet"], "receiveToken").mockResolvedValue({ amount: 10, mint: sent.mint!, fee: 0 });
+    await node.setContactBlocked({ peerPubKeyZ32: chat.peerPubKeyZ32, blocked: true });
+    await linkOf(chat.id).options.events.onPaymentResult({ id: "p", ok: false, error: "Blocked me? Call me tonight" } as never);
+    expect(redeem).toHaveBeenCalledWith("cashuBtoken", "reclaimed", undefined, expect.anything());
+    expect(node["desk"].payment("p")).toMatchObject({ state: "reclaimed", error: "The payment was refused" });
+  });
+
   it("is not kept when the block lands while its text is being stored", async () => {
     const chat = row();
     const { node, events, linkOf } = await started(chat);
@@ -478,6 +512,64 @@ describe("setContactBlocked's input", () => {
     expect(shared).toHaveBeenCalledWith(chat.id);
     expect(viewOf(node, chat.id).blocked).toBeUndefined();
     expect((await db.getSettings()).blockedContacts).toEqual([other.peerPubKeyZ32]);
+  });
+
+  it("a block or unblock the device cannot save changes nothing here, and trying again saves it", async () => {
+    const chat = row();
+    const { node } = await watched(chat);
+    const full = () => vi.spyOn(db, "putSettings").mockRejectedValueOnce(new DOMException("full", "QuotaExceededError"));
+    full();
+    await expect(node.setContactBlocked({ peerPubKeyZ32: chat.peerPubKeyZ32, blocked: true })).rejects.toThrow("full");
+    expect(node.getSettings().blockedContacts).toBeUndefined();
+    expect(viewOf(node, chat.id).blocked).toBeUndefined();
+    await node.setContactBlocked({ peerPubKeyZ32: chat.peerPubKeyZ32, blocked: true });
+    expect((await db.getSettings()).blockedContacts).toEqual([chat.peerPubKeyZ32]);
+    expect(viewOf(node, chat.id).blocked).toBe(true);
+    full();
+    await expect(node.setContactBlocked({ peerPubKeyZ32: chat.peerPubKeyZ32, blocked: false })).rejects.toThrow("full");
+    expect(node.getSettings().blockedContacts).toEqual([chat.peerPubKeyZ32]);
+    expect(viewOf(node, chat.id).blocked).toBe(true);
+    await node.setContactBlocked({ peerPubKeyZ32: chat.peerPubKeyZ32, blocked: false });
+    expect((await db.getSettings()).blockedContacts).toBeUndefined();
+  });
+
+  it("a settings write, a block or an unblock made while a block is saved keeps it, here and on the device", async () => {
+    const a = row(), b = row();
+    const { node } = await watched(a, b);
+    await Promise.all([node.setContactBlocked({ peerPubKeyZ32: a.peerPubKeyZ32, blocked: true }), node.setWakeOnline({ on: false })]);
+    expect(node.getSettings().blockedContacts).toEqual([a.peerPubKeyZ32]);
+    expect((await db.getSettings())).toMatchObject({ blockedContacts: [a.peerPubKeyZ32], wakeOnline: false });
+    await Promise.all([node.setContactBlocked({ peerPubKeyZ32: b.peerPubKeyZ32, blocked: true }), node.setContactBlocked({ peerPubKeyZ32: a.peerPubKeyZ32, blocked: false })]);
+    expect(node.getSettings().blockedContacts).toEqual([b.peerPubKeyZ32]);
+    expect((await db.getSettings()).blockedContacts).toEqual([b.peerPubKeyZ32]);
+    await Promise.all([node.setContactBlocked({ peerPubKeyZ32: a.peerPubKeyZ32, blocked: true }), node.setContactBlocked({ peerPubKeyZ32: a.peerPubKeyZ32, blocked: false })]);
+    expect(node.getSettings().blockedContacts).toEqual([b.peerPubKeyZ32]);
+    expect((await db.getSettings()).blockedContacts).toEqual([b.peerPubKeyZ32]);
+  });
+
+  it("a block that cannot be saved leaves one saved at the same time, and one made while the wake rotates is kept", async () => {
+    const a = row(), b = row(), c = row({ wakeToken: "t" }), d = row();
+    const { node, rotated } = await watched(a, b, c, d);
+    // A's write fails while B's goes through: B stays, and A is blocked here only if the device kept it (B's write saves
+    // A too when the two overlap; when they run one at a time, A is undone before B's runs).
+    vi.spyOn(db, "putSettings").mockRejectedValueOnce(new DOMException("full", "QuotaExceededError"));
+    const [failed, saved] = await Promise.allSettled([node.setContactBlocked({ peerPubKeyZ32: a.peerPubKeyZ32, blocked: true }), node.setContactBlocked({ peerPubKeyZ32: b.peerPubKeyZ32, blocked: true })]);
+    expect([failed.status, saved.status]).toEqual(["rejected", "fulfilled"]);
+    const kept = (await db.getSettings()).blockedContacts;
+    expect(kept).toContain(b.peerPubKeyZ32);
+    expect(node.getSettings().blockedContacts).toEqual(kept);
+    // C waits for the wake to rotate while D is asked: whether D lands during the wait (C reads the list again after it)
+    // or runs after C (one at a time), both stay.
+    let release: (() => void) | undefined;
+    rotated.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+    const first = node.setContactBlocked({ peerPubKeyZ32: c.peerPubKeyZ32, blocked: true });
+    const second = node.setContactBlocked({ peerPubKeyZ32: d.peerPubKeyZ32, blocked: true });
+    await vi.waitFor(() => expect(release).toBeDefined());
+    release!();
+    await Promise.all([first, second]);
+    const all = [...(kept ?? []), c.peerPubKeyZ32, d.peerPubKeyZ32].sort();
+    expect([...(node.getSettings().blockedContacts ?? [])].sort()).toEqual(all);
+    expect([...((await db.getSettings()).blockedContacts ?? [])].sort()).toEqual(all);
   });
 
   it("a stored list with no key left in it is no list", async () => {
