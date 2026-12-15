@@ -144,6 +144,38 @@ describe("CompanionManager unit, storage permissions, and Mainnet safety boundar
     await manager.close();
   });
 
+  it("answers a device name nothing enrolled has as not found, in --revoke and sync alike", async () => {
+    const { manager } = await createUnitManager();
+    const laptop = createIdentity();
+    await manager.enable({ devices: [`${laptop.pubKeyZ32}:Laptop`] });
+    // Before: bad_request "device takes a 52-char z-base-32 deviceId or 43-char base64url Ed25519 key", a flag nobody has.
+    const missing = { code: "not_found", message: 'No enrolled companion device "Laptp" (ghostly companion status)' };
+    await expect(manager.enable({ revoke: ["Laptp"] })).rejects.toMatchObject(missing);
+    await expect(manager.sync({ device: "Laptp" })).rejects.toMatchObject(missing);
+    expect(manager.status().devices.map((d) => d.name)).toEqual(["Laptop"]);
+    await manager.close();
+  });
+
+  it("answers a mistyped or cut deviceId with what a key looks like, under the flag typed", async () => {
+    const { manager } = await createUnitManager();
+    const laptop = createIdentity();
+    await manager.enable({ devices: [`${laptop.pubKeyZ32}:Laptop`] });
+    const mistyped = `l${laptop.pubKeyZ32.slice(1)}`; // 'l' is outside z-base-32
+    const cut = laptop.pubKeyZ32.slice(0, 51);
+    for (const bad of [mistyped, cut]) {
+      await expect(manager.enable({ revoke: [bad] })).rejects.toMatchObject({
+        code: "bad_request",
+        message: expect.stringMatching(/^--revoke takes a 52-char z-base-32 deviceId/),
+      });
+      await expect(manager.sync({ device: bad })).rejects.toMatchObject({
+        code: "bad_request",
+        message: expect.stringMatching(/^<device> takes a 52-char z-base-32 deviceId/),
+      });
+    }
+    expect(manager.status().devices.map((d) => d.name)).toEqual(["Laptop"]);
+    await manager.close();
+  });
+
   it("parses sibling device specs in z32, base64url, and explicit role forms", () => {
     const peer = createIdentity();
     expect(parseCompanionDeviceSpec(peer.pubKeyZ32, "client")).toMatchObject({ role: "client" });

@@ -1,4 +1,4 @@
-import { dialableIrohRelay, fromBase64Url, irohDescriptor, irohRelayUrl, relayHostname, relayUrl, relayUrlTooLong, type BoundChannel, type FrameChannel, type NativeBinding, type NativeEndpoint } from "@ghostly/core";
+import { MAX_IROH_RELAYS, dialableIrohRelay, fromBase64Url, irohDescriptor, irohRelayUrl, relayHostname, relayUrl, relayUrlTooLong, type BoundChannel, type FrameChannel, type NativeBinding, type NativeEndpoint } from "@ghostly/core";
 import { shownAddress } from "../shared/shownAddress";
 
 /**
@@ -28,7 +28,7 @@ export const DEFAULT_IROH_RELAYS = [
 ] as const;
 
 /** The most relays an endpoint homes on: the wasm refuses more (`native/transports/iroh-web`), as does the Desktop. */
-export const MAX_IROH_RELAYS = 5;
+export { MAX_IROH_RELAYS };
 
 /**
  * Whether one of these relays is n0's public ones (`*.iroh.link`, either spelling): those refused six of sixteen
