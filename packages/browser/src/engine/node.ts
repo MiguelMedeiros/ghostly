@@ -42,6 +42,7 @@ import type { GroupP2PCallPresence, GroupP2PCallSignal, WakeSubscription } from 
 import { EditQueue } from "./edits";
 import { type RemovedQuotes } from "./removals";
 import { idbStoragePort, type MessageSearchCursor, type MessageSearchPage, type StoragePort } from "./db";
+import { EdgeOpenRows } from "./edgeOpenRows";
 import { Groups } from "./groups";
 import { parsePayLink } from "./communityPay";
 import { Outbox } from "./outbox";
@@ -86,6 +87,8 @@ export { GROUP_NATIVE_SLOTS, GROUP_IROH_WEB_SLOTS, CLEAR_WITHDRAW_MS, NATIVE_HOL
 export class GhostlyNode implements EngineImplementation {
 
   readonly storage: StoragePort;
+  /** What an edge of a private group that opens hears again from, kept as the group's rows are written (`storage`). */
+  readonly edgeOpenRows: EdgeOpenRows;
 
   settings: Settings = DEFAULT_SETTINGS;
 
@@ -280,7 +283,8 @@ export class GhostlyNode implements EngineImplementation {
     readonly events: NodeEvents,
     readonly options: NodeOptions = {},
   ) {
-    this.storage = options.storage ?? idbStoragePort;
+    this.edgeOpenRows = new EdgeOpenRows(chat => this.storage.getMessages(chat));
+    this.storage = this.edgeOpenRows.watch(options.storage ?? idbStoragePort);
     this.relays = options.transport ? null : new RelayTransport();
     this.limitedMode = options.limited === true;
     this.startChecking = options.startCheck !== undefined;
@@ -436,9 +440,9 @@ export class GhostlyNode implements EngineImplementation {
     this.clockOff?.();
     this.transportOps.stopTimers();
     this.walletOps.stopTimers();
-    this.chatOps.stopTimers();
+    const chatCards = this.chatOps.stopTimers();
     const didClosed = this.identityOps.stop();
-    this.groupOps.stopTimers();
+    const groupCards = this.groupOps.stopTimers();
     this.fileOps.stop();
     this.escrowOps.stop();
     await Promise.allSettled([
@@ -448,6 +452,8 @@ export class GhostlyNode implements EngineImplementation {
       this.quoteSweeps.stop().then(() => this.groups.flush()),
       this.identities.published(),
       didClosed,
+      chatCards,
+      groupCards,
       ...this.walletOps.stopAsync(),
       this.nativeQueue,
       this.chatOps.stopOutboxes().then(() => this.hold.stop()),
@@ -1055,6 +1061,7 @@ export class GhostlyNode implements EngineImplementation {
   pressButton(params: { linkId: string; messageId: string; buttonId: string }): Promise<{ error: string | null; refused?: boolean; paced?: true; messageId?: string }> { return this.chatOps.pressButton(params); }
   forwardMessages(params: { linkId: string; messageIds: string[]; to: string[] }): Promise<{ results: ForwardResult[] }> { return this.chatOps.forwardMessages(params); }
   groupTaken(arg0: { groupId: string; messageId: string; edit?: number; reaction?: number; pin?: number }): number { return this.groupOps.groupTaken(arg0); }
+  groupChangeTaken(arg0: { groupId: string; change: "meta" }): number { return this.groupOps.groupChangeTaken(arg0); }
   chatUnconfirmed(arg0: { linkId: string }): { reactions: number[]; pin: number | null } { return this.chatOps.chatUnconfirmed(arg0); }
   react(arg0: { linkId: string; messageId: string; emoji: string }): Promise<{ error: string | null; refused?: boolean; n?: number }> { return this.chatOps.react(arg0); }
   resendGroupReactions(groupId: string, linkId: string): Promise<void> { return this.groupOps.resendGroupReactions(groupId, linkId); }

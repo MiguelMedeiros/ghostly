@@ -7,7 +7,7 @@ import { groupPayLineId, groupPayNoteId } from "@ghostly/browser/shared/groupPay
 import { DEFAULT_IROH_RELAYS } from "@ghostly/browser/platform/irohWeb";
 import { FORWARD_MESSAGES, FORWARD_TARGETS } from "@ghostly/browser/engine/forwards";
 import { checkGuardedSize, findSecret, guardText, secretWords } from "./secretGuard";
-import { DESTRUCTIVE_CALLS, ENGINE_METHODS, ENGINE_PARAMS, ENGINE_READS, READ_PARAMS, engineParamsProblem } from "./engineMethods";
+import { DESTRUCTIVE_CALLS, ENGINE_METHODS, ENGINE_PARAMS, ENGINE_READS, READ_PARAMS, SECRET_RESULTS, engineParamsProblem, hideSecretFields } from "./engineMethods";
 import { asCliError, CliError, shownRelay, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
 import {
@@ -207,6 +207,17 @@ export function mentionsFor(text: string, given: readonly string[], group: Group
     out.push({ k: key, o: codePoints(text, found.index), l: [...found[0]].length });
   }
   return out;
+}
+
+/**
+ * `--mention everyone` is the private group's admin's only, and a community has none (WISP 902 § Mentions, "Everyone";
+ * 903 § No everyone): the engine drops anyone else's `*`, so the message went out mentioning nobody while the answer
+ * said `sent: true`, and a bot paging the group believed it had.
+ */
+function everyoneRefused(group: GroupView, refs: readonly string[]): void {
+  if (!refs.some((ref) => ref === "everyone" || ref === MENTION_EVERYONE)) return;
+  if (group.profile === "community") throw new CliError("refused", "A community has no @everyone: mention members one at a time (--mention <member>)");
+  if (!group.isAdmin) throw new CliError("refused", "Only the group's admin mentions everyone: mention members by name (--mention <member>)");
 }
 
 /** Per host: stops watching the invite it marked as the chat on screen. */
@@ -523,7 +534,9 @@ const METHODS: Record<string, Method> = {
    * at once on a live session, else on each chat's next one. A new one replaces the one before, whole.
    */
   async "status.get"(ctx) {
-    return statusJson(node(ctx).getOwnStatus().status);
+    const own = node(ctx).getOwnStatus();
+    // The presence contacts see (`settings set daemonPresence true`, said only by a daemon), null when none is said.
+    return { ...statusJson(own.status), presence: own.sharePresence ? own.presence ?? null : null };
   },
   async "status.set"(ctx, params) {
     const until = params.until === undefined ? undefined : num(params, "until", 0, { min: 1, whole: true });
@@ -1253,6 +1266,7 @@ const METHODS: Record<string, Method> = {
       const secret = findSecret(text);
       if (secret) throw new CliError("confirm", `The text looks like ${secretWords(secret)}; send it with --force if you mean to`, { kind: secret.kind });
     }
+    everyoneRefused(group, list(params, "mentions"));
     const mentions = mentionsFor(text, list(params, "mentions"), group, () => settingsOf(ctx).nick, str(params, "group", true));
     const replyTo = str(params, "reply");
     const wait = oneOf(params, "wait", ["none", "sent"] as const, "none");
@@ -1288,6 +1302,7 @@ const METHODS: Record<string, Method> = {
       const secret = findSecret(text);
       if (secret) throw new CliError("confirm", `The text looks like ${secretWords(secret)}; edit with --force if you mean to`, { kind: secret.kind });
     }
+    everyoneRefused(group, list(params, "mentions"));
     const mentions = mentionsFor(text, list(params, "mentions"), group, () => settingsOf(ctx).nick, str(params, "group", true));
     const wait = oneOf(params, "wait", ["none", "sent"] as const, "none");
     const ms = num(params, "timeout", 30, { min: 1, max: 3600 }) * 1000;
@@ -1411,6 +1426,9 @@ const METHODS: Record<string, Method> = {
     }
     const deletes = DESTRUCTIVE_CALLS.get(method);
     if (deletes && !bool(params, "yes")) throw new CliError("confirm", `${method} ${deletes}; pass --yes (yes: true over the socket) to go on`);
+    // README § Secrets holds for a bot on the socket as for `ghostly engine`: a reply it logs keeps no seed or invite.
+    const showSecret = bool(params, "showSecret");
+    if (SECRET_RESULTS.has(method) && !showSecret) throw new CliError("confirm", `${method} answers with secrets: pass --show-secret (showSecret: true over the socket) to see them`);
     if (method === "clearProfileData") return clearProfile(ctx, bool(params, "force"));
     // A call given less than it takes failed with JavaScript's own TypeError, or did nothing and answered null.
     const takes = ENGINE_PARAMS[method] ?? READ_PARAMS[method];
@@ -1428,7 +1446,7 @@ const METHODS: Record<string, Method> = {
     }
     if (args && ENGINE_SENDS.has(method) && !bool(params, "force")) await guardEngineSend(ctx, method, args);
     if (method === "getMessages") return node(ctx).getMessages(str(args ?? {}, "linkId", true));
-    if (method === "getState") return state(ctx);
+    if (method === "getState") return showSecret ? state(ctx) : hideStateSecrets(state(ctx));
     // Someone chose the chat on screen: an invite's mark no longer clears it.
     if (method === "setActiveLink") inviteShown.get(ctx)?.();
     // A one-shot ends with its answer: its delete waits until the message is gone, as `message delete`'s does.
@@ -1452,7 +1470,7 @@ const METHODS: Record<string, Method> = {
       }
       // A contact blocked mid-call: its hang-up is not heard any more, so the call ends here (`endBlocked`).
       if (method === "setContactBlocked" && args?.blocked === true) await ctx.calls.endBlocked();
-      return result;
+      return hideSecretFields(method, result, showSecret);
     } catch (error) {
       // A value of the wrong kind (a number for a text, a missing key of a typed object) ends as JavaScript reading what is
       // not there. Not every TypeError: Node's `fetch failed` is the network.

@@ -15,17 +15,17 @@ import { setCallNoPath, useCallNoPath } from "../lib/callNoPath";
 import { asksEachAlone } from "../desktop/androidMediaDenied";
 import { createPortal } from "react-dom";
 import { ChatHoldDialog, ChatHoldLine } from "../components/ChatHoldDialog";
+import { lazyPart } from "../components/LazyPart";
 const ContactIdentitiesPanel = lazyPart(
   () => import("../components/identities/ContactIdentitiesPanel").then(m => m.ContactIdentitiesPanel),
   { dialog: true, closeOf: p => p.onClose },
 );
-import { lazyPart } from "../components/LazyPart";
 import { FaceCorner, IdentityMenuItem, IdentityStack } from "../components/identities/ContactMarks";
 import { shownContactName, useChosenProfile, useContactFace } from "../components/identities/contactFace";
 import { providerLabel } from "../lib/identities";
 import { IdentityShareLine } from "../components/identities/IdentityShareLine";
 import { ChatServicesDialog } from "../components/ChatServicesDialog";
-const ChatAppsDialog = lazy(() => import("../components/apps/ChatAppsDialog").then((m) => ({ default: m.ChatAppsDialog })));
+const ChatAppsDialog = lazyPart(() => import("../components/apps/ChatAppsDialog").then((m) => m.ChatAppsDialog), { dialog: true, closeOf: (p) => p.onClose });
 const LazyPlsEscrowStudioHost = lazy(() => import("../miniapps/PlsEscrowStudioHost").then((m) => ({ default: m.PlsEscrowStudioHost })));
 import { ChatAppResumeSlot, ChatAppSlot } from "../components/apps/ChatAppSlot";
 import { StudioLoading } from "../components/apps/StudioLoading";
@@ -866,6 +866,15 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   // So also when the block comes from elsewhere: another tab of the extension (one engine), an engine client.
   const blockedOnCall = !!chatLink?.blocked && onCall;
   useEffect(() => { if (blockedOnCall) endCallOfBlocked(); }, [blockedOnCall, endCallOfBlocked]);
+  // And when the chat is deleted elsewhere during the call (another tab of the extension, whose check cannot see this
+  // page's call): its link goes, the engine hangs the call up on its way out (`removeLink`), and the call ends here too
+  // rather than talking on in a chat that is gone. A link not there yet (the chat still opening) is not one gone, nor
+  // one missing from a peer started again under the call (the extension's): its first states have not every chat yet.
+  // So only gone from the state of the same peer that showed it.
+  const linkSeenOn = useRef<number | null>(null);
+  if (chatLinkId) linkSeenOn.current = engine.stateLost;
+  const linkGoneOnCall = linkSeenOn.current === engine.stateLost && !chatLinkId && onCall;
+  useEffect(() => { if (linkGoneOnCall) endCallOfBlocked(); }, [linkGoneOnCall, endCallOfBlocked]);
 
   // What the contact last said on the session wins over a name read out of an older message.
   const contactNick = profileNick !== undefined ? profileNick : peerNick;
@@ -1593,10 +1602,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       )}
 
       {showApps && appsOn && chatLink && params && (
-        <Suspense fallback={null}>
-          <ChatAppsDialog linkId={chatLink.id} name={shownName} blocked={appsStopped} error={appsError} onClose={() => { setShowApps(false); setAppsError(null); }} onCovered={sayAppWhy}
-            waiting={appsComposerHint(platform?.getPeer(params.peerPubKeyB64), shownName, t)} />
-        </Suspense>
+        <ChatAppsDialog linkId={chatLink.id} name={shownName} blocked={appsStopped} error={appsError} onClose={() => { setShowApps(false); setAppsError(null); }} onCovered={sayAppWhy}
+          waiting={appsComposerHint(platform?.getPeer(params.peerPubKeyB64), shownName, t)} />
       )}
       {showEscrowStudio && paired && chatLink && (
         <Suspense fallback={<StudioLoading onClose={() => setShowEscrowStudio(false)} />}>
