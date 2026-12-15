@@ -779,10 +779,25 @@ export class DeviceOps {
     const chats = [...this.node.links.values()].filter(({ stored }) => stored.profile && !stored.group && stored.peerPubKeyZ32 === peerPubKeyZ32);
     // A contact told to forget the subscription may keep it anyway: as for a muted chat, the app replaces it.
     if (blocked && chats.some(({ stored }) => stored.wakeToken)) await this.node.rotateWake();
-    const next = blocked ? [...list, peerPubKeyZ32] : list.filter(key => key !== peerPubKeyZ32);
+    // Read again: another call may have changed the list while the wake rotated.
+    const now = blockedKeys(this.node.settings.blockedContacts);
+    const next = blocked ? (now.includes(peerPubKeyZ32) ? now : [...now, peerPubKeyZ32]) : now.filter(key => key !== peerPubKeyZ32);
+    // Here before the write, as every other settings write saves the whole of `settings` and would leave it out.
+    const before = this.node.settings.blockedContacts;
     this.node.settings = { ...this.node.settings, blockedContacts: next };
     if (!next.length) delete this.node.settings.blockedContacts;
-    await this.node.storage.putSettings(this.node.settings);
+    const mine = this.node.settings.blockedContacts;
+    try {
+      await this.node.storage.putSettings(this.node.settings);
+    } catch (error) {
+      // Not saved, so not kept here either: a block held for this session alone, and a second try found it already there
+      // and saved nothing. Unless another call changed the list since: that one's list stays.
+      if (this.node.settings.blockedContacts === mine) {
+        this.node.settings = { ...this.node.settings, blockedContacts: before };
+        if (!before) delete this.node.settings.blockedContacts;
+      }
+      throw error;
+    }
     for (const live of chats) {
       // Its apps here stop reaching it, and theirs read as closed (open again once unblocked).
       this.node.appOps.appsBlocked(live.stored.id, live, blocked);
