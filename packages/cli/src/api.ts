@@ -11,7 +11,7 @@ import { DESTRUCTIVE_CALLS, ENGINE_METHODS, ENGINE_PARAMS, ENGINE_READS, READ_PA
 import { asCliError, CliError, shownRelay, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
 import {
-  bool, chatNow, chatOf, chatOrGroup, dhtOnly, findChatOrGroup, findGroup, groupById, groupCalled, groupNameOf, groupOf, groupPrefixed, inCall, inviteTaken, keptForJoin, list, messageOf, noMessage, nobodyJoined, node, notInYet, notInYetError, num, oneOf, oneShotWaits, onlyKeys, settingsOf, sharedGroupIds, shownName, sinceSeq, somebodyJoined, startNamedChats as startChats, state, str, transportOffered, waitForChat, waitForState,
+  bool, chatNow, chatOf, chatOrGroup, dhtOnly, findChatOrGroup, findGroup, groupById, groupCalled, groupNameOf, groupOf, groupPrefixed, groupsNotChat, inCall, inviteTaken, keptForJoin, list, messageOf, noMessage, nobodyJoined, node, notInYet, notInYetError, num, oneOf, oneShotWaits, onlyKeys, settingsOf, sharedGroupIds, shownName, sinceSeq, somebodyJoined, startNamedChats as startChats, state, str, transportOffered, waitForChat, waitForState,
   type ApiContext, type CallScope, type Lookup, type Method, type Params, type RefPlace,
 } from "./apiKit";
 import { FILE_METHODS, fileKept, waitForFile } from "./files";
@@ -207,6 +207,17 @@ export function mentionsFor(text: string, given: readonly string[], group: Group
     out.push({ k: key, o: codePoints(text, found.index), l: [...found[0]].length });
   }
   return out;
+}
+
+/**
+ * `--mention everyone` is the private group's admin's only, and a community has none (WISP 902 § Mentions, "Everyone";
+ * 903 § No everyone): the engine drops anyone else's `*`, so the message went out mentioning nobody while the answer
+ * said `sent: true`, and a bot paging the group believed it had.
+ */
+function everyoneRefused(group: GroupView, refs: readonly string[]): void {
+  if (!refs.some((ref) => ref === "everyone" || ref === MENTION_EVERYONE)) return;
+  if (group.profile === "community") throw new CliError("refused", "A community has no @everyone: mention members one at a time (--mention <member>)");
+  if (!group.isAdmin) throw new CliError("refused", "Only the group's admin mentions everyone: mention members by name (--mention <member>)");
 }
 
 /** Per host: stops watching the invite it marked as the chat on screen. */
@@ -508,7 +519,7 @@ const METHODS: Record<string, Method> = {
       version: ctx.version, profile: ctx.runtime.paths.name, mode: ctx.mode, pid: process.pid,
       online: s.settings.online, name: s.settings.nick || null, webrtc: ctx.runtime.webrtc, calls: ctx.runtime.callsUnavailable === null,
       chats: s.links.length, live: s.links.filter(isLive).length, groups: s.groups.length,
-      discovery: { protocol: s.transport.protocol, relays: s.transport.relays, ...(seen && { health: seen.relays, via: seen.path?.via ?? null }) },
+      discovery: { protocol: s.transport.protocol, relays: s.transport.relays, ...(seen && { health: seen.relays.map(({ refused: _refused, ...health }) => health), via: seen.path?.via ?? null }) },
       events: { lastSeq: ctx.hub.lastSeq },
       // A listen running the profile: `daemon stop` and `restart` end it too, as their answers say.
       ...(ctx.listen && { listen: true }),
@@ -1060,10 +1071,11 @@ const METHODS: Record<string, Method> = {
       link = notAGroup(ctx, params, () => chatOf(ctx, params), (shown, id) => `ghostly message delete ${id === undefined || (groupPrefixed(typed) === null && reachesGroup(typed)) ? shown : shellWord(groupPrefixed(typed) === null ? `group:${typed}` : typed, `group:${id}`)} ${ref === "<message>" ? ref : shellWord(ref, "<message>")} --everyone${purge ? " --purge" : ""}${byItsId(id)}`);
     } catch (error) {
       // Another member's message: only its author deletes it, so the `--everyone` offered was then refused as not mine,
-      // a second command to learn it cannot be deleted at all. A history that cannot be read keeps that hint.
+      // a second command to learn it cannot be deleted at all. A history that cannot be read keeps that hint. `refused`
+      // (exit 1), as `--everyone` and `group edit` answer it: not_found (exit 3) read as a message that is not there.
       const group = error instanceof CliError ? error.details?.group : undefined;
       const theirs = typeof group === "string" && ref !== "<message>" ? await messageOf(ctx, `group:${group}`, ref).catch(() => undefined) : undefined;
-      if (theirs && theirs.sender !== "me") throw new CliError("not_found", `${shownValue(typed)} is a group, and ${shownValue(ref)} is another member's message in it: only its author deletes a group's message, for everyone`, { group });
+      if (theirs && theirs.sender !== "me") throw new CliError("refused", `${shownValue(typed)} is a group, and ${shownValue(ref)} is another member's message in it: only its author deletes a group's message, for everyone`, { group });
       throw error;
     }
     const messageId = str(params, "message", true);
@@ -1252,6 +1264,7 @@ const METHODS: Record<string, Method> = {
       const secret = findSecret(text);
       if (secret) throw new CliError("confirm", `The text looks like ${secretWords(secret)}; send it with --force if you mean to`, { kind: secret.kind });
     }
+    everyoneRefused(group, list(params, "mentions"));
     const mentions = mentionsFor(text, list(params, "mentions"), group, () => settingsOf(ctx).nick, str(params, "group", true));
     const replyTo = str(params, "reply");
     const wait = oneOf(params, "wait", ["none", "sent"] as const, "none");
@@ -1287,6 +1300,7 @@ const METHODS: Record<string, Method> = {
       const secret = findSecret(text);
       if (secret) throw new CliError("confirm", `The text looks like ${secretWords(secret)}; edit with --force if you mean to`, { kind: secret.kind });
     }
+    everyoneRefused(group, list(params, "mentions"));
     const mentions = mentionsFor(text, list(params, "mentions"), group, () => settingsOf(ctx).nick, str(params, "group", true));
     const wait = oneOf(params, "wait", ["none", "sent"] as const, "none");
     const ms = num(params, "timeout", 30, { min: 1, max: 3600 }) * 1000;
@@ -1701,17 +1715,19 @@ function chatNotGroupLink(ctx: ApiContext, params: Params) {
  * the form `pin` and `saved` take, is that group too (it read "No chat" before). A name no chat and no group has stays
  * the chat's error. A name more than one group has says so too, with no `id` for `hint` (`shown` is `<group>`): the
  * group to name is one of theirs, by its id (`ghostly group list`, and `details.matches`, as `findGroup` gives them).
+ * That one is `bad_request` (exit 1), as every group command and `noChat` refuse it: it was `not_found` here and
+ * `bad_request` there for the same name.
  */
 function notAGroup<T>(ctx: ApiContext, params: Params, chat: () => T, hint: (shown: string, id?: string) => string): T {
   try { return chat(); } catch (error) {
-    if (!(error instanceof CliError) || error.code !== "not_found") throw error;
+    if (!(error instanceof CliError) || (error.code !== "not_found" && !groupsNotChat(error))) throw error;
     const ref = str(params, "chat", true);
     const named = groupPrefixed(ref) ?? ref;
     let group: GroupView;
     try { group = findGroup(state(ctx).groups, named); } catch (inner) {
       // A name two groups share is still a group's (it read `No chat`): the hint, with no one group's id to name.
       const shared = sharedGroupIds(inner);
-      if (shared) throw new CliError("not_found", `${shownValue(ref)} names more than one group, not a chat: ${hint("<group>")}`, { matches: shared });
+      if (shared) throw new CliError("bad_request", `${shownValue(ref)} names more than one group, not a chat: ${hint("<group>")}`, { matches: shared });
       throw error;
     }
     const shown = shellWord(named, group.id);
@@ -1761,10 +1777,12 @@ function editRefusalWords(error: string, ref: string, place: RefPlace): string {
  * `message delete --everyone` given no message of mine. It said "No message … of yours" for all of them, as if one of
  * mine deleted already were the contact's: another's message says whose it is (in a chat, with the delete that takes
  * it off this device), one of mine deleted already says so (the chat's deleted ids), and any other is not here.
+ * Another's is `refused` (exit 1), as `edit` refuses it: it was `not_found` (exit 3), so one `case $?` could not take
+ * both, and a message that is there read as one that is not.
  */
 function deleteNotMine(ctx: ApiContext, target: { linkId: string; group: boolean }, ref: string, theirs: StoredMessage | undefined, place: RefPlace, purge: boolean): CliError {
-  if (theirs && target.group) return new CliError("not_found", `${shownValue(ref)} is another member's message: only its author deletes a group's message, for everyone`);
-  if (theirs) return new CliError("not_found", `${shownValue(ref)} is the contact's message: only your own messages are deleted for everyone (ghostly message delete ${shellWord(place.ref, "<chat>")} ${shellWord(theirs.id, "<message>")}${purge ? " --purge" : ""} deletes it on this device)`);
+  if (theirs && target.group) return new CliError("refused", `${shownValue(ref)} is another member's message: only its author deletes a group's message, for everyone`);
+  if (theirs) return new CliError("refused", `${shownValue(ref)} is the contact's message: only your own messages are deleted for everyone (ghostly message delete ${shellWord(place.ref, "<chat>")} ${shellWord(theirs.id, "<message>")}${purge ? " --purge" : ""} deletes it on this device)`);
   const deleted = !target.group && node(ctx).deletedIdsOf(target.linkId).includes(ref);
   return noMessage(ref, place, deleted ? { tail: ": it was deleted already" } : {});
 }
