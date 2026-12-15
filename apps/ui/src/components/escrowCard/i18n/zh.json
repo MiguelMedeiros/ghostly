@@ -187,6 +187,13 @@
     "payoutPlaceholder": "tb1p...",
     "payoutPlaceholderMainnet": "bc1p..."
   },
+  "labels": {
+    "disputeFileId": "文件 ID",
+    "disputeFileName": "文件名",
+    "disputeHash": "SHA-256 摘要",
+    "disputeStatement": "声明",
+    "removeEvidence": "移除{{name}}"
+  },
   "network": {
     "bitcoin": "Bitcoin (Mainnet Beta)",
     "mutinynet": "Mutinynet",

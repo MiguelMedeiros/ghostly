@@ -56,6 +56,7 @@
     "notSealedInfo": "Já na sala, este app não conseguiu criptografar o que você envia, então você saiu antes que algo saísse sem criptografia. Tente de novo ou use um navegador recente.",
     "offByAdmin": "Desligado pelo admin",
     "p2p": {
+      "cantReach": "Inalcançável",
       "full": "Chamada cheia ({{n}}/{{max}})",
       "fullInfo": "Esta chamada liga os aparelhos de todos diretamente, então não cabe mais ninguém. Tente de novo quando alguém sair.",
       "inCallNames": "Na chamada: {{names}}",
