@@ -40,6 +40,7 @@ function fake() {
     setGroupTyping: vi.fn(),
     getMessage: vi.fn(async (linkId: string, id: string) => ({ linkId, id, text: "hi", sender: "me", timestamp: 1, delivery: "sent" })),
     forwardMessages: vi.fn(async () => ({})),
+    resumeTurns: { now: vi.fn() },
   };
   const ctx = { runtime: { server: { node }, paths: { name: "default" } }, mode: "daemon", version: "test" } as unknown as ApiContext;
   return { ctx, node };
