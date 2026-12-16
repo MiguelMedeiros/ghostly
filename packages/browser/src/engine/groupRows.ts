@@ -330,10 +330,11 @@ export class GroupRows {
       await this.raw.putGroupLive(group.id, liveOf(group));
       written.came = cameOf(group);
       if (edits === written.edits) return;
-      const light = lightOf(group, written.large);
-      await this.raw.putGroupLight!(group.id, { ...light, of: written.of });
+      const light = lightOf(group, written.large), held = JSON.stringify(light);
+      // Taken before the write: a save while it is on its way compares with what it writes, not with the row before it.
+      written.light = held;
+      try { await this.raw.putGroupLight!(group.id, { ...light, of: written.of }); } catch (error) { if (written.light === held) delete written.light; throw error; }
       written.edits = edits;
-      written.light = JSON.stringify(light);
       return;
     }
     await this.put(group);
@@ -354,8 +355,9 @@ export class GroupRows {
       if (rest === was.rest && this.raw.putGroupLight) {
         const light = lightOf(group, was.large), held = JSON.stringify(light);
         if (held !== was.light) {
-          await this.raw.putGroupLight(group.id, { ...light, of: was.of });
+          // Taken before the write, as in `save`.
           was.light = held;
+          try { await this.raw.putGroupLight(group.id, { ...light, of: was.of }); } catch (error) { if (was.light === held) delete was.light; throw error; }
         }
         was.edits = editsOf(state);
         // A mark taken back with them (`unmark`): the small row says so.

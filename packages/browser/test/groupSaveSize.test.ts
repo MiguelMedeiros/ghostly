@@ -171,6 +171,37 @@ describe("a private group's saves", () => {
     expect(again.groups.isRemoved(id, `${bob}:1:299`)).toBe(true);
   }, 30_000);
 
+  it("two saves of a group at once, the second taking back what the first wrote to the small row: what is there when the app starts again is the second", async () => {
+    await clearProfileStores();
+    // A store whose small-row writes wait while `gate` is closed.
+    let gate: Promise<void> | undefined;
+    const slow: GroupStore = { ...(db as GroupStore), putGroupLight: async (groupId, light) => { if (gate) await gate; return db.putGroupLight!(groupId, light); } };
+    const { groups, host } = engine(slow);
+    await groups.load();
+    const id = await grown(groups, 4, 0);
+    await groups.removed(id, "x:1:1");
+    await groups.flush();
+    const store = (groups as unknown as { store: GroupStore }).store;
+    const group = groups.record(id)!;
+    let open!: () => void;
+    gate = new Promise(resolve => { open = resolve; });
+    group.reactionShown = { message: "m1", by: "peer", emoji: "👍", at: 1 };
+    const shown = store.putGroup(group);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    // Taken back while the first write is on its way.
+    delete group.reactionShown;
+    const back = store.putGroup(group);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    open();
+    await Promise.all([shown, back]);
+    gate = undefined;
+    await groups.flush();
+
+    const again = new Groups(host, db);
+    await again.load();
+    expect(again.record(id)?.reactionShown, "the reaction taken back stays back after a restart").toBeUndefined();
+  }, 30_000);
+
   it("a member's edit or deletion for everyone that comes in writes the edits it keeps to hand on, not the whole record, and they are there when the app starts again", async () => {
     const world = new CommunityWorld();
     vi.spyOn(Date, "now").mockImplementation(() => world.now);
