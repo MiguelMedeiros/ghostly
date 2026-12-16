@@ -537,9 +537,21 @@ const REVOCATIONS_KEPT = { each: 64, all: 1024, reserve: 4 } as const;
  * kept, unread: each is read when its own app asks (a revocation's read is about 0.15 ms, and the 1024 kept at most held
  * the page's thread 160 ms at every install screen).
  */
-function keptRevocations(kept: unknown, ref: string, checked: AppRevocationsChecked): { mine: SignedAppRevocation[]; all: Map<string, unknown[]> } {
-  const all = keptLists(kept);
+function keptRevocations(kept: unknown, ref: string, checked: AppRevocationsChecked): { mine: SignedAppRevocation[]; all: ReadonlyMap<string, unknown[]> } {
+  const all = keptListsRead(kept);
   return { mine: keptOf(all, ref, checked), all };
+}
+
+/**
+ * Each value read's lists (`keptLists`), gone through once: the installed list and an update check judge every app with
+ * the same value (up to 1024 references, each decoded again for each app before). A value written is read anew.
+ */
+const keptListsHeld = new WeakMap<object, ReadonlyMap<string, unknown[]>>();
+function keptListsRead(kept: unknown): ReadonlyMap<string, unknown[]> {
+  if (typeof kept !== "object" || kept === null) return keptLists(kept);
+  let all = keptListsHeld.get(kept);
+  if (!all) keptListsHeld.set(kept, all = keptLists(kept));
+  return all;
 }
 
 /** The revocations as kept, by reference, each app's list left unread (`keptRevocations`). */
