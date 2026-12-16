@@ -535,8 +535,10 @@ const METHODS: Record<string, Method> = {
    */
   async "status.get"(ctx) {
     const own = node(ctx).getOwnStatus();
-    // The presence contacts see (`settings set daemonPresence true`, said only by a daemon), null when none is said.
-    return { ...statusJson(own.status), presence: own.sharePresence ? own.presence ?? null : null };
+    // The presence contacts see (`settings set daemonPresence true`, said only by a daemon), null when none is said. Offline
+    // (`settings set online false`) the daemon kept saying it to nobody: no session, no dot, and `active` read here.
+    const shown = own.sharePresence && state(ctx).settings.online;
+    return { ...statusJson(own.status), presence: shown ? own.presence ?? null : null };
   },
   async "status.set"(ctx, params) {
     const until = params.until === undefined ? undefined : num(params, "until", 0, { min: 1, whole: true });
