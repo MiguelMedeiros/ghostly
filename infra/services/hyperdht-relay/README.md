@@ -40,7 +40,7 @@ are in WISP 103, "Browser profile".
 
 | | default | env |
 |---|---|---|
-| WebSockets at once (when full, an address that would hold fewer than the one holding the most gets in, in place of that one's oldest client; once per 10 s per address) | 512 | `GHOSTLY_RELAY_CLIENTS` |
+| WebSockets at once (when full, an address that would hold fewer than the one holding the most gets in, in place of that one's oldest client; IPv6 is weighed by /48, then /56, then /64; once per 10 s per address or /48) | 512 | `GHOSTLY_RELAY_CLIENTS` |
 | from one address | 16 | `GHOSTLY_RELAY_CLIENTS_PER_ADDRESS` |
 | largest message | 256 KiB | `GHOSTLY_RELAY_PAYLOAD_BYTES` |
 | bytes an address sends per second, burst, over all its clients, closed ones too (each message counts 64 bytes more) | 512 KiB/s, 4 MiB | `GHOSTLY_RELAY_BYTES_PER_SECOND`, `GHOSTLY_RELAY_BURST_BYTES` |

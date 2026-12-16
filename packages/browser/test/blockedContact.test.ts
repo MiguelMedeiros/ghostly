@@ -1,10 +1,10 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createIdentity, type GhostLinkOptions } from "@ghostly/core";
+import { cashuRequestPayload, createIdentity, ENDPOINT, type GhostLinkOptions } from "@ghostly/core";
 import { GhostlyNode } from "../src/engine/node";
 import { db } from "../src/engine/db";
 import { STORES, fileStore, transact } from "../src/shared/idb";
-import type { StoredLink } from "../src/shared/types";
+import type { StoredLink, StoredPayment } from "../src/shared/types";
 // covers: chat.paired.block
 
 /**
@@ -59,12 +59,14 @@ vi.mock("@ghostly/core", async (importOriginal) => {
     setTyping = vi.fn();
     setStatus = vi.fn();
     refreshServices = vi.fn(async () => {});
+    request = vi.fn(async () => ({ status: 200, headers: [], body: (async function* () {})(), bytes: async () => new Uint8Array() }));
     confirmPair = vi.fn(async () => {});
     peerAllowsPayment = vi.fn(() => true);
     peerChoosesPayment = vi.fn(() => true);
     allowsPayment = vi.fn(() => true);
     dhtHolds = vi.fn(() => false);
     withdrawDht = vi.fn(async () => {});
+    failAppRange = vi.fn();
     constructor(readonly options: GhostLinkOptions) { links.push(this as never); }
   }
   return { ...actual, GhostLink: RecordedLink };
@@ -96,6 +98,31 @@ beforeEach(async () => {
 afterEach(async () => { for (const node of nodes.splice(0)) await node.shutdown(); vi.restoreAllMocks(); });
 
 describe("a blocked contact", () => {
+  it("is neither served nor told the services shared with it, nor asked by an open view; unblocked, it has them again", async () => {
+    const chat = row(), other = row();
+    const { node, linkOf } = await started(chat, other);
+    const { serviceId } = node.addService({ name: "Notes", target: "http://127.0.0.1:8080" });
+    for (const key of [chat.peerPubKeyZ32!, other.peerPubKeyZ32!]) node.setServiceShared({ serviceId, peerPubKeyZ32: key, shared: true });
+    const served = node.hostedService(serviceId, chat.peerPubKeyZ32!)!;
+    expect(served.revoked.aborted).toBe(false);
+    linkOf(chat.id).refreshServices.mockClear();
+
+    await node.setContactBlocked({ peerPubKeyZ32: chat.peerPubKeyZ32!, blocked: true });
+    expect(served.revoked.aborted).toBe(true);
+    expect(linkOf(chat.id).refreshServices).toHaveBeenCalled();
+    expect(node.advertisedServices(chat.peerPubKeyZ32!).map((s) => s.id)).not.toContain(serviceId);
+    expect(node.hostedService(serviceId, chat.peerPubKeyZ32!)).toBeUndefined();
+    await expect(node.request(chat.peerPubKeyZ32!, "their-app", { method: "GET", path: "/", headers: [] } as never)).rejects.toMatchObject({ code: "blocked" });
+    expect((linkOf(chat.id) as unknown as { request: ReturnType<typeof vi.fn> }).request).not.toHaveBeenCalled();
+    // Someone else's grant is untouched.
+    expect(node.hostedService(serviceId, other.peerPubKeyZ32!)).toBeDefined();
+
+    await node.setContactBlocked({ peerPubKeyZ32: chat.peerPubKeyZ32!, blocked: false });
+    expect(node.advertisedServices(chat.peerPubKeyZ32!).map((s) => s.id)).toContain(serviceId);
+    expect(node.hostedService(serviceId, chat.peerPubKeyZ32!)?.revoked.aborted).toBe(false);
+    await node.request(chat.peerPubKeyZ32!, "their-app", { method: "GET", path: "/", headers: [] } as never);
+  });
+
   it("sends nothing that is kept, notified or rung, in every chat with its key; the chat keeps what it had", async () => {
     const chat = row(), again = row({ peerPubKeyZ32: undefined }), other = row();
     again.peerPubKeyZ32 = chat.peerPubKeyZ32;
@@ -199,6 +226,8 @@ describe("a blocked contact", () => {
     await peer.onAppRangeTask?.({} as never);
     expect(events.onAppFrame).not.toHaveBeenCalled();
     expect(asked).not.toHaveBeenCalled();
+    // Refused, so the place the ask took among its app's frees.
+    expect((linkOf(chat.id) as unknown as { failAppRange: ReturnType<typeof vi.fn> }).failAppRange).toHaveBeenCalledWith({}, "gone");
   });
 
   it("joins no group of mine by accepting an invitation made before the block; unblocked, its accept comes in", async () => {
@@ -282,6 +311,40 @@ describe("a blocked contact", () => {
     await db.putLink(other);
     await host.receivePaymentRequest(other.id, { id: "other-request", timestamp: Date.now(), amount: { value: 21, asset: "sat" } }).catch(() => {});
     expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("still closes or settles its own requests taken before the block, in the app's words, not its own", async () => {
+    const chat = row();
+    const { node, linkOf } = await started(chat);
+    const peer = linkOf(chat.id).options.events;
+    for (const [i, id] of ["r1", "r2"].entries()) {
+      await peer.onPaymentRequest({ id, timestamp: Date.now() + i, amount: { value: "21", asset: "sat" }, network: "testnet",
+        endpoints: [[ENDPOINT.cashu, cashuRequestPayload(["https://testnut.cashu.space"])]] } as never);
+    }
+    await node.setContactBlocked({ peerPubKeyZ32: chat.peerPubKeyZ32, blocked: true });
+    await peer.onPaymentResult({ id: "r1", ok: false, closed: true, error: "Pay me at another place" } as never);
+    await peer.onPaymentResult({ id: "r2", ok: true } as never);
+    const requests = node["desk"].records().filter((p) => p.linkId === chat.id && p.kind === "request");
+    // Neither keeps a Pay: one would pay a removed wallet, the other pay twice.
+    expect(requests.map(({ id, state, closed, error, payeeConfirmed }) => ({ id, state, closed, error, payeeConfirmed })).sort((a, b) => a.id.localeCompare(b.id))).toEqual([
+      { id: "r1", state: "failed", closed: true, error: "your contact closed it", payeeConfirmed: undefined },
+      { id: "r2", state: "settled", closed: undefined, error: undefined, payeeConfirmed: true },
+    ]);
+    for (const paymentId of ["r1", "r2"]) {
+      await expect(node["desk"].payRequest({ linkId: chat.id, paymentId, confirmedReal: true })).rejects.toThrow("This request is no longer open");
+    }
+  });
+
+  it("refuses our payment without its words: the ecash comes back, with the app's own reason", async () => {
+    const chat = row();
+    const { node, linkOf } = await started(chat);
+    const sent: StoredPayment = { id: "p", linkId: chat.id, kind: "payment", direction: "out", amount: 10, unit: "sat", state: "pending", createdAt: 1, token: "cashuBtoken", mint: "https://testnut.cashu.space" };
+    node["desk"]["payments"].set(sent.id, sent);
+    const redeem = vi.spyOn(node["wallet"], "receiveToken").mockResolvedValue({ amount: 10, mint: sent.mint!, fee: 0 });
+    await node.setContactBlocked({ peerPubKeyZ32: chat.peerPubKeyZ32, blocked: true });
+    await linkOf(chat.id).options.events.onPaymentResult({ id: "p", ok: false, error: "Blocked me? Call me tonight" } as never);
+    expect(redeem).toHaveBeenCalledWith("cashuBtoken", "reclaimed", undefined, expect.anything());
+    expect(node["desk"].payment("p")).toMatchObject({ state: "reclaimed", error: "The payment was refused" });
   });
 
   it("is not kept when the block lands while its text is being stored", async () => {

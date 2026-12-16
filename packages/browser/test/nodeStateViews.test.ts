@@ -71,7 +71,7 @@ describe("the state a change of one chat pushes", () => {
     const a = await addChat(node, "Alice"), b = await addChat(node, "Bob");
     node["emitState"]();
     const first = await next();
-    await node["storeMessage"]({ linkId: a.id, id: "peer_1", text: "hi", sender: "peer", timestamp: 1_000, via: "datalink" });
+    await node["storeMessage"]({ linkId: a.id, id: "peer_msg1", text: "hi", sender: "peer", timestamp: 1_000, via: "datalink" });
     const second = await next();
     expect(view(second, a.id).lastMessageAt).toBeGreaterThan(0);
     expect(view(second, b.id)).toBe(view(first, b.id));
@@ -215,7 +215,7 @@ describe("the state a change of one chat pushes", () => {
     const first = await next();
     built = 0;
     // A message, the contact typing, a delivery mark: nothing a group shows.
-    await node["storeMessage"]({ linkId: a.id, id: "peer_1", text: "hi", sender: "peer", timestamp: 1_000, via: "datalink" });
+    await node["storeMessage"]({ linkId: a.id, id: "peer_msg1", text: "hi", sender: "peer", timestamp: 1_000, via: "datalink" });
     const second = await next();
     expect(built).toBe(0);
     expect(second.groups[0]).toBe(first.groups[0]);

@@ -59,6 +59,7 @@ function open(answer: (request: { type: string; id?: number }) => string, clock 
     addEventListener,
     EventTarget: { prototype: { addEventListener } },
     Event,
+    DOMException,
     TextEncoder,
     // A document of its own class, as WebKit's is: the runner wraps `Document.prototype.execCommand` before any app code.
     Document,
@@ -140,15 +141,16 @@ it("listens for the person's taps and keys again whenever the app opens its docu
   await settle();
   const said = () => asked.filter((type) => type === "activity").length;
   runInNewContext("addEventListener = function () {}; Reflect.apply = function () {};", window);
-  for (const name of ["open", "write", "writeln"]) {
-    delete listeners.pointerdown;
-    delete listeners.keydown;
-    runInNewContext(`Document.prototype.${name}.call(document)`, window);
-    expect([name, capture.pointerdown, capture.keydown, typeof listeners.pointerdown, typeof listeners.keydown]).toEqual([name, true, true, "function", "function"]);
-    const before = said();
-    clock.t += 5_000;
-    listeners.pointerdown!({ isTrusted: true });
-    expect(said(), name).toBe(before + 1);
+  delete listeners.pointerdown;
+  delete listeners.keydown;
+  runInNewContext("Document.prototype.open.call(document)", window);
+  expect([capture.pointerdown, capture.keydown, typeof listeners.pointerdown, typeof listeners.keydown]).toEqual([true, true, "function", "function"]);
+  const before = said();
+  clock.t += 5_000;
+  listeners.pointerdown!({ isTrusted: true });
+  expect(said()).toBe(before + 1);
+  for (const name of ["write", "writeln"]) {
+    expect(() => runInNewContext(`Document.prototype.${name}.call(document)`, window)).toThrow(/document\.write is not available to apps/);
   }
 });
 
@@ -169,12 +171,13 @@ it("stops the person's copy and cut before any of the app's listeners, whatever 
     listeners[type]!(made);
     expect(made.stopped, type).toBe(false);
   }
-  // A document opened again erases the window's listeners: the runner's go back on as it opens.
-  for (const name of ["open", "write", "writeln"]) {
-    delete listeners.copy;
-    delete listeners.cut;
-    runInNewContext(`Document.prototype.${name}.call(document)`, window);
-    expect([name, capture.copy, capture.cut, typeof listeners.copy, typeof listeners.cut]).toEqual([name, true, true, "function", "function"]);
+  // A document opened again erases the window's listeners: the runner's go back on as it opens, while writes stay refused.
+  delete listeners.copy;
+  delete listeners.cut;
+  runInNewContext("Document.prototype.open.call(document)", window);
+  expect([capture.copy, capture.cut, typeof listeners.copy, typeof listeners.cut]).toEqual([true, true, "function", "function"]);
+  for (const name of ["write", "writeln"]) {
+    expect(() => runInNewContext(`Document.prototype.${name}.call(document)`, window)).toThrow(/document\.write is not available to apps/);
   }
 });
 
