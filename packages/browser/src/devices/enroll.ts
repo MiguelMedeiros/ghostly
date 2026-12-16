@@ -408,6 +408,7 @@ export class EnrollInviter extends Enrollment {
     } else {
       // The record may have changed since the code was made (a rename, a turn read): read it again.
       this.record = await readDeviceRecord(this.options.profile);
+      if (this.over) return this.view;
       if (!this.record || this.record.state !== "active" || this.record.ownSlot === undefined) { await this.fail("replaced", "failed", joiner.name); return this.view; }
       ownSlot = this.record.ownSlot;
       const set = Array.from({ length: MAX_DEVICES }, (_, i) => this.record!.deviceSet[i] ?? null);
@@ -426,6 +427,9 @@ export class EnrollInviter extends Enrollment {
       const kept = (this.record.unfinishedGrants ?? []).filter((grant) => grant.key !== note.key);
       this.record = await amendDevice(this.options.profile, { unfinishedGrants: [...kept, note].slice(-MAX_UNFINISHED_GRANTS) });
     }
+    // Ended while the record was read or written (the other device cancelled or went away, the ten minutes ran out): no
+    // grant goes out, and the failure stays on the screen, which would otherwise wait on "Adding" with × and Escape off.
+    if (this.over) return this.view;
     this.crash("inviter:noted");
     this.granted = { slots, ownSlot, turn, rev };
     const settings = this.options.networkSettings?.();
