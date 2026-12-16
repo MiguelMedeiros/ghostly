@@ -1186,6 +1186,11 @@ const METHODS: Record<string, Method> = {
     const ms = num(params, "timeout", 60, { min: 1, max: 86_400 }) * 1000;
     // The chat as the person named it, as the waiting notice says it (waitNotice.ts): its id read as another chat.
     const ref = str(params, "chat", true);
+    // Waiting for the chat to go live is wanting it now, as opening it or writing to it is: one still waiting its turn
+    // to resume after a restart (`ResumeTurns`, a few chats at a time) starts at once, ahead of the line, and the others
+    // keep their order. Asked once, here; the wait then only waits, to its timeout. Only a chat in that line moves:
+    // never one on DHT only or held, nor any while offline. One live already has nothing to ask.
+    if (until === "live" && !isLive(chatNow(ctx, link.id))) node(ctx).resumeTurns.now(link.id);
     const view = await waitForChat(ctx, link.id, (now) => {
       if (!now) throw new CliError("not_found", `Chat ${link.id} was removed`);
       // Live: a session that exists now, never one remembered from the last run (`isLive`). Paired: the contact's key
