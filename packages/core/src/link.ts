@@ -386,8 +386,11 @@ export class LinkSession {
   private heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
   private lastActivity = Date.now();
   private readonly startedAt = Date.now();
-  /** From when a peer never seen is awaited (`AWAITING_PEER_MS`): never later than this start, whatever the clock said when the chat was made. */
-  private readonly awaitingSince: number;
+  /**
+   * From when a peer never seen is awaited (`AWAITING_PEER_MS`): never later than this start, whatever the clock said
+   * when the chat was made. Moved back with the clock (`windowClock`).
+   */
+  private awaitingSince: number;
   /** This side's invite, nobody used yet (`LinkSessionOptions.invite`). */
   private readonly invite: () => boolean;
   /** This side's own invite, nobody used yet (`LinkSessionOptions.ownInvite`). */
@@ -437,6 +440,7 @@ export class LinkSession {
   lastPublishedAt = 0;
   /** A publish is in flight, or finished this recently: another packet now would only queue behind it at the relays. */
   publishedRecently(withinMs: number): boolean {
+    this.windowClock();
     return this.publishing !== null || this.firstPublishTimer !== null || Date.now() - this.lastPublishedAt < withinMs;
   }
   private discoveryErrors: Partial<Record<"publish" | "read", string>> = {};
@@ -667,6 +671,7 @@ export class LinkSession {
 
   async setCallSignal(signal: string | null): Promise<void> {
     this.callSignal = signal;
+    this.windowClock();
     this.lastActivity = Date.now();
     await this.publish().catch(() => {});
     this.pollNow();
@@ -729,6 +734,7 @@ export class LinkSession {
     if (byteLength > MAX_DHT_TEXT_BYTES) {
       return `Message too large for DHT (${byteLength} bytes, max ${MAX_DHT_TEXT_BYTES}). Try a shorter message or share a link instead.`;
     }
+    this.windowClock();
     this.lastActivity = Date.now();
     this.sentBuffer = [...this.sentBuffer, { t: timestamp, m: text }];
     this.upkeepOnly = false;
@@ -830,7 +836,9 @@ export class LinkSession {
    * The windows that read fast or at the active pace end at a time on the wall clock: a device clock set back (an NTP
    * step, a clock that ran ahead set right) moves them back with it. A window is a span of time: a contact gone for a
    * 1 h step was read 2 s apart for the hour, the relays' minute spent on it. The step is read against the monotonic
-   * clock, as the waits between automatic dials (`GhostLink.dialClock`); under a second is the two clocks' drift.
+   * clock, as the waits between automatic dials (`GhostLink.dialClock`); under a second is the two clocks' drift. The
+   * times things last happened move back with them: else a contact no longer awaited was awaited again for the step,
+   * a chat on screen and quiet read at the active pace, and a packet out before it was still a fresh one.
    */
   private windowClock(): void {
     const now = Date.now(), mono = performance.now();
@@ -847,6 +855,10 @@ export class LinkSession {
     this.lingerUntil = back(this.lingerUntil);
     this.departedUntil = back(this.departedUntil);
     this.stalledUntil = back(this.stalledUntil);
+    this.awaitingSince = back(this.awaitingSince);
+    this.lastActivity = back(this.lastActivity);
+    this.lastPublishedAt = back(this.lastPublishedAt);
+    this.transportsAbsentSince = back(this.transportsAbsentSince);
   }
 
   /** How urgently this link looks right now. */
@@ -876,6 +888,7 @@ export class LinkSession {
 
   /** An unused invite of this side's, no longer awaited, whose packet went out less than `UNUSED_INVITE_UPKEEP_MS` ago. */
   private upkeepWaits(): boolean {
+    this.windowClock();
     const now = Date.now();
     return this.ownInvite() && !this.presence.online && !this.connected && now - this.awaitingSince >= AWAITING_PEER_MS && now - this.lastPublishedAt < UNUSED_INVITE_UPKEEP_MS - PRESENCE_HEARTBEAT / 2;
   }
@@ -973,6 +986,7 @@ export class LinkSession {
       throw error;
     }
     const ms = Date.now() - started;
+    this.windowClock();
     this.lastPublishedAt = Date.now();
     if (advertise) this.presenceDueOut = false;
     // Signaling's fast window counts from when its signal went out: one the relays' budget held back for most of the
@@ -1052,6 +1066,8 @@ export class LinkSession {
       const packet = await this.transport.resolve(this.peerPubKeyZ32, { background, urgent: pace === "fast", ...(signal && { signal }), ...(watch && { watch }), ...(departed && { departed }), ...(awaited && { awaited }), ...(resume && { resume }) }, false)
         .catch((error: unknown) => { if (!(error instanceof RelaysFailedError)) throw error; unread = error; return error.kept; });
       if (!this.running) return;
+      // A clock set back during the read: the stamps set from what it found are on the clock as it is now.
+      this.windowClock();
       const beforeNetworkBack = started < Math.min(this.networkBackAt, Date.now());
       if (unread && beforeNetworkBack) { unread = undefined; this.pollAgain = true; }
       this.discoveryResult("read", unread);

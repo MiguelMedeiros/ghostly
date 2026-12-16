@@ -17,6 +17,7 @@ import {
   SIGNAL_DUE_READS,
   SIGNAL_OUT_READS,
   STALLED_LOOK_MS,
+  TRANSPORTS_GONE_MS,
   WATCH_PEER_MS,
   DEPARTED_READ_MS,
   UNUSED_INVITE_WAIT_MAX_MS,
@@ -957,6 +958,77 @@ describe("LinkSession poll pacing", () => {
     // And past the watch: the background pace, where the active one read every 4 s.
     expect(a.transport.resolve.mock.calls.length - reads).toBeLessThanOrEqual(11);
     expect(lastPoll(a.ev)).toBe(I.background);
+    await a.s.stop(false);
+    await b.s.stop(false);
+  });
+
+  it.each([
+    ["an hour back", 1, 3_600_000],
+    ["three days back", 1, 3 * 86_400_000],
+    ["20 s back every 10 s", 60, 20_000],
+  ])("a contact never seen, no longer awaited, is not awaited again after a clock set %s", async (_, times, step) => {
+    const { a, params } = pair({ ownInvite: () => true });
+    a.s.start();
+    await settle();
+    vi.setSystemTime(NOW + AWAITING_PEER_MS + 60_000);
+    a.s.pollNow();
+    await settle();
+    expect(lastPoll(a.ev)).toBe(I.background);
+    for (let i = 0; i < times; i++) {
+      vi.setSystemTime(Date.now() - step);
+      await vi.advanceTimersByTimeAsync(10_000);
+    }
+    await vi.advanceTimersByTimeAsync(I.background);
+    // The background pace, not the active one every 4 s with the invite's knock read as awaited.
+    expect(lastPoll(a.ev)).toBe(I.background);
+    expect(a.transport.resolve).toHaveBeenLastCalledWith(params.mine.peerPubKeyZ32, { background: true, urgent: false }, false);
+    await a.s.stop(false);
+  });
+
+  it("a chat on screen and quiet stays at the idle pace after a clock set back an hour", async () => {
+    const { a, b } = pair();
+    await b.s.refreshAdvertisement();
+    a.s.start();
+    await settle();
+    a.s.setActive(true);
+    await settle();
+    vi.setSystemTime(NOW + IDLE_THRESHOLD + 1);
+    a.s.pollNow();
+    await settle();
+    expect(lastPoll(a.ev)).toBe(I.idle);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(lastPoll(a.ev)).toBe(I.idle);
+    await a.s.stop(false);
+    await b.s.stop(false);
+  });
+
+  it("a packet published before a clock set back an hour is not taken as published lately for the hour", async () => {
+    const { a } = pair({ getServices: () => [] });
+    await a.s.refreshAdvertisement();
+    expect(a.s.publishedRecently(60_000)).toBe(true);
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    expect(a.s.publishedRecently(60_000)).toBe(false);
+  });
+
+  it("a contact's transports unsaid since before a clock set back an hour are gone on time, not the step later", async () => {
+    const gone = vi.fn();
+    const { a, b } = pair({ events: { ...events(), onPeerTransportsGone: gone } }, { getServices: () => [] });
+    b.s.start();
+    b.s.setTransports("w");
+    await settle();
+    a.s.start();
+    await settle();
+    b.s.setTransports(null);
+    await settle();
+    a.s.pollNow();
+    await settle();
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await vi.advanceTimersByTimeAsync(TRANSPORTS_GONE_MS + 30_000);
+    a.s.pollNow();
+    await settle();
+    expect(gone).toHaveBeenCalledOnce();
     await a.s.stop(false);
     await b.s.stop(false);
   });
