@@ -937,6 +937,30 @@ describe("LinkSession poll pacing", () => {
     await a.s.stop(false);
   });
 
+  it("a clock set back while looking fast or watching a contact gone ends those windows on time, not the step later", async () => {
+    const { a, b } = pair();
+    await b.s.refreshAdvertisement();
+    a.s.start();
+    await settle();
+    expect(lastPoll(a.ev)).toBe(I.background);
+    // The contact left a live session: fast, then the active pace for WATCH_PEER_MS. The clock is set an hour back.
+    a.s.watchPeer();
+    await settle();
+    expect(lastPoll(a.ev)).toBe(I.fast);
+    vi.setSystemTime(NOW - 3_600_000);
+    await vi.advanceTimersByTimeAsync(EXPECT_PEER_MS + 1_000);
+    // Past the fast window: the reads slow down, not 2 s apart for the hour on top.
+    expect(lastPoll(a.ev)).toBeGreaterThan(I.fast);
+    await vi.advanceTimersByTimeAsync(WATCH_PEER_MS);
+    const reads = a.transport.resolve.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(10 * I.background);
+    // And past the watch: the background pace, where the active one read every 4 s.
+    expect(a.transport.resolve.mock.calls.length - reads).toBeLessThanOrEqual(11);
+    expect(lastPoll(a.ev)).toBe(I.background);
+    await a.s.stop(false);
+    await b.s.stop(false);
+  });
+
   it("says its reads watch a contact that went away until the contact shows itself back (the relays' budget gives them a share)", async () => {
     const { a, b } = pair({}, { getServices: () => [] });
     b.s.start();
