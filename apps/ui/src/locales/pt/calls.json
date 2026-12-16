@@ -57,6 +57,8 @@
     "offByAdmin": "Desligado pelo admin",
     "p2p": {
       "cantReach": "Inalcançável",
+      "cantReachNames": "Não foi possível alcançar {{names}}",
+      "connectingTo": "Conectando com {{names}}...",
       "full": "Chamada cheia ({{n}}/{{max}})",
       "fullInfo": "Esta chamada liga os aparelhos de todos diretamente, então não cabe mais ninguém. Tente de novo quando alguém sair.",
       "hubs": "Chamadas ainda não estão disponíveis neste grupo",

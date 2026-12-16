@@ -5,6 +5,8 @@ import { Chat } from "../../pages/Chat";
 import { saveSession } from "../../lib/storage";
 import type { ChatMessage } from "../../lib/types";
 import { SEARCH_DEBOUNCE_MS } from "../../hooks/useChatSearch";
+import { shortcutLabel } from "../../hooks/useProfileSwitcher";
+import { railShortcutLabel } from "../../hooks/useRailShortcut";
 import { linkView } from "../fakeEngine";
 import { renderApp } from "../render";
 
@@ -21,9 +23,9 @@ const messages: ChatMessage[] = [
   { id: "c", sender: "me", timestamp: AT + 120_000, text: "bye", delivery: "delivered" },
 ];
 
-function openChat() {
+function openChat(language?: "en" | "ar") {
   saveSession({ id: "chat-1", profile: "paired-chat/1", mySeedB64: "c2VlZA", peerPubKeyB64: PEER, encKeyB64: "a2V5", label: "Ana", messages, createdAt: AT });
-  const utils = renderApp(<Chat sessionId="chat-1" visible onCallChange={() => {}} callLayer={null} />);
+  const utils = renderApp(<Chat sessionId="chat-1" visible onCallChange={() => {}} callLayer={null} />, { language });
   utils.engine.on("ensureLink", () => ({ linkId: "link-1" })).on("setActiveLink", () => undefined).on("sendMessage", () => ({ error: null }));
   utils.engine.update({ links: [linkView({ peerPubKeyZ32: PEER, profile: "paired-chat/1", pairing: { status: "ready" } } as never)] });
   return utils;
@@ -36,8 +38,8 @@ const row = (id: string) => document.querySelector<HTMLElement>(`[data-message-i
 beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: true }); Element.prototype.scrollIntoView = () => {}; });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
-async function search(words: string) {
-  openChat();
+async function search(words: string, language?: "en" | "ar") {
+  openChat(language);
   await screen.findByText("bye");
   fireEvent.keyDown(window, { key: "f", ctrlKey: true });
   // The frame after it opens, which makes sure the field has the focus.
@@ -104,7 +106,26 @@ describe("Alt+Enter in a chat's search goes to the message found", () => {
   it("is said with the field's other keys", async () => {
     await search("banana");
     expect(field()).toHaveAttribute("aria-keyshortcuts", "Enter Shift+Enter Alt+Enter Escape");
+  });
+});
+
+/**
+ * The ⓘ text names Alt as the keyboard prints it, as the app's other shortcut labels do: ⌥ on a Mac (⌥⇧P, ⌥⇧L), Alt
+ * elsewhere. In Arabic the keys are isolated left to right, so ⌥ stays before Enter in the right-to-left line.
+ */
+describe.each([
+  ["MacIntel", "en", "Enter: older match. Shift+Enter: newer. ⌥Enter: to the message found."],
+  ["Win32", "en", "Enter: older match. Shift+Enter: newer. Alt+Enter: to the message found."],
+  ["MacIntel", "ar", "نتيجة أقدم: Enter. أحدث: Shift+Enter. الانتقال إلى الرسالة التي وُجدت: \u2066⌥Enter\u2069."],
+  ["Win32", "ar", "نتيجة أقدم: Enter. أحدث: Shift+Enter. الانتقال إلى الرسالة التي وُجدت: \u2066Alt+Enter\u2069."],
+] as const)("The search's keys on %s, in %s", (platform, language, keys) => {
+  it("name Alt as the profile switcher's and the rail's shortcuts do", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    await search("banana", language);
     fireEvent.click(screen.getByTestId("chat-search-info"));
-    expect(screen.getByTestId("chat-search-info-text")).toHaveTextContent("Alt+Enter");
+    expect(screen.getByTestId("chat-search-info-text").textContent).toContain(keys);
+    // The same key as the other labels shown on this device.
+    const alt = platform === "MacIntel" ? "⌥" : "Alt+";
+    expect(shortcutLabel().startsWith(alt) && railShortcutLabel().startsWith(alt)).toBe(true);
   });
 });

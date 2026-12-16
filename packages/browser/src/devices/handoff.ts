@@ -6,7 +6,7 @@ import {
   handoffManifestFrames, handoffOfferFrame, handoffPakeFrame, handoffReleaseFrame, handoffRequestFrame, handoffRetryAfter, handoffStreamKey,
   handoffVerifiedFrame, handoffVersions, newHandoffId, openHandoffPiece, readHandoffAck, readHandoffBusy, readHandoffCancel, readHandoffData,
   readHandoffDone, readHandoffHave, readHandoffHello, readHandoffManifest, readHandoffPake, readHandoffRelease, readHandoffTurnFrame,
-  readHandoffVerified, sealHandoffPiece, signTurnRelease, toBase64Url, turnReleaseMessage, verify,
+  readHandoffVerified, sealHandoffPiece, signTurnRelease, sinceRepeat, toBase64Url, turnReleaseMessage, verify,
   type DeviceFrame, type HandoffBusyReason, type HandoffCancelReason, type HandoffHello, type HandoffPart, type TurnRelease,
   TURN_MAX,
 } from "@ghostly/core";
@@ -400,12 +400,6 @@ function timeLimit(ms: number): { readonly over: boolean; readonly reached: Prom
   const reached = new Promise<void>((resolve) => setTimeout(() => { over = true; resolve(); }, ms));
   return { get over() { return over; }, reached };
 }
-
-/**
- * How long ago a repeat stamp (`changedAt`, `saidAgainAt`) was taken, as of `now`. One dated after now was taken before
- * the device clock went back: long ago, or progress and say-agains would stop for as long as the clock went back.
- */
-const sinceStamp = (stamp: number, now: number): number => (stamp > now ? Infinity : now - stamp);
 
 // -- sending and receiving parts ------------------------------------------------------------------------------------
 
@@ -1245,7 +1239,7 @@ export class HandoffGiver {
 
   private changedAt = 0;
   private changedSoon(): void {
-    if (sinceStamp(this.changedAt, this.now()) > 250) this.changed();
+    if (sinceRepeat(this.changedAt, this.now()) > 250) this.changed();
   }
   private changed(): void {
     this.changedAt = this.now();
@@ -1862,7 +1856,7 @@ export class HandoffTaker {
   private saidAgainAt = 0;
   /** `handoff-have` again, at most every two seconds. */
   private async sayAgain(): Promise<void> {
-    if (sinceStamp(this.saidAgainAt, this.now()) < 2_000) return;
+    if (sinceRepeat(this.saidAgainAt, this.now()) < 2_000) return;
     this.saidAgainAt = this.now();
     await this.sendHave();
   }
@@ -2133,7 +2127,7 @@ export class HandoffTaker {
 
   private changedAt = 0;
   private changedSoon(): void {
-    if (sinceStamp(this.changedAt, this.now()) > 250) this.changed();
+    if (sinceRepeat(this.changedAt, this.now()) > 250) this.changed();
   }
   private changed(): void {
     this.changedAt = this.now();

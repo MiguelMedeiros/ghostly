@@ -57,6 +57,8 @@
     "offByAdmin": "Desactivado por el admin",
     "p2p": {
       "cantReach": "Inalcanzable",
+      "cantReachNames": "No se puede contactar con {{names}}",
+      "connectingTo": "Conectando con {{names}}...",
       "full": "Llamada llena ({{n}}/{{max}})",
       "fullInfo": "Esta llamada conecta directamente los dispositivos de todos, así que no cabe nadie más. Vuelve a intentarlo cuando alguien salga.",
       "hubs": "Las llamadas aún no están disponibles en este grupo",

@@ -1029,13 +1029,18 @@ export class Communities {
   private async leftMoved(groupId: string, now: number): Promise<void> {
     const left = this.leftBehind.get(groupId), s = left?.session;
     if (!left || !s) return;
+    // When I left (or handed the role on) starts a state, and every window below counts from it alike. One dated after
+    // now (the device clock went back since) counts from now, and is kept so: read as "just left", the following went
+    // on for the whole step; read as "long ago", a knock through the link dropped it at once, the role on its way too.
+    if (left.since > now) { left.since = now; await this.saveLeft(groupId).catch(() => {}); }
+    const away = now - left.since;
     // Out, but the role I handed is still with a member whose leave I heard (an older hub committed my leave at once):
     // its app may reach the group only through me, so I follow on until its hand-on comes (`handedToLeaver`).
     if (!rosterHas(s.roster, s.myKey) && !this.handedToLeaver(left)) await this.dropLeftBehind(groupId);
-    else if (now - left.since > LEFT_FOLLOW_MS) await this.dropLeftBehind(groupId);
+    else if (away > LEFT_FOLLOW_MS) await this.dropLeftBehind(groupId);
     else if (!rosterHas(s.roster, s.myKey)) left.handOnAt = undefined;
     // Opened again through the link (the knock waits for this): only while the role is mine or may yet reach me.
-    else if (this.stored.get(groupId)?.joining && s.admin !== s.myKey && sinceLast(left.since, now) >= LEFT_REJOIN_WAIT_MS) await this.dropLeftBehind(groupId);
+    else if (this.stored.get(groupId)?.joining && s.admin !== s.myKey && away >= LEFT_REJOIN_WAIT_MS) await this.dropLeftBehind(groupId);
     else {
       // Where the chain stands, asked of whoever I am connected to as a member catches up: every half minute, as nobody
       // sends a commit again unasked (the one that made me the admin, lost on its way, left the group a departed admin
@@ -1043,7 +1048,7 @@ export class Communities {
       // what moved the chain since I left never reached me (the app started again meanwhile, or a commit to me was lost,
       // the role among them, `LEFT_ASK_MS`). Only what I still read comes back: epochs before the commit that takes me out.
       const ready = [...this.host.edges(groupId)].filter(([key, id]) => key !== s.myKey && this.host.linkReady(id, 2) && rosterHas(s.roster, key)).map(([key]) => key);
-      const behind = s.admin !== s.myKey && (left.resumed || sinceLast(left.since, now) >= LEFT_ASK_MS);
+      const behind = s.admin !== s.myKey && (left.resumed || away >= LEFT_ASK_MS);
       if (sinceLast(left.askedAt ?? 0, now) >= (s.leftWaitsForSecret || behind ? 5_000 : 30_000)) {
         left.askedAt = now;
         for (const key of ready.slice(0, 3)) s.catchUp(key);
