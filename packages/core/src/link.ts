@@ -425,6 +425,9 @@ export class LinkSession {
   private connected = false;
   /** The open data link's connection is `disconnected`, and read fast until then (`setDataLinkStalled`). */
   private stalledUntil = 0;
+  /** The latest wall-clock reading the windows above saw, and the monotonic one with it (`windowClock`). */
+  private windowClockAt = Date.now();
+  private windowClockMono = performance.now();
   private readonly firstPublish: "at-start" | "after-first-poll";
   private firstPublishTimer: ReturnType<typeof setTimeout> | null = null;
   private firstPollDone = false;
@@ -594,6 +597,7 @@ export class LinkSession {
    * signaling (`SIGNAL_DUE_READS`).
    */
   expectPeer(awaited = false, signal = false): void {
+    this.windowClock();
     const until = Date.now() + EXPECT_PEER_MS;
     this.expectUntil = Math.max(this.expectUntil, until);
     if (awaited) this.awaitedUntil = Math.max(this.awaitedUntil, until);
@@ -612,6 +616,7 @@ export class LinkSession {
    * `DAEMON_WATCH_PEER_IDLE_MS`): then no slower than the idle pace until that long after now.
    */
   watchPeer(idleMs = 0): void {
+    this.windowClock();
     this.watchUntil = Math.max(this.watchUntil, Date.now() + WATCH_PEER_MS);
     this.lingerUntil = Math.max(this.lingerUntil, Date.now() + idleMs);
     this.watchFrom = this.presence.lastPacketAt;
@@ -654,6 +659,7 @@ export class LinkSession {
    * `STALLED_LOOK_MS`, whatever becomes of the connection.
    */
   setDataLinkStalled(stalled: boolean): void {
+    this.windowClock();
     if (stalled === Date.now() < this.stalledUntil) return;
     this.stalledUntil = stalled ? Date.now() + STALLED_LOOK_MS : 0;
     if (stalled) this.pollNow();
@@ -820,8 +826,32 @@ export class LinkSession {
     return this.presence.lastPacketAt === 0 && Date.now() - this.awaitingSince < AWAITING_PEER_MS;
   }
 
+  /**
+   * The windows that read fast or at the active pace end at a time on the wall clock: a device clock set back (an NTP
+   * step, a clock that ran ahead set right) moves them back with it. A window is a span of time: a contact gone for a
+   * 1 h step was read 2 s apart for the hour, the relays' minute spent on it. The step is read against the monotonic
+   * clock, as the waits between automatic dials (`GhostLink.dialClock`); under a second is the two clocks' drift.
+   */
+  private windowClock(): void {
+    const now = Date.now(), mono = performance.now();
+    const step = this.windowClockAt + (mono - this.windowClockMono) - now;
+    this.windowClockAt = now;
+    this.windowClockMono = mono;
+    if (step < 1_000) return;
+    const back = (until: number) => (until > 0 ? Math.max(1, until - step) : until);
+    this.fastPollUntil = back(this.fastPollUntil);
+    this.fastStepsAfter = back(this.fastStepsAfter);
+    this.expectUntil = back(this.expectUntil);
+    this.awaitedUntil = back(this.awaitedUntil);
+    this.watchUntil = back(this.watchUntil);
+    this.lingerUntil = back(this.lingerUntil);
+    this.departedUntil = back(this.departedUntil);
+    this.stalledUntil = back(this.stalledUntil);
+  }
+
   /** How urgently this link looks right now. */
   private pace(): keyof PollIntervals {
+    this.windowClock();
     // Connected peers signal over the data link; no reason to hurry Pkarr, unless it stopped answering.
     if (Date.now() < this.stalledUntil) return "fast";
     if (this.connected) return "connected";
