@@ -20,7 +20,7 @@ interface Layer { close: () => void }
 const open: Layer[] = [];
 /** A traversal of ours on its way (it answers with a popstate), with what runs once it lands. */
 let going: { at: number; then?: () => void } | null = null;
-/** Past this, a traversal that never answered is given up on. */
+/** Past this, a traversal that never answered is given up on: on a clock that only goes forward (`performance.now`). */
 const GOING_MS = 1500;
 let scheduled = false;
 let watching = false;
@@ -44,7 +44,7 @@ const pageOf = (state: unknown): string => {
   return `${location.href} ${JSON.stringify(rest)}`;
 };
 const seen = () => { last = { page: pageOf(history.state), depth: depthOf(history.state) }; };
-const busy = () => !!going && Date.now() - going.at < GOING_MS;
+const busy = () => !!going && performance.now() - going.at < GOING_MS;
 
 /**
  * The layers open as a popstate began, heard before anything else (the router starts listening as the app mounts). A
@@ -160,7 +160,7 @@ export function openLayer(close: () => void): () => void {
 export function traversing(): void {
   if (typeof window === "undefined") return;
   watch();
-  going = { at: Date.now() };
+  going = { at: performance.now() };
 }
 
 /** Runs `then` once the history is off the layers' entries, back on the page's own. */
@@ -175,7 +175,7 @@ export function afterLayers(then: () => void): void {
     return;
   }
   watch();
-  going = { at: Date.now(), then };
+  going = { at: performance.now(), then };
   history.go(-here);
 }
 
