@@ -3,6 +3,7 @@ import type { GroupPayNote } from "@ghostly/browser/shared/types";
 import { useI18n } from "../../contexts/I18nContext";
 import type { ChatSearch } from "../../hooks/useChatSearch";
 import { matchRanges } from "../../lib/chatSearch";
+import { altKeyPrefix } from "../../lib/keyLabels";
 import type { ChatMessage } from "../../lib/types";
 import { spokenShort } from "./spokenMessage";
 import { draftDirection } from "../../lib/documentLanguage";
@@ -126,7 +127,7 @@ export function ChatSearchBar({ search, nameOf, appCards = false, noteLine }: {
           <svg {...icon}><path d="M18 6 6 18M6 6l12 12" /></svg>
         </button>
       </div>
-      {info && <p id={infoId} data-testid="chat-search-info-text" className="m-0 mt-1 ps-7 text-xs leading-relaxed text-text-secondary">{t("chat.search.info")} {t("chat.search.keys")}</p>}
+      {info && <p id={infoId} data-testid="chat-search-info-text" className="m-0 mt-1 ps-7 text-xs leading-relaxed text-text-secondary">{t("chat.search.info")} {t("chat.search.keys", { alt: altKeyPrefix() })}</p>}
     </div>
   );
 }
