@@ -6,7 +6,7 @@ import { Groups, type GroupStore, type GroupsHost } from "../src/engine/groups";
 import { GroupRows, SEQ_BLOCK } from "../src/engine/groupRows";
 import { openRows } from "../src/engine/sealedRows";
 import { STORES, clearProfileStores, committed, groupLightKey, groupLiveKey, store, wrap } from "../src/shared/idb";
-import type { CommunitySeq, GroupLight, GroupLive, StoredGroup } from "../src/shared/types";
+import type { CommunitySeq, GroupLight, GroupLive, StoredGroup, StoredMessage } from "../src/shared/types";
 import { CommunityWorld } from "./communityWorld";
 // covers: groups.send
 
@@ -142,6 +142,33 @@ describe("a private group's saves", () => {
     await third.groups.load();
     expect(third.groups.pinOf(id)).toMatchObject({ id: sent.messageId, n: now });
     expect(third.groups.isRemoved(id, "member:0:199")).toBe(true);
+  }, 30_000);
+
+  it("a member's message synced from my other device writes the small row, not the deletions kept, and its mark is there when the app starts again", async () => {
+    await clearProfileStores();
+    const first = engine();
+    await first.groups.load();
+    const id = await grown(first.groups, 5, 0);
+    const bob = sessionOf(first.groups, id).others[0];
+    for (let i = 0; i < 300; i++) await first.groups.removed(id, `${bob}:1:${i}`);
+    await first.groups.flush();
+    const t0 = Date.now();
+    for (let i = 0; i < 3; i++) {
+      const written = writes();
+      await first.groups.noteSyncedMessage(id, { linkId: `group:${id}`, id: `${bob}:1:${1000 + i}`, text: `hi ${i}`, sender: "peer", member: bob, timestamp: t0 + i } as StoredMessage);
+      // The small row alone: the 300 deletions are ~18 KB more.
+      expect(written[STORES.settings] ?? 0, `message ${i}: ${JSON.stringify(written)}`).toBeLessThan(2_000);
+      expect(written[STORES.groups] ?? 0, `message ${i}: the record is not written`).toBe(0);
+      vi.restoreAllMocks();
+    }
+    const came = first.groups.record(id)?.came;
+    expect(came?.peer).toBeDefined();
+
+    const again = engine();
+    await again.groups.load();
+    // When it came (its row is not stored here: its id is read again from the history).
+    expect(again.groups.record(id)?.came?.peer).toBe(came!.peer);
+    expect(again.groups.isRemoved(id, `${bob}:1:299`)).toBe(true);
   }, 30_000);
 
   it("a member's edit or deletion for everyone that comes in writes the edits it keeps to hand on, not the whole record, and they are there when the app starts again", async () => {
