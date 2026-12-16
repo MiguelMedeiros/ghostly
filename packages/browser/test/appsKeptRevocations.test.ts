@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { canonicalJsonBytes, readAppRevocationShape, signAppRevocation } from "@ghostly/core";import type * as core from "@ghostly/core";
+import { canonicalJsonBytes, isAppRef, readAppRevocationShape, signAppRevocation } from "@ghostly/core";import type * as core from "@ghostly/core";
 import { APP_REVOCATIONS_KEY } from "../src/engine/apps";
 import { PROFILE_SETTINGS_KEYS, STORES, store as dbStore, wrap } from "../src/shared/idb";
 import { BUNDLE_URL, FakeNet, PINNED_URL, PUBLISHER, REPO, STORE_URL, apps, appRows, bundle, emptyProfile, keyOf, listing, revocation, signer, storeFiles } from "./appsSupport";
@@ -8,9 +8,10 @@ import { BUNDLE_URL, FakeNet, PINNED_URL, PUBLISHER, REPO, STORE_URL, apps, appR
 
 vi.mock("@ghostly/core", async (importOriginal) => {
   const actual = await importOriginal<typeof core>();
-  return { ...actual, readAppRevocationShape: vi.fn(actual.readAppRevocationShape) };
+  return { ...actual, isAppRef: vi.fn(actual.isAppRef), readAppRevocationShape: vi.fn(actual.readAppRevocationShape) };
 });
 const shapeChecks = vi.mocked(readAppRevocationShape);
+const refChecks = vi.mocked(isAppRef);
 
 /*
  * A client keeps every revocation it verified (WISP 1200 § Revocation): kept by app reference beside the installed list,
@@ -554,6 +555,35 @@ describe("what reading them costs", () => {
     expect(gets.mock.calls.filter(([key]) => key === APP_REVOCATIONS_KEY)).toHaveLength(0);
     gets.mockRestore();
     // Each app is still judged with its own.
+    expect(results.map((r) => [r.ref, r.run.status])).toEqual(installed.map((app, i) => [app.ref, i === 2 ? "revoked" : "ok"]));
+  });
+
+  it("the installed list and an update check go through the kept list once, not once per app", async () => {
+    const store = apps(net);
+    const installed = await Promise.all([0, 1, 2, 3].map((i) => bundle({ name: `app${i}` })));
+    for (const [i, app] of installed.entries()) {
+      net.put(`${REPO}/app${i}.ghostlyapp`, app.bytes);
+      await store.preview({ url: `${REPO}/app${i}.ghostlyapp` });
+      await store.install({ digest: app.digest, grant: ["chat"] });
+    }
+    // 64 other apps' kept beside the installed one's (uninstalled since, or shown on an install screen only).
+    const gone = Array.from({ length: 64 }, (_, i) => [`${keyOf(PUBLISHER)}/gone${i}`, [{ kept: i }]]);
+    const kept = [await revocation(installed[2]!.ref, [installed[2]!.digest], "Leaked key")];
+    await wrap((await dbStore(STORES.settings, "readwrite")).put([...gone, [installed[2]!.ref, kept]], APP_REVOCATIONS_KEY));
+
+    // Kept by an older build: the engine that starts next reads them.
+    const again = apps(net);
+    refChecks.mockClear();
+    const list = await again.list();
+    // Each kept entry's reference once (65), not once for each of the 4 apps, twice (520).
+    expect(refChecks).toHaveBeenCalledTimes(65);
+    expect(list.map((app) => app.run.status)).toEqual(["ok", "ok", "revoked", "ok"]);
+    // The check of a new engine: each app's update looked for, then each app judged, with the same value.
+    const checker = apps(net);
+    refChecks.mockClear();
+    const results = await checker.checkUpdates();
+    // Once for all its judging (12 times before), and once more in each app's write: its transaction reads them anew.
+    expect(refChecks.mock.calls.length).toBeLessThanOrEqual((1 + installed.length) * 65);
     expect(results.map((r) => [r.ref, r.run.status])).toEqual(installed.map((app, i) => [app.ref, i === 2 ? "revoked" : "ok"]));
   });
 });
