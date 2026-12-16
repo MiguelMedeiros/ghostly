@@ -833,6 +833,11 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
   it("lets a 64-key batch heavier than the per-IP burst through once the budget is full, then holds the address for as long as its Retry-After says", async () => {
     const burst = 64 * 1024;
     const rate = 64 * 1024;
+    // The relay's monotonic clock stands still between requests, so a slow host never pays a debt off early:
+    // time passes only where the test steps it.
+    let mono = performance.now();
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => mono);
+    closers.push(async () => { clock.mockRestore(); });
     const relay = await boot({
       proxies: 1,
       limits: { burstBytesPerIp: burst, bytesPerSecondPerIp: rate, newKeysPerMinutePerIp: 1024 },
@@ -866,8 +871,10 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
     expect(wait).toBeLessThanOrEqual(payOff(Buffer.byteLength(first)));
     const single = makePacket();
     expect((await fetch(`${base}/${single.key}`, { method: "PUT", body: single.payload, headers: { "X-Forwarded-For": writer } })).status).toBe(429);
-    // Its Retry-After comes true: once it has passed, the next batch goes through.
-    await new Promise((r) => setTimeout(r, wait * 1000 + 50));
+    // Its Retry-After comes true: a second short of it the address is still held, once it has passed the next batch goes through.
+    mono += (wait - 1) * 1000;
+    expect((await putBatch(writer, batchBody(largeBatch()))).status).toBe(429);
+    mono += 1000;
     expect((await putBatch(writer, batchBody(largeBatch()))).status).toBe(200);
 
     // Batch read: the answer for 64 large records weighs more than the burst too.
