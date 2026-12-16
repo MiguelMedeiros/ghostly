@@ -90,6 +90,16 @@ export function str(params: Params, name: string, required = false): string | un
   if (typeof value !== "string") throw new CliError("bad_request", `${name} must be a string`);
   return value;
 }
+/**
+ * An optional choice or filter whose absence means the widest default (every device, every chat, every type, a new
+ * secret): `undefined` when left out. Given as "" or blank (an unset variable in a script), it is refused naming the
+ * key, as the command line refuses the empty flag: `str` reads "" as left out, so the call went on with that default.
+ */
+export function optStr(params: Params, name: string): string | undefined {
+  const value = params[name];
+  if (typeof value === "string" && !value.trim()) throw new CliError("bad_request", `${name} is empty: give one, or leave ${name} out`);
+  return str(params, name);
+}
 /** A number in `[min, max]`; `whole` takes only whole ones (a count of messages), as the engine needs them. */
 export function num(params: Params, name: string, fallback: number, { min = 0, max = Number.MAX_SAFE_INTEGER, whole = false } = {}): number {
   const value = params[name];
