@@ -283,6 +283,40 @@ describe("Profile, Devices", () => {
     expect(screen.getByTestId("handoff-stopped-said")).toHaveTextContent("The connection dropped. Nothing changed.");
   });
 
+  it("the other device cancels the move (its Not now or Cancel): the section says it stopped, and the keyboard focus on Cancel goes to that line", async () => {
+    const { engine } = renderApp(<DevicesSection />);
+    engine.on("deviceSet", () => set());
+    let handoff: HandoffView = { role: "giver", device: "iPhone", key: PHONE, step: "authorizing", bytes: 0, total: 0 };
+    engine.on("deviceHandoffView", () => handoff);
+    const running = await screen.findByTestId("handoff-running");
+    within(running).getByTestId("handoff-cancel").focus();
+    handoff = { role: "giver", device: "iPhone", key: PHONE, step: "failed", bytes: 0, total: 0, failure: "cancelled" };
+    const row = await screen.findByTestId("handoff-stopped", {}, { timeout: 3_000 });
+    expect(row).toHaveTextContent("Stopped. Nothing changed.");
+    // Neutral: nothing to try again here, Move to is on the device's row.
+    expect(within(row).queryByTestId("handoff-try-again")).toBeNull();
+    await waitFor(() => expect(row).toHaveFocus());
+    expect(screen.getByTestId("handoff-stopped-said")).toHaveTextContent("Stopped. Nothing changed.");
+    expect(await screen.findByTestId("device-move")).toHaveTextContent("Move to iPhone");
+  });
+
+  it("Cancel pressed here: the section says the move stopped, and the keyboard focus still goes to that device's Move to", async () => {
+    const { user, engine } = renderApp(<DevicesSection />);
+    engine.on("deviceSet", () => set());
+    let handoff: HandoffView = { role: "giver", device: "iPhone", key: PHONE, step: "copying", bytes: 1, total: 2 };
+    engine.on("deviceHandoffView", () => handoff);
+    engine.on("deviceHandoffCancel", () => { handoff = { role: "giver", device: "iPhone", key: PHONE, step: "failed", bytes: 0, total: 0, failure: "cancelled" }; });
+    const running = await screen.findByTestId("handoff-running");
+    within(running).getByTestId("handoff-cancel").focus();
+    await user.keyboard("{Enter}");
+    const row = await screen.findByTestId("handoff-stopped", {}, { timeout: 3_000 });
+    expect(row).toHaveTextContent("Stopped. Nothing changed.");
+    await waitFor(() => expect(screen.getByTestId("handoff-stopped-said")).toHaveTextContent("Stopped. Nothing changed."));
+    const move = await screen.findByTestId("device-move");
+    await waitFor(() => expect(move).toHaveFocus());
+    expect(row).not.toHaveFocus();
+  });
+
   it("a stopped move shown when the section opens is not said again, and takes no focus", async () => {
     const { engine } = renderApp(<DevicesSection />);
     engine.on("deviceSet", () => set());
