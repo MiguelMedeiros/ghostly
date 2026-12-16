@@ -167,7 +167,7 @@ describe("the receiver's limits", () => {
   const ids = Array.from({ length: APP_PEER_OPEN_MAX + 2 }, () => chatAppId(createIdentity().publicKey, createIdentity().publicKey, `${toZ32(createIdentity().publicKey)}/chess`));
   const [id, other] = ids;
   const wire = (frame: object) => JSON.parse(JSON.stringify(frame)) as Record<string, unknown>;
-  const sessions = (clock = { now: 1_000 }) => ({ clock, apps: new AppSessions(new Map(), () => clock.now) });
+  const sessions = (clock = { now: 1_000 }) => ({ clock, apps: new AppSessions(new Map(), () => clock.now, () => clock.now) });
 
   it("takes data only for an app open on both sides", () => {
     const { apps } = sessions();
@@ -340,6 +340,44 @@ describe("the receiver's limits", () => {
     expect(apps.heldExpired()).toEqual([{ app: id, o: "close", offline: true }]);
   });
 
+  it("closes held apps 10 s after the session dropped even when the device clock is set back an hour meanwhile", () => {
+    const wall = { now: 1_700_000_000_000 }, steady = { now: 5_000 };
+    const apps = new AppSessions(new Map(), () => wall.now, () => steady.now);
+    apps.receive(wire(appOpenFrame(id, "1.0.0")));
+    apps.sessionSuspended();
+    expect(apps.heldLeft).toBe(APP_RESUME_GRACE_MS);
+    wall.now -= 60 * 60_000;
+    steady.now += APP_RESUME_GRACE_MS - 1;
+    expect(apps.heldLeft).toBe(1);
+    expect(apps.heldExpired()).toEqual([]);
+    // Before, the grace ended on the wall clock: an hour and 10 s after the clock went back.
+    steady.now += 1;
+    expect(apps.heldLeft).toBe(0);
+    expect(apps.heldExpired()).toEqual([{ app: id, o: "close", offline: true }]);
+    expect(apps.heldLeft).toBeUndefined();
+  });
+
+  it("times the grace on a clock the device clock does not move, by default", () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    try {
+      const apps = new AppSessions();
+      apps.receive(wire(appOpenFrame(id, "1.0.0")));
+      apps.sessionSuspended();
+      vi.setSystemTime(Date.now() - 60 * 60_000);
+      vi.advanceTimersByTime(APP_RESUME_GRACE_MS - 1);
+      expect(apps.heldExpired()).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(apps.heldExpired()).toEqual([{ app: id, o: "close", offline: true }]);
+      // A clock set forward does not end the grace early either.
+      apps.receive(wire(appOpenFrame(id, "1.0.0")));
+      apps.sessionSuspended();
+      vi.setSystemTime(Date.now() + 60 * 60_000);
+      expect(apps.heldExpired()).toEqual([]);
+      vi.advanceTimersByTime(APP_RESUME_GRACE_MS);
+      expect(apps.heldExpired()).toEqual([{ app: id, o: "close", offline: true }]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("the sender says why a frame cannot go, and keeps under the receiver's rate", () => {
     const { apps, clock } = sessions();
     expect(apps.canSend(id, 1)).toBe("not-open");
@@ -508,6 +546,26 @@ describe("apps on a paired session (apps/1)", () => {
     expect(a.events).not.toContainEqual({ app, o: "close", offline: true });
     await vi.waitFor(() => expect(a.events.at(-1)).toEqual({ app, o: "close", offline: true }), { timeout: 2_000 });
     expect(Date.now() - left).toBeGreaterThanOrEqual(1_000);
+  });
+
+  it("a contact that leaves closes its apps here once the grace is over, though the device clock was set back an hour", async () => {
+    // The device clock runs with real time until the test sets it back; timers and the monotonic clock stay real.
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    try {
+      const { a, b, app } = pair({ a: { appResumeGraceMs: 1_000 } });
+      await live(a, b);
+      await vi.waitFor(() => expect(a.link.supportsApps && b.link.supportsApps).toBe(true));
+      a.link.openApp(app, "1.0.0"); b.link.openApp(app, "1.0.0");
+      await vi.waitFor(() => expect(a.link.peerApps.has(app) && b.link.peerApps.has(app)).toBe(true));
+      await b.link.stop(false);
+      await vi.waitFor(() => expect(a.link.isDataLinkOpen).toBe(false));
+      // The contact's apps are held now; the clock goes back an hour during their grace.
+      await vi.waitFor(() => expect((a.link as unknown as { apps: AppSessions }).apps.holding).toBe(true));
+      vi.setSystemTime(Date.now() - 60 * 60_000);
+      // Before, the grace ended on the wall clock: the app stayed open here for the hour too.
+      await vi.waitFor(() => expect(a.events.at(-1)).toEqual({ app, o: "close", offline: true }), { timeout: 3_000 });
+      expect(a.link.peerApps.size).toBe(0);
+    } finally { vi.useRealTimers(); }
   });
 
   it("says open again when the session comes back over a new connection, and the apps never hear a close", async () => {

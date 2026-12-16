@@ -130,8 +130,14 @@ describe("P2P group calls on headless peers", { timeout: 120_000 }, () => {
     await world.settle();
     expect(world.view(alice, id)!.p2pCall!.occupants.map(o => o.key)).toEqual([key(bob)]);
 
-    // A leave of her first session said late (out of order with the join): her second session stays hers.
+    // A leave of her first session said late (out of order with the join): her second session stays hers, and Bob,
+    // who does not hold that session, sends nothing back (a leave gets no answer). A second later, so its seq is new.
+    await world.run(1_000);
+    const fromBob: unknown[] = [];
+    world.drop = (from, _to, frame) => { if (from === bob && frame.t === GROUP_CALL_P2P_FRAME) fromBob.push(frame); return false; };
     alice.groups.sendP2PCallPresence(id, presence("leave", "alice-session-1"));
+    await world.settle();
+    expect(fromBob).toEqual([]);
     expect(alice.groups.sendP2PCallSignal(id, { to: key(bob), fromSessionId: "alice-session-2", toSessionId: "bob-session-1", signalType: "offer", sdp: offer() })).toBe(true);
   });
 
@@ -224,5 +230,37 @@ describe("P2P group calls on headless peers", { timeout: 120_000 }, () => {
     expect(alice.groups.sendP2PCallPresence(id, presence("heartbeat", "alice-session-1"))).toBe(true);
     await world.settle();
     expect(world.view(bob, id)!.p2pCall!.occupants.map(o => o.sessionId)).toEqual(["alice-session-1"]);
+  });
+
+  it("tells a member back on a heartbeat after 30 s asleep who is in the call at once", async () => {
+    const world = new CommunityWorld();
+    const alice = world.add("alice"), bob = world.add("bob");
+    const id = await alice.groups.create("Asleep", "mesh");
+    await bob.groups.joinByLink(await alice.groups.enableLink(id));
+    await world.until(() => world.member(bob, id) && [alice, bob].every(p => world.view(p, id)!.members.filter(x => !x.me).every(x => x.online)), 10 * 60_000);
+    const key = (p: typeof alice) => world.view(p, id)!.myKey!;
+    alice.groups.sendP2PCallPresence(id, presence("join", "alice-session-1"));
+    bob.groups.sendP2PCallPresence(id, presence("join", "bob-session-1"));
+    await world.settle();
+    expect(world.view(bob, id)!.p2pCall!.occupants.map(o => o.key)).toEqual([key(alice)]);
+
+    // Bob's device sleeps 35 s: his page says nothing and hears none of the call, while Alice beats every 10 s.
+    world.drop = (from, to, frame) => frame.t === GROUP_CALL_P2P_FRAME && (from === bob || to === bob);
+    for (let beat = 0; beat < 3; beat++) {
+      await world.run(10_000);
+      expect(alice.groups.sendP2PCallPresence(id, presence("heartbeat", "alice-session-1"))).toBe(true);
+    }
+    await world.run(5_000);
+    await world.settle();
+    expect(world.view(alice, id)!.p2pCall!.occupants).toEqual([]);
+    expect(world.view(bob, id)!.p2pCall).toBeUndefined();
+
+    // He wakes and his page beats again for the same session: Alice takes him back and answers at once, so he sees her
+    // before her next heartbeat.
+    world.drop = null;
+    expect(bob.groups.sendP2PCallPresence(id, presence("heartbeat", "bob-session-1"))).toBe(true);
+    await world.settle();
+    expect(world.view(alice, id)!.p2pCall!.occupants.map(o => o.key)).toEqual([key(bob)]);
+    expect(world.view(bob, id)!.p2pCall!.occupants.map(o => o.key)).toEqual([key(alice)]);
   });
 });

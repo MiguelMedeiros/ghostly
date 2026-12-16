@@ -154,6 +154,12 @@ export const WEBSITE_INPUTS = [
   "apps/ui/src/desktop/groupCallSupport.ts",
   "packages/cli/src/commands/groups.ts",
   "docs/CHAT.md",
+  // companion-sync.test.mjs checks WISP 07's header against the CLI's companion commands and Profile's section.
+  "packages/cli/src/commands/general.ts",
+  "apps/ui/src/pages/Profile.tsx",
+  // availability-apps.test.mjs checks /developers' Apps row against the feature flag and the app's platform rule.
+  "packages/browser/src/shared/features.ts",
+  "apps/ui/src/lib/apps/flag.ts",
   // The jobs themselves, and the Node setup both install with.
   ".github/workflows/ci.yml",
   ".github/actions/node-npm/",

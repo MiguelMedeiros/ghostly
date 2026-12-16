@@ -66,6 +66,7 @@
     "title": "Apps com {{name}}"
   },
   "errors": {
+    "callOn": "Há uma chamada em andamento. Encerre-a para abrir o app.",
     "damaged": "Os arquivos dele neste dispositivo estão danificados. Baixe os arquivos de novo.",
     "equivocation": "Este link tem uma cópia diferente de uma versão que você tem. O Ghostly manteve a sua.",
     "expired": "Demorou demais. Verifique o app de novo.",
@@ -99,6 +100,7 @@
     "storageInfo": "O Ghostly guarda os arquivos de cada app neste dispositivo. Janelas privadas, como a Navegação Privada do Safari, não deixam, e um disco cheio também impede.",
     "storeChanged": "De onde este app recebe as atualizações mudou. Veja de novo antes de instalar.",
     "storeKey": "Essa loja é assinada por outra chave.",
+    "takenDownNext": "Essa versão foi retirada. O link agora tem outra: verifique-a antes de instalá-la.",
     "tooLarge": "Grande demais.",
     "unlistedVersion": "O link tem uma versão que esta loja ainda não lista.",
     "updateFilesGone": "Os arquivos da atualização sumiram. O Ghostly os busca de novo na próxima verificação.",
@@ -161,6 +163,7 @@
     "unknownPublisher": "Publicador desconhecido",
     "unknownPublisherInfo": "Qualquer pessoa pode assinar um app com uma chave nova. Só uma loja que você adicionou pode garantir o publicador dele. Compare a chave com a que o publicador divulga.",
     "update": "Atualizar",
+    "updateNamed": "Atualizar {{title}}",
     "webkit": "Neste navegador, um app ainda pode contatar outros servidores.",
     "webkitInfo": "O Safari e qualquer navegador no iPhone ou iPad deixam um app abrir conexões que o Ghostly não consegue bloquear. Esses servidores ficam sabendo do seu endereço IP. O app para desktop as bloqueia."
   },
@@ -194,6 +197,7 @@
     "fromStore": "Da loja",
     "indexed": "Indexada",
     "installed": "Instalado",
+    "installedVersion": "Versão {{version}} instalada",
     "noMatch": "Nenhum app desta loja corresponde.",
     "notRead": "Ainda não lida",
     "read": "Ler",
@@ -216,6 +220,8 @@
   },
   "title": "Apps",
   "view": {
+    "aloneTitle": "{{title}} · app de {{fingerprint}}",
+    "appBy": "App de {{fingerprint}}",
     "back": "Voltar à conversa",
     "beside": "Mostrar a conversa",
     "full": "Largura total",

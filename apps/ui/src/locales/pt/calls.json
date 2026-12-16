@@ -56,8 +56,11 @@
     "notSealedInfo": "Já na sala, este app não conseguiu criptografar o que você envia, então você saiu antes que algo saísse sem criptografia. Tente de novo ou use um navegador recente.",
     "offByAdmin": "Desligado pelo admin",
     "p2p": {
+      "cantReach": "Inalcançável",
       "full": "Chamada cheia ({{n}}/{{max}})",
       "fullInfo": "Esta chamada liga os aparelhos de todos diretamente, então não cabe mais ninguém. Tente de novo quando alguém sair.",
+      "hubs": "Chamadas ainda não estão disponíveis neste grupo",
+      "hubsInfo": "Acima de 16 membros, seu app se conecta só aos hubs do grupo, mas uma chamada liga cada aparelho a todos os outros. Os hubs ainda não repassam chamadas.",
       "inCallNames": "Na chamada: {{names}}",
       "info": "Os aparelhos de todos se ligam diretamente, então os outros na chamada veem seu IP, a não ser que Ocultar meu IP esteja ligado. Até {{max}} pessoas.",
       "joinCount": "Entrar na chamada ({{n}})",
@@ -80,7 +83,8 @@
     "start": "Iniciar chamada",
     "unreachable": "Não foi possível alcançar a chamada do grupo",
     "volumeNote": "Só você ouve a mudança. Em 0 fica silenciado para você.",
-    "volumeOf": "Volume de {{name}}"
+    "volumeOf": "Volume de {{name}}",
+    "yourScreen": "Sua tela"
   },
   "incomingAudio": "Chamada de áudio recebida...",
   "incomingVideo": "Chamada de vídeo recebida...",

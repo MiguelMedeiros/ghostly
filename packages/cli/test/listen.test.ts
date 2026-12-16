@@ -293,6 +293,110 @@ describe("hooks", () => {
     }
   }, 10_000);
 
+  it("with --exec and a webhook not answering, a stop keeps that the hook ran: a restart posts the event and does not run the hook again", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ghostly-hook-")), cursor = join(dir, "bridge.cursor"), mark = `${cursor}.exec`, log = join(dir, "hook.log");
+    const got: number[] = [];
+    const bridge = createServer((request, response) => { request.resume(); got.push(Number(request.headers["x-ghostly-seq"])); response.writeHead(204).end(); });
+    // A port with nothing on it: the webhook is down for the first two listens.
+    await new Promise<void>((resolve) => bridge.listen(0, "127.0.0.1", resolve));
+    const down = (bridge.address() as AddressInfo).port;
+    await new Promise<void>((resolve) => bridge.close(() => resolve()));
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const said = () => stderr.mock.calls.map(([text]) => String(text)).join("");
+    const ranOn = () => (existsSync(log) ? readFileSync(log, "utf8") : "");
+    const listen = (port: number) => eventHandler({ types: [], print: false, write: () => {}, cursor, retryMs: 10, stopMs: 200, exec: `echo "$GHOSTLY_EVENT_SEQ" >> '${log}'`, webhook: `http://127.0.0.1:${port}/hook` });
+    try {
+      const event = received("c1", "w", "one"), next = received("c1", "w", "two");
+      writeFileSync(cursor, `${event.seq - 1}\n`);
+      // The first listen: the hook runs, the webhook holds the event, the stop says what the next start does.
+      const first = listen(down);
+      first(event);
+      await vi.waitFor(() => expect(said()).toMatch(`holding event ${event.seq}`));
+      await first.stop();
+      expect(ranOn()).toBe(`${event.seq}\n`);
+      expect(readFileSync(cursor, "utf8").trim()).toBe(String(event.seq - 1));
+      expect(readFileSync(mark, "utf8").trim()).toBe(String(event.seq));
+      expect(said()).toContain(`ghostly: stopped while the webhook at http://127.0.0.1:${down} held event ${event.seq} (message.received) after --exec ran on it: the next start posts it, and does not run --exec on it again\n`);
+      // Restarted with the webhook still down: the event is handed again, its hook is not run again.
+      stderr.mockClear();
+      const second = listen(down);
+      second(event);
+      await vi.waitFor(() => expect(said()).toMatch(`holding event ${event.seq}`));
+      await second.stop();
+      expect(ranOn()).toBe(`${event.seq}\n`);
+      expect(said()).toContain(`ghostly: --exec ran on event ${event.seq} (message.received) before listen stopped: not run again\n`);
+      expect(readFileSync(mark, "utf8").trim()).toBe(String(event.seq));
+      // The webhook back (on a port of its own: the stopped listens' tries go on in this process, a real one exited):
+      // the held event is posted once, the next one runs its hook and is posted, and the mark is gone.
+      await new Promise<void>((resolve) => bridge.listen(0, "127.0.0.1", resolve));
+      const third = listen((bridge.address() as AddressInfo).port);
+      third(event);
+      third(next);
+      await third.idle();
+      expect(got).toEqual([event.seq, next.seq]);
+      expect(ranOn()).toBe(`${event.seq}\n${next.seq}\n`);
+      expect(readFileSync(cursor, "utf8").trim()).toBe(String(next.seq));
+      expect(existsSync(mark)).toBe(false);
+      // A mark the cursor is past (a crash between the two writes) is removed, never read.
+      writeFileSync(mark, `${next.seq}\n`);
+      listen((bridge.address() as AddressInfo).port);
+      expect(existsSync(mark)).toBe(false);
+    } finally {
+      stderr.mockRestore();
+      bridge.close();
+    }
+  }, 15_000);
+
+  it("a webhook alone keeps no hook's mark; a mark that holds no number runs the hook; without --cursor the stop says the event is not handed again", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ghostly-hook-")), cursor = join(dir, "bridge.cursor"), log = join(dir, "hook.log");
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const said = () => stderr.mock.calls.map(([text]) => String(text)).join("");
+    const webhook = "http://127.0.0.1:1/hook";
+    try {
+      const alone = eventHandler({ types: [], print: false, write: () => {}, cursor, retryMs: 10, stopMs: 200, webhook });
+      const event = received("c1", "x", "one");
+      alone(event);
+      await vi.waitFor(() => expect(said()).toMatch(`holding event ${event.seq}`));
+      await alone.stop();
+      expect(existsSync(`${cursor}.exec`)).toBe(false);
+      expect(said()).not.toContain("--exec");
+      // A mark that holds no number: taken as none, the hook runs.
+      writeFileSync(`${cursor}.exec`, "junk\n");
+      stderr.mockClear();
+      const junk = eventHandler({ types: [], print: false, write: () => {}, cursor, retryMs: 10, stopMs: 200, exec: `echo "$GHOSTLY_EVENT_SEQ" >> '${log}'`, webhook });
+      junk(event);
+      await vi.waitFor(() => expect(said()).toMatch(`holding event ${event.seq}`));
+      await junk.stop();
+      expect(readFileSync(log, "utf8")).toBe(`${event.seq}\n`);
+      expect(readFileSync(`${cursor}.exec`, "utf8").trim()).toBe(String(event.seq));
+      stderr.mockClear();
+      const loose = eventHandler({ types: [], print: false, write: () => {}, retryMs: 10, stopMs: 200, exec: "true", webhook });
+      loose(event);
+      await vi.waitFor(() => expect(said()).toMatch(`holding event ${event.seq}`));
+      await loose.stop();
+      expect(said()).toContain(`ghostly: stopped while the webhook at http://127.0.0.1:1 held event ${event.seq} (message.received) after --exec ran on it: with no --cursor it is not handed again (start with --since ${event.seq - 1} to post it, which runs --exec on it again)\n`);
+    } finally {
+      stderr.mockRestore();
+    }
+  }, 15_000);
+
+  it("a stop that waits for a hook ending in time, the webhook then holding its event, keeps the mark too", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ghostly-hook-")), cursor = join(dir, "bridge.cursor"), log = join(dir, "hook.log");
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const handle = eventHandler({ types: [], print: false, write: () => {}, cursor, retryMs: 10, stopMs: 1000, exec: `sleep 0.3; echo "$GHOSTLY_EVENT_SEQ" >> '${log}'`, webhook: "http://127.0.0.1:1/hook" });
+      const event = received("c1", "y", "one");
+      handle(event);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await handle.stop();
+      expect(readFileSync(log, "utf8")).toBe(`${event.seq}\n`);
+      expect(readFileSync(`${cursor}.exec`, "utf8").trim()).toBe(String(event.seq));
+      expect(stderr.mock.calls.map(([text]) => String(text)).join("")).toContain(`held event ${event.seq} (message.received) after --exec ran on it: the next start posts it, and does not run --exec on it again\n`);
+    } finally {
+      stderr.mockRestore();
+    }
+  }, 15_000);
+
   it("a webhook whose TLS fails is held, said as a TLS failure with the way out, never as not answering", async () => {
     // https:// to a plain http server, and a bridge with a self-signed certificate: both answer every try.
     const plain = createServer((request, response) => { request.resume(); response.writeHead(204).end(); });

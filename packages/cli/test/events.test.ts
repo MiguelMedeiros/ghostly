@@ -2,6 +2,7 @@ import { appendFileSync, mkdtempSync, readFileSync, statSync, truncateSync, writ
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { refusedRow } from "@ghostly/browser/shared/refusals";
 import type { EngineState, LinkView, StoredMessage } from "@ghostly/browser/shared/types";
 import { EventHub, JOURNAL_KEEP_BYTES, JOURNAL_MAX_BYTES, SEEN_KEEP_MS, type GhostlyEvent } from "../src/events";
 import { Allowlist, toTurn } from "../src/listen";
@@ -181,6 +182,22 @@ describe("the event stream", () => {
       ["chat.announced", "Bot"],
     ]);
     expect(toTurn(events[1]!)).toMatchObject({ untrusted: { text: "👋 I just joined" } });
+  });
+
+  it("the line this app writes when it refused a contact's payment is chat.notice, not their message, and starts no turn", async () => {
+    const { h, events } = await hub("refused.jsonl");
+    h.baseline(state([link("c1")]), new Map([["c1", []]]));
+    const refused = refusedRow({ amount: 21, network: "testnet", reason: "The mint did not answer" });
+    h.sink.post({ kind: "messages", linkId: "c1", messages: [
+      message("c1", "peer_5_refused", refused),
+      message("c1", `peer_spent_${"a".repeat(32)}`, refusedRow({ reason: "This ecash was already spent somewhere else" })),
+      // The contact's own words that read like that line are their message.
+      message("c1", "peer_6", { text: refused.text }),
+    ] });
+    expect(events.map((e) => e.type)).toEqual(["chat.notice", "chat.notice", "message.received"]);
+    expect(events[0]).toMatchObject({ id: "chat.notice:c1:peer_5_refused", chat: "c1", notice: { type: "paymentRefused", amount: 21, network: "testnet", reason: "The mint did not answer" }, message: { id: "peer_5_refused", from: "system", notice: { type: "paymentRefused", amount: 21 } } });
+    expect(events[1]).toMatchObject({ notice: { type: "paymentRefused", reason: "This ecash was already spent somewhere else" } });
+    expect(events.map(toTurn).map(Boolean)).toEqual([false, false, true]);
   });
 
   it("reports the same events from only what changed as from the whole history, a deletion included", async () => {
@@ -648,6 +665,18 @@ describe("the event stream", () => {
     const again = await hub("late-mention.jsonl");
     again.h.baseline(state([], [g1]), new Map([["group:g1", [{ ...whole, edit: { seq: 2, at: 3, history: [] } }, message("group:g1", "y", { member: "k1", mentioned: true })]]]));
     expect(again.events).toEqual([]);
+  });
+
+  it("an edit that names me in a group message that was no turn yet is its one agent turn, and later edits none", async () => {
+    const g1 = { id: "g1", name: "G", members: [], isAdmin: false, canSend: true, lastMessageAt: 0, profile: "mesh", invited: [], memberLinks: {}, createdAt: 1 };
+    const { h, events } = await hub("edit-mention.jsonl");
+    h.baseline(state([], [g1]), new Map([["group:g1", []]]));
+    const plain = message("group:g1", "x", { member: "k1", text: "look" });
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [plain] });
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [{ ...plain, text: "@me look", mentioned: true, mentions: [{ k: "me", o: 0, l: 3 }], edit: { seq: 1, at: 2, history: [] } }] });
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [{ ...plain, text: "@me look here", mentioned: true, mentions: [{ k: "me", o: 0, l: 3 }], edit: { seq: 2, at: 3, history: [] } }] });
+    expect(events.map((e) => e.id)).toEqual(["group.message:g1:x", "group.mentioned:g1:x", "group.message.edited:g1:x:1", "group.message.edited:g1:x:2"]);
+    expect(events.map((e) => toTurn(e)?.source ?? null)).toEqual([null, "group.mentioned", null, null]);
   });
 
   it("a seen set from before mentions were noted reports none of its old mentions again", async () => {
@@ -1317,6 +1346,27 @@ describe("the event stream", () => {
         again.h.baseline(state([link("c1")]), history());
         await again.h.ended(async () => ({ direction: "in", transfer: { state: "done", transferred: 900, size: 900 } }) as never);
         expect(again.events).toEqual([]);
+      });
+
+      /**
+       * A 1:1 file that ended failed, declined or cancelled before this start has no transfer in the engine's state (its
+       * record alone says how): its end is told from the record as the view built at start told it, with whether it can
+       * be sent again.
+       */
+      it("a sent file that failed while it stopped, with no transfer at the next start, is told as its view told it", async () => {
+        const view = { transferred: 4, size: 9, direction: "out", state: "failed", error: "Connection lost", retry: true } as const;
+        const told = (e: Record<string, unknown>) => [e.type, e.chat, e.file, e.direction, e.size, e.transferred, e.error, e.messageId, e.retry];
+        await underWay("ended-view.jsonl");
+        const viewed = await hub("ended-view.jsonl");
+        viewed.h.baseline(transfers({ "c1-out-w": view }), history());
+        await underWay("ended-record.jsonl");
+        const { h, events } = await hub("ended-record.jsonl");
+        h.baseline(state([link("c1")]), history());
+        const wire3 = { id: "w", direction: "out", state: "failed", confirmed: 4, since: 1, error: "Connection lost", file: { id: "w", name: "a", size: 9, mime: "text/plain", timestamp: 1 } };
+        const record = { direction: "out", transfer: { state: "failed", transferred: 4, size: 9, error: "Connection lost" }, wire3 };
+        await h.ended(async (id) => (id === "c1-out-w" ? record : undefined) as never);
+        expect(events.map(told)).toEqual([["file.failed", "c1", "c1-out-w", "out", 9, 4, "Connection lost", "me_8", true]]);
+        expect(events.map(told)).toEqual(viewed.events.map(told));
       });
 
       /**

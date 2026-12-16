@@ -20,6 +20,16 @@ describe("text from stdin", () => {
     }
   });
 
+  it("a dispute's reason that did not come on stdin is a usage error", async () => {
+    // `… | ghostly escrow dispute e1 --stdin` with nothing piped in: the API's "reason is required" (exit 1).
+    const dir = home("empty-dispute-reason");
+    for (const input of ["", " \n"]) {
+      const result = await ghostly(["--home", dir, "escrow", "dispute", "esc_1", "--stdin"], { input });
+      expect(result.code, JSON.stringify(input)).toBe(2);
+      expect(result.json, JSON.stringify(input)).toEqual({ error: { code: "usage", message: "Missing --reason: nothing came on stdin; give the reason there (… | ghostly escrow dispute esc_1 --stdin) or as --reason <text>" } });
+    }
+  });
+
   // `send bob --stdin < big.log` read it all first: 1 GiB took 3 GB and answered V8's "Cannot create a string longer
   // than 0x1fffffe8 characters", 128 MiB to `settings set nick -` ran the CLI out of memory, and past 16 MiB a daemon
   // cut the line, answered "The daemon went away".

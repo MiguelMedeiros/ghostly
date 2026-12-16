@@ -16,7 +16,7 @@ function stubLink(overrides: Record<string, unknown> = {}) {
     allowsPayment: vi.fn(() => true), paymentEnabled: vi.fn(() => true),
     setDeliveryMode: vi.fn(async () => {}), setTransportPreference: vi.fn(async () => {}), setPaymentMethods: vi.fn(),
     setHoldSupport: vi.fn(), setNick: vi.fn(), setAvatar: vi.fn(), refreshServices: vi.fn(async () => {}),
-    stop: vi.fn(async () => {}), wake: vi.fn(), depart: vi.fn(), setTyping: vi.fn(), session,
+    stop: vi.fn(async () => {}), wake: vi.fn(), depart: vi.fn(), endCall: vi.fn(() => false), setTyping: vi.fn(), session,
     request: vi.fn(async () => ({ status: 200 })), sendMessage: vi.fn(async () => null),
     ...overrides,
   };
@@ -468,13 +468,13 @@ describe("messages", () => {
   it("a deleted message stays deleted when the contact sends it again", async () => {
     const { node, events } = engine();
     const chat = await addChat(node, stubLink());
-    const message = { linkId: chat.id, id: "peer_1", text: "hi", sender: "peer" as const, timestamp: 1, via: "datalink" as const };
+    const message = { linkId: chat.id, id: "peer_msg1", text: "hi", sender: "peer" as const, timestamp: 1, via: "datalink" as const };
     await node["storeMessage"](message);
-    node.deleteMessage({ linkId: chat.id, messageId: "peer_1" });
+    node.deleteMessage({ linkId: chat.id, messageId: "peer_msg1" });
     await vi.waitFor(async () => expect(await db.getMessages(chat.id)).toEqual([]));
     await node["storeMessage"](message);
     expect(await db.getMessages(chat.id)).toEqual([]);
-    expect((await saved(chat.id))?.deletedIds).toEqual(["peer_1"]);
+    expect((await saved(chat.id))?.deletedIds).toEqual(["peer_msg1"]);
     expect(events.onMessages).toHaveBeenLastCalledWith(chat.id, []);
   });
 
