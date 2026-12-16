@@ -488,6 +488,27 @@ describe("refusals", () => {
     expect(b.current()).toMatchObject({ step: "failed", reason: "cancelled" });
     await a.cancel();
   });
+
+  /** They match, and the other device goes away (it cancels, its link drops, or the ten minutes end) as the answer is taken. */
+  async function droppedAtAnswer(a: EnrollInviter, b: EnrollJoiner): Promise<void> {
+    await toDigits(a, b);
+    const answered = a.confirm(true);
+    pipe.drop();
+    expect(await answered).toMatchObject({ step: "failed", reason: "dropped" });
+    await new Promise((resolve) => setTimeout(resolve, quick.doneMs + 50));
+    expect(a.current()).toMatchObject({ step: "failed", reason: "dropped" });
+    expect(pipe.frames.some(({ frame }) => frame.t === ENROLL_GRANT)).toBe(false);
+  }
+
+  it("an enrollment that ends while They match writes the first device set stays failed: no grant goes out, no Adding", async () => {
+    await droppedAtAnswer(inviter(), joiner());
+  });
+
+  it("an enrollment that ends while They match reads the record again stays failed: no grant goes out, no Adding", async () => {
+    await (async () => { const a = inviter(), b = joiner(); await toDigits(a, b); await a.confirm(true); await until(() => a.ended && b.ended); })();
+    pipe = new Pipe();
+    await droppedAtAnswer(inviter(), joiner({ profile: C, name: "Firefox" }));
+  });
 });
 
 describe("crash matrix", () => {
