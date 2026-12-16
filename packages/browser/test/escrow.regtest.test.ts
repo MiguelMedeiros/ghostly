@@ -121,7 +121,7 @@ function group() {
           const i = list.findIndex((m) => m.id === params.messageId);
           if (i < 0) continue;
           list[i] = { ...list[i]!, text: params.text, ...(card ? { card: structuredClone(card) } : {}) };
-          if (to !== role && card?.kind === "escrow") await peers[to].ops.onPeerCardObserved(params.linkId, card);
+          if (to !== role && card?.kind === "escrow") await peers[to].ops.onPeerCardObserved(list[i], card);
         }
         return { error: null, messageId: params.messageId };
       },
@@ -186,6 +186,23 @@ async function settledOnChain(txid: string, deposit: string, amountSats: number)
   expect(amountSats - paid).toBeLessThan(2_000);
   return { tx, address: tx.vout[0]!.scriptPubKey.address!, paid };
 }
+
+it("delivers the buyer's edited escrow card to both peers before funding", async () => {
+  const g = group();
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+  try {
+    const { id, lockbox } = await joined(g, 85_000);
+    await vi.waitFor(() => {
+      for (const role of ["seller", "arbitrator"] as const) {
+        const card = g.peers[role].messages.get(g.linkId)?.find((m) => m.card?.kind === "escrow")?.card;
+        expect(card).toMatchObject({ id, state: "joined", address: lockbox });
+      }
+    });
+  } finally {
+    g.stop();
+    vi.unstubAllGlobals();
+  }
+});
 
 if (enabled) {
   describe("WISP 208 escrow on regtest", { timeout: 180_000 }, () => {
