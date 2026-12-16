@@ -470,6 +470,16 @@ it("a file held for a contact I block does not run out its week while they stay 
   expect(t.node().getState().transfers[fileId]).toMatchObject(blocked);
   expect((await fileStore.get(fileId))?.wire3?.state).not.toBe("failed");
   now.mockRestore();
+  // Restarted while blocked: held from its record, its session open again, another week of it ends nothing either.
+  await t.restartApp();
+  await vi.waitFor(() => expect(t.node().getState().transfers[fileId]).toMatchObject(blocked));
+  const again = vi.spyOn(Date, "now").mockReturnValue(Date.now() + FILE_LIMITS.offerTtlMs + 60 * 60 * 1000);
+  cleanup.push(async () => { again.mockRestore(); });
+  t.node().fileDesk["chats"].get(t.id)!.files.sweep();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(t.node().getState().transfers[fileId]).toMatchObject(blocked);
+  expect((await fileStore.get(fileId))?.wire3?.state).not.toBe("failed");
+  again.mockRestore();
   await t.node().setContactBlocked({ peerPubKeyZ32: key, blocked: false });
   await vi.waitFor(() => expect(t.node().getState().transfers[fileId].blocked).toBeUndefined());
   t.node().fileAction({ linkId: t.id, fileId, action: "request" });
