@@ -28,6 +28,7 @@ import {
   RELAY_PAYLOAD_MAX_BYTES,
   startRelay,
   verifyPkarrPacket,
+  WALL_CLOCK_CARRY_MAX_MS,
 } from "../../../infra/services/pkarr-relay/relay.mjs";
 
 type RelayHandle = Awaited<ReturnType<typeof startRelay>>;
@@ -302,6 +303,31 @@ describe("Pkarr relay validation helpers (infra/services/pkarr-relay)", () => {
     mono += 500;
     wall += 500;
     expect(now()).toBe(1_750_000_009_500);
+  });
+
+  it("follows the host again within a bounded span after its clock ran ahead and was set right", () => {
+    let wall = 1_750_000_000_000;
+    let mono = 5_000;
+    const now = forwardWallClock(() => wall, () => mono);
+    expect(now()).toBe(wall);
+    // One reading an hour ahead, then set right 2 s later: still carried while the span lasts.
+    mono += 1_000;
+    wall += 1_000 + 60 * 60_000;
+    expect(now()).toBe(wall);
+    mono += 2_000;
+    wall = 1_750_000_003_000;
+    expect(now()).toBe(1_750_000_003_000 + 60 * 60_000);
+    // Past the span the host's clock again, and it stays there (no lead held until a restart).
+    mono += WALL_CLOCK_CARRY_MAX_MS;
+    wall += WALL_CLOCK_CARRY_MAX_MS;
+    expect(now()).toBe(wall);
+    mono += 5_000;
+    wall += 5_000;
+    expect(now()).toBe(wall);
+    // A later step back is carried again from the host's latest reading.
+    mono += 1_000;
+    wall -= 60 * 60_000;
+    expect(now()).toBe(wall + 60 * 60_000 + 1_000);
   });
 
   it("enforces monotonic timestamps with future-skew protection", () => {
@@ -1134,6 +1160,38 @@ describe("Pkarr relay HTTP, batch, push, and limits (infra/services/pkarr-relay)
       expect(await valueOf(await fetch(`${proxyBase}/${pid.pubKeyZ32}`), pid.pubKeyZ32)).toBe("current");
     } finally {
       clock.mockRestore();
+    }
+  });
+
+  it("reads the host's time again a bounded span after its clock ran an hour ahead and was set right, so a device running ahead stops holding the key", async () => {
+    const realNow = Date.now.bind(Date);
+    const realMono = performance.now.bind(performance);
+    let shift = 0;
+    let elapsed = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + shift + elapsed);
+    const mono = vi.spyOn(performance, "now").mockImplementation(() => realMono() + elapsed);
+    const MIN = 60_000;
+    const dated = (ms: number) => BigInt(ms) * 1000n;
+    const right = () => realNow() + elapsed;
+    const valueOf = async (res: Response, key: string) => parseRelayPayload(key, Buffer.from(await res.arrayBuffer())).records[0].value;
+    try {
+      const relay = await boot();
+      const base = `http://127.0.0.1:${relay.port}`;
+      const id = createIdentity();
+      const put = async (payload: Buffer) => (await fetch(`${base}/${id.pubKeyZ32}`, { method: "PUT", body: payload })).status;
+      // The host runs an hour ahead for one PUT, then is set right.
+      shift = 60 * MIN;
+      expect(await put(makePacket(id, "first", dated(right() - MIN)).payload)).toBe(204);
+      shift = 0;
+      // A device running 40 min ahead puts the key while the relay still carries that reading.
+      expect(await put(makePacket(id, "ahead", dated(right() + 40 * MIN)).payload)).toBe(204);
+      // Past the carry span the far-ahead rule reads the host's time: a device with a right clock takes the key.
+      elapsed = WALL_CLOCK_CARRY_MAX_MS + MIN;
+      expect(await put(makePacket(id, "current", dated(right())).payload)).toBe(204);
+      expect(await valueOf(await fetch(`${base}/${id.pubKeyZ32}`), id.pubKeyZ32)).toBe("current");
+    } finally {
+      clock.mockRestore();
+      mono.mockRestore();
     }
   });
 
