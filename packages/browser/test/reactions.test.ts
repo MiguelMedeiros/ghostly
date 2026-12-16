@@ -502,7 +502,7 @@ describe.each(["mesh", "community"] as const)("reacting in a %s group", (profile
     expect(await node.react({ linkId: chat, messageId: hi.messageId!, emoji: "👍" })).toMatchObject({ error: null });
     const first = await mine(hi);
     await stop(node);
-    // As the next run reads it: a private group keeps it in its record's small row (`GroupLight`), a community in its record.
+    // As the next run reads it: a group keeps it in its record's small row (`GroupLight`), a private group's or a community's.
     const kept = async () => { const next = await started(); const n = next.groups.record(groupId)?.reactionsLast; await stop(next); return n; };
     expect(await kept()).toBe(first);
 
@@ -529,7 +529,7 @@ describe.each(["mesh", "community"] as const)("reacting in a %s group", (profile
     const chat = `group:${groupId}`;
     const [hi, there] = [await node.sendGroupMessage({ groupId, text: "hi" }), await node.sendGroupMessage({ groupId, text: "there" })];
     await stop(node);
-    // As the next run reads it: a private group keeps it in its record's small row (`GroupLight`), a community in its record.
+    // As the next run reads it: a group keeps it in its record's small row (`GroupLight`), a private group's or a community's.
     const kept = async () => { const next = await started(); const n = next.groups.record(groupId)?.reactionsLast; await stop(next); return n; };
     expect(await kept()).toBeUndefined();
 
