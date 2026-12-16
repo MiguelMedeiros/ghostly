@@ -1,13 +1,13 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { LIMITS, createIdentity, createLink, cutToUtf8Bytes, dhtFileId, sanitizeNick, type FileSink, type GhostLinkOptions } from "@ghostly/core";
+import { HOLD_LIMITS, LIMITS, createIdentity, createLink, cutToUtf8Bytes, dhtFileId, sanitizeNick, type FileSink, type GhostLinkOptions } from "@ghostly/core";
 import { GROUP_ANCHOR_ANSWER_MS, GROUP_IROH_WEB_SLOTS, GROUP_NATIVE_SLOTS, GhostlyNode, NATIVE_HOLD_MS, RESUME_SPENT_MS, type NodeOptions } from "../src/engine/node";
 import { db } from "../src/engine/db";
 import { setJoinTraceSink } from "../src/engine/joinTrace";
 import { EditQueue } from "../src/engine/edits";
 import { mayReach } from "../src/engine/serviceAccess";
 import { STORES, fileStore, transact } from "../src/shared/idb";
-import { storedBlob } from "../src/shared/storedFiles";
+import { endedFileTransfer, storedBlob } from "../src/shared/storedFiles";
 import type { GroupEdgeView, StoredLink } from "../src/shared/types";
 // covers: core.peer-keys, chat.paired.send, chat.paired.receipts, chat.paired.nickname-sync, files.paired.send, files.size-limit, files.persistence, delivery.hold.text, delivery.hold.picture, groups.protocol.link-frames, chat.waiting, chat.caps-record
 
@@ -59,6 +59,7 @@ vi.mock("@ghostly/core", async (importOriginal) => {
     wake = vi.fn();
     expectPeer = vi.fn();
     depart = vi.fn();
+    endCall = vi.fn(() => false);
     connect = vi.fn(async () => {});
     disconnect = vi.fn();
     sendFile = vi.fn(async (_wire: unknown, source: AsyncIterable<Uint8Array>) => { for await (const chunk of source) this.sent.push(chunk); });
@@ -252,6 +253,30 @@ describe("a chat as the contact drives it", () => {
     const view = (id: string) => node.getState().links.find((l) => l.id === id)!;
     expect(view(legacy.id).peerAck).toBe(42);
     expect(view(paired.id).peerAck).toBe(0);
+  });
+
+  it("the contact's wake target said again on a new session is not written again; the chat is drawn again only when it gains or loses one", async () => {
+    const chat = row();
+    const { node, linkOf } = await started(chat);
+    const writes = vi.spyOn(node["storage"], "patchLink");
+    const drawn = vi.spyOn(node as never as { chatChanged(linkId: string): void }, "chatChanged");
+    const wakeWrites = () => writes.mock.calls.filter(([id, patch]) => id === chat.id && "peerWake" in patch).length;
+    const redraws = () => drawn.mock.calls.filter(([id]) => id === chat.id).length;
+    const target = { endpoint: "https://web.push.apple.com/QAB", p256dh: "p", auth: "a", vapid: { publicKey: "vp", privateKey: "vk" }, token: "t".repeat(22) };
+    const { onPeerWake } = linkOf(chat.id).options.events;
+    onPeerWake(target);
+    // The same target with its members in another order (a row read back) is the same.
+    onPeerWake({ token: target.token, vapid: { privateKey: "vk", publicKey: "vp" }, auth: "a", p256dh: "p", endpoint: target.endpoint });
+    expect([wakeWrites(), redraws()]).toEqual([1, 1]);
+    expect(node.getState().links.find((l) => l.id === chat.id)?.peerWakes).toBe(true);
+    // Another target is kept, but the chat shows the same: it is not drawn again.
+    onPeerWake({ ...target, token: "u".repeat(22) });
+    expect([wakeWrites(), redraws()]).toEqual([2, 1]);
+    await vi.waitFor(async () => expect((await saved(chat.id))?.peerWake?.token).toBe("u".repeat(22)));
+    onPeerWake(null);
+    onPeerWake(null);
+    expect([wakeWrites(), redraws()]).toEqual([3, 2]);
+    expect(node.getState().links.find((l) => l.id === chat.id)?.peerWakes).toBe(false);
   });
 
   it("a call's fast poll reads a legacy chat's record, never a paired one's: its signals go only over the session", async () => {
@@ -622,6 +647,38 @@ describe("an app restarting (WISP 100, Back after a restart)", () => {
       holders[3].canReleaseEndpoint.mockReturnValue(true);
       await vi.waitFor(() => expect(linkOf("chat-z").registerEndpoint).toHaveBeenCalled(), { timeout: 10_000 });
       expect(holders.filter((h) => h.releaseEndpoint.mock.calls.length > 0)).toEqual([holders[3]]);
+    }, 15_000);
+
+    it("two chats on screen in two tabs each get one as soon as one is free, when every one was busy as they opened", async () => {
+      // The extension's tabs each count (`setOnScreen`): the second chat that found no slot took the first's retry away.
+      const rows = [...older().slice(0, 8), row({ ...paired(), id: "chat-y" }), row({ ...paired(), id: "chat-z" })];
+      const { node, linkOf } = await nativeStarted(...rows);
+      const holders = rows.slice(0, 8).map((r) => linkOf(r.id));
+      for (const holder of holders) holder.canReleaseEndpoint.mockReturnValue(false);
+      node.setOnScreen(["chat-y"], "chat-y");
+      await node["nativeQueue"];
+      node.setOnScreen(["chat-y", "chat-z"], "chat-z");
+      await node["nativeQueue"];
+      for (const id of ["chat-y", "chat-z"]) expect(node.getState().links.find((l) => l.id === id)?.transportErrors?.["iroh/1"]).toMatch(/slots are in use/);
+      holders[3].canReleaseEndpoint.mockReturnValue(true);
+      holders[5].canReleaseEndpoint.mockReturnValue(true);
+      await vi.waitFor(() => {
+        expect(linkOf("chat-y").registerEndpoint).toHaveBeenCalled();
+        expect(linkOf("chat-z").registerEndpoint).toHaveBeenCalled();
+      }, { timeout: 10_000 });
+    }, 15_000);
+
+    it("a chat opened again while every one is busy keeps one retry, not one more per opening", async () => {
+      const rows = [...older().slice(0, 8), row({ ...paired(), id: "chat-y" })];
+      const { node, linkOf } = await nativeStarted(...rows);
+      for (const r of rows.slice(0, 8)) linkOf(r.id).canReleaseEndpoint.mockReturnValue(false);
+      for (let i = 0; i < 3; i++) {
+        node.setOnScreen(["chat-y"], "chat-y");
+        await node["nativeQueue"];
+      }
+      const tries = vi.spyOn(node as never as { ensureNativeEndpoints(linkId: string): Promise<void> }, "ensureNativeEndpoints");
+      await new Promise((resolve) => setTimeout(resolve, 3_500));
+      expect(tries.mock.calls.filter(([id]) => id === "chat-y")).toHaveLength(1);
     }, 15_000);
 
     describe("every listener carrying a live session (a Linux Desktop or a CLI bot talking to more contacts than that)", () => {
@@ -1335,8 +1392,8 @@ describe("files a contact sends", () => {
     expect(linkOf(chat.id).options.events.onFileIncoming({ id: "a", name: "x", size: 1, mime: "", timestamp: 3 })).toBe("duplicate file id");
   });
 
-  it("files finished before a restart carry no transfer in the state, after the session opens too; failed ones keep theirs", async () => {
-    // A view for each finished file went into every state the engine built: its cost grew with the chat's file history.
+  it("files that ended before a restart carry no transfer in the state, after the session opens too; a failed one's record says how", async () => {
+    // A view for each ended file went into every state the engine built: its cost grew with the chat's file history.
     const chat = row();
     await db.putLink(chat);
     const blob = new Blob([new Uint8Array(8)]);
@@ -1349,7 +1406,8 @@ describe("files a contact sends", () => {
     const { transfers } = node.getState();
     expect(transfers[`${chat.id}-in-old`]).toBeUndefined();
     expect(transfers[`${chat.id}-in-w3`]).toBeUndefined();
-    expect(transfers[`${chat.id}-in-bad`]).toMatchObject({ state: "failed", error: "Damaged" });
+    expect(transfers[`${chat.id}-in-bad`]).toBeUndefined();
+    expect(endedFileTransfer(await fileStore.get(`${chat.id}-in-bad`))).toMatchObject({ state: "failed", error: "Damaged" });
   });
 
   it("asked whether it holds a file, a chat that never took it reads none of its stored files", async () => {
@@ -1871,6 +1929,21 @@ describe("an away contact", () => {
     const host = node["hold"]["host"] as { delivery(linkId: string, messageId: string, state: string): Promise<void> };
     await host.delivery(chat.id, "me_2", "held");
     expect(node.getState().transfers[small.id]).toMatchObject({ state: "done", transferred: 3 });
+  });
+
+  it("a video whose poster would carry its bundle past one held item waits for live; the same file without one is held", async () => {
+    // The 4 KiB a bundle keeps for its header covers a name and a reply, not a video's poster (up to 12 KiB, ~16 KiB as
+    // base64url): a video just under the limit was held, sealed past one bundle and failed "at most 8 MB".
+    const { node, chat, hold } = await away();
+    const size = HOLD_LIMITS.maxBundleBytes - 8192;
+    const video = { duration: 1000, width: 320, height: 240, poster: "A".repeat(16_384) };
+    const clip = { id: `${chat.id}-out-v1`, name: "clip.mp4", size, mime: "video/mp4", video };
+    node.sendFile({ linkId: chat.id, file: clip, timestamp: 1 });
+    await vi.waitFor(async () => expect((await db.getMessages(chat.id)).find((m) => m.id === "me_1")).toMatchObject({ delivery: "waiting", file: { id: clip.id } }));
+    expect(hold).not.toHaveBeenCalled();
+    const plain = { id: `${chat.id}-out-v2`, name: "clip.mp4", size, mime: "video/mp4" };
+    node.sendFile({ linkId: chat.id, file: plain, timestamp: 2 });
+    await vi.waitFor(() => expect(hold).toHaveBeenCalledWith(chat.id, expect.objectContaining({ kind: "file", messageId: "me_2", ref: plain.id, bytes: size })));
   });
 
   it.each(["held", "delivered"] as const)("a file %s through storage still reads as sent after the app restarts, not as an interrupted transfer", async (delivery) => {

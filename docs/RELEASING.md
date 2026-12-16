@@ -26,6 +26,10 @@ Then, once:
 
 Keep the private key. Losing it means no app already out there can ever be updated again: every future release would be signed by a key they do not trust, and everyone would have to download the app by hand. Rotating it has the same cost, so back it up where you keep your other keys.
 
+## Breez access
+
+Set the Actions repository secret `VITE_BREEZ_API_KEY` to a Breez **client** key intended for distribution. People can read it in the compiled app. Never use a server credential here. Desktop, Android, extension, web and CLI release builds use this key. A local build without it asks for a personal key on Mainnet.
+
 ## 1. Version
 
 On a branch off `dev`:

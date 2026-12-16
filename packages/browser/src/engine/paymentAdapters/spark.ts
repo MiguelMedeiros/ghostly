@@ -1,3 +1,4 @@
+import { breezKey } from "./breezKey";
 import type { Payment, PrepareSendPaymentResponse } from "@breeztech/breez-sdk-spark/web";
 import { PaymentPreflightError, SPARK_NETWORKS, SPARK_PROVIDER, assertWholeSats, sparkAddressKind, validatePaymentTarget, type PaymentAdapter, type PaymentExecution, type PaymentReview, type PaymentTarget, type SparkNetwork } from "@ghostly/core";
 import { loadBreezSdk, openBreez, type BreezSdkModule, type BreezWallet } from "./providers/breezSdk";
@@ -45,7 +46,7 @@ export class SparkAdapter implements PaymentAdapter<SparkPrepared> {
 
   static async connect(params: { network: SparkNetwork; mnemonic: string; apiKey?: string }, sdk: () => Promise<BreezSdkModule> = loadBreezSdk): Promise<SparkAdapter> {
     if (!SPARK_NETWORKS.includes(params.network)) throw new Error("Unsupported Spark network");
-    if (params.network === "bitcoin" && !params.apiKey) throw new Error("Spark on Mainnet needs a Breez API key");
+    if (params.network === "bitcoin" && !breezKey(params.network, params.apiKey)) throw new Error("Spark on Mainnet needs a Breez API key");
     const { wallet, release, storage } = await openBreez(params, sdk);
     return new SparkAdapter(params.network, wallet, release, storage);
   }

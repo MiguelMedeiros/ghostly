@@ -54,7 +54,9 @@ export function distinctDeviceName(name: string, taken: readonly string[]): stri
       if (bytes > TURN_NAME_BYTES) break;
       base += character;
     }
-    const candidate = `${base.trimEnd()}${suffix}`;
+    // A name of one character too long to sit beside the number (a 16-byte emoji sequence) keeps none of it: the
+    // device is "Device 2", as a nameless one is, not " 2" (a leading space the slot would not keep).
+    const candidate = `${base.trimEnd() || "Device"}${suffix}`;
     if (!taken.some((other) => sameName(other, candidate))) return candidate;
   }
 }

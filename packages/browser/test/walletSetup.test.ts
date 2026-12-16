@@ -22,6 +22,19 @@ function profile({ record, broken = [], unavailable = ["bitcoin"] }: { record?: 
   return { setup, host, state };
 }
 
+it("adds Spark only to fresh profiles in builds with Breez access", async () => {
+  vi.stubEnv("VITE_BREEZ_API_KEY", "client-key");
+  try {
+    vi.resetModules();
+    const { WalletSetup: Setup } = await import("../src/engine/walletSetup");
+    const fresh = profile(), existing = profile();
+    await new Setup(fresh.host).begin(true);
+    await new Setup(existing.host).begin(false);
+    expect(fresh.state.made.has("spark")).toBe(true);
+    expect(existing.state.made.size).toBe(0);
+  } finally { vi.unstubAllEnvs(); vi.resetModules(); }
+});
+
 describe("a new profile's default Mainnet wallets", () => {
   it("a new profile gets Cashu and USDT on Mainnet, once; on-chain waits quietly while Mainnet has none", async () => {
     const { setup, host, state } = profile();

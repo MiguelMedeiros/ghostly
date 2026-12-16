@@ -527,7 +527,7 @@ describe("the argument parser", () => {
     };
     usage("group create", [], "Missing <name>: ghostly group create <name...> [--mesh] [--force]");
     usage("group create", ["--mesh"], "Missing <name>: ghostly group create <name...> [--mesh] [--force]");
-    usage("group rename", ["g1"], "Missing <name>: ghostly group rename <group> <name...> [--force] [--show-secret]");
+    usage("group rename", ["g1"], "Missing <name>: ghostly group rename <group> <name...> [--force] [--wait none|sent] [--timeout s] [--show-secret]");
     usage("lightning rename", ["c1"], "Missing <name>: ghostly lightning rename <card> <name...> [--network testnet]");
     usage("profile picture", [], `Missing <jpeg>: ghostly ${COMMANDS["profile picture"].usage}`);
     usage("group picture", ["g1"], `Missing <jpeg>: ghostly ${COMMANDS["group picture"].usage}`);
@@ -559,6 +559,49 @@ describe("the argument parser", () => {
     expect(params("call auto", [])).toEqual({});
     expect(positionals(TEXT_COMMANDS.send, ["alice"])).toEqual({ chat: "alice", text: undefined });
     expect(params("forward", ["g1", "m1", "m2", "--to", "bob"])).toMatchObject({ chat: "g1", messages: ["m1", "m2"], to: ["bob"] });
+  });
+
+  it("says an escrow or on-chain withdrawal flag left out or out of range as a usage error that names the flag", () => {
+    const params = (name: string, argv: string[]) => {
+      const command = COMMANDS[name];
+      const parsed = parseArgs(argv, command.options ?? {}, idSlot(command), { command: name, number: numberSlot(command) });
+      return command.params!(parsed, positionals(command, parsed.positionals));
+    };
+    const usage = (name: string, argv: string[], message: string) => {
+      let error: unknown;
+      try { params(name, argv); } catch (caught) { error = caught; }
+      expect(error, `${name} ${argv.join(" ")}`).toBeInstanceOf(CliError);
+      expect((error as CliError).code, `${name} ${argv.join(" ")}`).toBe("usage");
+      expect((error as CliError).message, `${name} ${argv.join(" ")}`).toBe(message);
+    };
+    // Before, the API answered once the profile had opened, exit 1, in its parameter's words: "feeRate must be a number
+    // from 1 to 9007199254740991", "reason is required"; and `escrow list --state funded` listed nothing, exit 0.
+    for (const [name, argv] of [
+      ["escrow fund", ["e1"]], ["escrow release", ["e1"]], ["escrow refund", ["e1"]], ["escrow arbitrate", ["e1"]], ["escrow sweep", ["e1", "tb1qx"]],
+    ] as const) {
+      usage(name, [...argv, "--fee-rate", "0.5"], "--fee-rate takes a fee rate in sat/vB from 1 up, not 0.5");
+      usage(name, [...argv, "--auto-approve-sats", "-1"], "--auto-approve-sats takes a whole number of sats from 0 up, not -1");
+      usage(name, [...argv, "--timeout", "0"], "--timeout takes a number of seconds from 1 to 3600, not 0");
+      expect(params(name, [...argv, "--fee-rate", "2", "--auto-approve-sats", "0", "--timeout", "3600"])).toMatchObject({ feeRate: 2, autoApproveSats: 0, timeout: 3600 });
+      if (name !== "escrow fund") usage(name, [...argv, "--max-fee-percent", "20"], "--max-fee-percent takes a percent from 0.1 to 10, not 20");
+    }
+    usage("escrow fund", ["e1", "--amount", "0"], "--amount takes a whole number of sats from 1 up, not 0");
+    usage("escrow fund", ["e1", "--max-fee", "0.5"], "--max-fee takes a whole number of sats from 0 up, not 0.5");
+    const propose = ["bob", "1000", "--title", "Logo"];
+    usage("escrow propose", [...propose, "--seller-bond", "1.5"], "--seller-bond takes a whole number of sats from 0 up, not 1.5");
+    usage("escrow propose", [...propose, "--min-confirmations", "0"], "--min-confirmations takes a whole number from 1 to 144, not 0");
+    usage("escrow propose", [...propose, "--timelock-blocks", "52561"], "--timelock-blocks takes a number of blocks from 0 to 52560, not 52561");
+    usage("escrow propose", [...propose, "--deadline-at", "-1"], "--deadline-at takes a time in milliseconds from 0 up, not -1");
+    usage("escrow market post", ["bob", "--type", "offer", "--title", "Logo", "--price-sats", "-5"], "--price-sats takes a whole number of sats from 0 up, not -5");
+    usage("escrow list", ["--state", "funded"], "--state takes proposed, joined, funded_mempool, funded_confirmed, settling, disputed, settled or cancelled, not \"funded\"");
+    expect(params("escrow list", ["--state", "funded_confirmed"])).toMatchObject({ state: "funded_confirmed" });
+    const noReason = "Missing --reason: ghostly escrow dispute <escrow> --reason <text> (or the reason on stdin with --stdin)";
+    usage("escrow dispute", ["e1"], noReason);
+    usage("escrow dispute", ["e1", "--reason", ""], "--reason needs a reason");
+    expect(params("escrow dispute", ["e1", "--stdin"])).toMatchObject({ reason: undefined, stdin: true });
+    expect(params("escrow dispute", ["e1", "--reason", "Late"])).toMatchObject({ reason: "Late" });
+    usage("wallet withdraw-onchain", ["1000", "--fee-rate", "0"], "--fee-rate takes a fee rate in sat/vB from 1 to 5000, not 0");
+    expect(params("wallet withdraw-onchain", ["1000", "--fee-rate", "12"])).toMatchObject({ feeRate: 12 });
   });
 
   it("says a flag left out or out of range as a usage error that names the flag, not the API's parameter", () => {
@@ -746,10 +789,11 @@ describe("errors", () => {
     expect(asCliError(engineError("contactNoWallet")).toJSON()).toEqual({ code: "refused", message: "Your contact has no wallet yet: they need one to pay or be paid (on a CLI: ghostly wallet create cashu)", details: { reason: "contact_no_wallet" } });
     expect(asCliError(engineError("contactNoPayments")).toJSON()).toEqual({ code: "refused", message: "Your contact has payments off in this chat, or needs an updated Ghostly", details: { reason: "contact_payments_off" } });
     // A mint that failed `pay`'s quote or `wallet faucet` (a 500, a closed socket) said only its own words ("internal
-    // error"): now it is named, with nothing paid and the next step, its words kept last. Its code is still `engine`.
+    // error"): now it is named, with nothing paid and the next step, its words kept last. `unavailable` (try again
+    // later), as `wallet receive`'s; it was `engine`.
     const mint = { host: "testnut.cashu.space", reason: "internal error" };
-    expect(asCliError(engineError("mintFailedQuote", mint)).toJSON()).toEqual({ code: "engine", message: "testnut.cashu.space could not take this payment right now, and no sats left your wallet: try again later. The mint said: internal error" });
-    expect(asCliError(engineError("mintFailedFaucet", mint)).toJSON()).toEqual({ code: "engine", message: "testnut.cashu.space could not give test coins right now: try again later. The mint said: internal error" });
+    expect(asCliError(engineError("mintFailedQuote", mint)).toJSON()).toEqual({ code: "unavailable", message: "testnut.cashu.space could not take this payment right now, and no sats left your wallet: try again later. The mint said: internal error" });
+    expect(asCliError(engineError("mintFailedFaucet", mint)).toJSON()).toEqual({ code: "unavailable", message: "testnut.cashu.space could not give test coins right now: try again later. The mint said: internal error" });
     // `wallet receive` at a mint that failed (a 503) said "No mint could create an invoice: down" as `engine`: now the mint
     // is named, with the next step, and it is `unavailable` (try again later), as a mint with no answer at all.
     expect(asCliError(engineError("mintFailedInvoice", { host: "127.0.0.1:4701", reason: "down" })).toJSON()).toEqual({ code: "unavailable", message: "127.0.0.1:4701 could not create an invoice right now: try again later. The mint said: down" });

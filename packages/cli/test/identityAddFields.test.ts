@@ -59,7 +59,7 @@ describe("identity add with a field its signer does not take", () => {
     const { ctx, node } = fake();
     const run = vi.spyOn(inApp("domain", "nip05-nip46"), "run").mockRejectedValue(new Error("stopped here"));
     try {
-      await expect(callApi(ctx, "identity.add", { provider: "domain", signer: "nip05-nip46", fields: { domain: "example.com", bunker: BUNKER } })).rejects.toThrow("stopped here");
+      await expect(callApi(ctx, "identity.add", { provider: "domain", signer: "nip05-nip46", fields: { domain: "example.com", bunker: BUNKER } })).rejects.toMatchObject({ details: { rawError: "stopped here" } });
       expect(run.mock.calls[0][0].values).toEqual({ domain: "example.com", bunker: BUNKER });
     } finally { run.mockRestore(); }
     await callApi(ctx, "identity.add", { provider: "ssh", subject: KEY, signer: "ssh-keygen", fields: {} }).catch(() => undefined);

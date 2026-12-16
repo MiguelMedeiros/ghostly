@@ -3,6 +3,9 @@ import { IDENTITY_MAX_RECEIVED, type AppFrameEvent } from "@ghostly/core";
 import type { EngineClientSink } from "@ghostly/browser/engine/server";
 import type { EngineEvent, RpcResponse } from "@ghostly/browser/shared/rpc";
 import { parsePayLink } from "@ghostly/browser/shared/payLinks";
+import type { StoredFile } from "@ghostly/browser/shared/idb";
+import { paymentRefusal } from "@ghostly/browser/shared/refusals";
+import { endedFileTransfer } from "@ghostly/browser/shared/storedFiles";
 import type { EngineState, EscrowSummaryView, FileTransferView, GroupView, LinkView, PinView, StoredMessage } from "@ghostly/browser/shared/types";
 import { chatJson, chatMessageJson, groupJson, groupMessageJson, groupPayTwins, type MessageJson } from "./views";
 import { openBlob, sealBlob } from "./runtime/messageStoreSeal";
@@ -901,7 +904,7 @@ export class EventHub {
     else if (transfer.state === "failed") { const key = `file.failed:${id}:${this.now()}`; emit = (messageId) => { told(); this.emit("file.failed", key, { ...fields, messageId, retry: !!transfer.retry }); }; }
     else if (transfer.stage === "asking" && fields.direction === "in") { const key = `file.offered:${id}:${this.now()}`; emit = (messageId) => this.emit("file.offered", key, { ...fields, messageId, room: transfer.room ?? null }); }
     else if (transfer.stage) {
-      const key = `file.stage:${id}:${transfer.stage}:${this.now()}`, stage = { stage: transfer.stage, ...(transfer.pausedBy ? { pausedBy: transfer.pausedBy } : {}) };
+      const key = `file.stage:${id}:${transfer.stage}:${this.now()}`, stage = { stage: transfer.stage, ...(transfer.pausedBy ? { pausedBy: transfer.pausedBy } : {}), ...(transfer.blocked ? { blocked: true } : {}) };
       emit = (messageId) => this.emit("file.stage", key, { ...fields, messageId, ...stage });
     }
     if (emit) this.fileEvent(id, emit, chat ?? (group ? `group:${group}` : null));
@@ -988,9 +991,10 @@ export class EventHub {
   /**
    * After the baseline, before the sink is attached: the transfers noted under way that the engine's state no longer
    * shows. A finished file has no transfer there after a restart, only its record (`stored`): one that ended while the
-   * daemon stopped is told now. A record gone (the file deleted) drops its note.
+   * daemon stopped is told now. Nor has a 1:1 file that ended failed, declined or cancelled: its record says how, and
+   * whether it can be sent again (`endedFileTransfer`). A record gone (the file deleted) drops its note.
    */
-  async ended(stored: (fileId: string) => Promise<{ direction?: "in" | "out"; transfer?: FileTransferView } | undefined>): Promise<void> {
+  async ended(stored: (fileId: string) => Promise<Pick<StoredFile, "direction" | "transfer" | "wire3" | "group"> | undefined>): Promise<void> {
     const state = this.state;
     if (!state) return;
     for (const id of [...this.seen.get(UNDERWAY)?.keys() ?? []]) {
@@ -1002,7 +1006,7 @@ export class EventHub {
         this.persist(UNDERWAY, [[id, null]]);
         continue;
       }
-      const transfer = record.transfer;
+      const transfer = endedFileTransfer(record) ?? record.transfer;
       if (transfer?.state !== "done" && transfer?.state !== "failed") continue;
       this.transferChanged(id, { ...transfer, ...(record.direction ? { direction: record.direction } : {}) }, state, true);
     }
@@ -1180,8 +1184,11 @@ export class EventHub {
           // The contact's joined line is the row the engine took as it (`joinLine`), as the app draws it: any other row of
           // theirs in those words is a message. Mine by the words.
           const notice = (message.sender === "me" || message.joinLine) ? JOIN_NOTICE.exec(message.text) : null;
-          const type = notice ? (message.sender === "peer" ? "chat.joined" : "chat.announced") : message.sender === "peer" ? "message.received" : "message.sent";
-          this.emit(type, `${type}:${chat}:${message.id}`, { chat, message: json(), ...(notice ? { name: notice[1] ?? null } : {}) });
+          // The line this app writes when it refused a contact's payment, stored as theirs: the app's own line, as the
+          // pages draw it, so no message of theirs and no turn.
+          const refused = !notice && message.sender === "peer" ? paymentRefusal(message) : undefined;
+          const type = notice ? (message.sender === "peer" ? "chat.joined" : "chat.announced") : refused ? "chat.notice" : message.sender === "peer" ? "message.received" : "message.sent";
+          this.emit(type, `${type}:${chat}:${message.id}`, { chat, message: json(), ...(notice ? { name: notice[1] ?? null } : {}), ...(refused ? { notice: refused } : {}) });
         }
         if (message.sender === "peer" && message.press) this.pressed(chat, group, message, json());
         continue;
@@ -1190,11 +1197,13 @@ export class EventHub {
       // handed on without its reply box, which its author's whole copy completes (WISP 902 · Group Mesh § Catch-up).
       // It carries the reply, as `group.message` gives it: its turn (`listen --turns`), which that event did not start,
       // unless a mention learned with it says the reply too.
-      const mentioned = !!group && mentionedIn(state) && !mentionedIn(before) && this.mentionsNoted;
-      if (message.sender === "peer" && message.press && !pressedIn(before)) this.pressed(chat, group, message, json(), !!group && !mentioned);
+      // A message is one turn at most: one already for me (a press of mine or a mention of me noted) starts no other.
+      const turned = pressedIn(before) || mentionedIn(before);
+      const mentioned = !!group && mentionedIn(state) && !turned && this.mentionsNoted;
+      if (message.sender === "peer" && message.press && !pressedIn(before)) this.pressed(chat, group, message, json(), !!group && !mentioned && !turned);
       // A mention of me learned after the message was reported: a group message first held from a copy a member handed
       // on without its author's whole signature, which the whole copy completes (WISP 902 · Group Mesh § Catch-up), or
-      // an edit that names me. Its `group.message` said no mention; this says it, once.
+      // an edit that names me. Its `group.message` said no mention, nor a press of mine; this says it, once.
       if (mentioned) this.emit("group.mentioned", `group.mentioned:${group}:${message.id}`, { group, messageId: message.id, message: json() });
       if (group) {
         // A new text in a group (WISP 902 § Edits): mine as made here, a member's as it came. Once per edit number.
@@ -1404,7 +1413,8 @@ function splitState(state: string): [string, number] {
 function chatShape(link: LinkView): ChatShape {
   const view = chatJson(link);
   return {
-    stage: view.stage, live: view.live, transport: view.transport, name: view.name, typing: !!link.peerTyping,
+    // The engine's own stage (`chatJson` drops a `live` one once its session ended): `chat.pairing` says each step once.
+    stage: link.pairingProgress?.stage ?? null, live: view.live, transport: view.transport, name: view.name, typing: !!link.peerTyping,
     typingKind: link.peerTyping ? link.peerTypingKind ?? "typing" : "typing", typingStatus: link.peerTyping ? link.peerTypingStatus ?? null : null, pin: link.pin ?? null,
     peer: view.peer || null,
   };
