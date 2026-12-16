@@ -100,6 +100,7 @@
     "storageInfo": "Ghostly keeps each app's files on this device. Private windows, like Safari's Private Browsing, don't let it, and a full disk stops it too.",
     "storeChanged": "Where this app gets its updates from changed. Look at it again before you install it.",
     "storeKey": "That store is signed by a different key.",
+    "takenDownNext": "That version was taken down. The link now has another one: check it before you install it.",
     "tooLarge": "Too large.",
     "unlistedVersion": "The link holds a version this store has not listed yet.",
     "updateFilesGone": "The update's files are gone. Ghostly fetches it again at the next check.",
@@ -162,6 +163,7 @@
     "unknownPublisher": "Unknown publisher",
     "unknownPublisherInfo": "Anyone can sign an app with a new key. Only a store you added vouches for its publisher. Compare this key with the publisher's own.",
     "update": "Update",
+    "updateNamed": "Update {{title}}",
     "webkit": "In this browser, an app can still contact other servers.",
     "webkitInfo": "Safari and every iPhone or iPad browser let apps open connections Ghostly cannot block. Those servers learn your IP address. The desktop app blocks them."
   },
@@ -195,6 +197,7 @@
     "fromStore": "From the store",
     "indexed": "Indexed",
     "installed": "Installed",
+    "installedVersion": "Version {{version}} installed",
     "noMatch": "No app in this store matches.",
     "notRead": "Not read yet",
     "read": "Read",

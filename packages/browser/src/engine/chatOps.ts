@@ -7,7 +7,7 @@ import { arrivalKey, claimedTime, heardTime, receivedTimestamp, shownTime, typin
 import { INVITE_TAKEN, sanitizeDisplayText } from "@ghostly/core";
 import { REACTION_LIMITS, ReactionWindow, queueReaction, validReactionNumber } from "@ghostly/core";
 import { COMMUNITY_PIN_FRAME, PIN_LIMITS, pinIsNewer, type WirePin } from "@ghostly/core";
-import { parseLinkPreview, pairedMessageFrame, pairedMessageFits, pairedEditFits, PAIRED_FRAME_TOO_LARGE, MESSAGE_PACED, type LinkPreview, HOLD_LIMITS, MAX_DHT_TEXT_BYTES } from "@ghostly/core";
+import { parseLinkPreview, pairedMessageFrame, pairedMessageFits, pairedEditFits, PAIRED_FRAME_TOO_LARGE, MESSAGE_PACED, type LinkPreview, HOLD_LIMITS, MAX_DHT_TEXT_BYTES, heldFileBytes } from "@ghostly/core";
 import { GhostLink, utf8Encode, emptyLinkRecords, createRelayPayload, type Identity, DHT_TEXT_BYTES, DHT_MESSAGE_TTL, LIMITS, createChatInvite, createIdentity, decodeInviteCode, inviteOwnership, OwnInviteError, encodeInviteCode, identityFromSeedB64, randomBytes, toBase64Url, type LinkParams } from "@ghostly/core";
 import { SavedMessages } from "./saved";
 import { ChatTextSearch } from "./chatSearch";
@@ -678,7 +678,7 @@ export class ChatOps {
     // files/3 transfers go on where they stopped, once the chat is live again. One that ended before is settled in its
     // message, so the chat connecting reads nothing for it; only a sent one whose receipt never came is looked at then.
     const unreceipted = new Set(fileMessages.flatMap(m => m.sender === "me" && m.file && m.delivery !== "delivered" ? [m.file.id] : []));
-    this.node.fileDesk.restore(stored.id, storedFiles, unreceipted);
+    this.node.fileDesk.restore(stored.id, storedFiles, unreceipted, this.node.deviceOps.blockedChat(stored));
     const files = linkFilesFrom(stored.id, storedFiles, fileMessages);
     const newest = messages[messages.length - 1]?.timestamp ?? 0;
     // A chat left unstarted at start keeps its live link: what this run did with it since stays.
@@ -924,6 +924,10 @@ export class ChatOps {
     // Its files still moving end on the contact's side too, said on the session before it stops. Closed at once, the
     // channel lost those frames on their way, and the contact's transfers stayed under way for good.
     const filesEnded = this.node.fileDesk.drop(linkId);
+    // So is a call on in it, and one ringing here declined: deleted from a page other than the call's (another tab of
+    // the extension), the call page's own hang-up found no link to cross, and the contact's call went on until its
+    // media gave up.
+    const callEnded = live.link?.endCall({ declineRinging: true }) === true;
     // Gone before its link stops: the link's closing events find no chat to make an outbox or files for again, and
     // nothing the link hears until it stops is taken (`whileChat`). Nor is a row stored for the chat later on.
     this.node.links.delete(linkId);
@@ -946,7 +950,7 @@ export class ChatOps {
     this.reactions.forget(linkId);
     this.chatSearch.forget(linkId);
     this.forgetCardPresses(linkId);
-    if (filesEnded) setTimeout(() => void live.link?.stop(true), FILES_END_MS);
+    if (filesEnded || callEnded) setTimeout(() => void live.link?.stop(true), FILES_END_MS);
     else void live.link?.stop(true);
     void live.caps?.stop();
     this.node.appOps.unshareServicesOf(live.stored.peerPubKeyZ32);
@@ -1722,7 +1726,7 @@ export class ChatOps {
       if (!this.node.deviceOps.holdingFor(live)) throw new Error("Held messages need S3 storage (Profile → Backups) and a contact that allows them.");
       await this.node.storage.updateDelivery(linkId, messageId, "sending");
       await this.node.messagesChanged(linkId, [messageId]);
-      const item = message.file ? { kind: "file" as const, id: message.file.id.slice(`${linkId}-out-`.length), ref: message.file.id, bytes: message.file.size }
+      const item = message.file ? { kind: "file" as const, id: message.file.id.slice(`${linkId}-out-`.length), ref: message.file.id, bytes: heldFileBytes(message.file) }
         : message.paymentId ? { kind: "pay-req" as const, id: message.paymentId, ref: message.paymentId, bytes: 1024 }
         : { kind: "text" as const, id: message.wireId ?? messageId.replace(/^me_/, ""), bytes: new TextEncoder().encode(message.text).length };
       await this.node.hold.hold(linkId, { ...item, messageId, timestamp: message.timestamp });
@@ -2903,12 +2907,12 @@ export class ChatOps {
   /**
    * At the start, before anything reads a history: received rows an earlier version stored under a time that has not
    * come yet take a place before now (`settleAhead`). One row is read when nothing is ahead, which is every start but
-   * the first after the update.
+   * the first after the update. Answers the newest row's time once settled (0: none), for a chat left unstarted.
    */
-  async settleHistory(linkId: string): Promise<void> {
+  async settleHistory(linkId: string): Promise<number> {
     const now = Date.now();
     const newest = (await this.node.storage.getMessagePage(linkId, { limit: 1 })).messages[0];
-    if (!newest || newest.timestamp <= now) return;
+    if (!newest || newest.timestamp <= now) return newest?.timestamp ?? 0;
     const tail: StoredMessage[] = [];
     for (let before: { timestamp: number; id: string } | undefined; ;) {
       const page = await this.node.storage.getMessagePage(linkId, { limit: CHAT_BOOT_WINDOW, before });
@@ -2918,6 +2922,7 @@ export class ChatOps {
       before = { timestamp: oldest.timestamp, id: oldest.id };
     }
     for (const row of settleAhead(tail, now)) await this.node.storage.putMessage(row);
+    return (await this.node.storage.getMessagePage(linkId, { limit: 1 })).messages[0]?.timestamp ?? 0;
   }
 
 
@@ -3010,10 +3015,11 @@ export class ChatOps {
   /**
    * A chat stored before `peerSpoke` was kept, as the engine starts: the contact's oldest row left there in the joined
    * line's words is that line (as it was drawn before), and no later row of theirs is. Done once: the chat is marked.
-   * When `more` is true (older history precedes `messages`), walks oldest-first via `getMessagePageAfter`.
+   * When `more` is true (older history precedes `messages`), walks oldest-first via `getMessagePageAfter`: once, a walk
+   * that found none marks the chat (`joinLooked`).
    */
   async settleJoinLine(stored: StoredLink, messages: StoredMessage[], more = false): Promise<StoredLink> {
-    if (stored.peerSpoke || stored.group) return stored;
+    if (stored.peerSpoke || stored.group || (more && stored.joinLooked)) return stored;
     let first: StoredMessage | undefined;
     if (!more) {
       const at = messages.findIndex(contactJoinRow);
@@ -3027,7 +3033,13 @@ export class ChatOps {
         after = { timestamp: last.timestamp, id: last.id };
       }
     }
-    if (!first) return stored;
+    if (!first) {
+      if (!more) return stored;
+      // Their line coming later is taken as it is stored (`firstContactRow`), one synced from my other device at the next
+      // start (`contactRowSynced`).
+      await this.node.storage.patchLink(stored.id, { joinLooked: 1 }, true);
+      return { ...stored, joinLooked: 1 };
+    }
     if (!first.joinLine) {
       await this.node.storage.patchMessage(stored.id, first.id, () => ({ joinLine: true }));
       const inWindow = messages.findIndex(m => m.id === first!.id);
@@ -3035,6 +3047,18 @@ export class ChatOps {
     }
     await this.node.storage.patchLink(stored.id, { peerSpoke: true });
     return { ...stored, peerSpoke: true };
+  }
+
+
+  /**
+   * A row of a 1:1 chat stored from my other device, not through `storeNewMessage`: the contact's in the joined line's
+   * words, in a chat looked through already (`settleJoinLine`), has it looked through again at the next start.
+   */
+  async contactRowSynced(linkId: string, message: StoredMessage): Promise<void> {
+    const live = this.node.links.get(linkId);
+    if (!live?.stored.joinLooked || live.stored.peerSpoke || !contactJoinRow(message)) return;
+    live.stored = { ...live.stored, joinLooked: undefined };
+    await this.node.storage.patchLink(linkId, { joinLooked: undefined });
   }
 
 
@@ -3166,7 +3190,8 @@ export class ChatOps {
   messagePage(asked: Parameters<typeof node_messagePage>[1]): Promise<MessagePage> { return node_messagePage(this.node, asked); }
   statusCardIndex(): Promise<CardIndexRow[]> { return node_statusCardIndex(this.node); }
 
-  stopTimers(): void {
+  /** Resolves once the contacts' card updates still waiting for their pace are shown. */
+  stopTimers(): Promise<void> {
     if (this.spareTimer) { clearTimeout(this.spareTimer); this.spareTimer = null; }
     for (const timer of this.reactionTimers.values()) clearTimeout(timer);
     this.reactionTimers.clear();
@@ -3178,7 +3203,7 @@ export class ChatOps {
     for (const restore of this.cardRestores.values()) clearTimeout(restore.timer);
     this.cardRestores.clear();
     this.reactions.stop();
-    this.cardEdits.stop();
+    return this.cardEdits.stop();
   }
 
   stopOutboxes(): Promise<PromiseSettledResult<void>[]> {

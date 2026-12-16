@@ -848,8 +848,9 @@ describe("GhostlyNode <-> Headless CLI Companion E2E catch-up, convergence, and 
     const stateAfter = node.getState();
     const groupViewAfter = stateAfter.groups.find((g) => g.id === groupId);
     expect(groupViewAfter?.lastPeerMessageAt).toBeGreaterThanOrEqual(catchUpStartedAt);
-    const storedGroups = await db.getGroups();
-    expect(storedGroups.find((g) => g.id === groupId)?.came?.peer).toBeGreaterThanOrEqual(catchUpStartedAt);
+    // A message writes the group's small row (`GroupLive.came`, `engine/groupRows.ts`), not its record: the next start reads it there.
+    const storedCame = (await db.getGroupLive()).get(groupId)?.came ?? (await db.getGroups()).find((g) => g.id === groupId)?.came;
+    expect(storedCame?.peer).toBeGreaterThanOrEqual(catchUpStartedAt);
     const aliceView = stateAfter.links.find((l) => l.id === chatId);
     expect(aliceView?.label).toBe("Alice (Synced)");
     expect(aliceView?.pin?.id).toBe("off_1");

@@ -7,11 +7,11 @@ import { groupPayLineId, groupPayNoteId } from "@ghostly/browser/shared/groupPay
 import { DEFAULT_IROH_RELAYS } from "@ghostly/browser/platform/irohWeb";
 import { FORWARD_MESSAGES, FORWARD_TARGETS } from "@ghostly/browser/engine/forwards";
 import { checkGuardedSize, findSecret, guardText, secretWords } from "./secretGuard";
-import { DESTRUCTIVE_CALLS, ENGINE_METHODS, ENGINE_PARAMS, ENGINE_READS, READ_PARAMS, engineParamsProblem } from "./engineMethods";
+import { DESTRUCTIVE_CALLS, ENGINE_METHODS, ENGINE_PARAMS, ENGINE_READS, READ_PARAMS, SECRET_RESULTS, engineParamsProblem, hideSecretFields } from "./engineMethods";
 import { asCliError, CliError, shownRelay, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
 import {
-  bool, chatNow, chatOf, chatOrGroup, dhtOnly, findChatOrGroup, findGroup, groupById, groupCalled, groupNameOf, groupOf, groupPrefixed, inCall, inviteTaken, keptForJoin, list, messageOf, noMessage, nobodyJoined, node, notInYet, notInYetError, num, oneOf, oneShotWaits, onlyKeys, settingsOf, sharedGroupIds, shownName, sinceSeq, somebodyJoined, startNamedChats as startChats, state, str, transportOffered, waitForChat, waitForState,
+  bool, chatNow, chatOf, chatOrGroup, dhtOnly, findChatOrGroup, findGroup, groupById, groupCalled, groupNameOf, groupOf, groupPrefixed, groupsNotChat, inCall, inviteTaken, keptForJoin, list, messageOf, noMessage, nobodyJoined, node, notInYet, notInYetError, num, oneOf, oneShotWaits, onlyKeys, settingsOf, sharedGroupIds, shownName, sinceSeq, somebodyJoined, startNamedChats as startChats, state, str, transportOffered, waitForChat, waitForState,
   type ApiContext, type CallScope, type Lookup, type Method, type Params, type RefPlace,
 } from "./apiKit";
 import { FILE_METHODS, fileKept, waitForFile } from "./files";
@@ -164,20 +164,21 @@ const codePoints = (text: string, index: number) => [...text.slice(0, index)].le
 const NAME_CHAR = String.raw`[\p{L}\p{M}\p{N}_]`;
 
 /**
- * Where `@name` first stands in `text`, without regard to case, or null. `whole`: only where no name character
- * follows it, so `@Al` is not the start of `@Alice`. The regex's case folding keeps each character's length, so the
- * match is a place in the text as written: one found in `text.toLowerCase()` came a character late after a letter
- * that lowercases longer ("İ").
+ * Where `@name` first stands whole in `text` (no name character after it, so `@Al` is not the start of `@Alice`),
+ * without regard to case, or null. The regex's case folding keeps each character's length, so the match is a place
+ * in the text as written: one found in `text.toLowerCase()` came a character late after a letter that lowercases
+ * longer ("İ").
  */
-function mentionIn(text: string, name: string, whole: boolean): RegExpExecArray | null {
+function mentionIn(text: string, name: string): RegExpExecArray | null {
   const literal = name.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
-  return new RegExp(`@${literal}${whole ? `(?!${NAME_CHAR})` : ""}`, "iu").exec(text);
+  return new RegExp(`@${literal}(?!${NAME_CHAR})`, "iu").exec(text);
 }
 
 /**
  * Mentions for a group message: each ref (a member key, a unique prefix of one, a member's name, or `everyone`) must
- * be written in the text as `@<name>` (or `@<key>`, `@<key prefix>`, `@everyone`); the first such place that stands
- * whole is the mention (with none whole, the first place one starts a longer word, as before). A ref
+ * be written whole in the text as `@<name>` (or `@<key>`, `@<key prefix>`, `@everyone`); the first such place is the
+ * mention. Only the start of a longer word (`@Alice` for `Al`, `@Allan` for `all`) is not written: refused, where
+ * before the mention went on it. A ref
  * more than one member answers to, none does, or this profile itself (`myName`: reads its own name, only for a ref no
  * member answers to) is refused as `group remove` refuses it: before, its own name was "No member", and two members
  * of one name gave no key. `groupRef`: the group as the command named it, for the refusal's hint. A ref given twice is
@@ -201,12 +202,22 @@ export function mentionsFor(text: string, given: readonly string[], group: Group
       key = matches[0].key;
       spelled = [matches[0].nick?.trim(), ref, key, key.slice(0, 8)].filter((s): s is string => !!s);
     }
-    const first = (whole: boolean) => spelled.map((name) => mentionIn(text, name, whole)).find((m) => m !== null);
-    const found = first(true) ?? first(false);
+    const found = spelled.map((name) => mentionIn(text, name)).find((m) => m !== null);
     if (!found) throw new CliError("bad_request", `Write @${spelled[0]} in the text to mention ${ref}`);
     out.push({ k: key, o: codePoints(text, found.index), l: [...found[0]].length });
   }
   return out;
+}
+
+/**
+ * `--mention everyone` is the private group's admin's only, and a community has none (WISP 902 § Mentions, "Everyone";
+ * 903 § No everyone): the engine drops anyone else's `*`, so the message went out mentioning nobody while the answer
+ * said `sent: true`, and a bot paging the group believed it had.
+ */
+function everyoneRefused(group: GroupView, refs: readonly string[]): void {
+  if (!refs.some((ref) => ref === "everyone" || ref === MENTION_EVERYONE)) return;
+  if (group.profile === "community") throw new CliError("refused", "A community has no @everyone: mention members one at a time (--mention <member>)");
+  if (!group.isAdmin) throw new CliError("refused", "Only the group's admin mentions everyone: mention members by name (--mention <member>)");
 }
 
 /** Per host: stops watching the invite it marked as the chat on screen. */
@@ -328,6 +339,19 @@ const NO_ROOM: Record<string, string> = {
 const JOIN_STOPS = new Set(["replaced", ...Object.keys(NO_ROOM)]);
 /** How long a one-shot `group join` waits to be let in: as long as a one-shot `invite join` waits to pair. */
 const ONE_SHOT_JOIN_S = 60;
+/**
+ * The first pairing's stages that outlast a joiner leaving: the inviter took its knock (its answer, or its own offer), or
+ * the chat is on the DHT, whose first-contact envelope an inviter away takes once it is back (it paired 0.2 s after).
+ */
+const INVITER_ANSWERED = new Set(["answering", "connecting", "live", "on-dht"]);
+/**
+ * Whether a joiner may leave: the inviter answered its knock, or no first pairing is under way (the chat paired before:
+ * the same invite joined again). Not `chat wait --until paired`: a joiner keeps the inviter's key from the invite, so a
+ * one-shot that waited on it left a second after its knock, its goodbye replaced the knock on the relays before the
+ * inviter read it, and the inviter's chat stayed `waiting` for good, even with the inviter online.
+ */
+export const inviterAnswered = (link: LinkView): boolean =>
+  isLive(link) || !link.pairingProgress || INVITER_ANSWERED.has(link.pairingProgress.stage);
 /** A replaced link never lets it in: the next step is a new link, not a daemon. */
 const REPLACED = "This link was replaced or turned off: ask someone in the group for the current link, then ghostly group join <link>";
 
@@ -495,7 +519,7 @@ const METHODS: Record<string, Method> = {
       version: ctx.version, profile: ctx.runtime.paths.name, mode: ctx.mode, pid: process.pid,
       online: s.settings.online, name: s.settings.nick || null, webrtc: ctx.runtime.webrtc, calls: ctx.runtime.callsUnavailable === null,
       chats: s.links.length, live: s.links.filter(isLive).length, groups: s.groups.length,
-      discovery: { protocol: s.transport.protocol, relays: s.transport.relays, ...(seen && { health: seen.relays, via: seen.path?.via ?? null }) },
+      discovery: { protocol: s.transport.protocol, relays: s.transport.relays, ...(seen && { health: seen.relays.map(({ refused: _refused, ...health }) => health), via: seen.path?.via ?? null }) },
       events: { lastSeq: ctx.hub.lastSeq },
       // A listen running the profile: `daemon stop` and `restart` end it too, as their answers say.
       ...(ctx.listen && { listen: true }),
@@ -510,7 +534,9 @@ const METHODS: Record<string, Method> = {
    * at once on a live session, else on each chat's next one. A new one replaces the one before, whole.
    */
   async "status.get"(ctx) {
-    return statusJson(node(ctx).getOwnStatus().status);
+    const own = node(ctx).getOwnStatus();
+    // The presence contacts see (`settings set daemonPresence true`, said only by a daemon), null when none is said.
+    return { ...statusJson(own.status), presence: own.sharePresence ? own.presence ?? null : null };
   },
   async "status.set"(ctx, params) {
     const until = params.until === undefined ? undefined : num(params, "until", 0, { min: 1, whole: true });
@@ -651,7 +677,12 @@ const METHODS: Record<string, Method> = {
     }
     if (label) await node(ctx).renameLink({ linkId, label });
     showUntilPaired(ctx, linkId);
-    return { chat: linkId };
+    if (ctx.mode !== "one-shot") return { chat: linkId };
+    // A one-shot's knock goes only while it runs, so it waits for the inviter, as a one-shot `group join` waits to be let in.
+    const link = await waitForChat(ctx, linkId, (now) => (now && inviterAnswered(now) ? now : undefined), ONE_SHOT_JOIN_S * 1000, `the inviter's app to answer chat ${linkId}`)
+      .catch((error: unknown) => { if (error instanceof CliError && error.code === "timeout") return undefined; throw error; });
+    const now = link ?? state(ctx).links.find((l) => l.id === linkId);
+    return { chat: linkId, paired: !!link, stage: now?.pairingProgress?.stage ?? null };
   },
 
   async "chat.list"(ctx, params) {
@@ -984,8 +1015,9 @@ const METHODS: Record<string, Method> = {
     if (bool(params, "everyone")) {
       const target = chatOrGroup(ctx, str(params, "chat", true));
       // A one-shot leaves once its command is done, and the removal with it: by default it stays until the contact has it,
-      // or in a group (no receipts) until a member's edge took it.
-      const wait = oneOf(params, "wait", ["none", "confirmed", "sent"] as const, ctx.mode !== "one-shot" ? "none" : target.group ? "sent" : "confirmed");
+      // or in a group (no receipts) until a member's edge took it. Not on a chat nobody joined yet (`oneShotWaits`): it sat
+      // its whole 30 s there, then failed `timeout`, though the removal is kept and goes once they join.
+      const wait = oneOf(params, "wait", ["none", "confirmed", "sent"] as const, ctx.mode !== "one-shot" ? "none" : target.group ? "sent" : oneShotWaits(ctx, target.linkId) ? "confirmed" : "none");
       if (target.group && wait === "confirmed") throw new CliError("bad_request", "A group has no receipts: --wait confirmed is for a chat (--wait sent waits until a member's edge took it)");
       if (!target.group && wait === "sent") throw new CliError("bad_request", "--wait sent is for a group: a chat's removal waits with --wait confirmed");
       const ms = num(params, "timeout", 30, { min: 1, max: 3600 }) * 1000;
@@ -1026,7 +1058,8 @@ const METHODS: Record<string, Method> = {
         return { group: target.id, messageId: message.id, deleted: message.id, everyone: true, sent: edges > 0, edges, ...purged };
       }
       if (wait === "confirmed") await goneHere(() => waitForRemoval(ctx, target.linkId, message.id, ms, () => removalWaitsLive(ctx, target.linkId, str(params, "chat", true))));
-      return { chat: target.id, messageId: message.id, deleted: message.id, everyone: true, confirmed: !node(ctx).removalPending({ linkId: target.linkId, messageId: message.id }), ...purged };
+      const confirmed = !node(ctx).removalPending({ linkId: target.linkId, messageId: message.id });
+      return { chat: target.id, messageId: message.id, deleted: message.id, everyone: true, confirmed, ...purged, ...(!confirmed && keptForJoin(ctx, target.linkId, "the removal")) };
     }
     // A group's message is deleted for everyone only (the apps forget none on one device): a group named without the
     // flag says so, with the command that takes it, not "No chat".
@@ -1040,10 +1073,11 @@ const METHODS: Record<string, Method> = {
       link = notAGroup(ctx, params, () => chatOf(ctx, params), (shown, id) => `ghostly message delete ${id === undefined || (groupPrefixed(typed) === null && reachesGroup(typed)) ? shown : shellWord(groupPrefixed(typed) === null ? `group:${typed}` : typed, `group:${id}`)} ${ref === "<message>" ? ref : shellWord(ref, "<message>")} --everyone${purge ? " --purge" : ""}${byItsId(id)}`);
     } catch (error) {
       // Another member's message: only its author deletes it, so the `--everyone` offered was then refused as not mine,
-      // a second command to learn it cannot be deleted at all. A history that cannot be read keeps that hint.
+      // a second command to learn it cannot be deleted at all. A history that cannot be read keeps that hint. `refused`
+      // (exit 1), as `--everyone` and `group edit` answer it: not_found (exit 3) read as a message that is not there.
       const group = error instanceof CliError ? error.details?.group : undefined;
       const theirs = typeof group === "string" && ref !== "<message>" ? await messageOf(ctx, `group:${group}`, ref).catch(() => undefined) : undefined;
-      if (theirs && theirs.sender !== "me") throw new CliError("not_found", `${shownValue(typed)} is a group, and ${shownValue(ref)} is another member's message in it: only its author deletes a group's message, for everyone`, { group });
+      if (theirs && theirs.sender !== "me") throw new CliError("refused", `${shownValue(typed)} is a group, and ${shownValue(ref)} is another member's message in it: only its author deletes a group's message, for everyone`, { group });
       throw error;
     }
     const messageId = str(params, "message", true);
@@ -1152,6 +1186,11 @@ const METHODS: Record<string, Method> = {
     const ms = num(params, "timeout", 60, { min: 1, max: 86_400 }) * 1000;
     // The chat as the person named it, as the waiting notice says it (waitNotice.ts): its id read as another chat.
     const ref = str(params, "chat", true);
+    // Waiting for the chat to go live is wanting it now, as opening it or writing to it is: one still waiting its turn
+    // to resume after a restart (`ResumeTurns`, a few chats at a time) starts at once, ahead of the line, and the others
+    // keep their order. Asked once, here; the wait then only waits, to its timeout. Only a chat in that line moves:
+    // never one on DHT only or held, nor any while offline. One live already has nothing to ask.
+    if (until === "live" && !isLive(chatNow(ctx, link.id))) node(ctx).resumeTurns.now(link.id);
     const view = await waitForChat(ctx, link.id, (now) => {
       if (!now) throw new CliError("not_found", `Chat ${link.id} was removed`);
       // Live: a session that exists now, never one remembered from the last run (`isLive`). Paired: the contact's key
@@ -1232,6 +1271,7 @@ const METHODS: Record<string, Method> = {
       const secret = findSecret(text);
       if (secret) throw new CliError("confirm", `The text looks like ${secretWords(secret)}; send it with --force if you mean to`, { kind: secret.kind });
     }
+    everyoneRefused(group, list(params, "mentions"));
     const mentions = mentionsFor(text, list(params, "mentions"), group, () => settingsOf(ctx).nick, str(params, "group", true));
     const replyTo = str(params, "reply");
     const wait = oneOf(params, "wait", ["none", "sent"] as const, "none");
@@ -1267,6 +1307,7 @@ const METHODS: Record<string, Method> = {
       const secret = findSecret(text);
       if (secret) throw new CliError("confirm", `The text looks like ${secretWords(secret)}; edit with --force if you mean to`, { kind: secret.kind });
     }
+    everyoneRefused(group, list(params, "mentions"));
     const mentions = mentionsFor(text, list(params, "mentions"), group, () => settingsOf(ctx).nick, str(params, "group", true));
     const wait = oneOf(params, "wait", ["none", "sent"] as const, "none");
     const ms = num(params, "timeout", 30, { min: 1, max: 3600 }) * 1000;
@@ -1352,7 +1393,16 @@ const METHODS: Record<string, Method> = {
     // Nothing to accept, said with why: before, a community this profile is in or was removed from answered done, exit
     // 0 (the engine's knock again does nothing there), and a private group "No invitation to accept".
     if (!group.invitation) throw new CliError("refused", `${outOf(group) ?? `You are in ${group.name} already`}: there is no invitation to accept`);
+    if (group.invitation.takenBack) {
+      const id = shellWord(str(params, "group", true), group.id);
+      throw new CliError("refused", `Its invitation to ${groupCalled(group)} was taken back: ghostly group decline ${id} drops it`);
+    }
+    if (group.invitation.viaLink && group.invitation.stage === "replaced") {
+      const id = shellWord(str(params, "group", true), group.id);
+      throw new CliError("refused", `${REPLACED}, or ghostly group decline ${id} ${group.status ? "stops it" : "drops it"}`);
+    }
     await node(ctx).acceptGroupInvitation({ groupId: group.id });
+    if (ctx.mode === "one-shot" && group.invitation.viaLink) return letIn(ctx, group.id, "", undefined);
     return { group: group.id };
   },
   async "group.decline"(ctx, params) {
@@ -1390,6 +1440,9 @@ const METHODS: Record<string, Method> = {
     }
     const deletes = DESTRUCTIVE_CALLS.get(method);
     if (deletes && !bool(params, "yes")) throw new CliError("confirm", `${method} ${deletes}; pass --yes (yes: true over the socket) to go on`);
+    // README § Secrets holds for a bot on the socket as for `ghostly engine`: a reply it logs keeps no seed or invite.
+    const showSecret = bool(params, "showSecret");
+    if (SECRET_RESULTS.has(method) && !showSecret) throw new CliError("confirm", `${method} answers with secrets: pass --show-secret (showSecret: true over the socket) to see them`);
     if (method === "clearProfileData") return clearProfile(ctx, bool(params, "force"));
     // A call given less than it takes failed with JavaScript's own TypeError, or did nothing and answered null.
     const takes = ENGINE_PARAMS[method] ?? READ_PARAMS[method];
@@ -1407,7 +1460,7 @@ const METHODS: Record<string, Method> = {
     }
     if (args && ENGINE_SENDS.has(method) && !bool(params, "force")) await guardEngineSend(ctx, method, args);
     if (method === "getMessages") return node(ctx).getMessages(str(args ?? {}, "linkId", true));
-    if (method === "getState") return state(ctx);
+    if (method === "getState") return showSecret ? state(ctx) : hideStateSecrets(state(ctx));
     // Someone chose the chat on screen: an invite's mark no longer clears it.
     if (method === "setActiveLink") inviteShown.get(ctx)?.();
     // A one-shot ends with its answer: its delete waits until the message is gone, as `message delete`'s does.
@@ -1431,7 +1484,7 @@ const METHODS: Record<string, Method> = {
       }
       // A contact blocked mid-call: its hang-up is not heard any more, so the call ends here (`endBlocked`).
       if (method === "setContactBlocked" && args?.blocked === true) await ctx.calls.endBlocked();
-      return result;
+      return hideSecretFields(method, result, showSecret);
     } catch (error) {
       // A value of the wrong kind (a number for a text, a missing key of a typed object) ends as JavaScript reading what is
       // not there. Not every TypeError: Node's `fetch failed` is the network.
@@ -1681,17 +1734,19 @@ function chatNotGroupLink(ctx: ApiContext, params: Params) {
  * the form `pin` and `saved` take, is that group too (it read "No chat" before). A name no chat and no group has stays
  * the chat's error. A name more than one group has says so too, with no `id` for `hint` (`shown` is `<group>`): the
  * group to name is one of theirs, by its id (`ghostly group list`, and `details.matches`, as `findGroup` gives them).
+ * That one is `bad_request` (exit 1), as every group command and `noChat` refuse it: it was `not_found` here and
+ * `bad_request` there for the same name.
  */
 function notAGroup<T>(ctx: ApiContext, params: Params, chat: () => T, hint: (shown: string, id?: string) => string): T {
   try { return chat(); } catch (error) {
-    if (!(error instanceof CliError) || error.code !== "not_found") throw error;
+    if (!(error instanceof CliError) || (error.code !== "not_found" && !groupsNotChat(error))) throw error;
     const ref = str(params, "chat", true);
     const named = groupPrefixed(ref) ?? ref;
     let group: GroupView;
     try { group = findGroup(state(ctx).groups, named); } catch (inner) {
       // A name two groups share is still a group's (it read `No chat`): the hint, with no one group's id to name.
       const shared = sharedGroupIds(inner);
-      if (shared) throw new CliError("not_found", `${shownValue(ref)} names more than one group, not a chat: ${hint("<group>")}`, { matches: shared });
+      if (shared) throw new CliError("bad_request", `${shownValue(ref)} names more than one group, not a chat: ${hint("<group>")}`, { matches: shared });
       throw error;
     }
     const shown = shellWord(named, group.id);
@@ -1741,10 +1796,12 @@ function editRefusalWords(error: string, ref: string, place: RefPlace): string {
  * `message delete --everyone` given no message of mine. It said "No message … of yours" for all of them, as if one of
  * mine deleted already were the contact's: another's message says whose it is (in a chat, with the delete that takes
  * it off this device), one of mine deleted already says so (the chat's deleted ids), and any other is not here.
+ * Another's is `refused` (exit 1), as `edit` refuses it: it was `not_found` (exit 3), so one `case $?` could not take
+ * both, and a message that is there read as one that is not.
  */
 function deleteNotMine(ctx: ApiContext, target: { linkId: string; group: boolean }, ref: string, theirs: StoredMessage | undefined, place: RefPlace, purge: boolean): CliError {
-  if (theirs && target.group) return new CliError("not_found", `${shownValue(ref)} is another member's message: only its author deletes a group's message, for everyone`);
-  if (theirs) return new CliError("not_found", `${shownValue(ref)} is the contact's message: only your own messages are deleted for everyone (ghostly message delete ${shellWord(place.ref, "<chat>")} ${shellWord(theirs.id, "<message>")}${purge ? " --purge" : ""} deletes it on this device)`);
+  if (theirs && target.group) return new CliError("refused", `${shownValue(ref)} is another member's message: only its author deletes a group's message, for everyone`);
+  if (theirs) return new CliError("refused", `${shownValue(ref)} is the contact's message: only your own messages are deleted for everyone (ghostly message delete ${shellWord(place.ref, "<chat>")} ${shellWord(theirs.id, "<message>")}${purge ? " --purge" : ""} deletes it on this device)`);
   const deleted = !target.group && node(ctx).deletedIdsOf(target.linkId).includes(ref);
   return noMessage(ref, place, deleted ? { tail: ": it was deleted already" } : {});
 }

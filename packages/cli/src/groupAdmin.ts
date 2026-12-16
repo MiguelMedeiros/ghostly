@@ -1,13 +1,14 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { MAX_AVATAR_LENGTH, MAX_AVATAR_SIDE, MAX_GROUP_CALL_SFU, NO_PICTURE_METADATA, groupCallSfu, sanitizeAvatar, stripPictureMetadata } from "@ghostly/core";
+import { MAX_AVATAR_LENGTH, MAX_AVATAR_SIDE, MAX_GROUP_CALL_SFU, NO_PICTURE_METADATA, sanitizeAvatar, stripPictureMetadata } from "@ghostly/core";
 import type { GroupView } from "@ghostly/browser/shared/types";
 import { bool, contactKeyOf, groupById, groupNameOf, groupOf, node, nobodyJoined, notInYet, num, oneOf, ownChatOf, settingsOf, str, type ApiContext, type Method, type Params } from "./apiKit";
+import { callNodeProblem } from "./callNode";
 import { CliError, localFileError, shownRelay, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
 import { guardText } from "./secretGuard";
 import { groupJson } from "./views";
-import { outOf, waitForLinkTaken } from "./waits";
+import { outOf, waitForGroupChange, waitForLinkTaken } from "./waits";
 
 /**
  * Group administration and pictures (WISP 1100, phase 3): what the app's group menu and profile screen do. The
@@ -117,20 +118,15 @@ async function picture(params: Params): Promise<string | null> {
  * origin, and an origin past the limit is told the limit: before, both were told of a path, query or `/` it may not have.
  */
 function callNode(raw: string, ref: string, groupId: string): string {
-  const sfu = groupCallSfu(raw);
-  if (sfu) return sfu;
-  let origin: string | undefined;
-  try {
-    const url = new URL(raw);
-    if (url.protocol === "https:") origin = url.origin;
-  } catch { /* no URL at all */ }
+  const wrong = callNodeProblem(raw);
+  if (!wrong) return raw;
   // Said without its credentials (`user:password@`, `?token=`) and described when long (agents#8585).
   // An address `shownRelay` cuts (`…`) is described by its length as given, not the cut's.
   const shown = shownRelay(raw);
   const quoted = shown.endsWith("…") && raw.length > 40 ? `(a ${raw.length}-character word)` : shownValue(shown);
-  if (!origin) throw new CliError("bad_request", `${quoted} is not an https origin: a call node is like https://call.example.com`);
-  if (origin.length > MAX_GROUP_CALL_SFU) throw new CliError("bad_request", `${quoted} is too long: a call node is an https origin of at most ${MAX_GROUP_CALL_SFU} characters`);
-  throw new CliError("bad_request", `${quoted} is not in its one spelling (lower case, no default port, path, query or trailing /): ghostly group call ${shellWord(ref, groupId)} --sfu ${origin}`);
+  if (wrong.problem === "origin") throw new CliError("bad_request", `${quoted} is not an https origin: a call node is like https://call.example.com`);
+  if (wrong.problem === "long") throw new CliError("bad_request", `${quoted} is too long: a call node is an https origin of at most ${MAX_GROUP_CALL_SFU} characters`);
+  throw new CliError("bad_request", `${quoted} is not in its one spelling (lower case, no default port, path, query or trailing /): ghostly group call ${shellWord(ref, groupId)} --sfu ${wrong.origin}`);
 }
 
 /**
@@ -225,9 +221,9 @@ export const GROUP_ADMIN_METHODS: Record<string, Method> = {
     // Refused here as `group call` refuses a private group: the engine's refusal came out as `engine`, read as a fault.
     if (group.profile === "community") throw new CliError("refused", `${group.name} is a community: it chooses its hubs by itself; group hub is for a private group past 16 members`);
     adminOnly(group, "Only the admin can choose the group's hubs");
-    const role = str(params, "role") ?? "auto";
-    if (!["pin", "exclude", "auto"].includes(role)) throw new CliError("bad_request", "role is pin, exclude or auto");
-    await node(ctx).setGroupHub({ groupId: group.id, key: member(ctx, group, params, role === "pin").key, role: role === "auto" ? null : role as "pin" | "exclude" });
+    // Left out is auto; given empty (an unset variable in a script) is refused, never read as left out and so as auto.
+    const role = oneOf(params, "role", ["pin", "exclude", "auto"] as const, "auto");
+    await node(ctx).setGroupHub({ groupId: group.id, key: member(ctx, group, params, role === "pin").key, role: role === "auto" ? null : role });
     return view(ctx, group.id, params);
   },
   async "group.rename"(ctx, params) {
@@ -235,8 +231,17 @@ export const GROUP_ADMIN_METHODS: Record<string, Method> = {
     const name = groupNameOf(params);
     // Every member reads it, and a community's anyone who opens its link (docs/CLI.md § Safety).
     guardText(name, bool(params, "force"), "group's name", "rename it");
+    const wait = oneOf(params, "wait", ["none", "sent"] as const, ctx.mode === "one-shot" ? "sent" : "none");
+    const ms = num(params, "timeout", 30, { min: 1, max: 3600 }) * 1000;
     await node(ctx).renameGroup({ groupId: group.id, name });
-    return view(ctx, group.id, params);
+    // A private group's members hear it over the edges, which a one-shot opens only now: `wait: sent` (its default) stays
+    // until one took it, or it left before any did. A community's hubs carry it.
+    if (group.profile !== "mesh") return view(ctx, group.id, params);
+    // The name it has already: no new statement goes, so no edge would ever take one, and the wait timed out (exit 4)
+    // where a script renaming on every run had its answer at once.
+    if (name === group.name) return { ...view(ctx, group.id, params), sent: false, edges: 0, unchanged: true };
+    const edges = wait === "sent" ? await waitForGroupChange(ctx, group.id, "meta", ms) : node(ctx).groupChangeTaken({ groupId: group.id, change: "meta" });
+    return { ...view(ctx, group.id, params), sent: edges > 0, edges };
   },
   async "group.rotate"(ctx, params) {
     const group = joined(ctx, params);
