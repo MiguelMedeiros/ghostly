@@ -351,6 +351,22 @@ describe("Pkarr relay validation helpers (infra/services/pkarr-relay)", () => {
     expect(now()).toBe(wall);
   });
 
+  it("does not start the carry span on a lag under a millisecond, so a later step back is still carried", () => {
+    // Date.now() counts whole milliseconds and performance.now() has a fraction: a PUT reads the clock twice in the
+    // same millisecond, and the second reading is a fraction behind the carried one.
+    let t = 1_750_000_000_000.3;
+    let shift = 0;
+    const now = forwardWallClock(() => Math.floor(t + shift), () => t - 1_749_999_000_000);
+    now();
+    t += 0.2;
+    now();
+    t += 15 * 60_000;
+    const before = Math.floor(t);
+    t += 1_000;
+    shift = -60 * 60_000;
+    expect(now()).toBeGreaterThanOrEqual(before + 1_000 - 1);
+  });
+
   it("enforces monotonic timestamps with future-skew protection", () => {
     const nowMs = 1_750_000_000_000;
     const base = { seq: BigInt(nowMs) * 1000n, payload: Buffer.from("a") };

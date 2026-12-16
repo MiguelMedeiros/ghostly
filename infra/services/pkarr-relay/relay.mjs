@@ -25,14 +25,17 @@ export const WALL_CLOCK_CARRY_MAX_MS = 10 * 60_000
 export function forwardWallClock (wallNow = () => Date.now(), monoNow = monotonicNow, maxCarryMs = WALL_CLOCK_CARRY_MAX_MS) {
   let wall = wallNow()
   let mono = monoNow()
-  // The monotonic time of the first reading that found the host behind the carried one, or -1 while it is not.
+  // The monotonic time of the first reading that found the host stepped back behind the carried one, or -1 while it
+  // is not. A lag under a second is not a step: Date.now() counts whole milliseconds while the monotonic clock has a
+  // fraction, so a second reading in the same millisecond is always a little behind the carried one.
   let behindSince = -1
   return () => {
     const nowWall = wallNow()
     const nowMono = monoNow()
     const carried = wall + Math.max(0, nowMono - mono)
-    if (nowWall < carried && behindSince < 0) behindSince = nowMono
-    if (nowWall >= carried || nowMono - behindSince >= maxCarryMs) {
+    if (nowWall >= carried - 1_000) behindSince = -1
+    else if (behindSince < 0) behindSince = nowMono
+    if (nowWall >= carried || (behindSince >= 0 && nowMono - behindSince >= maxCarryMs)) {
       wall = nowWall
       mono = nowMono
       behindSince = -1
