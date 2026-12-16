@@ -1200,7 +1200,7 @@ html[data-standalone="true"] {
    Protected Payment's bar or its Restore pill (`escrow-bar`), unless the keyboard is for a field in its open card. */
 @media (pointer: coarse) and (max-height: 500px) {
   html[data-keyboard="true"] .pinned-bar,
-  html[data-keyboard="true"] .chat-banner,
+  html[data-keyboard="true"] .chat-banner { display: none; }
   html[data-keyboard="true"] .escrow-bar:not(:focus-within) { display: none; }
   html[data-keyboard="true"] .composer-quote { margin-bottom: 4px; }
   html[data-keyboard="true"] .composer-quote .quote-body { flex-direction: row; align-items: baseline; gap: 6px; padding-block: 2px; }
