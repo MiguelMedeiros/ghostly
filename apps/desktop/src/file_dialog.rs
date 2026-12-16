@@ -82,4 +82,49 @@ mod tests {
         assert!(failed.join().is_err());
         assert!(dialogs.open().is_some(), "a dialog after one that failed");
     }
+
+    /// Both commands take the one `DIALOGS` (in one test, as it is one for the whole app): with a dialog up, a Save
+    /// answers cancelled and an app's pick too fast, before asking the dialog plugin for anything. The mock app has no
+    /// dialog plugin, so a command that reached `app.dialog()` panics here.
+    #[test]
+    fn a_save_or_a_pick_while_a_dialog_is_up_opens_none() {
+        use crate::file_store::{file_bytes_save, FileStore};
+        use crate::linked_files::{linked_files_pick, LinkedFiles};
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+        const APP: &str = "ybndrfg8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1u/cinema";
+        const PICK: &str = "TdXg7wqLsk2Rk0bYp1vZcA";
+        let dir = std::env::temp_dir().join(format!("ghostly-file-dialog-{}", std::process::id()));
+        let links = LinkedFiles::new(dir.join("linked"));
+        let app = mock_builder()
+            .manage(FileStore::new(dir.join("files")))
+            .manage(links.clone())
+            .build(mock_context(noop_assets()))
+            .expect("app");
+        let up = DIALOGS.open().expect("no dialog up yet");
+        let saved = tauri::async_runtime::block_on(file_bytes_save(
+            app.handle().clone(),
+            "ghostly-a".into(),
+            "chat-in-x".into(),
+            "report.pdf".into(),
+            Some("en".into()),
+        ));
+        assert_eq!(saved, Ok(false), "a second Save opens no second dialog");
+        let picked = tauri::async_runtime::block_on(linked_files_pick(
+            app.handle().clone(),
+            "ghostly".into(),
+            APP.into(),
+            PICK.into(),
+            "Cinema asks to read a folder".into(),
+            true,
+            Vec::new(),
+        ));
+        assert!(
+            picked.as_ref().unwrap_err().starts_with("too-fast: "),
+            "{picked:?}"
+        );
+        drop(up);
+        // The app's own pick hold went with the refusal: its next pick is not stuck behind a dialog never opened.
+        assert!(links.start_pick("ghostly", APP, PICK).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
