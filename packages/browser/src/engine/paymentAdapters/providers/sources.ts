@@ -149,7 +149,10 @@ export class ProviderSources<P extends Connectable> {
   private connecting?: Promise<void>;
   private timer?: ReturnType<typeof setTimeout>;
   private retry?: ReturnType<typeof setTimeout>;
-  /** Failed attempts in a row, and since when: what makes a failure sustained. */
+  /**
+   * Failed attempts in a row, and since when (`performance.now()`): what makes a failure sustained. On the wall clock,
+   * one set back kept a source that is down "Connecting…" until the clock caught up, its error never said.
+   */
   private failures = 0;
   private failingSince?: number;
   private seen?: SeenBalance;
@@ -299,9 +302,10 @@ export class ProviderSources<P extends Connectable> {
       if (this.stopped || error instanceof ModeChanged || signal.aborted) return;
       const now = Date.now();
       this.failures++;
-      this.failingSince ??= now;
+      const elapsed = performance.now();
+      this.failingSince ??= elapsed;
       const problem = sourceProblem(error);
-      const sustained = problem === "config" || (this.failures >= SUSTAINED_FAILURES && now - this.failingSince >= SUSTAINED_MS);
+      const sustained = problem === "config" || (this.failures >= SUSTAINED_FAILURES && elapsed - this.failingSince >= SUSTAINED_MS);
       const delay = (this.options.backoff ?? retryDelay)(this.failures);
       this.view = { ...this.idle(), status: sustained ? "error" : "connecting", error: `Could not connect to ${descriptor.label}: ${redact(error, secrets)}`, problem, failures: this.failures, retryAt: now + delay };
       this.options.changed();
