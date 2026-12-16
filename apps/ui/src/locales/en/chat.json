@@ -434,7 +434,7 @@
     "count": "{{current}} of {{total}}",
     "found": "{{position}}: {{name}}, {{text}}",
     "info": "Searches the messages and file names kept on this device. Nothing leaves it.",
-    "keys": "Enter: older match. Shift+Enter: newer. Alt+Enter: to the message found.",
+    "keys": "Enter: older match. Shift+Enter: newer. {{alt}}Enter: to the message found.",
     "newer": "Newer match (Shift+Enter)",
     "none": "No results",
     "older": "Older match (Enter)",
