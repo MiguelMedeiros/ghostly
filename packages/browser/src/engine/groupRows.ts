@@ -314,10 +314,17 @@ export class GroupRows {
     const state = group.community!, was = this.communities.get(group.id);
     const light = lightOf(group, was?.large ?? []), changed = JSON.stringify(light) !== was?.light;
     if (was && was.state.seqH === state.seqH && state.seq <= was.state.seq && was.key === communityKey(group) && (!changed || this.raw.putGroupLight)) {
-      await this.raw.putGroupLive!(group.id, communityLiveOf(group));
-      if (!changed) return;
-      await this.raw.putGroupLight!(group.id, { ...light, of: was.of });
-      was.light = JSON.stringify(light);
+      // Taken before the writes: a save while they are on their way compares with what they write, not with the row before.
+      const held = JSON.stringify(light);
+      if (changed) was.light = held;
+      try {
+        await this.raw.putGroupLive!(group.id, communityLiveOf(group));
+        if (changed) await this.raw.putGroupLight!(group.id, { ...light, of: was.of });
+      } catch (error) {
+        // Not kept: the next save writes their row again.
+        if (changed && was.light === held) was.light = "";
+        throw error;
+      }
       return;
     }
     // A copy: the session goes on changing the state it holds before it saves it. The record holds all of `LIGHT`, and

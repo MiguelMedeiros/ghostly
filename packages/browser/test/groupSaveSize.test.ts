@@ -468,7 +468,46 @@ describe("a community's saves", () => {
     await back.groups.load();
     expect(back.groups.record(id)!.reactionsLast).toBe(30);
     expect(back.groups.record(id)!.reactionShown, "the record's: the row is not what it went with").toBeUndefined();
+
+    // A delete for everyone still writes the record whole: its copy of the messages must lose the deleted text.
+    const whole = memory.counts.records;
+    back.groups.record(id)!.removedIds = ["ana:3"];
+    back.groups.saveGroupLight(id);
+    await back.groups.flush();
+    expect(memory.counts.records - whole, "a delete for everyone").toBe(1);
+    expect(memory.groups.get(id)!.removedIds).toEqual(["ana:3"]);
   }, 300_000);
+
+  it("two saves on their way at once, the second taking back the reaction line or the pin the first set: their row ends as the second says, after a start too", async () => {
+    const set = { reactionShown: { message: "m1", by: "ana", emoji: "👍", at: 1_001 }, pin: { id: "ana:7", by: "ana", at: 5 } };
+    for (const field of ["reactionShown", "pin"] as const) {
+      const memory = counted();
+      const now = engine(memory.store);
+      await now.groups.load();
+      const id = await now.groups.create("Ghosts", "community");
+      await now.groups.send(id, "hi");
+      await now.groups.flush();
+      // Their row's writes wait until both saves are on their way, as two frames handled at once.
+      const put = memory.store.putGroupLight!;
+      let open!: () => void;
+      const gate = new Promise<void>(resolve => { open = resolve; });
+      memory.store.putGroupLight = async (groupId, row) => { await gate; await put(groupId, row); };
+      const save = (now.groups as unknown as { store: GroupStore }).store;
+      const group = now.groups.record(id)!;
+      (group as Record<string, unknown>)[field] = set[field];
+      const first = save.putGroup(group);
+      delete group[field];
+      const second = save.putGroup(group);
+      open();
+      await Promise.all([first, second]);
+      await now.groups.flush();
+      expect(memory.light.get(id)?.[field], field).toBeUndefined();
+
+      const again = engine(memory.store);
+      await again.groups.load();
+      expect(again.groups.record(id)![field], field).toBeUndefined();
+    }
+  }, 60_000);
 
   it("started again, an app from before reading the record alone sends above every number used; back here, so does this one", async () => {
     const memory = counted();
