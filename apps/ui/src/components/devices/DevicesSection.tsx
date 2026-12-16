@@ -22,8 +22,13 @@ import { useFocusKept } from "../../hooks/useFocusKept";
 
 /** The refusals that come from this device's wallets (WISP 06 § Wallets). */
 const WALLET_REFUSALS = new Set<string>(["wallet", "loading", "mainnet", "expiry", "call"]);
-/** A move that stopped on the way, with the profile still here: Try again moves it. */
-const STOPPED = new Set<string>(["stalled", "dropped", "damaged", "failed"]);
+/** A move that stopped on the way, with the profile still here: Try again moves it (not a cancelled one). */
+const STOPPED = new Set<string>(["stalled", "dropped", "damaged", "failed", "cancelled"]);
+/**
+ * Cancelled on either device (Cancel here, Not now or Cancel there): said the same, as the engine view does not say which
+ * side, with no Try again: the device's row offers Move to.
+ */
+const CANCELLED = "cancelled";
 /**
  * A row's mark, gone when the page is under 10rem wide (a phone at 200 % text): it left the text a column narrower than
  * one word of the link's state ("● Connected"), which does not wrap and ran past the card. The name says the kind.
@@ -109,8 +114,9 @@ export function DevicesSection() {
     const at = document.activeElement;
     if (!at || at === document.body || !at.isConnected) runningBox.current?.focus({ preventScroll: true });
   }, [moveClosed, running, idle]);
-  // Those steps gone because the move stopped on its way (not a Cancel here): the stop is said, and a keyboard focus they
-  // had (their Cancel) goes to its row with Try again, not to the page. Not a move already stopped when the section opens.
+  // Those steps gone because the move stopped on its way: the stop is said, and a keyboard focus they had (their Cancel)
+  // goes to its row, not to the page. A Cancel here is said too, but its focus already went to the device's Move to (the
+  // row's effect runs first). Not a move already stopped when the section opens.
   const halted = thisActive && handoff?.role === "giver" && handoff.step === "failed" && !!handoff.failure && STOPPED.has(handoff.failure);
   const isRunning = !!running;
   const wasRunning = useRef(false);
@@ -242,7 +248,7 @@ export function DevicesSection() {
       {halted && haltedLabel && (
         <div ref={stoppedBox} tabIndex={-1} data-testid="handoff-stopped" className="focus:outline-none">
           <Row label={haltedLabel} hint={fillNames(nextOf(FAILURES[handoff.failure!], t), { device: haltedDevice })}>
-            <Button data-testid="handoff-try-again" onClick={() => setMoving({ key: handoff.key, name: haltedDevice })}>{t("devices.handoff.tryAgain")}</Button>
+            {handoff.failure !== CANCELLED && <Button data-testid="handoff-try-again" onClick={() => setMoving({ key: handoff.key, name: haltedDevice })}>{t("devices.handoff.tryAgain")}</Button>}
           </Row>
         </div>
       )}
