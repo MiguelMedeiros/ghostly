@@ -330,6 +330,27 @@ describe("Pkarr relay validation helpers (infra/services/pkarr-relay)", () => {
     expect(now()).toBe(wall + 60 * 60_000 + 1_000);
   });
 
+  it("carries a host clock set back after a long idle span from when it fell behind, not from the last reading", () => {
+    let wall = 1_750_000_000_000;
+    let mono = 5_000;
+    const now = forwardWallClock(() => wall, () => mono);
+    expect(now()).toBe(wall);
+    // No reading for 15 minutes, longer than the carry, then the host is set an hour back.
+    mono += 15 * 60_000;
+    wall += 15 * 60_000;
+    const before = wall;
+    mono += 1_000;
+    wall -= 60 * 60_000;
+    expect(now()).toBe(before + 1_000);
+    // Still carried just inside the span counted from that reading, the host's clock once it ends.
+    mono += WALL_CLOCK_CARRY_MAX_MS - 1;
+    wall += WALL_CLOCK_CARRY_MAX_MS - 1;
+    expect(now()).toBe(before + 1_000 + WALL_CLOCK_CARRY_MAX_MS - 1);
+    mono += 1;
+    wall += 1;
+    expect(now()).toBe(wall);
+  });
+
   it("enforces monotonic timestamps with future-skew protection", () => {
     const nowMs = 1_750_000_000_000;
     const base = { seq: BigInt(nowMs) * 1000n, payload: Buffer.from("a") };
