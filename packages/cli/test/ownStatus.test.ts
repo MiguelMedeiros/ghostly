@@ -68,10 +68,10 @@ describe("status set's line", () => {
   });
 });
 
-function fake(initial?: PersonStatus, presence?: { presence?: "active" | "idle"; sharePresence?: boolean }) {
+function fake(initial?: PersonStatus, presence?: { presence?: "active" | "idle"; sharePresence?: boolean; online?: boolean }) {
   let own = initial;
   const node = {
-    getState: () => ({ links: [], groups: [], settings: {}, transport: {} }) as unknown as EngineState,
+    getState: () => ({ links: [], groups: [], settings: { online: presence?.online ?? true }, transport: {} }) as unknown as EngineState,
     setOwnStatus: vi.fn(async ({ status }: { status: PersonStatus }) => { own = status; }),
     clearOwnStatus: vi.fn(async () => { own = undefined; }),
     getOwnStatus: vi.fn(() => ({ ...(own ? { status: own } : {}), ...(presence?.presence && { presence: presence.presence }), sharePresence: presence?.sharePresence ?? true })),
@@ -102,6 +102,8 @@ describe("the socket's status.set|clear|get", () => {
     expect(await callApi(fake(undefined, { presence: "idle" }).ctx, "status.get", {})).toEqual({ status: null, presence: "idle" });
     // A profile restored with "Share when I'm online" off says none, even from a daemon with daemonPresence on.
     expect(await callApi(fake(undefined, { presence: "active", sharePresence: false }).ctx, "status.get", {})).toEqual({ status: null, presence: null });
+    // Nor one offline (settings set online false): it has no session, and the engine's own `active` reached nobody.
+    expect(await callApi(fake(undefined, { presence: "active", online: false }).ctx, "status.get", {})).toEqual({ status: null, presence: null });
   });
 
   it("refuses a bad parameter as bad_request named by it, and a secret unless force", async () => {
@@ -180,6 +182,11 @@ describe("ghostly status set|clear|show", { timeout: 120_000 }, () => {
     ok(await ghostly(["--home", dir, "settings", "set", "daemonPresence", "false"]));
     expect(ok(await ghostly(["--home", dir, "status", "show"]))).toMatchObject({ presence: null });
     ok(await ghostly(["--home", dir, "settings", "set", "daemonPresence", "true"]));
+    // Offline (settings set online false) the daemon has no session with anyone: no contact sees its dot.
+    ok(await ghostly(["--home", dir, "settings", "set", "online", "false"]));
+    expect(ok(await ghostly(["--home", dir, "status", "show"]))).toMatchObject({ presence: null });
+    ok(await ghostly(["--home", dir, "settings", "set", "online", "true"]));
+    expect(ok(await ghostly(["--home", dir, "status", "show"]))).toMatchObject({ presence: "active" });
     await daemon.stop();
     // A one-shot never says it, daemonPresence on or not.
     expect(ok(await ghostly(["--home", dir, "status", "show"]))).toMatchObject({ status: { text: "On call", availability: "dnd" }, presence: null });
