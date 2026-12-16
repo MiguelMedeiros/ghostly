@@ -305,7 +305,7 @@ describe("revocations kept while the app is installed", () => {
     await expect(again.entry({ ref: v1.ref })).rejects.toThrow(/^revoked/);
   });
 
-  it("kept by an older build, only beside the installed list: a frame of that version already open is cut off", async () => {
+  it("kept by an older build, only beside the installed list: a frame of that version is cut off", async () => {
     const v1 = await bundle({ sources: [BUNDLE_URL] });
     net.put(BUNDLE_URL, v1.bytes);
     const store = apps(net);
@@ -315,8 +315,10 @@ describe("revocations kept while the app is installed", () => {
     await store.storageSet({ ref: v1.ref, digest: v1.digest, scope: "chat-1", key: "game", value: [1] });
     await wrap((await dbStore(STORES.settings, "readwrite")).put([[v1.ref, [await revocation(v1.ref, [v1.digest], "Leaked key")]]], APP_REVOCATIONS_KEY));
 
-    await expect(store.storageGet({ ref: v1.ref, digest: v1.digest, scope: "chat-1", key: "game" })).rejects.toThrow(/^stopped: /);
-    await expect(store.chatRunnable({ ref: v1.ref, digest: v1.digest })).rejects.toThrow(/^stopped: /);
+    // The engine that starts on that profile (only one runs it: what this one holds was read before the older build wrote).
+    const again = apps(net);
+    await expect(again.storageGet({ ref: v1.ref, digest: v1.digest, scope: "chat-1", key: "game" })).rejects.toThrow(/^stopped: /);
+    await expect(again.chatRunnable({ ref: v1.ref, digest: v1.digest })).rejects.toThrow(/^stopped: /);
   });
 });
 
@@ -420,6 +422,68 @@ describe("how many are kept", () => {
   }, 60_000);
 });
 
+describe("kept here while this engine holds them as read", () => {
+  /** An app's record as an older build left it: with `revocations` the profile's list beside it does not have. */
+  async function onRecordOnly(ref: string, revocations: unknown[]): Promise<void> {
+    const record = (await appRows()).find((r) => (r as { ref: string }).ref === ref) as Record<string, unknown>;
+    await wrap((await dbStore(STORES.apps, "readwrite")).put({ ...record, revocations }));
+  }
+
+  it("at an uninstall, from the record: a copy previewed after it is refused", async () => {
+    const v1 = await bundle();
+    net.put(BUNDLE_URL, v1.bytes);
+    const installer = apps(net);
+    await installer.preview({ url: BUNDLE_URL });
+    await installer.install({ digest: v1.digest, grant: ["chat"] });
+    await onRecordOnly(v1.ref, [await revocation(v1.ref, [v1.digest], "Leaked key")]);
+
+    const store = apps(net);
+    expect(await store.runCheck({ ref: v1.ref })).toEqual({ status: "revoked", reason: "Leaked key" });
+    await store.uninstall({ ref: v1.ref });
+    net.put(MIRROR_URL, v1.bytes);
+    expect((await store.preview({ url: MIRROR_URL })).run).toEqual({ status: "revoked", reason: "Leaked key" });
+  });
+
+  it("as the update check drops a waiting update revoked on the record: a copy of it previewed after is refused", async () => {
+    const v1 = await bundle({ sources: [BUNDLE_URL] });
+    net.put(BUNDLE_URL, v1.bytes);
+    const installer = apps(net);
+    await installer.preview({ url: BUNDLE_URL });
+    await installer.install({ digest: v1.digest, grant: ["chat"] });
+    const v2 = await bundle({ sequence: 2, permissions: ["chat", "name"], sources: [BUNDLE_URL] });
+    net.put(BUNDLE_URL, v2.bytes);
+    expect((await installer.checkUpdates())[0]!.outcome).toBe("ask");
+    await onRecordOnly(v1.ref, [await revocation(v1.ref, [v2.digest], "Leaked key")]);
+
+    const store = apps(net);
+    expect(await store.runCheck({ ref: v1.ref })).toEqual({ status: "ok" });
+    await store.checkUpdates();
+    expect((await store.list())[0]!.pending).toBeUndefined();
+    net.put(MIRROR_URL, v2.bytes);
+    expect((await store.preview({ url: MIRROR_URL })).run).toEqual({ status: "revoked", reason: "Leaked key" });
+  });
+
+  it("a running app's calls read them once, not at each call", async () => {
+    const v1 = await bundle();
+    net.put(BUNDLE_URL, v1.bytes);
+    const store = apps(net);
+    await store.preview({ url: BUNDLE_URL });
+    await store.install({ digest: v1.digest, grant: ["chat"] });
+    // The page reloaded: a new engine, the app opened again.
+    const again = apps(net);
+    const gets = vi.spyOn(IDBObjectStore.prototype, "get");
+    const { digest, ref } = v1;
+    try {
+      await again.entry({ ref });
+      await again.storageSet({ ref, digest, scope: "chat-1", key: "game", value: [1] });
+      for (let i = 0; i < 20; i++) await again.storageGet({ ref, digest, scope: "chat-1", key: "game" });
+      for (let i = 0; i < 20; i++) await again.file({ ref, digest, path: "index.html" });
+      for (let i = 0; i < 20; i++) await again.chatRunnable({ ref, digest });
+      expect(gets.mock.calls.filter(([key]) => key === APP_REVOCATIONS_KEY)).toHaveLength(1);
+    } finally { gets.mockRestore(); }
+  });
+});
+
 describe("what reading them costs", () => {
   it("an install screen and Install check only the kept revocations of the app shown, not every app's", async () => {
     // Four other apps of the publisher, each revoked twice, then uninstalled: their revocations are kept.
@@ -459,15 +523,17 @@ describe("what reading them costs", () => {
     const kept = [await revocation(installed[2]!.ref, [installed[2]!.digest], "Leaked key")];
     await wrap((await dbStore(STORES.settings, "readwrite")).put([[installed[2]!.ref, kept]], APP_REVOCATIONS_KEY));
 
+    // Kept by an older build: the engine that starts next reads them.
+    const again = apps(net);
     const gets = vi.spyOn(IDBObjectStore.prototype, "get");
-    const list = await store.list();
+    const list = await again.list();
     expect(gets.mock.calls.filter(([key]) => key === APP_REVOCATIONS_KEY)).toHaveLength(1);
     gets.mockRestore();
     // Each app is still judged with its own.
     expect(list.map((app) => app.run.status)).toEqual(["ok", "ok", "revoked", "ok"]);
   });
 
-  it("the update check judges every app's run with one read of them, not one more per app", async () => {
+  it("an update check after one that kept none judges every app with them as held, not read again", async () => {
     const store = apps(net);
     const installed = await Promise.all([0, 1, 2, 3].map((i) => bundle({ name: `app${i}` })));
     for (const [i, app] of installed.entries()) {
@@ -478,12 +544,14 @@ describe("what reading them costs", () => {
     const kept = [await revocation(installed[2]!.ref, [installed[2]!.digest], "Leaked key")];
     await wrap((await dbStore(STORES.settings, "readwrite")).put([[installed[2]!.ref, kept]], APP_REVOCATIONS_KEY));
 
-    // The second check of an Apps page visit finds nothing new and writes nothing.
-    await store.checkUpdates();
+    // Kept by an older build, read by the engine that starts next. The second check of an Apps page visit finds nothing
+    // new and writes nothing: they are held as read, not read again once per app as its check looks for an update and
+    // once more for every app's run (five here before).
+    const again = apps(net);
+    await again.checkUpdates();
     const gets = vi.spyOn(IDBObjectStore.prototype, "get");
-    const results = await store.checkUpdates();
-    // One per app as its check looks for an update, and one for every app's run: two per app before.
-    expect(gets.mock.calls.filter(([key]) => key === APP_REVOCATIONS_KEY)).toHaveLength(installed.length + 1);
+    const results = await again.checkUpdates();
+    expect(gets.mock.calls.filter(([key]) => key === APP_REVOCATIONS_KEY)).toHaveLength(0);
     gets.mockRestore();
     // Each app is still judged with its own.
     expect(results.map((r) => [r.ref, r.run.status])).toEqual(installed.map((app, i) => [app.ref, i === 2 ? "revoked" : "ok"]));
