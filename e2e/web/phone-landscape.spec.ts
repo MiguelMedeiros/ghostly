@@ -508,9 +508,10 @@ test("a phone on its side with the keyboard up: a group's Protected Payment bar 
     await iosKeyboard(page);
 
     await say(alice, "From alice 0");
-    await page.getByTestId("composer-more").click();
-    await page.getByTestId("composer-escrow").click();
-    const modal = page.getByTestId("create-escrow-modal");
+    // Bob proposes it, so the phone still has a role to join, and the card its payout field.
+    await bob.page.getByTestId("composer-more").click();
+    await bob.page.getByTestId("composer-escrow").click();
+    const modal = bob.page.getByTestId("create-escrow-modal");
     await modal.getByTestId("create-escrow-amount").fill("21000");
     await modal.getByTestId("create-escrow-terms").fill("Logo milestone");
     await modal.getByTestId("create-escrow-submit").click();
@@ -551,6 +552,20 @@ test("a phone on its side with the keyboard up: a group's Protected Payment bar 
         await expect(line).toBeVisible();
       }
     }
+
+    // A field in the bar's open card keeps the bar while the keyboard is up for it.
+    await page.getByTestId("active-escrow-restore-pill").click();
+    await expect(bar).toBeVisible();
+    await bar.getByTestId("active-escrow-toggle").click();
+    await bar.getByTestId("escrow-custom-payout-toggle").click();
+    const payout = bar.getByTestId("escrow-join-payout");
+    await payout.focus();
+    await keyboard(page, 240);
+    await expect(page.locator("html")).toHaveAttribute("data-keyboard", "true");
+    await expect(bar).toBeVisible();
+    await expect(payout).toBeVisible();
+    await keyboard(page, 0);
+    await payout.blur();
   } finally {
     await bot.stop();
   }
