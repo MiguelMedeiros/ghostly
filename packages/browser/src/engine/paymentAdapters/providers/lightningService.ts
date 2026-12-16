@@ -501,9 +501,12 @@ export class LightningService {
     }
   }
 
-  /** When the source is next asked about this open invoice of ours: at its pace, and not before the wait its silence earned. */
+  /**
+   * When the source is next asked about this open invoice of ours: at its pace, and not before the wait its silence
+   * earned (read through `due`, so a wait the device clock was set back across is over).
+   */
   private nextAsk(op: LightningOp, now: number): number {
-    return Math.max(this.invoiceAsk.at(op.paymentHash, 0), nextInvoiceAsk({
+    return Math.max(this.invoiceAsk.due(op.paymentHash, now) ? 0 : this.invoiceAsk.at(op.paymentHash, 0), nextInvoiceAsk({
       createdAt: op.createdAt,
       expiresAt: op.expiresAt,
       watchedUntil: this.watched.get(op.paymentHash),
