@@ -8,6 +8,10 @@
 
 New profiles get a Spark wallet through Breez in official builds. This release also improves chat reconnection and fixes issues with payments, linked devices and shared apps.
 
+### Security
+
+- Shared apps now apply the same protections across web and desktop views.
+
 ### For users
 
 **Wallets**
