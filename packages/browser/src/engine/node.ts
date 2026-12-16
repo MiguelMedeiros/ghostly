@@ -175,6 +175,15 @@ export class GhostlyNode implements EngineImplementation {
 
   readonly groupsRead = new Promise<void>((resolve) => { this.groupsLoadedNow = resolve; });
 
+  private chatsRestoredNow!: () => void;
+
+  /**
+   * Settles once `start` has restored the chats, before it starts their links (`startLinks`, in paced slices: seconds at
+   * hundreds of chats): the state lists every chat from then on, and a page may be sent it (`EngineServer.attach`'s
+   * `restored`). Rejects as `start` does when it fails first; a start that fails later still rejects `start`'s promise.
+   */
+  restored = new Promise<void>((resolve) => { this.chatsRestoredNow = resolve; });
+
   readonly feedbackStartedAt = Date.now();
 
   readonly feedbackIds = new Set<string>();
@@ -334,6 +343,8 @@ export class GhostlyNode implements EngineImplementation {
   start(): Promise<void> {
     const run = this.startNow();
     this.starting = run.then(() => true, () => false);
+    this.restored = Promise.race([this.restored, run]);
+    this.restored.catch(() => {});
     return run;
   }
 
@@ -385,6 +396,7 @@ export class GhostlyNode implements EngineImplementation {
       await this.chatOps.restoreChat(row);
     }
     this.transfersRestored = true;
+    this.chatsRestoredNow();
     await this.escrowOps.start().catch(() => {});
     this.walletOps.awaitingSoon();
     this.publicProfiles.start();
@@ -1338,4 +1350,5 @@ export class GhostlyNode implements EngineImplementation {
   escrowMarketPost(params: EscrowMarketPostRequest): Promise<EscrowMarketPostResult> { return this.escrowOps.escrowMarketPost(params); }
   escrowMarketList(params?: { linkId?: string; listingType?: PlsMarketListingType; search?: string }): Promise<PlsMarketListingFrame[]> { return this.escrowOps.escrowMarketList(params); }
   escrowMarketClose(params: { linkId: string; id: string }): Promise<EscrowMarketPostResult> { return this.escrowOps.escrowMarketClose(params); }
+  escrowCheckOwnerChat(rawOwner: string): Promise<void> { return this.escrowOps.escrowCheckOwnerChat(rawOwner); }
 }
