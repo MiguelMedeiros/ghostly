@@ -434,6 +434,7 @@
     "count": "{{current}} / {{total}}",
     "found": "{{position}}：{{name}}、{{text}}",
     "info": "このデバイスに保存されたメッセージとファイル名を検索します。外部には何も送信されません。",
+    "keys": "Enter: 古い結果。Shift+Enter: 新しい結果。Alt+Enter: 見つかったメッセージへ移動。",
     "newer": "新しい結果 (Shift+Enter)",
     "none": "結果なし",
     "older": "古い結果 (Enter)",
