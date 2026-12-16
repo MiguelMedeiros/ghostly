@@ -1,5 +1,6 @@
 import { groupMemberOfLink, groupPayLineId, groupPayTwin, myGroupKeys } from "@ghostly/browser/shared/groupPayNotes";
-import type { GroupPayNote, GroupView, LinkView, MessageFile, PaymentView, PinView, StoredMessage } from "@ghostly/browser/shared/types";
+import { paymentRefusal } from "@ghostly/browser/shared/refusals";
+import type { GroupPayNote, GroupView, LinkView, MessageFile, PaymentRefusedNotice, PaymentView, PinView, StoredMessage } from "@ghostly/browser/shared/types";
 import type { StatusCard } from "@ghostly/core";
 import { shellWord } from "./shellWord";
 
@@ -32,7 +33,10 @@ export interface ChatJson {
    * or on a chat whose text goes by the DHT the DHT delivery's (its relays refusing the publish). Null when none.
    */
   connectionError: string | null;
-  /** How far the first pairing got (publishing, waiting, resolving, on-dht, live, …), while it is under way. */
+  /**
+   * How far the first pairing got (publishing, waiting, resolving, on-dht, live, …), while it is under way. `live` only
+   * while the session it opened is (`live`); null once that session ended, as after a restart.
+   */
   stage: string | null;
   verified: boolean;
   /**
@@ -55,6 +59,15 @@ export interface ChatJson {
 export function isLive(link: LinkView): boolean {
   if (link.textDelivery !== "stream" || link.dataLink !== "open") return false;
   return !link.profile || (link.pairing?.status === "ready" && !!link.pairing.transport);
+}
+
+/**
+ * The first pairing's progress while it says something of the chat now. The engine keeps it at `live` once the pairing
+ * opened a session, for the rest of the run: after that session ended, `stage` read "live" beside `live: false` until the
+ * next start, which reads none. So `live` counts only while the chat is live (`isLive`).
+ */
+export function pairingNow(link: LinkView, live = isLive(link)): LinkView["pairingProgress"] {
+  return link.pairingProgress?.stage === "live" && !live ? undefined : link.pairingProgress;
 }
 
 /**
@@ -92,7 +105,7 @@ export function chatJson(link: LinkView, showSecret?: boolean): ChatJson {
     text: link.textDelivery ?? (link.profile ? "unavailable" : "dht"),
     pairing: link.pairing?.status ?? null,
     connectionError: connectionError(link),
-    stage: link.pairingProgress?.stage ?? null,
+    stage: pairingNow(link, live)?.stage ?? null,
     verified: !!link.peerVerified,
     invite: link.pairing?.status === "ready" || !link.inviteCode ? null : showSecret === true ? link.inviteCode : "<hidden>",
     compatibility: !link.profile,
@@ -113,7 +126,7 @@ export function pinJson(pin: PinView | undefined) {
 export function chatDetailsJson(link: LinkView, showSecret?: boolean) {
   return {
     ...chatJson(link, showSecret),
-    progress: link.pairingProgress ?? null,
+    progress: pairingNow(link) ?? null,
     transports: { mine: link.availableTransports ?? [], peer: link.peerTransports ?? [], preferred: link.preferredTransport ?? null, fallback: link.transportFallback ?? null, automatic: link.transportAutomatic ?? null, relayed: link.relayedTransports ?? [] },
     wait: link.transportWait ?? null,
     lastAttempt: link.liveAttempt ?? null,
@@ -137,8 +150,13 @@ export function chatDetailsJson(link: LinkView, showSecret?: boolean) {
 export interface MessageJson {
   id: string;
   chat: string;
-  /** `system`: a line of the group's own (`event`: created, joined, renamed…), whoever's key is on it; nobody wrote it. */
+  /**
+   * `system`: a line of the group's own (`event`: created, joined, renamed…), whoever's key is on it, or the line this
+   * app wrote when it could not receive a contact's payment (`notice`); nobody wrote it.
+   */
   from: "me" | "peer" | "system";
+  /** The line this app wrote when it could not receive a contact's payment: what it was and why. */
+  notice?: PaymentRefusedNotice;
   text: string;
   /** Its place in the history, which is ordered by it: when I sent it, or when it came here (never the sender's clock). */
   timestamp: number;
@@ -215,11 +233,14 @@ export function groupPayJson(note: GroupPayNote): GroupPayJson {
 }
 
 export function messageJson(message: StoredMessage): MessageJson {
+  // The line this app writes when it could not receive a contact's payment, kept as theirs: the app's own, as the pages draw it.
+  const notice = paymentRefusal(message);
   return {
     id: message.id,
     chat: message.linkId,
     // The engine keeps a group's own lines as the peer's, mine with my key: a bot reading others' words by `from` took them for a member's.
-    from: message.event ? "system" : message.sender,
+    from: message.event || notice ? "system" : message.sender,
+    ...(notice ? { notice } : {}),
     text: message.text,
     timestamp: message.timestamp,
     ...(message.sentAt !== undefined ? { sentAt: message.sentAt } : {}),
@@ -270,7 +291,7 @@ export function reactionsJson(message: StoredMessage): { by: string; emoji: stri
  */
 export function chatMessageJson(message: StoredMessage, link: Pick<LinkView, "peerNick"> | undefined): MessageJson {
   const json = messageJson(message);
-  if (json.nick || message.sender !== "peer") return json;
+  if (json.nick || json.from !== "peer") return json;
   const nick = link?.peerNick?.trim();
   return nick ? { ...json, nick } : json;
 }
@@ -311,6 +332,40 @@ export function groupPayTwins(messages: readonly StoredMessage[], notes: Readonl
   return twins;
 }
 
+/** A replaced (or turned-off) link reaches nobody, and nothing tells the joiner so: the next step is the current link. */
+export const LINK_MAYBE_REPLACED = "If the link was replaced or turned off, nobody answers it: ask someone in the group for the current link, then ghostly group join <link>";
+/** As long as the app's group page waits on a knock before it says the link may have been replaced (GroupChat.tsx). */
+const LONG_KNOCK_MS = 2 * 60_000;
+
+/** When a link join's knock started, timed as the app does: a private group's knock from the group's creation. */
+function knockSince(group: GroupView): number | undefined {
+  return group.invitation?.viaLink ? group.invitation.since ?? group.createdAt : undefined;
+}
+
+/**
+ * A link join still knocking after the app's 2 minutes, said in the app's words (GroupChat.tsx `knockedLong`): others
+ * waiting with it, a slow door; else maybe a replaced link. Before, `group show` read "knocked" for the hour with no word.
+ */
+export function longKnockNote(group: GroupView, now = Date.now()): string | undefined {
+  const invitation = group.invitation;
+  const since = knockSince(group);
+  if (!invitation || since === undefined || !stillKnocked(invitation) || now - since < LONG_KNOCK_MS) return undefined;
+  return maybeReplacedLink(invitation) ? `Still no answer after 2 minutes. ${LINK_MAYBE_REPLACED}` : "Still waiting: the group lets people in a few at a time";
+}
+
+/** A knock out at the link, nobody answering yet, and still going on (as the app reads its stage). */
+function stillKnocked(invitation: NonNullable<GroupView["invitation"]>): boolean {
+  return (invitation.stage ?? (invitation.admin ? "admitted" : "knocked")) === "knocked" && !invitation.unanswered;
+}
+
+/**
+ * A knock nobody answers, and nobody waits with: the link may have been replaced. Others waiting with it are a slow
+ * door, an answer means the link reached someone, and a knock not out yet is the network (the app's `stale` line).
+ */
+export function maybeReplacedLink(invitation: NonNullable<GroupView["invitation"]>): boolean {
+  return stillKnocked(invitation) && !invitation.waiting && !invitation.othersKnocked;
+}
+
 /**
  * A link join reads `status: "invited"` though nobody invited it (or `status: "removed"` while a removed community
  * member knocks to get back in): its `note` says that it knocks at the link, or why knocking stopped, and how to end it.
@@ -328,9 +383,12 @@ function knockNote(group: GroupView): { note: string } | undefined {
 
 /**
  * A group as the CLI prints it. The entry link lets anyone who reads it join, so it is `<hidden>` unless asked for
- * (`--show-secret`, or `group link`); null when the group has none.
+ * (`--show-secret`, or `group link`); null when the group has none. A link join gives when its knock started (`since`,
+ * timed as the app does) and, past the app's 2 minutes, a `note` that says the link may have been replaced.
  */
-export function groupJson(group: GroupView, showSecret = false) {
+export function groupJson(group: GroupView, showSecret = false, now = Date.now()) {
+  const since = knockSince(group);
+  const long = longKnockNote(group, now);
   return {
     id: group.id,
     name: group.name,
@@ -353,7 +411,9 @@ export function groupJson(group: GroupView, showSecret = false) {
     // A link join's `linkId` is the engine's id for the knock, no chat `chat show` knows.
     invitation: group.invitation ? { chat: group.invitation.viaLink ? null : group.invitation.linkId, accepted: group.invitation.accepted, viaLink: !!group.invitation.viaLink, stage: group.invitation.stage ?? null,
       ...knockNote(group),
-      ...(group.invitation.unanswered ? { unanswered: true } : {}), ...(group.invitation.takenBack ? { takenBack: true } : {}) } : null,
+      ...(group.invitation.unanswered ? { unanswered: true } : {}), ...(group.invitation.takenBack ? { takenBack: true } : {}),
+      // Past the app's 2 minutes, the note says what the app does then: maybe a replaced link.
+      ...(since !== undefined ? { since } : {}), ...(long ? { note: long } : {}) } : null,
     // Other groups that came under this id (a contact's invitation, with the chat it came over, or a link opened): kept
     // beside it until the person picks (`engine keepGroup {groupId}`, or `engine switchGroup {groupId, to: <chat or link>}`).
     ...(group.others?.length ? { others: group.others.map((o) => ("link" in o ? { link: showSecret ? o.link : "<hidden>" } : { chat: o.linkId, name: o.name, members: o.members })) } : {}),

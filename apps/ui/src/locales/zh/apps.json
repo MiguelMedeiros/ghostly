@@ -100,6 +100,7 @@
     "storageInfo": "Ghostly 会把每个应用的文件保存在此设备上。无痕窗口（如 Safari 的无痕浏览）不允许这样做，磁盘已满时也不行。",
     "storeChanged": "此应用获取更新的来源已变更。安装前请再查看一遍。",
     "storeKey": "该商店由另一把密钥签名。",
+    "takenDownNext": "该版本已被撤下。链接现在提供另一个版本：请先检查再安装。",
     "tooLarge": "太大了。",
     "unlistedVersion": "这个链接里是该商店尚未列出的版本。",
     "updateFilesGone": "这个更新的文件已不在了。Ghostly 会在下次检查时重新获取。",
@@ -162,6 +163,7 @@
     "unknownPublisher": "未知发布者",
     "unknownPublisherInfo": "任何人都可以用新密钥签名应用。只有你添加的商店才能为其发布者担保。请将密钥与发布者公布的密钥进行比对。",
     "update": "更新",
+    "updateNamed": "更新 {{title}}",
     "webkit": "在此浏览器中，应用仍可能连接其他服务器。",
     "webkitInfo": "Safari 以及 iPhone 和 iPad 上的所有浏览器，都允许应用建立 Ghostly 无法阻止的连接。这些服务器会知道你的 IP 地址。桌面应用会阻止这些连接。"
   },
@@ -195,6 +197,7 @@
     "fromStore": "来自商店",
     "indexed": "索引",
     "installed": "已安装",
+    "installedVersion": "已安装版本 {{version}}",
     "noMatch": "此商店中没有匹配的应用。",
     "notRead": "尚未读取",
     "read": "读取",

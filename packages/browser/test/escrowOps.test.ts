@@ -551,6 +551,91 @@ describe("EscrowOps WISP 208 Engine Manager", { timeout: 30_000 }, () => {
     for (const p of Object.values(peers)) p.ops.stop();
   });
 
+  it("refuses a cancel of a funded or already cancelled escrow before posting anything", async () => {
+    const chain: MockChainState = {
+      tipHeight: 850_000,
+      utxosByAddress: new Map(),
+      outspends: new Map(),
+      broadcastedTxs: [],
+      failFirstEndpoint: false,
+      abortedCalls: 0,
+    };
+    const { groupLinkId, peers } = createFourPeerGroupHarness(chain);
+    const groupMessages = () => peers.seller.messages.get(groupLinkId)!.length;
+
+    const funded = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Funded cancel",
+      network: "mutinynet",
+      amountSats: 40_000,
+      terms: "Deliver the logo",
+    });
+    const fundedId = funded.escrow.id;
+    await peers.seller.ops.escrowJoin({ linkId: groupLinkId, id: fundedId, role: "seller" });
+    await peers.arbitrator.ops.escrowJoin({ linkId: groupLinkId, id: fundedId, role: "arbitrator" });
+    await vi.waitFor(async () => {
+      expect((await peers.seller.ops.escrowStatus({ id: fundedId })).state).toBe("joined");
+    });
+    const lockboxAddr = (await peers.buyer.ops.escrowStatus({ id: fundedId })).recomputedAddress!;
+    const derived = peers.buyer.ops["buildDerivedTree"](peers.buyer.ops["records"].get(fundedId)!.machine)!;
+    const { txid } = buildFundingTxHex(derived.scriptPubKeyHex, 40_000, 0x31);
+    chain.utxosByAddress.set(lockboxAddr.toLowerCase(), [{ txid, vout: 0, sats: 40_000, confirmations: 2 }]);
+    await peers.seller.ops.pollEscrowNow(fundedId);
+    expect((await peers.seller.ops.escrowStatus({ id: fundedId })).state).toBe("funded_confirmed");
+
+    const beforeFundedCancel = groupMessages();
+    await expect(peers.seller.ops.escrowCancel({ id: fundedId, reason: "late" })).rejects.toMatchObject({
+      code: "invalid_transition",
+      message: expect.stringMatching(/funded_confirmed.*escrow refund/),
+    });
+    expect(groupMessages()).toBe(beforeFundedCancel);
+    expect((await peers.seller.ops.escrowStatus({ id: fundedId })).state).toBe("funded_confirmed");
+
+    // A `joined` record that already holds a seen deposit is refused too, as the receivers refuse it.
+    const seen = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Joined with a deposit seen",
+      network: "mutinynet",
+      amountSats: 20_000,
+      terms: "Deliver the icon",
+    });
+    const seenId = seen.escrow.id;
+    await peers.seller.ops.escrowJoin({ linkId: groupLinkId, id: seenId, role: "seller" });
+    await peers.arbitrator.ops.escrowJoin({ linkId: groupLinkId, id: seenId, role: "arbitrator" });
+    await vi.waitFor(async () => {
+      expect((await peers.seller.ops.escrowStatus({ id: seenId })).state).toBe("joined");
+    });
+    const seenRec = peers.seller.ops["records"].get(seenId)!;
+    seenRec.machine = { ...seenRec.machine, verifiedUtxos: [{ txid: "ab".repeat(32), vout: 0, sats: 20_000 }] };
+    const beforeSeenCancel = groupMessages();
+    await expect(peers.seller.ops.escrowCancel({ id: seenId })).rejects.toMatchObject({
+      code: "invalid_transition",
+      message: expect.stringMatching(/current state: joined.*escrow refund/),
+    });
+    expect(groupMessages()).toBe(beforeSeenCancel);
+
+    const proposed = await peers.buyer.ops.escrowPropose({
+      linkId: groupLinkId,
+      title: "Cancelled twice",
+      network: "mutinynet",
+      amountSats: 30_000,
+      terms: "Deliver the banner",
+    });
+    const cancelId = proposed.escrow.id;
+    await peers.buyer.ops.escrowCancel({ id: cancelId, reason: "first" });
+    expect((await peers.buyer.ops.escrowStatus({ id: cancelId })).state).toBe("cancelled");
+
+    const beforeSecondCancel = groupMessages();
+    await expect(peers.buyer.ops.escrowCancel({ id: cancelId, reason: "second" })).rejects.toMatchObject({
+      code: "invalid_transition",
+      message: expect.stringMatching(/already cancelled/),
+    });
+    expect(groupMessages()).toBe(beforeSecondCancel);
+    expect((await peers.buyer.ops.escrowStatus({ id: cancelId })).cancelReason).toBe("first");
+
+    for (const p of Object.values(peers)) p.ops.stop();
+  });
+
   it("takes an escrow out of funded when its verified deposit leaves the chain unspent (mempool, confirmed, or one of two)", async () => {
     const chain: MockChainState = {
       tipHeight: 850_000,

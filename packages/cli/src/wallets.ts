@@ -294,7 +294,30 @@ const WALLET_REFUSALS: [RegExp, ErrorCode][] = [
   [/^Nothing to (reclaim|take back)$/, "refused"],
   [/^This request is no longer open$/, "refused"],
   [/^This invoice is already paid$/, "refused"],
+  // A request with a payment of mine on its way (ecash waiting on the contact's answer, Lightning at the mint) is not
+  // paid twice, and `payment check` of one with no invoice or address another wallet could pay has nothing to look at.
+  [/^You already paid this request$/, "refused"],
+  [/^A Lightning payment for this request is still pending$/, "refused"],
+  [/^This request cannot be paid from another wallet$/, "refused"],
+  // Paid again while its first payment is pending: never paid twice. Before, `engine`, which a bot may retry.
+  [/^This invoice is already being paid$/, "refused"],
 ];
+
+/** The engine's names of the ways of paying (payments.ts `METHOD_NAME`), as a person reads them. */
+const METHOD_NAMES: Record<string, string> = { cashu: "Cashu", lightning: "Lightning", arkade: "Ark", usdt: "USDT", bark: "Bark", bitcoin: "on-chain Bitcoin", fedimint: "Fedimint", spark: "Spark" };
+/** What the engine's payment desk says to a request that names where to pay (`target`): only its review pays it. */
+const REVIEW_FIRST = "Review and explicitly approve this payment before sending";
+
+/**
+ * A request paid only through a review the person approves (Ark, Spark, on-chain, USDT...): `chat pay-request` makes
+ * no review, so it is `unavailable`, naming the way of paying from the CLI's copy of the request and where to pay it.
+ * Before, `engine` in the app's words, which a bot may retry.
+ */
+function reviewOnly(request: PaymentView, error: unknown): unknown {
+  if (!(error instanceof Error) || error instanceof CliError || error.message !== REVIEW_FIRST) return error;
+  const name = request.target ? METHOD_NAMES[request.target.method] : undefined;
+  return new CliError("unavailable", `${name ? `This request is paid with ${name}` : "This request is paid through a review"}: chat pay-request cannot approve that payment, pay it in the app`);
+}
 
 const WALLET_NAMES: Record<WalletType, string> = { cashu: "Cashu", lightning: "Lightning", arkade: "Arkade", bark: "Bark", spark: "Spark", bitcoin: "Bitcoin", fedimint: "Fedimint", usdt: "USDT" };
 
@@ -384,12 +407,13 @@ function walletRefusal(error: unknown): unknown {
  * `wallet redeem` of ecash from a mint that is not one of the wallet's: the engine names the mint's host only and no
  * way on. Its words, then the command that adds the whole mint URL (the token's), for one who trusts that mint: a mint
  * holds the sats, so it is offered, never done. Shell-quoted as any hint's word; a URL no quoting survives is not printed.
+ * `refused` (sending it again changes nothing), `details.reason` `mint_not_added` and the URL in `details.mint`.
  */
 function mintNotAdded(error: unknown): CliError | undefined {
   if (!(error instanceof Error) || !/^Ecash from \S+ is not accepted$/.test(error.message)) return undefined;
   const mint = (error as { mint?: unknown }).mint;
   if (typeof mint !== "string") return undefined;
-  return new CliError("engine", `${error.message}: its mint is not one of yours (if you trust it to hold your sats: ghostly wallet add-mint ${shellWord(mint, "<the token's mint URL>")})`);
+  return new CliError("refused", `${error.message}: its mint is not one of yours (if you trust it to hold your sats: ghostly wallet add-mint ${shellWord(mint, "<the token's mint URL>")})`, { reason: "mint_not_added", mint });
 }
 
 /**
@@ -656,9 +680,11 @@ const WALLETS: Record<string, Method> = {
     // Which wallet pays is named, never guessed from the invoice: test mints issue `lnbc` invoices too, and a guess
     // must never be what makes real money move. Testnet unless `network` says mainnet.
     const n = network(params);
+    // Whole sats, read before the mint or the address's server hears of the payment.
+    const amount = num(params, "amount", 0, { min: 1, whole: true });
+    const maxFee = params.maxFee === undefined ? null : num(params, "maxFee", 0, { whole: true });
     if (!isInvoice(text)) {
       // A Lightning address or an LNURL (`payShape`).
-      const amount = num(params, "amount", 0, { min: 1, whole: true });
       if (!amount) throw new CliError("bad_request", "amount is required to pay a Lightning address or LNURL");
       // Asked before the address's server hears of the payment (and its comment).
       if (n === "mainnet" && !bool(params, "confirmReal")) throw new CliError("confirm", "This pays real money (Mainnet): pass --confirm-real to confirm this payment");
@@ -671,9 +697,8 @@ const WALLETS: Record<string, Method> = {
     await federationsOpen(ctx);
     const quote =await node(ctx).walletQuoteInvoice({ invoice, network: n, ...(card ? { card } : {}) });
     // With an invoice, --amount is what the payer expects it to ask: the invoice's writer never decides past it.
-    const expected = isInvoice(text) ? num(params, "amount", 0, { min: 1, whole: true }) : 0;
+    const expected = isInvoice(text) ? amount : 0;
     if (expected && quote.amount !== expected) throw new CliError("refused", `The invoice asks ${satsText(quote.amount)}, not the ${expected} given with --amount`);
-    const maxFee = params.maxFee === undefined ? null : num(params, "maxFee", 0, { whole: true });
     if (maxFee !== null && quote.feeReserve > maxFee) throw new CliError("refused", `The fee may reach ${satsText(quote.feeReserve)}, more than the ${maxFee} allowed`);
     const paid = await node(ctx).walletPayQuote({ quote: quote.quote, mint: quote.mint, ...(note ? { note } : {}), ...real(params), ...(chat ? { linkId: chat.id, invoice } : {}) });
     const source = (quote as { source?: string }).source ?? quote.mint;
@@ -746,7 +771,8 @@ const WALLETS: Record<string, Method> = {
     if (n === "mainnet" && !bool(params, "confirmReal")) throw new CliError("confirm", "This request is for real money (Mainnet): pass --confirm-real to confirm this payment", { network: n });
     const via = params.via === undefined ? undefined : oneOf(params, "via", ["lightning"] as const, "lightning");
     await federationsOpen(ctx);
-    await node(ctx).payRequest({ linkId: link.id, paymentId, network: n, ...(via ? { via } : {}), ...(params.maxFee !== undefined ? { maxFee: num(params, "maxFee", 0, { whole: true }) } : {}), ...(card ? { card } : {}), ...real(params) });
+    await node(ctx).payRequest({ linkId: link.id, paymentId, network: n, ...(via ? { via } : {}), ...(params.maxFee !== undefined ? { maxFee: num(params, "maxFee", 0, { whole: true }) } : {}), ...(card ? { card } : {}), ...real(params) })
+      .catch((error: unknown) => { throw reviewOnly(request, error); });
     return paymentJson(paymentsOf(ctx)[paymentId] ?? request);
   },
 
