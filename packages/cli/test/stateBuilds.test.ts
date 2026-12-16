@@ -439,6 +439,17 @@ describe("a command reading a setting", () => {
     expect(node.getSettings).toHaveBeenCalledTimes(2);
     expect(node.getState).not.toHaveBeenCalled();
   });
+
+  it("status show reads whether the profile is online without building the state", async () => {
+    const { ctx, node } = fake();
+    const own = { status: null, sharePresence: true, presence: "active" };
+    Object.assign(node, { getOwnStatus: vi.fn(() => own) });
+    Object.assign(node.getSettings(), { online: true });
+    expect(await callApi(ctx, "status.get", {})).toMatchObject({ presence: "active" });
+    Object.assign(node.getSettings(), { online: false });
+    expect(await callApi(ctx, "status.get", {})).toMatchObject({ presence: null });
+    expect(node.getState).not.toHaveBeenCalled();
+  });
 });
 
 describe("a chat command on a chat named by its id", () => {
