@@ -106,8 +106,9 @@ describe("a publisher's ghostly-revoke.json", () => {
     shapeChecks.mockClear();
     await store.checkUpdates();
     expect(verifies).toHaveBeenCalledTimes(0);
-    // And again the two revoked apps' own kept ones, read where the check judges with them.
-    expect(shapeChecks).toHaveBeenCalledTimes(list.length + 2 * 2);
+    // And again the two revoked apps' own kept ones where the check judges their run with them; where it looks for their
+    // update, they are held as checked since the check before (it kept nothing new).
+    expect(shapeChecks).toHaveBeenCalledTimes(list.length + 2);
     expect(await store.runCheck({ ref: six[0]!.ref })).toEqual({ status: "revoked", reason: "Leaked key" });
   }, 60_000);
 
