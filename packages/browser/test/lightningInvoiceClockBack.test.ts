@@ -87,14 +87,27 @@ describe("an open invoice of a Lightning card after the device clock is set back
     expect(events.received).toHaveBeenCalledOnce();
   }, 60_000);
 
-  it("keeps its pace: no burst of lookups after the step", async () => {
+  it("keeps its pace: looked up every minute, not every 4 s, while its creation lies ahead of the clock", async () => {
     const { lightning, lookups } = await card();
     await lightning.createInvoice(100);
     await advance(10 * 60_000);
     vi.setSystemTime(Date.now() - HOUR);
     const before = lookups.length;
-    await advance(60_000);
+    await advance(10 * 60_000);
     expect(lookups.length - before).toBeGreaterThanOrEqual(1);
-    expect(lookups.length - before).toBeLessThanOrEqual(16);
+    expect(lookups.length - before).toBeLessThanOrEqual(15);
+  }, 120_000);
+
+  it("watched just before the step, then left: back to its pace within a watch", async () => {
+    const { lightning, lookups } = await card();
+    const created = await lightning.createInvoice(100);
+    await advance(10 * 60_000);
+    expect(await lightning.watch(created.invoice)).toBe(true);
+    vi.setSystemTime(Date.now() - HOUR);
+    await advance(90_000);
+    const before = lookups.length;
+    await advance(10 * 60_000);
+    expect(lookups.length - before).toBeGreaterThanOrEqual(1);
+    expect(lookups.length - before).toBeLessThanOrEqual(15);
   }, 120_000);
 });

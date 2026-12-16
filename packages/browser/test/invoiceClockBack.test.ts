@@ -80,16 +80,29 @@ describe("an open invoice of ours after the device clock is set back an hour", (
     await wallet.stop();
   });
 
-  it("keeps its pace: no burst of asks after the step", async () => {
+  it("keeps its pace: asked every minute, not every 4 s, while its creation lies ahead of the clock", async () => {
     const { wallet } = setup();
     await wallet.receiveLightning(100);
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     vi.setSystemTime(Date.now() - HOUR);
     const before = asked();
-    // Ten minutes old: asked every minute. A created time an hour ahead reads as new, at most every 4 s.
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect(asked() - before).toBeGreaterThanOrEqual(1);
-    expect(asked() - before).toBeLessThanOrEqual(16);
+    expect(asked() - before).toBeLessThanOrEqual(15);
+    await wallet.stop();
+  });
+
+  it("watched just before the step, then left: back to its pace within a watch", async () => {
+    const { wallet } = setup();
+    await wallet.receiveLightning(100);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await wallet.watch(INVOICE);
+    vi.setSystemTime(Date.now() - HOUR);
+    await vi.advanceTimersByTimeAsync(90_000);
+    const before = asked();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(asked() - before).toBeGreaterThanOrEqual(1);
+    expect(asked() - before).toBeLessThanOrEqual(15);
     await wallet.stop();
   });
 });
