@@ -1,6 +1,6 @@
 import {
   DEVICES_CAPABILITY, HANDOFF_CAPABILITY, HANDOFF_TIMINGS, GhostLink, RTC_CONFIG, SET_ACK, SET_UPDATE, checkPushEndpoint, vapidKeysMatch, createIdentity, deviceEchoFrame, deviceEchoNonce, deviceLinkPairing, devicePingFrame,
-  fromBase64Url, readSetUpdate, setAckFrame, toBase64Url, type DeviceFrame, type NativeEndpoint, type NativeTransport, type PairedTransport, type PkarrTransport, type PollIntervals, type PushRequest, type TurnNetwork,
+  fromBase64Url, readSetUpdate, setAckFrame, sinceRepeat, toBase64Url, type DeviceFrame, type NativeEndpoint, type NativeTransport, type PairedTransport, type PkarrTransport, type PollIntervals, type PushRequest, type TurnNetwork,
   type WakeTarget,
 } from "@ghostly/core";
 import { DEVICE_RENEW_FRAME, DEVICE_TOKENS_FRAME, DEVICE_WAKE_FRAME, DeviceWaker, deviceWakeFrame, otherTarget, ownTargetFor, postPush, pushForSet, readDeviceTokens, readDeviceWake, withAllowed, withOtherPush, withOwnPush, withRenew } from "./push";
@@ -308,12 +308,6 @@ export const SET_ACK_FLUSH_MS = 1_500;
  */
 export const DEVICE_TURN_HINT = "device-turn";
 export const TURN_HINT_EVERY_MS = 30_000;
-
-/**
- * How long ago `at`, a turn read of this run, was. One later than now (the device clock went back since) is long ago:
- * a pace kept on it would hold every hint and closed link off for as long as the clock went back.
- */
-const sinceRead = (at: number, now: number): number => (at > now ? Infinity : now - at);
 
 const defaultPeerConnection = (): (() => RTCPeerConnection) | undefined =>
   (typeof RTCPeerConnection === "undefined" ? undefined : () => new RTCPeerConnection({ iceServers: RTC_CONFIG.iceServers }));
@@ -930,7 +924,7 @@ export class DeviceLinks implements DeviceLinkEngine {
    * another device took over.
    */
   private async hinted(): Promise<void> {
-    const wait = TURN_HINT_EVERY_MS - sinceRead(this.lastHintRead, Date.now());
+    const wait = TURN_HINT_EVERY_MS - sinceRepeat(this.lastHintRead, Date.now());
     if (wait > 0) {
       if (!this.hintDeferred) { this.hintDeferred = true; this.later(wait, () => { this.hintDeferred = false; void this.hinted().catch(() => {}); }); }
       return;
@@ -949,7 +943,7 @@ export class DeviceLinks implements DeviceLinkEngine {
    * most once in `TURN_HINT_EVERY_MS`: a network that drops every link at once costs one read.
    */
   private async linkLost(): Promise<void> {
-    if (!this.options.watchTurn || this.stopped || sinceRead(this.lastLossRead, Date.now()) < TURN_HINT_EVERY_MS) return;
+    if (!this.options.watchTurn || this.stopped || sinceRepeat(this.lastLossRead, Date.now()) < TURN_HINT_EVERY_MS) return;
     this.lastLossRead = Date.now();
     const record = await this.record();
     if (!record || record.state === "active" || record.state === "removed") return;
