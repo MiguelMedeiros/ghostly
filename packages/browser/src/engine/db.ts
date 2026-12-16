@@ -789,7 +789,7 @@ export const db: StoragePort = {
   async putGroupLive(groupId: string, live: GroupLive): Promise<void> {
     await committed((await store(STORES.settings, "readwrite")).put(live, groupLiveKey(groupId)));
   },
-  /** Every private group's pin and deletions for everyone that its record is behind on, by group id. */
+  /** Every group's pin, reaction line and (a private group's) deletions for everyone that its record is behind on, by group id. */
   async getGroupLight(): Promise<Map<string, GroupLight>> {
     const settings = await store(STORES.settings, "readonly");
     const [keys, rows] = await Promise.all([wrap(settings.getAllKeys(GROUP_LIGHT_RANGE())), wrap(settings.getAll(GROUP_LIGHT_RANGE()))]);

@@ -271,7 +271,7 @@ export interface GroupStore {
   getGroupLive?(): Promise<Map<string, GroupLive>>;
   putGroupLive?(groupId: string, live: GroupLive): Promise<void>;
   /**
-   * A private group's pin and deletions for everyone, while its record is behind on them (`GroupLight`); `putGroup` with
+   * A group's pin and deletions for everyone (a community's pin and reactions), while its record is behind on them (`GroupLight`); `putGroup` with
    * a small row deletes it. A store without them writes the whole record for each, as before.
    */
   getGroupLight?(): Promise<Map<string, GroupLight>>;
