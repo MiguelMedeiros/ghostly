@@ -52,7 +52,9 @@ prints how long each phase took.
 The container names are fixed, so one machine runs one stack at a time: while another checkout's stack runs, or
 something else holds one of its ports, `e2e:full` waits (up to 20 minutes, `e2e/infra/free.mjs`) rather than
 removing that stack or failing on "address already in use". If the room never comes, it ends `NOT RUN` with the
-reason, and leaves the other stack alone.
+reason, and leaves the other stack alone. Another checkout's containers that are stopped but not removed (with
+their volumes) stop it at once, `NOT RUN`, naming that checkout by its folder: no wait clears them, and its own
+`down -v` would remove them, so only their owner does, with `npm run e2e:infra:down` from that checkout.
 
 To work on one suite, keep the environment up and run what you want against it:
 

@@ -35,14 +35,14 @@ describe("room for e2e:full's own stack (e2e/infra/free.mjs)", () => {
     const { waitForRoom } = await import("../../../e2e/infra/free.mjs");
     const time = clock(), said: string[] = [], events: string[] = [];
     // Another checkout's stack for a minute, then its ports for half a minute more (Docker letting go of them).
-    const others = () => (time.now() < 60_000 ? ["ghostly-e2e-arkd (/home/x/wt/other/e2e/infra)"] : []);
+    const others = () => (time.now() < 60_000 ? [{ name: "ghostly-e2e-arkd", state: "running", running: true, owner: "other" }] : []);
     const held = async () => (time.now() < 90_000 ? [47010] : []);
     const down = () => { events.push(`down at ${time.now() / 1000}s`); };
     expect(await waitForRoom({ others, held, down, log: (m: string) => said.push(m), every: 15_000, ...time })).toBeNull();
     expect(events).toEqual(["down at 60s"]);
     expect(time.now()).toBe(90_000);
     expect(said).toEqual([
-      "waiting (up to 20 min): another ghostly-e2e stack runs: ghostly-e2e-arkd (/home/x/wt/other/e2e/infra)",
+      "waiting (up to 20 min): another ghostly-e2e stack runs: ghostly-e2e-arkd (running, checkout other)",
       "waiting (up to 20 min): 127.0.0.1:47010 held by something else",
     ]);
   });
@@ -51,12 +51,49 @@ describe("room for e2e:full's own stack (e2e/infra/free.mjs)", () => {
     const { waitForRoom } = await import("../../../e2e/infra/free.mjs");
     const time = clock(), events: string[] = [];
     const down = () => { events.push("down"); };
-    const busy = await waitForRoom({ others: () => ["ghostly-e2e-arkd (/elsewhere/e2e/infra)"], held: async () => [], down, log: () => {}, ...time });
-    expect(busy).toBe("gave up after 20 min waiting for room: another ghostly-e2e stack runs: ghostly-e2e-arkd (/elsewhere/e2e/infra)");
+    const busy = await waitForRoom({ others: () => [{ name: "ghostly-e2e-arkd", state: "running", running: true, owner: "elsewhere" }], held: async () => [], down, log: () => {}, ...time });
+    expect(busy).toBe("gave up after 20 min waiting for room: another ghostly-e2e stack runs: ghostly-e2e-arkd (running, checkout elsewhere). "
+      + "It is that checkout's run: this one waits, and its owner stops it there (npm run e2e:infra:down) if it was left up");
     expect(events).toEqual([]);
     const ports = await waitForRoom({ others: () => [], held: async () => [47010, 47011], down, log: () => {}, timeoutMs: 60_000, ...clock() });
     expect(ports).toBe("gave up after 1 min waiting for room: 127.0.0.1:47010,47011 held by something else");
     expect(events).toEqual(["down"]);
+  });
+
+  it("counts another checkout's stopped containers as well as its running ones, naming the checkout by its folder alone", async () => {
+    const { otherStacks } = await import("../../../e2e/infra/free.mjs");
+    const asked: string[][] = [];
+    // `docker ps -a` as it answers on a host where a release checkout's bitcoind exited, with its volume still attached.
+    const run = (file: string, args: string[]) => {
+      asked.push([file, ...args]);
+      return { status: 0, stdout: [
+        "ghostly-e2e-bitcoind\texited\t/home/x/code/ghostly-1.18.0/e2e/infra",
+        "ghostly-e2e-arkd\trunning\t/home/x/wt/other/e2e/infra",
+        "ghostly-e2e-lnd-alice\texited\t/home/x/wt/mine/e2e/infra",
+        "ghostly-e2e-s3\tcreated\t",
+      ].join("\n") + "\n" };
+    };
+    expect(otherStacks("/home/x/wt/mine/e2e/infra", { run: run as never })).toEqual([
+      { name: "ghostly-e2e-bitcoind", state: "exited", running: false, owner: "ghostly-1.18.0" },
+      { name: "ghostly-e2e-arkd", state: "running", running: true, owner: "other" },
+      { name: "ghostly-e2e-s3", state: "created", running: false, owner: "no checkout" },
+    ]);
+    expect(asked[0].slice(0, 3)).toEqual(["docker", "ps", "-a"]);
+    expect(otherStacks("/home/x/wt/mine/e2e/infra", { run: (() => ({ status: 1, stdout: "" })) as never }), "no Docker here").toEqual([]);
+  });
+
+  it("stops at once, with the owner and the way out, while another checkout's stopped container holds the names; never a down", async () => {
+    const { waitForRoom } = await import("../../../e2e/infra/free.mjs");
+    const time = clock(), events: string[] = [], said: string[] = [];
+    const stopped = { name: "ghostly-e2e-bitcoind", state: "exited", running: false, owner: "ghostly-1.18.0" };
+    const running = { name: "ghostly-e2e-arkd", state: "running", running: true, owner: "other" };
+    const why = await waitForRoom({ others: () => [running, stopped], held: async () => [], down: () => { events.push("down") }, log: (m: string) => said.push(m), ...time });
+    expect(why).toBe("another checkout's ghostly-e2e containers are stopped, not removed: ghostly-e2e-bitcoind (exited, checkout ghostly-1.18.0). "
+      + "Their owner removes them from that checkout (npm run e2e:infra:down there): this run removes no other checkout's containers or volumes");
+    expect(why).not.toContain("/");
+    expect(events).toEqual([]);
+    expect(said).toEqual([]);
+    expect(time.now(), "a stopped container does not go away by waiting").toBe(0);
   });
 
   it("finds a port something listens on, and only that one", async () => {
