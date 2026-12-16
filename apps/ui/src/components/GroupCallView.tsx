@@ -327,21 +327,25 @@ function Tile({ person, you, kind, speaking, name, face, menu, whole = false }: 
           <span aria-hidden="true" className="text-text-muted text-2xl">{initial(face)}</span>
         </div>
       )}
-      <div className={`absolute flex items-center gap-1.5 ${whole ? "bottom-[calc(0.375rem+env(safe-area-inset-bottom))] left-[calc(0.375rem+env(safe-area-inset-left))] right-[calc(0.375rem+env(safe-area-inset-right))]" : "bottom-1.5 inset-x-1.5"}`}>
-        {kind === "face" && (person.byAdmin?.mic ? <MutedMark label={t("calls.group.mutedByAdmin")} byAdmin /> : !person.mic && <MutedMark label={t("calls.group.muted")} />)}
-        <span dir="auto" className="min-w-0 truncate rounded-md bg-black/60 px-1.5 py-0.5 text-xs text-white">{name}</span>
+      <div className={`absolute flex flex-col-reverse items-start gap-1 ${whole ? "bottom-[calc(0.375rem+env(safe-area-inset-bottom))] left-[calc(0.375rem+env(safe-area-inset-left))] right-[calc(0.375rem+env(safe-area-inset-right))]" : "bottom-1.5 inset-x-1.5"}`}>
+        <div className="flex max-w-full items-center gap-1.5">
+          {kind === "face" && (person.byAdmin?.mic ? <MutedMark label={t("calls.group.mutedByAdmin")} byAdmin /> : !person.mic && <MutedMark label={t("calls.group.muted")} />)}
+          <span dir="auto" className="min-w-0 truncate rounded-md bg-black/60 px-1.5 py-0.5 text-xs text-white">{name}</span>
+          {/* What the others get of your screen's sound: all the system plays (but this page), or nothing when the
+              browser gave the picture alone (or the sound was left unticked). */}
+          {kind === "screen" && you && person.screenSound !== undefined && (
+            <span data-testid="group-call-screen-sound" data-sound={person.screenSound} className="min-w-0 truncate rounded-md bg-black/60 px-1.5 py-0.5 text-xs text-white">
+              {t(person.screenSound ? "calls.sharing.withSound" : "calls.sharing.noSound")}
+            </span>
+          )}
+        </div>
         {/* A call with no call node: someone this device has not reached yet, or could not reach (their own
-            connection to them is down), says so on their face, read with their name. */}
+            connection to them is down), says so on their face, read with their name. On a line of its own above it
+            (after it in the page, so read after it): beside the name and the muted mark the two shrank alike, and a
+            phone's 3 columns cut it to "C…" in every language. */}
         {kind === "face" && !you && (person.reaching === "connecting" || person.reaching === "failed") && (
-          <span data-testid="group-call-reach" data-reach={person.reaching} className="min-w-0 truncate rounded-md bg-black/60 px-1.5 py-0.5 text-xs text-white">
+          <span data-testid="group-call-reach" data-reach={person.reaching} className="max-w-full truncate rounded-md bg-black/60 px-1.5 py-0.5 text-xs text-white">
             {t(person.reaching === "failed" ? "calls.group.p2p.cantReach" : "calls.connecting")}
-          </span>
-        )}
-        {/* What the others get of your screen's sound: all the system plays (but this page), or nothing when the
-            browser gave the picture alone (or the sound was left unticked). */}
-        {kind === "screen" && you && person.screenSound !== undefined && (
-          <span data-testid="group-call-screen-sound" data-sound={person.screenSound} className="min-w-0 truncate rounded-md bg-black/60 px-1.5 py-0.5 text-xs text-white">
-            {t(person.screenSound ? "calls.sharing.withSound" : "calls.sharing.noSound")}
           </span>
         )}
       </div>
