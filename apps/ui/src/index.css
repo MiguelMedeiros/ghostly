@@ -142,6 +142,13 @@
   --theme-member-11: #f2b3d2;
 }
 
+/* Red words on my own bubble in Classic dark (a voice, a file or a video that failed, a mark's line): danger's ink reads
+   3.9:1 on this green, so inside a sent bubble only it is a lighter red, 4.7:1. The palette and every other surface keep
+   the ink above. */
+:root[data-theme="dark"][data-color-theme="classic"] .bg-sent-bg {
+  --color-danger-ink: #ffb4ab;
+}
+
 :root[data-theme="light"],
 :root[data-theme="light"][data-color-theme="classic"] {
   --theme-app-bg: #f0f2f5;
