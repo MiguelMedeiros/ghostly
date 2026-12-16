@@ -10,6 +10,7 @@ import {
   IDLE_THRESHOLD,
   LinkSession,
   MAX_DHT_TEXT_BYTES,
+  OFFER_FAST_MS,
   PRESENCE_HEARTBEAT,
   PRESENCE_WINDOW,
   presenceSeenAt,
@@ -958,6 +959,140 @@ describe("LinkSession poll pacing", () => {
     // And past the watch: the background pace, where the active one read every 4 s.
     expect(a.transport.resolve.mock.calls.length - reads).toBeLessThanOrEqual(11);
     expect(lastPoll(a.ev)).toBe(I.background);
+    await a.s.stop(false);
+    await b.s.stop(false);
+  });
+
+  it("a clock set back while the data link stalled ends its fast reads on time", async () => {
+    const { a } = pair();
+    a.s.start();
+    await settle();
+    a.s.setDataLinkOpen(true);
+    a.s.setDataLinkStalled(true);
+    await settle();
+    expect(lastPoll(a.ev)).toBe(I.fast);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await vi.advanceTimersByTimeAsync(STALLED_LOOK_MS + 3_000);
+    expect(lastPoll(a.ev)).toBe(I.connected);
+    await a.s.stop(false);
+  });
+
+  it("a clock set back as a contact went away ends the reads that say it departed on time", async () => {
+    const { a } = pair();
+    a.s.start();
+    await settle();
+    const last = () => (a.transport.resolve.mock.calls.at(-1) as unknown[] | undefined)?.[1] as { departed?: boolean } | undefined;
+    a.s.watchPeer();
+    await settle();
+    expect(last()?.departed).toBe(true);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await vi.advanceTimersByTimeAsync(DEPARTED_READ_MS + 5_000);
+    const reads = a.transport.resolve.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(a.transport.resolve.mock.calls.length).toBeGreaterThan(reads);
+    expect(a.transport.resolve.mock.calls.slice(reads).some((call) => ((call as unknown[])[1] as { departed?: boolean } | undefined)?.departed)).toBe(false);
+    await a.s.stop(false);
+  });
+
+  it("a clock set back while an offer is out steps its looks down on time", async () => {
+    const { a, b } = pair();
+    await b.s.refreshAdvertisement();
+    a.s.start();
+    await settle();
+    a.s.setFastPoll(true, true);
+    await settle();
+    expect(lastPoll(a.ev)).toBe(I.fast);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await vi.advanceTimersByTimeAsync(OFFER_FAST_MS + 3_000);
+    // Past its first seconds of fast looks, inside its window: less often, not 2 s apart for the hour on top.
+    expect(lastPoll(a.ev)).toBeGreaterThan(I.fast);
+    expect(lastPoll(a.ev)).toBeLessThan(I.background);
+    await a.s.stop(false);
+    await b.s.stop(false);
+  });
+
+  it("a clock set back as the contact was due steps the reads down after the window, not the background pace at once", async () => {
+    const { a, b } = pair();
+    await b.s.refreshAdvertisement();
+    a.s.start();
+    await settle();
+    a.s.expectPeer();
+    await settle();
+    expect(lastPoll(a.ev)).toBe(I.fast);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await vi.advanceTimersByTimeAsync(EXPECT_PEER_MS + 1_000);
+    expect(lastPoll(a.ev)).toBe(2 * I.fast);
+    await a.s.stop(false);
+    await b.s.stop(false);
+  });
+
+  it("a clock set back while a peer is awaited ends the reads that go as a resume's on time", async () => {
+    const { a } = pair({}, { getServices: () => [] });
+    a.s.start();
+    await settle();
+    a.s.expectPeer(true);
+    await settle();
+    expect((a.transport.resolve.mock.calls.at(-1) as unknown[])[1]).toMatchObject({ resume: true });
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await vi.advanceTimersByTimeAsync(EXPECT_PEER_MS + 5_000);
+    const reads = a.transport.resolve.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(a.transport.resolve.mock.calls.length).toBeGreaterThan(reads);
+    expect(a.transport.resolve.mock.calls.slice(reads).some((call) => ((call as unknown[])[1] as { resume?: boolean } | undefined)?.resume)).toBe(false);
+    await a.s.stop(false);
+  });
+
+  it("an offer that goes out after the clock was set back, before any read saw it, keeps its first fast looks", async () => {
+    const { a, b } = pair();
+    await b.s.refreshAdvertisement();
+    a.s.start();
+    await settle();
+    a.s.setFastPoll(true, true);
+    await settle();
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await a.s.setRtcSignal('{"t":"o"}');
+    await vi.advanceTimersByTimeAsync(I.fast + 100);
+    expect(lastPoll(a.ev)).toBe(I.fast);
+    await a.s.setRtcSignal(null);
+    await a.s.stop(false);
+    await b.s.stop(false);
+  });
+
+  it("a window that opens after the clock was set back, before any read saw it, keeps its fast reads", async () => {
+    const { a, b } = pair();
+    await b.s.refreshAdvertisement();
+    a.s.start();
+    await settle();
+    expect(lastPoll(a.ev)).toBe(I.background);
+    // An offer starts right after the step.
+    vi.setSystemTime(Date.now() - 3_600_000);
+    a.s.setFastPoll(true, true);
+    await settle();
+    expect(lastPoll(a.ev), "offer").toBe(I.fast);
+    a.s.setFastPoll(false);
+    a.s.calm();
+    // The contact is due.
+    vi.setSystemTime(Date.now() - 3_600_000);
+    a.s.expectPeer();
+    await settle();
+    expect(lastPoll(a.ev), "expectPeer").toBe(I.fast);
+    a.s.calm();
+    // The contact left a live session.
+    vi.setSystemTime(Date.now() - 3_600_000);
+    a.s.watchPeer();
+    await settle();
+    expect(lastPoll(a.ev), "watchPeer").toBe(I.fast);
+    expect((a.transport.resolve.mock.calls.at(-1) as unknown[])[1], "watchPeer").toMatchObject({ departed: true });
+    a.s.calm();
+    // The data link stalls.
+    a.s.setDataLinkOpen(true);
+    a.s.pollNow();
+    await settle();
+    expect(lastPoll(a.ev)).toBe(I.connected);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    a.s.setDataLinkStalled(true);
+    await settle();
+    expect(lastPoll(a.ev), "stalled").toBe(I.fast);
     await a.s.stop(false);
     await b.s.stop(false);
   });

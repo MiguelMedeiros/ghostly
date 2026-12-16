@@ -585,6 +585,7 @@ export class LinkSession {
    * whose looks share the relays' minute with the others' (`OFFER_LOOKS_PER_MINUTE`).
    */
   setFastPoll(fast: boolean, offer = false, shared = false): void {
+    this.windowClock();
     this.fastPollUntil = fast ? Date.now() + (offer ? OFFER_LOOK_MS : FAST_POLL_MAX_MS) : 0;
     this.fastStepsAfter = fast && offer ? Date.now() + OFFER_FAST_MS : 0;
     this.offerShared = fast && offer && shared;
@@ -836,9 +837,12 @@ export class LinkSession {
    * The windows that read fast or at the active pace end at a time on the wall clock: a device clock set back (an NTP
    * step, a clock that ran ahead set right) moves them back with it. A window is a span of time: a contact gone for a
    * 1 h step was read 2 s apart for the hour, the relays' minute spent on it. The step is read against the monotonic
-   * clock, as the waits between automatic dials (`GhostLink.dialClock`); under a second is the two clocks' drift. The
-   * times things last happened move back with them: else a contact no longer awaited was awaited again for the step,
-   * a chat on screen and quiet read at the active pace, and a packet out before it was still a fresh one.
+   * clock, as the waits between automatic dials (`GhostLink.dialClock`); under a second is the two clocks' drift.
+   * Every writer of these deadlines calls it first: one set from `Date.now()` before a step was seen would be moved
+   * back by that step too (an offer started right after the clock was set back lost its fast window at once). The
+   * times things last happened move back with them, their writers and readers calling it first as well: else a contact
+   * no longer awaited was awaited again for the step, a chat on screen and quiet read at the active pace, and a packet
+   * out before it was still a fresh one.
    */
   private windowClock(): void {
     const now = Date.now(), mono = performance.now();
@@ -993,6 +997,7 @@ export class LinkSession {
     // window (an offer held 50 s) would otherwise have its answer read at the background pace (2026-09-27).
     const signalOut = !!rtcSignal && rtcSignal !== this.rtcSignalOut;
     this.signalReadsLeft = signalOut ? SIGNAL_OUT_READS : rtcSignal ? this.signalReadsLeft : 0;
+    this.windowClock();
     if (signalOut && this.fastPollUntil > 0) {
       const lapsed = this.fastPollUntil <= Date.now() || (this.fastStepsAfter > 0 && this.fastStepsAfter <= Date.now());
       this.fastPollUntil = Math.max(this.fastPollUntil, Date.now() + (this.fastStepsAfter ? OFFER_LOOK_MS : FAST_POLL_MAX_MS));
