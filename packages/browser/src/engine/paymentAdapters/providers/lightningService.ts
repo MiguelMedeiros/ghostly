@@ -278,7 +278,8 @@ export class LightningService {
    */
   async resolveDestination(text: string): Promise<LnurlView> {
     const params = await resolveLightningDestination(text, { fetch: this.options.fetch });
-    const now = Date.now();
+    // On the monotonic clock: a device clock set back does not keep an old resolution, nor one set forward drop a new one.
+    const now = performance.now();
     for (const [id, entry] of this.lnurls) if (entry.at + LNURL_TTL_MS < now) this.lnurls.delete(id);
     while (this.lnurls.size >= LNURL_KEPT) this.lnurls.delete(this.lnurls.keys().next().value!);
     const id = crypto.randomUUID();
@@ -293,7 +294,7 @@ export class LightningService {
    */
   async destinationInvoice(id: string, amountSat: number, comment?: string): Promise<{ invoice: string; successAction?: LnurlSuccessAction; note: string }> {
     const entry = this.lnurls.get(id);
-    if (!entry || entry.at + LNURL_TTL_MS < Date.now()) { this.lnurls.delete(id); throw new Error("That address was resolved too long ago: check it again"); }
+    if (!entry || entry.at + LNURL_TTL_MS < performance.now()) { this.lnurls.delete(id); throw new Error("That address was resolved too long ago: check it again"); }
     const { invoice, successAction } = await requestLnurlInvoice(entry.params, amountSat, comment, { fetch: this.options.fetch });
     this.checkNetwork(invoice.network);
     return { invoice: invoice.invoice, successAction, note: entry.params.destination.text };
