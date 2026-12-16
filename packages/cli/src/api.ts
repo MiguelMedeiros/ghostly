@@ -536,8 +536,9 @@ const METHODS: Record<string, Method> = {
   async "status.get"(ctx) {
     const own = node(ctx).getOwnStatus();
     // The presence contacts see (`settings set daemonPresence true`, said only by a daemon), null when none is said. Offline
-    // (`settings set online false`) the daemon kept saying it to nobody: no session, no dot, and `active` read here.
-    const shown = own.sharePresence && state(ctx).settings.online;
+    // (`settings set online false`) the daemon kept saying it to nobody: no session, no dot, and `active` read here. The
+    // setting alone, not `state` (a view of every chat and group, ~38 ms at 2,000 chats on the daemon's thread).
+    const shown = own.sharePresence && settingsOf(ctx).online;
     return { ...statusJson(own.status), presence: shown ? own.presence ?? null : null };
   },
   async "status.set"(ctx, params) {
