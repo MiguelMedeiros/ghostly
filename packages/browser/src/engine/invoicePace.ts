@@ -47,9 +47,13 @@ export interface PacedInvoice {
   paid?: boolean;
 }
 
-/** When the invoice is next asked about. `asked`: when it was last, in this run; never, it is due now. */
+/**
+ * When the invoice is next asked about. `asked`: when it was last, in this run; never, it is due now. A last ask after
+ * `now` is a device clock set back (NTP, a manual change): it is due now, not held for the whole step.
+ */
 export function nextInvoiceAsk(invoice: PacedInvoice, asked: number | undefined, now: number): number {
   const { fastMs, fastForMs, midMs, midForMs, slowMs, expiryGraceMs } = INVOICE_PACE;
+  if (asked !== undefined && asked > now) asked = undefined;
   const fast = invoice.paid || (invoice.watchedUntil ?? 0) > now;
   if (invoice.closed && !fast) {
     if (invoice.expiresAt !== null) return Math.max(asked === undefined ? now : asked + slowMs, invoice.expiresAt + expiryGraceMs + 1);
