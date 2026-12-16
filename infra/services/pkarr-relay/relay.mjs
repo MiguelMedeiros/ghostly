@@ -14,12 +14,13 @@ const monotonicNow = () => performance.now()
 export const WALL_CLOCK_CARRY_MAX_MS = 10 * 60_000
 
 /**
- * A wall clock (ms) for packet dates that never runs back while the relay runs: the host's clock, or the latest time
- * it read carried forward by the monotonic clock when the host's is now behind that. The far-ahead rule
- * (`comparePacketSeq`) needs wall time, and a host clock set back (by hand, a restored VM, a step after a resume) would
- * make every packet dated by a right clock look far ahead and lose to the older one the relay holds. The carry lasts
- * at most `maxCarryMs` after the host fell behind: a host that ran ahead and was set right never catches up with a
- * carried reading, so without that bound the far-ahead rule would stay out by the whole step until a restart.
+ * A wall clock (ms) for packet dates that does not run back for up to `maxCarryMs` after the host's clock does: the
+ * host's clock, or the latest time it read carried forward by the monotonic clock while the host's is behind that.
+ * The far-ahead rule (`comparePacketSeq`) needs wall time, and a host clock set back (by hand, a restored VM, a step
+ * after a resume) would make every packet dated by a right clock look far ahead and lose to the older one the relay
+ * holds. The carry lasts at most `maxCarryMs` after the host fell behind: a host that ran ahead and was set right never
+ * catches up with a carried reading, so without that bound the far-ahead rule would stay out by the whole step until a
+ * restart.
  */
 export function forwardWallClock (wallNow = () => Date.now(), monoNow = monotonicNow, maxCarryMs = WALL_CLOCK_CARRY_MAX_MS) {
   let wall = wallNow()
