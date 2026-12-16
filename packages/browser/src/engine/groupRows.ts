@@ -188,9 +188,10 @@ function cameFrom(group: StoredGroup, live: GroupLive): void {
 /**
  * A group's record as written: its state now (`seq` reserved), its `recordKey`, the rest of it (`restKey`), what it
  * holds of `LIGHT` (`markOf`), the members' apps it notes (`StoredGroup.large`), the members' edits written last, in the
- * record or in their row (`editsOf`), and the `came` its small row holds (`cameOf`).
+ * record or in their row (`editsOf`), the `came` its small row holds (`cameOf`), and what the record and the `GroupLight`
+ * row hold of `LIGHT` together (`lightOf`, in one string) as this run wrote them, absent until it did.
  */
-interface Written { key: string; state: GroupState; rest: string; of: string; large: string[]; edits: string; came: string }
+interface Written { key: string; state: GroupState; rest: string; of: string; large: string[]; edits: string; came: string; light?: string }
 
 export class GroupRows {
   private readonly written = new Map<string, Written>();
@@ -329,8 +330,10 @@ export class GroupRows {
       await this.raw.putGroupLive(group.id, liveOf(group));
       written.came = cameOf(group);
       if (edits === written.edits) return;
-      await this.raw.putGroupLight!(group.id, { ...lightOf(group, written.large), of: written.of });
+      const light = lightOf(group, written.large);
+      await this.raw.putGroupLight!(group.id, { ...light, of: written.of });
       written.edits = edits;
+      written.light = JSON.stringify(light);
       return;
     }
     await this.put(group);
@@ -346,9 +349,14 @@ export class GroupRows {
     if (was && holds(was.state, was.key, state, group.removedIds)) {
       const rest = restKey(group);
       // Only a pin, a deletion for everyone, the hubs, a member's app noted or the members' edits changed: their row alone,
-      // the record stays as it is.
+      // the record stays as it is. Not even that when none of them did: a message synced from my other device moves the
+      // group's `came` alone, and wrote up to 500 deletions, 64 edits and 500 quotes again each time.
       if (rest === was.rest && this.raw.putGroupLight) {
-        await this.raw.putGroupLight(group.id, { ...lightOf(group, was.large), of: was.of });
+        const light = lightOf(group, was.large), held = JSON.stringify(light);
+        if (held !== was.light) {
+          await this.raw.putGroupLight(group.id, { ...light, of: was.of });
+          was.light = held;
+        }
         was.edits = editsOf(state);
         // A mark taken back with them (`unmark`): the small row says so.
         const came = cameOf(group);
@@ -382,9 +390,13 @@ export class GroupRows {
   private async whole(group: StoredGroup, record: StoredGroup, written: Written): Promise<void> {
     const kept = record.large ?? [], light = JSON.stringify(lightOf(record, kept)), of = markOf(light);
     written.of = of;
+    delete written.light;
     await this.raw.putGroup(record, liveOf(group));
     // My rows with an edit to say are believed from the row alone (`load`).
-    if (this.raw.putGroupLight && (JSON.stringify(lightOf(group, kept)) !== light || group.pendingEdits)) await this.raw.putGroupLight(group.id, { ...lightOf(group, kept), of });
+    const now = lightOf(group, kept), held = JSON.stringify(now);
+    if (this.raw.putGroupLight && (held !== light || group.pendingEdits)) await this.raw.putGroupLight(group.id, { ...now, of });
+    // The record holds the rest, the row (deleted with the record's write, or written again) what it does not.
+    written.light = held;
   }
 }
 
