@@ -52,7 +52,12 @@ prints how long each phase took.
 The container names are fixed, so one machine runs one stack at a time: while another checkout's stack runs, or
 something else holds one of its ports, `e2e:full` waits (up to 20 minutes, `e2e/infra/free.mjs`) rather than
 removing that stack or failing on "address already in use". If the room never comes, it ends `NOT RUN` with the
-reason, and leaves the other stack alone.
+reason, and leaves the other stack alone. A stopped container counts as part of that run while anything of its
+checkout still runs (a service booting or restarted, a `down` under way). Containers of a checkout that runs nothing,
+stopped but not removed (with their volumes) and the same on two polls in a row, end it after that one poll, `NOT RUN`,
+naming that checkout by its folder: no wait clears them, and its own `down -v` would remove them, so only their owner
+does, with `npm run e2e:infra:down` from that checkout (or `docker compose -p ghostly-e2e down -v` from any copy of the
+repo if that folder is gone).
 
 To work on one suite, keep the environment up and run what you want against it:
 
