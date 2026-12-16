@@ -7,7 +7,7 @@ import type { GroupCallError } from "../hooks/useGroupCall";
 import { applySpeaker } from "../lib/mediaDevices";
 import { useI18n, type Translate, type TranslationKey } from "../contexts/I18nContext";
 import { useIsLocked } from "../contexts/LockScreenContext";
-import { listText } from "../lib/listText";
+import { listText, namesText } from "../lib/listText";
 import { useBackCloses, useTabTrap } from "../hooks/useDismiss";
 import { useFocusCameFrom } from "../hooks/useFocusCameFrom";
 import { useFocusKept } from "../hooks/useFocusKept";
@@ -131,31 +131,42 @@ function useShareOrder(sharing: string[]): string[] {
 /**
  * What a screen reader hears as the call moves on: "Connected" once in the room, then who joined and who left, several
  * at once in one line ("Ana, Bo joined"), and those who left on a line of their own. The people already there when you join are not read out one by one, and the active speaker and
- * others' mics are left out: they change every few seconds.
+ * others' mics are left out: they change every few seconds. In a call with no call node, a face that turns "Can't reach",
+ * or back to "Connecting..." after it was reached or given up on, is said with the name too; the first "Connecting..."
+ * of someone who just came is their joined line. Each new line is said even when its words are the last ones again
+ * (`round`): Ana lost a second time is news too.
  */
-function useCallNews(participants: GroupCallParticipant[], connected: boolean, t: Translate): string[] {
-  const [news, setNews] = useState<string[]>([]);
-  const seen = useRef<Map<string, string> | null>(null);
-  const people = participants.map((p) => `${p.identity}\n${p.name}`).join("\n\n");
+function useCallNews(participants: GroupCallParticipant[], connected: boolean, t: Translate): { lines: string[]; round: number } {
+  const [news, setNews] = useState<{ lines: string[]; round: number }>({ lines: [], round: 0 });
+  const seen = useRef<Map<string, Pick<GroupCallParticipant, "name" | "reaching">> | null>(null);
+  const people = participants.map((p) => `${p.identity}\n${p.name}\n${p.reaching ?? ""}`).join("\n\n");
   useEffect(() => {
     if (!connected) {
       seen.current = null;
-      setNews([]);
+      setNews((n) => (n.lines.length ? { lines: [], round: n.round + 1 } : n));
       return;
     }
     const before = seen.current;
-    const now = new Map(participants.map((p) => [p.identity, p.name]));
+    const now = new Map(participants.map((p) => [p.identity, { name: p.name, reaching: p.reaching }]));
     seen.current = now;
     if (!before) {
-      setNews([t("calls.connected")]);
+      setNews((n) => ({ lines: [t("calls.connected")], round: n.round + 1 }));
       return;
     }
-    const joined = [...now].filter(([id]) => !before.has(id)).map(([, name]) => name);
-    const left = [...before].filter(([id]) => !now.has(id)).map(([, name]) => name);
+    const joined = [...now].filter(([id]) => !before.has(id)).map(([, p]) => p.name);
+    const left = [...before].filter(([id]) => !now.has(id)).map(([, p]) => p.name);
     const said = (names: string[], one: TranslationKey, many: TranslationKey) =>
       names.length === 0 ? [] : [names.length === 1 ? t(one, { name: names[0]! }) : t(many, { names: listText(names, t) })];
-    const lines = [...said(joined, "calls.group.joined", "calls.group.joinedMany"), ...said(left, "calls.group.left", "calls.group.leftMany")];
-    if (lines.length) setNews(lines);
+    const turned = (to: "connecting" | "failed") => [...now].filter(([id, p]) => {
+      const was = before.get(id)?.reaching;
+      return p.reaching === to && was !== undefined && was !== to;
+    }).map(([, p]) => p.name);
+    const reach = (names: string[], key: TranslationKey) => (names.length ? [t(key, { names: namesText(names, t) })] : []);
+    const lines = [
+      ...said(joined, "calls.group.joined", "calls.group.joinedMany"), ...said(left, "calls.group.left", "calls.group.leftMany"),
+      ...reach(turned("failed"), "calls.group.p2p.cantReachNames"), ...reach(turned("connecting"), "calls.group.p2p.connectingTo"),
+    ];
+    if (lines.length) setNews((n) => ({ lines, round: n.round + 1 }));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `people` stands for the participants
   }, [connected, people, t]);
   return news;
@@ -513,7 +524,7 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
         </svg>
       </button>
 
-      <div role="status" className="sr-only" data-testid="group-call-news">{news.map((line) => <p key={line}>{line}</p>)}</div>
+      <div role="status" className="sr-only" data-testid="group-call-news">{news.lines.map((line, i) => <p key={`${news.round}:${i}`}>{line}</p>)}</div>
 
       {participants.map((p) => p.tracks.audio && <TrackAudio key={p.identity} track={p.tracks.audio} speaker={devices?.speaker} volume={volumeOf(p.identity)} />)}
       {participants.map((p) => p.tracks.screenAudio && <TrackAudio key={`${p.identity}-screen`} track={p.tracks.screenAudio} speaker={devices?.speaker} volume={volumeOf(p.identity)} testId="group-call-screen-audio" />)}

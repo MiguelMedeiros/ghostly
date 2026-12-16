@@ -57,6 +57,8 @@
     "offByAdmin": "已被管理员关闭",
     "p2p": {
       "cantReach": "无法连接",
+      "cantReachNames": "无法连接 {{names}}",
+      "connectingTo": "正在连接 {{names}}...",
       "full": "通话已满 ({{n}}/{{max}})",
       "fullInfo": "此通话让所有人的设备直接相连，所以无法再容纳更多人。有人离开后再试。",
       "hubs": "此群组暂时无法通话",
