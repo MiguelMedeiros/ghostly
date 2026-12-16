@@ -70,8 +70,10 @@ describe("status set's line", () => {
 
 function fake(initial?: PersonStatus, presence?: { presence?: "active" | "idle"; sharePresence?: boolean; online?: boolean }) {
   let own = initial;
+  const settings = { online: presence?.online ?? true };
   const node = {
-    getState: () => ({ links: [], groups: [], settings: { online: presence?.online ?? true }, transport: {} }) as unknown as EngineState,
+    getState: () => ({ links: [], groups: [], settings, transport: {} }) as unknown as EngineState,
+    getSettings: () => settings,
     setOwnStatus: vi.fn(async ({ status }: { status: PersonStatus }) => { own = status; }),
     clearOwnStatus: vi.fn(async () => { own = undefined; }),
     getOwnStatus: vi.fn(() => ({ ...(own ? { status: own } : {}), ...(presence?.presence && { presence: presence.presence }), sharePresence: presence?.sharePresence ?? true })),
