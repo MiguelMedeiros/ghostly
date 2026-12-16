@@ -1,12 +1,13 @@
+import { buildBreezKey } from "./paymentAdapters/breezKey";
 import type { WalletNetwork } from "@ghostly/core";
 import type { WalletOffer, WalletSetupRecord, WalletSetupView, WalletType } from "../shared/types";
 
 /**
  * What a new profile gets by itself on Mainnet, in this order: payments over Lightning (Cashu), a dollar token (USDT),
- * and Bitcoin on-chain. A kind with no Mainnet wallet here yet (on-chain, until a Mainnet source that needs no form
+ * Bitcoin on-chain and, when the build includes Breez access, Spark. A kind with no Mainnet wallet here yet (on-chain, until a Mainnet source that needs no form
  * exists) is skipped quietly and stays in the list, never shown as a failure.
  */
-export const DEFAULT_WALLETS: readonly WalletType[] = ["cashu", "usdt", "bitcoin"];
+export const DEFAULT_WALLETS: readonly WalletType[] = ["cashu", "usdt", "bitcoin", ...(buildBreezKey() ? ["spark" as const] : [])];
 /** The network the first-run setup makes wallets on: real money, to receive right away. */
 export const SETUP_NETWORK: WalletNetwork = "mainnet";
 

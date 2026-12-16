@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import {
-  DEVICE_INVITE_LIFETIME_S, ENROLL_GRANT, enrollCancelFrame, fromBase64Url, identityFromSeed, randomBytes, readTurnPacket, sign, signTurnPacket, toBase64Url, turnKeys,
+  DEVICE_INVITE_LIFETIME_S, ENROLL_GRANT, MAX_IROH_RELAYS, enrollCancelFrame, fromBase64Url, identityFromSeed, randomBytes, readTurnPacket, sign, signTurnPacket, toBase64Url, turnKeys,
   type DeviceFrame, type LinkParams, type Signer, type TurnRecord,
 } from "@ghostly/core";
 import {
@@ -458,6 +458,36 @@ describe("refusals", () => {
     expect(b.current()).toMatchObject({ step: "failed", reason: "cancelled" });
     await a.cancel();
   });
+
+  it("an inviter cancelled while it starts opens no link and shows no code, at its first read or at its last", async () => {
+    const a = inviter();
+    const starting = a.start();
+    await a.cancel();
+    expect(await starting).toMatchObject({ step: "failed", reason: "cancelled" });
+    // A profile with no device set yet: the cancel lands while its turn address is read, after the key was made.
+    const late: EnrollInviter = new EnrollInviter({
+      profile: C, network, open: pipe.openInviter, name: "MacBook", sleep: noSleep, timing: quick, forceSeed: true,
+      didSeed: async () => { void late.cancel(); return didSeed; },
+    });
+    expect(await late.start()).toMatchObject({ step: "failed", reason: "cancelled" });
+    expect(pipe.inviter).toBeNull();
+    expect(a.current()).toMatchObject({ step: "failed", reason: "cancelled" });
+    expect(late.current()).toMatchObject({ step: "failed", reason: "cancelled" });
+  });
+
+  it("a joiner cancelled while it starts makes no key and opens no link", async () => {
+    const a = inviter();
+    const waiting = await a.start();
+    if (waiting.step !== "waiting") throw new Error("no code");
+    const b = joiner();
+    const starting = b.start(waiting.code);
+    await b.cancel();
+    expect(await starting).toMatchObject({ step: "failed", reason: "cancelled" });
+    expect(pipe.joiners).toHaveLength(0);
+    expect(await loadDeviceSigningKey(B)).toBeNull();
+    expect(b.current()).toMatchObject({ step: "failed", reason: "cancelled" });
+    await a.cancel();
+  });
 });
 
 describe("crash matrix", () => {
@@ -652,6 +682,15 @@ describe("what the security review asked for", () => {
     expect((await readDeviceRecord(B))!.network).toEqual(settings);
     // Its own (a new install's defaults) are not written over them.
     expect(ownSettings).toBe(0);
+  });
+
+  it("a person with as many Iroh relays as Settings takes still adds a device", async () => {
+    const settings = { irohRelays: Array.from({ length: MAX_IROH_RELAYS }, (_, i) => `https://iroh${i}.person.example`) };
+    const a = new EnrollInviter({ profile: A, network, open: pipe.openInviter, didSeed: async () => didSeed, name: "MacBook", sleep: noSleep, timing: quick, forceSeed: true, networkSettings: () => settings });
+    const b = joiner();
+    await toDigits(a, b); await a.confirm(true); await until(() => a.ended && b.ended);
+    expect(b.view.step).toBe("done");
+    expect((await readDeviceRecord(B))!.network).toEqual(settings);
   });
 
   it("a grant whose done never came back is noted on the active device and shown as Not finished", async () => {

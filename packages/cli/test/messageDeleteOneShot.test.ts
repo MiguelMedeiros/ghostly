@@ -42,3 +42,21 @@ describe("message delete as a one-shot", () => {
     await vi.waitFor(() => expect(rows.has("me_5")).toBe(false));
   });
 });
+
+/** The same delete as the engine's raw call (`ghostly engine deleteMessage … --yes`): a one-shot answered before it was gone. */
+describe("engine deleteMessage as a one-shot", () => {
+  const params = { method: "deleteMessage", params: { linkId: "chat-one", messageId: "me_5" }, yes: true };
+
+  it("answers once the message is gone", async () => {
+    const { ctx, rows } = world("one-shot");
+    await expect(callApi(ctx, "engine.call", params)).resolves.toEqual({ everyone: false });
+    expect(rows.has("me_5")).toBe(false);
+  });
+
+  it("a daemon answers at once and goes on deleting", async () => {
+    const { ctx, node, rows } = world("daemon");
+    await expect(callApi(ctx, "engine.call", params)).resolves.toEqual({ everyone: false });
+    expect(node.deleteMessageNow).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(rows.has("me_5")).toBe(false));
+  });
+});

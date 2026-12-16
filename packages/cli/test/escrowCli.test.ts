@@ -1,8 +1,8 @@
 // covers: payments.escrow.cli
 import "fake-indexeddb/auto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { EngineState, EscrowSummaryView } from "@ghostly/browser/shared/types";
 import { PlsEscrowError } from "@ghostly/core";
@@ -607,11 +607,11 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
 
     it("refuses a timelock past 52560 blocks and confirmations outside 1 to 144 with that range, and takes the ends", { timeout: 60_000 }, async () => {
       for (const [flag, value, said] of [
-        ["--timelock-blocks", "52561", "timelockBlocks must be a whole number from 0 to 52560"],
-        ["--min-confirmations", "0", "minConfirmations must be a whole number from 1 to 144"],
-        ["--min-confirmations", "145", "minConfirmations must be a whole number from 1 to 144"],
+        ["--timelock-blocks", "52561", "--timelock-blocks takes a number of blocks from 0 to 52560, not 52561"],
+        ["--min-confirmations", "0", "--min-confirmations takes a whole number from 1 to 144, not 0"],
+        ["--min-confirmations", "145", "--min-confirmations takes a whole number from 1 to 144, not 145"],
       ] as const) {
-        expect(error(await propose(`Refused ${value}`, flag, value), "bad_request", 1).message, `${flag} ${value}`).toBe(said);
+        expect(error(await propose(`Refused ${value}`, flag, value), "usage", 2).message, `${flag} ${value}`).toBe(said);
       }
       const csv = ok(await propose("Longest timelock", "--timelock-blocks", "52560")) as { escrow: { collateralType: string; timelockBlocks: number } };
       expect(csv.escrow).toMatchObject({ collateralType: "taproot-csv-v1", timelockBlocks: 52_560 });
@@ -621,12 +621,25 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
       }
     });
 
-    it("refuses Mainnet spelled any way as Mainnet (refused, mainnet_disabled), and keeps none", { timeout: 60_000 }, async () => {
+    it("refuses Mainnet spelled any way as Mainnet (refused, mainnet_disabled), names the setting that turns it on, and keeps none", { timeout: 60_000 }, async () => {
       for (const spelling of ["mainnet", "Mainnet", " mainnet ", "MAINNET", "Bitcoin", "BITCOIN_MAINNET"]) {
         const refused = error(await propose(`Mainnet ${spelling}`, "--network", spelling), "refused", 1) as { message: string; details?: { reason?: string } };
         expect(refused.details?.reason, JSON.stringify(spelling)).toBe("mainnet_disabled");
         expect(refused.message).toMatch(/Mainnet escrow is disabled/);
+        // A terminal has no Settings screen: the step is the CLI's own.
+        expect(refused.message).toContain("ghostly settings set escrowMainnetBeta true");
+        expect(refused.message).not.toMatch(/in Settings/);
+        expect(refused.message).toContain("Mainnet moves real bitcoin: only the profile's owner turns it on");
       }
+      // A Mainnet payout address on a test network is mainnet_disabled too, but turning Mainnet on would not help there:
+      // it keeps the engine's words.
+      const address = error(
+        await propose("Mainnet payout", "--network", "mutinynet", "--role", "buyer", "--payout-address", "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq"),
+        "refused",
+        1,
+      ) as { message: string; details?: { reason?: string } };
+      expect(address.details?.reason).toBe("mainnet_disabled");
+      expect(address.message).toBe("Mainnet Bitcoin address is disabled by policy");
       expect((error(await propose("Unknown", "--network", "mainnet2"), "bad_request", 1) as { details?: { reason?: string } }).details?.reason).toBe("unknown_network");
       const listed = ok(await ghostly(["--home", dir, "escrow", "list"])) as { escrows: { network: string }[] };
       expect(listed.escrows.filter((e) => !["testnet", "signet", "mutinynet"].includes(e.network))).toEqual([]);
@@ -889,4 +902,18 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
       }
     },
   );
+
+  it("describes the escrow commands and SKILL.md for test networks and opt-in Mainnet Beta, not test networks only", () => {
+    for (const [name, command] of Object.entries(COMMANDS).filter(([name]) => name.startsWith("escrow "))) {
+      const texts = [command.summary, ...Object.values(command.options ?? {}).map((o) => o.description ?? "")];
+      for (const text of texts) expect(text, name).not.toMatch(/Testnet\/Signet|Signet\/Testnet|test sats/);
+    }
+    for (const name of ["escrow fund", "escrow arbitrate"]) expect(COMMANDS[name]!.summary).toMatch(/Mainnet Beta/);
+    const skill = readFileSync(resolve(import.meta.dirname, "../SKILL.md"), "utf8");
+    expect(skill).not.toMatch(/ESCROW_MAINNET_ENABLED|Testnet\/Signet only/);
+    expect(skill).toContain("ghostly settings set escrowMainnetBeta true");
+    expect(skill).toContain("Only the owner turns it on: never run `ghostly settings set escrowMainnetBeta true`");
+    expect(skill).toContain("never pass `--confirm` on a Mainnet escrow");
+    expect(skill).toContain("a Mainnet escrow waits for the owner's approval instead");
+  });
 });

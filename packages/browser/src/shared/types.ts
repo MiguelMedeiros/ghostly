@@ -8,6 +8,7 @@ import type { LightningView } from "../engine/paymentAdapters/providers/lightnin
 import type { LightningCardView } from "../engine/paymentAdapters/providers/lightningCards";
 import type { BitcoinView } from "../engine/paymentAdapters/providers/bitcoinService";
 import type { Removal } from "../engine/removals";
+import type { KeptEdit } from "../engine/keptEdits";
 import type { PaymentReview, PaymentTarget, VapidKeys, WakeTarget, WalletNetwork } from "@ghostly/core";
 import type { ProviderDescriptorView } from "../engine/paymentAdapters/providers/types";
 import type { CapsState, DeliveryMode, DhtDeliveryState, DhtDeliveryView, HoldKind, RatchetState } from "@ghostly/core";
@@ -19,7 +20,7 @@ import type { NostrContactCache, NostrContactView, NostrSocialSettings, NostrSoc
 import type { ProofLedger, ProofAdapter } from "@ghostly/core";
 import type { IdentityDisplay, IdentityLedger, IdentityStatus, IdentityTimelineEntry, SharedIdentity, VerifiedIdentity } from "@ghostly/core";
 import type { DataLinkState, LinkStatus, LiveAttempt, ServiceAd, PairingState, NativeTransport, PairedTransport, TransportDescriptors, TransportWait } from "@ghostly/core";
-import type { CommunityState, GroupByeFrame, GroupCommit, GroupRole, GroupState, GroupStatus } from "@ghostly/core";
+import type { CommunityLeaveFrame, CommunityState, GroupByeFrame, GroupCommit, GroupRole, GroupState, GroupStatus } from "@ghostly/core";
 import type { EscrowSummaryView } from "../engine/escrowOps";
 import type {
   CashuOnchainDestinationSource,
@@ -132,8 +133,15 @@ export interface StoredLink {
    * as the engine starts.
    */
   peerSpoke?: true;
+  /**
+   * 1:1 chats without `peerSpoke`: a start looked through the whole history for the contact's row in the joined line's
+   * words and found none, so the next start does not again (`settleJoinLine`).
+   */
+  joinLooked?: 1;
   /** My messages I deleted for everyone, their removal on its way to the contact (`engine/removals.ts`). */
   removals?: Removal[];
+  /** My edits still on their way to the contact whose message I deleted here (`engine/keptEdits.ts`). */
+  keptEdits?: KeptEdit[];
   /** Set once `restoreChat` has backfilled pending state across history older than the boot window. */
   bootIndexed?: 1;
   /** My messages whose edit is still on its way to the contact (`StoredMessage.edit.pending`), by row id. */
@@ -278,6 +286,11 @@ export interface StoredGroup {
    * from then has my lines under them, still mine.
    */
   myFormerKeys?: string[];
+  /**
+   * A community: let back in under a member key other than the one I held (its link replaced while I was out), when.
+   * The group keeps a reaction of mine from before under the old key, so it is no longer mine to change.
+   */
+  myKeySince?: number;
   /** Removed, then invited again: the removed group as it was, which a Decline puts back (with the history it kept). */
   previous?: StoredGroup;
   /**
@@ -339,6 +352,13 @@ export interface StoredGroup {
    */
   pendingEdits?: string[];
   /**
+   * A private group: when I joined it under the member key I hold now (`key`), the time of its "You joined" line (0 in
+   * one I created). A change or take-back of a reaction of mine from before that time is refused (`Reactions.mine`):
+   * removed and invited back, the members keep it under my old key. Set when I join; absent on a group from before it
+   * was kept, read from the history once, then kept. One under another key is from before I was invited back: read again.
+   */
+  joinedUnder?: { key: string; at: number };
+  /**
    * When the latest message of another member (`peer`) and the latest one that names me (`mention`) reached this
    * device, where that is later than the message's own time (`cameAt`), plus the row ids that moved the group's marks
    * (`lastId`, `peerId`, `mentionId`) so bounded boot hydration recovers marks >1,024 rows back.
@@ -363,9 +383,9 @@ export interface StoredGroup {
    * Where `state.seq` was raised to when `state` was last written whole (`engine/groupRows.ts`), in epoch `e`: the numbers
    * below `n` are this app's to send at, and the group's small row (`GroupLive`) says how far it went. An app from before
    * reads `state` alone and sends from `n` on, above everything said here. A `state.seq` other than `n` is one such an app
-   * wrote since.
+   * wrote since. A community's the same, with `community.seq` under the commit `e` (`community.seqH`).
    */
-  seqReserved?: { e: number; n: number };
+  seqReserved?: { e: number | string; n: number };
   /** A community group (`group-community/1`) I am in: its session state. Mesh groups use `state`. */
   community?: CommunityState;
   /**
@@ -385,13 +405,15 @@ export interface StoredGroup {
 export type { CommunitySeq } from "@ghostly/core";
 
 /**
- * What a message sent or received changes of a private group's state, in a row of its own (settings store,
- * `groupLiveKey`): written alone at each message, while the group's record (its chain, its secrets) is written only when
- * they change (`engine/groupRows.ts`). `top`: the signature of the last commit of the chain it goes with.
+ * What a message sent or received changes of a group's state, in a row of its own (settings store, `groupLiveKey`):
+ * written alone at each message, while the group's record (its chain, its secrets) is written only when they change
+ * (`engine/groupRows.ts`). `top`: the signature of the last commit of the chain it goes with. A community's holds the
+ * frames its messages' rows do not (`CommunityState.store`) too.
  */
 export interface GroupLive {
   top: string;
-  state: Pick<GroupState, "seq" | "seqEpoch" | "seen" | "sent" | "owed" | "alone" | "provisional" | "nicks" | "unsaid">;
+  state: Pick<GroupState, "seq" | "seqEpoch" | "seen" | "sent" | "owed" | "alone" | "provisional" | "nicks" | "unsaid">
+    | Pick<CommunityState, "seq" | "seqH" | "seen" | "nicks" | "store" | "lasting" | "unheard" | "alone" | "unsaid">;
   came?: StoredGroup["came"];
 }
 
@@ -418,8 +440,17 @@ export interface GroupLight {
   reactionShown?: StoredGroup["reactionShown"];
   reactionsLast?: StoredGroup["reactionsLast"];
   pendingEdits?: StoredGroup["pendingEdits"];
+  joinedUnder?: StoredGroup["joinedUnder"];
   of?: string;
 }
+
+/**
+ * A community I left whose chain my app still follows (`leftBehind`, WISP 903 § Leaving, "A role that reaches a
+ * leave"), in a row of its own (settings store, `groupLeftKey`): a restart within the follow resumes it, so a role that
+ * crossed my leave still goes on. `community`: its session's state as it follows, `kept` naming the secret of the
+ * epoch I left in among its secrets; `frame`: my leave; `heard`: whose leaves I heard since. Gone once the follow ends.
+ */
+export interface StoredLeftCommunity { id: string; community: CommunityState; frame: CommunityLeaveFrame; since: number; heard: string[]; kept?: string }
 
 export interface GroupMemberView {
   key: string;
@@ -433,6 +464,8 @@ export interface GroupMemberView {
   /** A hub of the group now (listed in its beacon), and what the admin said: pinned as a hub, or never one. */
   hub?: boolean;
   hubRole?: "pin" | "exclude";
+  /** A community's member whose signed leave I hold, which no commit took in yet: gone, though still in the roster. */
+  leaving?: true;
   /** Messages of the current epoch known to be missing from this member. */
   missing: number;
   /** The pairwise edge to this member as the engine sees it: absent for me, and until the edge exists. */
@@ -503,6 +536,8 @@ export interface GroupView {
   myKey?: string;
   /** Private groups: removed and invited back, the member keys I held before `myKey` (`StoredGroup.myFormerKeys`). */
   myFormerKeys?: string[];
+  /** Communities: let back in under a new member key, since when I hold `myKey` (`StoredGroup.myKeySince`). */
+  myKeySince?: number;
   isAdmin: boolean;
   /**
    * Admin work is off for this group on this device (WISP 06 § Forced takeover): no commit is signed and no door duty
@@ -720,6 +755,13 @@ export interface FileTransferView {
    */
   unoffered?: true;
   pausedBy?: "me" | "peer";
+  /**
+   * files/3, receiving, unfinished, from a contact blocked here (`setContactBlocked`): `paused`, held where it stands
+   * (the contact is answered nothing, as if this app were closed). It is not asked for, resumed or taken while they stay
+   * blocked (`fileAction` refuses, `BLOCKED_FILE`), and it holds no room among the files still coming. Its part stays:
+   * unblocked, it can be asked for again.
+   */
+  blocked?: true;
   /** Bytes per second lately, while moving. */
   rate?: number;
   /** Receiving, `asking`: bytes this device can still take for files, when it says. */
