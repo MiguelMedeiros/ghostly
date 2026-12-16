@@ -352,6 +352,29 @@ describe("help", () => {
     }
   });
 
+  it("help takes the options of every row of its topic, and refuses an empty global value as the command does", async () => {
+    // `engine --list [--verbose]` is a row of its own: `help engine --list --verbose` blamed --list, the flag engine's
+    // help names, where `engine --list --verbose --help` answered the help.
+    for (const args of [["help", "engine", "--list"], ["help", "engine", "--list", "--verbose"], ["help", "engine", "--verbose"], ["help", "engine", "--yes"]]) {
+      const { code, stdout } = await ghostly(args);
+      expect(code, args.join(" ")).toBe(0);
+      expect(stdout, args.join(" ")).toContain("Usage: ghostly engine --list [--verbose]");
+    }
+    // `--profile="$P"` with P unset: the command refuses it, and help answered the help with exit 0.
+    for (const [args, message] of [
+      [["chat", "list", "--profile="], "--profile needs a profile name"],
+      [["help", "chat", "list", "--profile="], "--profile needs a profile name"],
+      [["help", "chat", "list", "-p", ""], "--profile needs a profile name"],
+      [["chat", "list", "--home="], "--home needs a folder"],
+      [["help", "chat", "list", "--home="], "--home needs a folder"],
+      [["help", "--home=", "chat"], "--home needs a folder"],
+    ] as const) {
+      const result = await ghostly([...args], { env: { GHOSTLY_HOME: home("help-empty-global") } });
+      expect(result.code, args.join(" ")).toBe(2);
+      expect(result.json, args.join(" ")).toEqual({ error: { code: "usage", message } });
+    }
+  });
+
   it("version --pretty is indented, as every command's answer is", async () => {
     for (const args of [["version", "--pretty"], ["--pretty", "version"], ["--version", "--pretty"], ["--pretty", "--version"]]) {
       const { code, stdout } = await ghostly(args);
