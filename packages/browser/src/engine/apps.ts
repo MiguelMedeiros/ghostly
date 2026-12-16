@@ -563,9 +563,9 @@ function keptOf(all: ReadonlyMap<string, unknown[]>, ref: string, checked: AppRe
 /**
  * Queues, on the settings store of an open transaction, these revocations of each app (by reference) kept with the others
  * (each once): one read and one write for them all, as two calls in one transaction would each read the value before
- * either wrote, and the second would drop the first's.
+ * either wrote, and the second would drop the first's. `written`: as the changed value is put.
  */
-function keepRevocations(settings: IDBObjectStore, adds: ReadonlyMap<string, readonly SignedAppRevocation[]>, checked: AppRevocationsChecked): void {
+function keepRevocations(settings: IDBObjectStore, adds: ReadonlyMap<string, readonly SignedAppRevocation[]>, checked: AppRevocationsChecked, written: () => void): void {
   if (![...adds.values()].some((add) => add.length)) return;
   const read = settings.get(APP_REVOCATIONS_KEY);
   read.onsuccess = () => {
@@ -602,6 +602,7 @@ function keepRevocations(settings: IDBObjectStore, adds: ReadonlyMap<string, rea
       held.set(appRefPublisher(other), held.get(appRefPublisher(other))! - drop);
       if (drop === list.length) kept.delete(other); else kept.set(other, list.slice(drop));
     }
+    written();
     settings.put([...kept], APP_REVOCATIONS_KEY);
   };
 }
@@ -864,6 +865,14 @@ export class Apps {
   private readonly held = new Map<string, Promise<InstalledApp | undefined>>();
   private heldStores: Promise<Map<string, AddedAppStore>> | null = null;
   /**
+   * The revocations this profile keeps (`APP_REVOCATIONS_KEY`) as read, and each app's among them once checked: every
+   * call of a running app (storage, files, frames) judges with them, and read and checked again at each, 64 of its own
+   * made a call take about 3 ms where it took 0.3. Only this engine writes them (one peer per profile): each write here
+   * drops them (`keptWritten`), as a stop does, and the next call reads them again.
+   */
+  private keptHeld: { value: Promise<unknown>; mine: Map<string, SignedAppRevocation[]> } | null = null;
+  private readonly keptWritten = (): void => { this.keptHeld = null; };
+  /**
    * Listing URLs whose peek showed nothing to take (`<store> <ref> <url>` → `seen`: `<index digest> <listed digest>
    * <pin> <installed digest> <waiting digest>`, and when): the same index listing the same, for the same app, is not
    * peeked again at every check. A URL pinned to a commit (`isPinnedAppUrl`) never changes, so its miss lasts while
@@ -1035,6 +1044,7 @@ export class Apps {
     this.keepPreviewed(null);
     this.held.clear();
     this.heldStores = null;
+    this.keptHeld = null;
     this.views = null;
   }
 
@@ -1110,15 +1120,27 @@ export class Apps {
     return builtInMarks(await wrap((await store(STORES.settings, "readonly")).get(BUILT_IN_APPS_KEY)));
   }
   /** The revocations this profile verified and keeps (`APP_REVOCATIONS_KEY`), as stored: up to 1024 of every app. */
-  private async keptValue(): Promise<unknown> {
-    return (await wrap((await store(STORES.settings, "readonly")).get(APP_REVOCATIONS_KEY))) ?? null;
+  private keptValue(): Promise<unknown> {
+    return this.keptRead().value;
+  }
+  private keptRead(): NonNullable<Apps["keptHeld"]> {
+    if (this.keptHeld) return this.keptHeld;
+    const read = { value: store(STORES.settings, "readonly").then(async (s) => (await wrap(s.get(APP_REVOCATIONS_KEY))) ?? null), mine: new Map<string, SignedAppRevocation[]>() };
+    this.keptHeld = read;
+    read.value.catch(() => { if (this.keptHeld === read) this.keptHeld = null; });
+    return read;
   }
   /**
    * The revocations of this app this profile verified and keeps (`APP_REVOCATIONS_KEY`), installed or not. `kept`: that
    * value read already (the installed list reads it once for every app, not once per app).
    */
   private async keptRevocationsOf(ref: string, kept?: unknown): Promise<SignedAppRevocation[]> {
-    return keptRevocations(kept === undefined ? await this.keptValue() : kept, ref, this.checkedRevocations).mine;
+    if (kept !== undefined) return keptRevocations(kept, ref, this.checkedRevocations).mine;
+    const read = this.keptRead();
+    const value = await read.value;
+    let mine = read.mine.get(ref);
+    if (!mine) read.mine.set(ref, mine = keptRevocations(value, ref, this.checkedRevocations).mine);
+    return mine;
   }
   /**
    * Keeps on an installed app's record those of these revocations that stop one of its versions (as `keepStoreRevocations`
@@ -1273,7 +1295,7 @@ export class Apps {
       app = withRevocations(app, stopping(this.versionsOf(app), [...revoked, ...keptRevocations(kept.result, app.ref, this.checkedRevocations).mine]));
       // Those of its other versions are kept with the profile's, as `keepStoreRevocations` does for an app installed when
       // the index was read: one installed after it, the store's next index without them, would install a version revoked.
-      keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, revoked.filter((r) => r.statement.app === app.ref)]]), this.checkedRevocations);
+      keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, revoked.filter((r) => r.statement.app === app.ref)]]), this.checkedRevocations, this.keptWritten);
       const { store: pin, ...unpinned } = app;
       tx.objectStore(STORES.apps).put(pin !== undefined && stores.get(pin)?.removed ? unpinned : app);
       put = true;
@@ -1340,7 +1362,7 @@ export class Apps {
     }
     if (mine.size) {
       const tx = await this.writing(STORES.settings);
-      keepRevocations(tx.objectStore(STORES.settings), mine, this.checkedRevocations);
+      keepRevocations(tx.objectStore(STORES.settings), mine, this.checkedRevocations, this.keptWritten);
       await done(tx);
     }
     for (const first of installed) {
@@ -2175,7 +2197,7 @@ export class Apps {
     const stops = all ? revocations : stopping([version], revocations);
     if (stops.length) {
       const tx = await this.writing(STORES.settings);
-      keepRevocations(tx.objectStore(STORES.settings), new Map([[version.ref, stops]]), this.checkedRevocations);
+      keepRevocations(tx.objectStore(STORES.settings), new Map([[version.ref, stops]]), this.checkedRevocations, this.keptWritten);
       await done(tx);
       // On the installed app too, when they stop a version of it: what runs it and Update judge with its record.
       const installed = await this.app(version.ref);
@@ -2611,7 +2633,7 @@ export class Apps {
       const stops = stopping([versionOf(app.pending.manifest, app.pending.digest)], [...held(), ...stores.flatMap((s) => s.index?.revoked ?? [])]);
       if (stops.length) {
         const tx = await this.writing(STORES.settings);
-        keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, stops]]), this.checkedRevocations);
+        keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, stops]]), this.checkedRevocations, this.keptWritten);
         await done(tx);
       }
       dropped.push(app.pending);
@@ -2723,7 +2745,7 @@ export class Apps {
     const keptAlready = new Set(kept.map((r) => canonicalJson(r)));
     if (revocations?.some((r) => !keptAlready.has(canonicalJson(r)))) {
       const tx = await this.writing(STORES.settings);
-      keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, revocations]]), this.checkedRevocations);
+      keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, revocations]]), this.checkedRevocations, this.keptWritten);
       await done(tx);
     }
     // A store's index carries some too: those that stop one of these are kept, as a store may drop them or be removed.
@@ -2975,7 +2997,7 @@ export class Apps {
     this.held.delete(ref);
     // Its revocations stay (`APP_REVOCATIONS_KEY`): the record's as it is in this transaction, read before it goes.
     const record = tx.objectStore(STORES.apps).get(ref);
-    record.onsuccess = () => keepRevocations(tx.objectStore(STORES.settings), new Map([[ref, (record.result as InstalledApp | undefined)?.revocations ?? []]]), this.checkedRevocations);
+    record.onsuccess = () => keepRevocations(tx.objectStore(STORES.settings), new Map([[ref, (record.result as InstalledApp | undefined)?.revocations ?? []]]), this.checkedRevocations, this.keptWritten);
     tx.objectStore(STORES.apps).delete(ref);
     tx.objectStore(STORES.appStorage).delete(rowsOf(ref));
     if (builtIn) markBuiltIns(tx.objectStore(STORES.settings), (marks) => { marks.removed[ref] ??= this.now(); });
