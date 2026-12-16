@@ -967,14 +967,22 @@ pub async fn linked_files_pick<R: tauri::Runtime>(
     }
     #[cfg(not(target_os = "android"))]
     {
+        use tauri::Manager;
         use tauri_plugin_dialog::DialogExt;
+        // Whichever app or page asked for the other dialog up (a Save, another app's pick): this one opens none.
+        let Some(dialog_up) = crate::file_dialog::DIALOGS.open() else {
+            return Err("too-fast: Another file dialog is open".into());
+        };
         let mut dialog = app
             .dialog()
             .file()
             .set_title(title.chars().take(200).collect::<String>());
+        // Attached to the Ghostly window on Windows and macOS; Linux's GTK 3 dialog takes no parent.
+        if let Some(main) = app.get_webview_window("main") {
+            dialog = dialog.set_parent(&main);
+        }
         #[cfg(target_os = "linux")]
         {
-            use tauri::Manager;
             if let Some(home) = pick_start(app.path().home_dir().ok()) {
                 dialog = dialog.set_directory(home);
             }
@@ -984,6 +992,7 @@ pub async fn linked_files_pick<R: tauri::Runtime>(
             dialog = dialog.add_filter("", &extensions);
         }
         let chosen = tauri::async_runtime::spawn_blocking(move || {
+            let _dialog_up = dialog_up;
             if folder {
                 dialog.blocking_pick_folder().map(|path| vec![path])
             } else {
