@@ -687,6 +687,8 @@ export class ChatFiles {
    */
   private readonly unsaid = new Set<string>();
   private attached = false;
+  /** What arrives is held where it stands (`holdIncoming`): its idle time does not count, as with no session. */
+  private incomingHeld = false;
   private peerRoomValue: number | null = null;
   /** What the chat's files may have in flight, sized by the path. */
   private readonly pace = new FilePace();
@@ -788,7 +790,22 @@ export class ChatFiles {
     const incoming = entry.in!;
     entry.record.idleMs = undefined;
     incoming.quietState = entry.record.state;
-    incoming.quietFrom = this.attached ? this.now() : undefined;
+    incoming.quietFrom = this.idleCounts ? this.now() : undefined;
+  }
+
+  /** Whether an incoming file's idle time counts now: while a session is open and what arrives is not held. */
+  private get idleCounts(): boolean { return this.attached && !this.incomingHeld; }
+
+  /**
+   * What arrives is held where it stands, or goes on: the host answers its contact nothing (a contact blocked there), as
+   * if this app were closed. Its idle time stops counting meanwhile, as with no session: a week of the contact blocked,
+   * its session open, ended a file it held "The offer expired" and dropped its part, so unblocked it could not go on.
+   */
+  holdIncoming(held: boolean): void {
+    if (this.incomingHeld === held) return;
+    this.incomingHeld = held;
+    const now = this.now();
+    for (const entry of this.unended) if (entry.in) this.foldIdle(entry, now);
   }
 
   /**
@@ -804,7 +821,7 @@ export class ChatFiles {
   private foldIdle(entry: Entry, now: number): number {
     const idle = this.idleFor(entry, now);
     entry.record.idleMs = idle || undefined;
-    entry.in!.quietFrom = this.attached ? now : undefined;
+    entry.in!.quietFrom = this.idleCounts ? now : undefined;
     return idle;
   }
 
@@ -846,7 +863,7 @@ export class ChatFiles {
     for (const id of this.unsaid) if (this.send({ t: "pf-abort", id })) this.unsaid.delete(id);
     // The idle time of what arrives counts again from now: none while no session was open (WISP 501 § Consent).
     const now = this.now();
-    for (const entry of this.unended) if (entry.in) { entry.record.idleMs = this.idleFor(entry, now) || undefined; entry.in.quietFrom = now; entry.in.quietState = entry.record.state; }
+    for (const entry of this.unended) if (entry.in) { entry.record.idleMs = this.idleFor(entry, now) || undefined; entry.in.quietFrom = this.idleCounts ? now : undefined; entry.in.quietState = entry.record.state; }
     clearInterval(this.sweeper);
     this.sweeper = setInterval(() => this.sweep(), FILE_LIMITS.sweepEveryMs);
     // A headless app (the CLI) is not kept running for it.
