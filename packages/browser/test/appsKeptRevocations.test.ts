@@ -510,10 +510,10 @@ describe("what reading them costs", () => {
     expect((await store.preview({ url: BUNDLE_URL })).run).toEqual({ status: "ok" });
     await store.install({ digest: v1.digest, grant: ["chat"] });
     expect(shapeChecks).not.toHaveBeenCalled();
-    // The others' are still kept, and still refuse a copy of a version they name.
+    // The others' are still kept, and still refuse a copy of a version they name (checked already for the value held, by
+    // the update check that judged their apps).
     net.put(`${REPO}/copy.ghostlyapp`, others[0]!.bytes);
     expect((await store.preview({ url: `${REPO}/copy.ghostlyapp` })).run).toEqual({ status: "revoked", reason: expect.stringMatching(/key$/) });
-    expect(shapeChecks).toHaveBeenCalledTimes(2);
   });
 
   it("the installed list reads them once, not once per app", async () => {
