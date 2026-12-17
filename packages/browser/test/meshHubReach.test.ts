@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GroupSession, createIdentity, identityFromSeedB64 } from "@ghostly/core";
+import { GroupSession, beaconKeys, createIdentity, identityFromSeedB64, lobbyKeys, type GhostRecord } from "@ghostly/core";
 import type { GroupsHost } from "../src/engine/groups";
 import { MeshHubs, STAND_INS, STAND_IN_MAX, UNREACHED_SAID, standInDuty } from "../src/engine/meshHubs";
 import type { StoredGroup } from "../src/shared/types";
@@ -175,6 +175,61 @@ describe("stand-ins for the members no hub reaches (`u`, WISP 902 · Group Mesh 
     const standing = session.roster.map(([key]) => key).filter(key => key !== hub && !lost.includes(key));
     const mine = standInDuty(lost, standing).get(session.myKey) ?? [];
     expect(wanted(NOW + 20_000)).toEqual([hub, ...mine].sort());
+  });
+});
+
+describe("a hub's beacon, lobby and `group-reach` keep their pace after its device clock is set back", () => {
+  /**
+   * The admin of 20 on an app that stays online steps up as the only hub. Its clock ran `ahead` for two minutes (a tick
+   * every 5 s) and is then set back by that; counted are its beacon reads and writes, its lobby reads and its `group-reach`
+   * frames over the ten minutes after.
+   */
+  async function hubAfterStep(ahead: number) {
+    const { session, group, members: [up] } = await adminOf20();
+    const rv = session.rendezvous!;
+    const beacon = beaconKeys(rv, session.groupId).identity.pubKeyZ32, lobby = lobbyKeys(rv, session.groupId, session.myKey).identity.pubKeyZ32;
+    const records = new Map<string, GhostRecord[]>();
+    const counts = { beaconReads: 0, beaconWrites: 0, lobbyReads: 0, reach: 0 };
+    let counting = false;
+    const edges = new Map<string, string>([[up, "e-up"]]);
+    const host = {
+      edges: () => edges, linkReady: () => true, staysOnline: () => true,
+      sendOnLink: (_id: string, frame: { t: string }) => { if (counting && frame.t === "group-reach") counts.reach++; },
+      resolve: async (key: string) => {
+        if (counting && key === beacon) counts.beaconReads++;
+        if (counting && key === lobby) counts.lobbyReads++;
+        return records.get(key) ?? null;
+      },
+      publish: async (identity: { pubKeyZ32: string }, written: GhostRecord[]) => {
+        if (counting && identity.pubKeyZ32 === beacon) counts.beaconWrites++;
+        records.set(identity.pubKeyZ32, written);
+      },
+    } as unknown as GroupsHost;
+    const mesh = new MeshHubs(host, { stored: () => group, save: () => {} });
+    // Two days on, so that a day back is still after the group was made.
+    const start = NOW + 2 * 24 * 60 * 60_000;
+    for (let at = start; at <= start + 120_000; at += 5_000) await mesh.tick(session.groupId, session, group, at);
+    expect((mesh as unknown as { live: Map<string, { hub: boolean }> }).live.get(session.groupId)!.hub).toBe(true);
+    counting = true;
+    const from = start + 120_000 + 5_000 - ahead;
+    for (let at = from; at <= from + 10 * 60_000; at += 5_000) await mesh.tick(session.groupId, session, group, at);
+    return counts;
+  }
+
+  it("set back an hour or a day, it reads and writes the beacon, reads its lobby and says whom it reaches as it did", async () => {
+    const none = await hubAfterStep(0);
+    expect(none.beaconReads).toBeGreaterThan(0);
+    expect(none.beaconWrites).toBeGreaterThan(0);
+    expect(none.lobbyReads).toBeGreaterThan(0);
+    expect(none.reach).toBeGreaterThan(0);
+    for (const ahead of [60 * 60_000, 24 * 60 * 60_000]) {
+      const back = await hubAfterStep(ahead);
+      // The first tick after the step acts at once: at most one more of each than with no step.
+      for (const what of Object.keys(none) as (keyof typeof none)[]) {
+        expect(back[what], `${what}, back ${ahead / 60_000} min`).toBeGreaterThanOrEqual(none[what]);
+        expect(back[what], `${what}, back ${ahead / 60_000} min`).toBeLessThanOrEqual(none[what] + 1);
+      }
+    }
   });
 });
 

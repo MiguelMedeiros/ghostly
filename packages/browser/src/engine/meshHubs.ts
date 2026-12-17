@@ -1,5 +1,5 @@
 import {
-  COMMUNITY_TOPOLOGY, MESH_HUBS, REACTION_LIMITS, ReactionWindow, beaconKeys, isDiscoveryBudgetError, beaconRecords, hubRank, lobbyKeys, lobbyRecords, mayBeHub, meshHubs, mergeBeacon, mergeLobby, pickMeshHubs, readBeacon, readLobby, rosterHas,
+  COMMUNITY_TOPOLOGY, MESH_HUBS, REACTION_LIMITS, ReactionWindow, beaconKeys, isDiscoveryBudgetError, beaconRecords, hubRank, lobbyKeys, lobbyRecords, mayBeHub, meshHubs, mergeBeacon, mergeLobby, pickMeshHubs, readBeacon, readLobby, rosterHas, sinceRepeat,
   type GhostRecord, type GroupCommit, type GroupEdgeFrame, type GroupReactedFrame, type GroupSession, type Hub, type WireReaction,
 } from "@ghostly/core";
 import type { StoredGroup } from "../shared/types";
@@ -505,7 +505,9 @@ export class MeshHubs {
     const policy = session.hubPolicy, me = session.myKey, inRoster = (key: string) => rosterHas(session.roster, key);
     const may = mayBeHub(me, policy, inRoster, this.staysOnline);
     const readEvery = live.hub || may ? this.timings.beaconEveryMs : this.timings.beaconReadMs;
-    if (!live.lastRead || now - live.lastRead >= readEvery) await this.read(groupId, session, live, now);
+    // Repeat stamps dated after now were taken before the device clock went back: long ago, or the hub stops reading
+    // and writing the beacon, reading its lobby and saying whom it reaches for the whole step.
+    if (!live.lastRead || sinceRepeat(live.lastRead, now) >= readEvery) await this.read(groupId, session, live, now);
     const others = this.listed(live, session, now);
     // A hub keeps an edge with every member: on an app with a budget of connections (a Mac's WKWebView opens about 46
     // in all), only while that fits beside its other groups. Pinned or not: past the budget, a call would not connect.
@@ -527,7 +529,7 @@ export class MeshHubs {
       live.hub = false; live.members.clear(); live.unreached.clear();
       // One hub too many is not in the beacon: nothing to take out of it.
       if (!may || !fits) await this.publish(groupId, session, live, now, false).catch(() => {});
-    } else if (live.hub && now - live.lastTry >= 5_000 && now >= live.publishAfter && (now - live.lastWrite >= this.timings.beaconEveryMs || !live.beacon.some(h => h.key === me))) {
+    } else if (live.hub && sinceRepeat(live.lastTry, now) >= 5_000 && now >= live.publishAfter && (sinceRepeat(live.lastWrite, now) >= this.timings.beaconEveryMs || !live.beacon.some(h => h.key === me))) {
       await this.publish(groupId, session, live, now, true).catch(() => {});
     }
     if (live.hub) {
@@ -651,7 +653,7 @@ export class MeshHubs {
       else if (now - since > this.timings.memberGoneMs) live.members.delete(key);
     }
     const every = now < live.lobbyBusyUntil ? this.timings.lobbyPollMs : this.timings.lobbyIdlePollMs;
-    if (now - live.lastLobbyPoll >= every) {
+    if (sinceRepeat(live.lastLobbyPoll, now) >= every) {
       live.lastLobbyPoll = now;
       const keys = lobbyKeys(rv, groupId, session.myKey);
       const entries = readLobby(keys, (await this.host.resolve(keys.identity.pubKeyZ32, true).catch(() => null)) ?? []);
@@ -721,7 +723,8 @@ export class MeshHubs {
     const said = `${up.join(",")}|${via.join(",")}|${none.join(",")}`;
     // Said when it changed (at most every `reachEveryMs`), and once a minute anyway: it is also how members that could
     // not read the beacon know I am a hub.
-    if (!only && ((said === live.sentReach && now - live.lastReach < REACH_AGAIN_MS) || now - live.lastReach < this.timings.reachEveryMs)) return;
+    const since = sinceRepeat(live.lastReach, now);
+    if (!only && ((said === live.sentReach && since < REACH_AGAIN_MS) || since < this.timings.reachEveryMs)) return;
     if (!only) { live.sentReach = said; live.lastReach = now; }
     // Only of my own edges: that is all a hub can know of members' apps (and all a member takes from it).
     const legacy = this.legacyOf(groupId).filter(key => up.includes(key));
