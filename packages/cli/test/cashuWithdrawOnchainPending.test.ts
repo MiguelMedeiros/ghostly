@@ -35,6 +35,8 @@ function fakeContext(mode: "daemon" | "one-shot", answer: PendingOnchainSwapView
       links: [], groups: [], payments: {}, settings: {},
       wallet: { wallets: [{ id: "cashu:testnet", type: "cashu", network: "testnet", config: {} }], offers: [], networks: { testnet: net("testnet"), mainnet: net("mainnet") } },
     }) as unknown as EngineState,
+    // The engine's wallets alone, what its state lists as `wallet` (a one-shot's wait for federations reads it).
+    get walletView() { return this.getState().wallet; },
     withdrawCashuToOnchain: vi.fn(async () => answer),
   };
   const ctx = {
