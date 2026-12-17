@@ -25,6 +25,7 @@ import { LimitedStartGate, useLimited } from "./components/devices/LimitedStart"
 import { useDeviceGate } from "./hooks/useDeviceGate";
 import { useViewportHeight } from "./hooks/useViewportHeight";
 import { JoinHost } from "./components/devices/JoinHost";
+import { AddDeviceHost } from "./components/devices/AddDeviceHost";
 import { isDeviceCode, offerDeviceLink, readDeviceLink, takeDeviceLinkFromAddress } from "./lib/devices";
 import { INVITE_REFUSAL_MESSAGE, chatPath, chatRouteSession, classifyInvite, decodePart, inviteRouteCode, protocolLinkCode, readInvite, undoubledRoute } from "./lib/url";
 import { onJoinNotice, showJoinNotice, type JoinNoticeDetail } from "./lib/joinNotice";
@@ -514,6 +515,9 @@ export function Root() {
                   <LimitedStartGate>
                   <AttentionFeedback />
                   <NameStep />
+                  {/* Add a device, opened on Profile: outside the routes, so a move to another page while it runs (a
+                      notification's chat, a call answered) does not end the pairing. */}
+                  <AddDeviceHost />
                   {/* A new route says in ROUTE_RETURNS (lib/profiles.ts) whether a profile left on it reopens there. */}
                   <Routes>
                     <Route path="*" element={<NoPage />} />
