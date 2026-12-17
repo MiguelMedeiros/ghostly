@@ -85,8 +85,15 @@ export class EngineServer implements PeerServer {
    * does a message (`unheardAttention`). A ring nobody answers sends nothing more: the host ends it after the app's ring.
    */
   unheardCall?: (linkId: string, signal: string | null) => void;
-  /** The chats whose ringing call the host was told of (`unheardCall`) and not yet of its end, and when it began to ring. */
-  private readonly unheardRings = new Map<string, number>();
+  /**
+   * A contact's call that rang with no client attached and was missed (`offer`): the contact hung up before any page
+   * answered it, or it was held back as a quick redial (`QUICK_REDIAL_MS`). Only a page wrote its Missed call line, so
+   * one that rang with every tab closed left nothing once its notification went: the host keeps the line, as a page
+   * would have (useWebRTC). Not when a page attached meanwhile: that page rang it, and writes it.
+   */
+  unheardMissed?: (linkId: string, offer: string) => void;
+  /** The chats whose ringing call the host was told of (`unheardCall`) and not yet of its end: when it began to ring, and its offer. */
+  private readonly unheardRings = new Map<string, { at: number; offer: string }>();
   /**
    * Per chat, when the contact's last call told to the host was missed after it barely rang, or held back since
    * (`QUICK_REDIAL_MS`, on the monotonic clock): the next one that comes this soon is not told, as a page does not ring it.
@@ -454,24 +461,28 @@ export class EngineServer implements PeerServer {
     const now = performance.now(), missedAt = this.unheardMissedAt.get(linkId);
     if (!this.unheardRings.has(linkId) && missedAt !== undefined && now - missedAt >= 0 && now - missedAt < QUICK_REDIAL_MS) {
       this.unheardMissedAt.set(linkId, now);
+      // Kept as missed, as a page keeps it: counted on the burst's line.
+      this.unheardMissed?.(linkId, signal);
       return;
     }
-    this.unheardRings.set(linkId, now);
+    this.unheardRings.set(linkId, { at: now, offer: signal });
     this.unheardCall?.(linkId, signal);
   }
 
   /**
    * A ring the host was told of (`unheardCall`) is over: it is told so, once. `byContact`: the contact hung up, which
-   * holds their next call back when it barely rang (`BURST_RING_MS`), and nothing when it rang a while.
+   * holds their next call back when it barely rang (`BURST_RING_MS`), and nothing when it rang a while; with no page
+   * attached, it was missed (`unheardMissed`).
    */
   private unheardRingEnded(linkId: string, byContact = false): void {
-    const since = this.unheardRings.get(linkId);
-    if (since === undefined) return;
+    const ring = this.unheardRings.get(linkId);
+    if (ring === undefined) return;
     this.unheardRings.delete(linkId);
     const now = performance.now();
-    if (byContact && now - since < BURST_RING_MS) this.unheardMissedAt.set(linkId, now);
+    if (byContact && now - ring.at < BURST_RING_MS) this.unheardMissedAt.set(linkId, now);
     else this.unheardMissedAt.delete(linkId);
     this.unheardCall?.(linkId, null);
+    if (byContact && !this.clients.size) this.unheardMissed?.(linkId, ring.offer);
   }
 }
 
