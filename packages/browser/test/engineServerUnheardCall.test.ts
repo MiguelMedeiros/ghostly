@@ -97,6 +97,93 @@ describe("a call that rang with no page attached and was missed", () => {
   });
 });
 
+/**
+ * A call that began to ring in a page, whose tab then closed before the contact hung up: the page leaves a call still
+ * ringing alone as it goes (useWebRTC on `pagehide`) and writes no Missed call line, and the host never heard of a ring
+ * that started with a page attached. The host takes it over with the last page, as a call that rang with no page.
+ */
+describe("a call still ringing when the last page goes", () => {
+  it("is told to the host as missed once the contact hangs up, once, with no ring of its own", async () => {
+    const { server, node, told, missed } = await started();
+    const page = client();
+    server.attach(page);
+    const ringing = offer();
+    node.events.onCallSignal("link-1", ringing);
+    server.detach(page);
+    expect(told).toEqual([]);
+    node.events.onCallSignal("link-1", hangUp());
+    expect(missed).toEqual([["link-1", ringing]]);
+    node.events.onCallSignal("link-1", hangUp());
+    expect(missed).toHaveLength(1);
+  });
+
+  it("not while another page is still attached, nor when one opens again before the hang-up: that page rang it, and writes the line", async () => {
+    const { server, node, missed } = await started();
+    const first = client(), second = client();
+    server.attach(first);
+    server.attach(second);
+    node.events.onCallSignal("link-1", offer());
+    server.detach(first);
+    node.events.onCallSignal("link-1", hangUp());
+
+    node.events.onCallSignal("link-2", offer());
+    server.detach(second);
+    const reopened = client();
+    server.attach(reopened);
+    node.events.onCallSignal("link-2", hangUp());
+    expect(missed).toEqual([]);
+
+    // That page closing in turn leaves the call to the host again.
+    node.events.onCallSignal("link-3", offer());
+    server.detach(reopened);
+    const again = client();
+    server.attach(again);
+    server.detach(again);
+    node.events.onCallSignal("link-3", hangUp());
+    expect(missed.map(([linkId]) => linkId)).toEqual(["link-3"]);
+  });
+
+  it("not when the page answered, declined or rang it out before it went, nor for an offer too old to answer", async () => {
+    const { server, node, missed } = await started();
+    const page = client();
+    server.attach(page);
+    // Its snapshot sent: what rings from now on is not replayed (and pruned) by it.
+    await vi.waitFor(() => expect(page.posted.some((m) => m.kind === "state")).toBe(true));
+    for (const linkId of ["link-1", "link-2", "link-3"]) node.events.onCallSignal(linkId, offer());
+    node.events.onCallSignal("link-4", offer(Date.now() - 10 * 60_000));
+    const send = (id: number, linkId: string, signal: string | null) => server.handle(page, { kind: "request", id, method: "setCallSignal", params: { linkId, signal } } as never);
+    await send(1, "link-1", answer());
+    await send(2, "link-2", hangUp());
+    await send(3, "link-3", null);
+    server.detach(page);
+    for (const linkId of ["link-1", "link-2", "link-3", "link-4"]) node.events.onCallSignal(linkId, hangUp());
+    expect(missed).toEqual([]);
+  });
+
+  it("rings from when it came: one that rang a while in the page holds the contact's next call back no more", async () => {
+    let now = 1_000_000;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const { server, node, told, missed } = await started();
+      const page = client();
+      server.attach(page);
+      const first = offer();
+      node.events.onCallSignal("link-1", first);
+      now += 5_000;
+      server.detach(page);
+      now += 100;
+      node.events.onCallSignal("link-1", hangUp());
+      now += 300;
+      const next = offer(Date.now() + 1);
+      node.events.onCallSignal("link-1", next);
+      expect(missed).toEqual([["link-1", first]]);
+      expect(told).toEqual([["link-1", null], ["link-1", next]]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+});
+
 describe("a call that rings with no page attached", () => {
   it("is told to the host once, and its end when the contact hangs up", async () => {
     const { node, told } = await started();

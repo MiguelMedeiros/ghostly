@@ -27,7 +27,7 @@ export function TileVolume({ name, volume: set, max, onChange, host }: { name: s
       <button type="button" onClick={() => setOpen(!open)} data-testid="group-call-volume" data-volume={volume}
         aria-label={off ? t("calls.group.mutedForYou", { name: isolate(name) }) : label} title={off ? t("calls.group.mutedForYou", { name: isolate(name) }) : t("common.labelValue", { label, value: percent })}
         aria-expanded={open} aria-haspopup="true"
-        className={`grid h-8 w-8 max-md:h-[44px] max-md:w-[44px] cursor-pointer place-items-center rounded-full text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${off ? "bg-danger-fill" : "bg-black/60 hover:bg-black/80"}`}>
+        className={`grid h-8 w-8 touch:h-[44px] touch:w-[44px] cursor-pointer place-items-center rounded-full text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${off ? "bg-danger-fill" : "bg-black/60 hover:bg-black/80"}`}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M11 5L6 9H2v6h4l5 4V5z" />
           {off ? <path d="M23 9l-6 6M17 9l6 6" /> : <path d="M15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14" />}
@@ -37,7 +37,7 @@ export function TileVolume({ name, volume: set, max, onChange, host }: { name: s
         <div className="flex items-center gap-3 px-3 py-2">
           <input ref={slider} type="range" min={0} max={max * 100} step={5} value={Math.round(volume * 100)} data-testid="group-call-volume-slider"
             aria-label={label} aria-valuetext={percent} onChange={(e) => onChange(Number(e.currentTarget.value) / 100)}
-            className="min-w-0 flex-1 min-h-8 max-md:min-h-11 accent-accent cursor-pointer" />
+            className="min-w-0 flex-1 min-h-8 touch:min-h-11 accent-accent cursor-pointer" />
           <span data-testid="group-call-volume-value" className="w-12 shrink-0 text-end text-sm tabular-nums text-text-primary">{percent}</span>
         </div>
         <p id={noteId} className="max-w-64 px-3 pb-2 text-xs text-text-secondary">{t("calls.group.volumeNote")}</p>
