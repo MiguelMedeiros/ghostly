@@ -2820,6 +2820,12 @@ export class EscrowOps {
       { allowMainnet: existing.machine.network === "bitcoin" },
     );
     if (!reduced.ok) {
+      // A party that joins before it reads every key signs in a second join, and its first can reach us after that
+      // one (or after the roles locked). Checked as the reducer checks it while the slot was open, and naming only the
+      // key, address and signature already bound, it is late, not wrong: accepted (hidden) and it changes nothing.
+      if (frame.op === "escrow.join" && this.isLateBoundJoin(existing, senderPeer, frame)) {
+        return { changed: false, accepted: true, pollNow: false, checkAutoSign: false };
+      }
       if (allowDefer && this.shouldDeferAgainstExisting(existing, senderPeer, frame, reduced)) {
         return { changed: false, accepted: false, deferred: true, pollNow: false, checkAutoSign: false };
       }
@@ -2864,6 +2870,24 @@ export class EscrowOps {
       !existing.addressMismatch;
 
     return { changed: true, accepted: true, pollNow, checkAutoSign };
+  }
+
+  private isLateBoundJoin(existing: EscrowStoredRecord, senderPeer: string, frame: EscrowJoinFrame): boolean {
+    const m = existing.machine;
+    const slot = m.roles[frame.role];
+    if (!slot || isUnpinnedEscrowPeer(slot.peer, frame.role) || slot.peer !== senderPeer || slot.xonly !== frame.xonly) {
+      return false;
+    }
+    if (frame.payoutAddress !== undefined && slot.payoutAddress === undefined) return false;
+    if (frame.contractSig !== undefined && slot.contractSig === undefined) return false;
+    if (frame.recomputedAddress !== undefined && m.recomputedAddress === undefined) return false;
+    const lastFrameTsByRoleOp = { ...m.lastFrameTsByRoleOp };
+    delete lastFrameTsByRoleOp[`${frame.role}:escrow.join`];
+    return reduceEscrowState(
+      { ...m, state: "proposed", lastFrameTsByRoleOp },
+      { type: "wire", authorPeer: senderPeer, frame },
+      { allowMainnet: m.network === "bitcoin" },
+    ).ok;
   }
 
   private async maybeAutoCompleteMyContractSig(escrowId: string): Promise<void> {
