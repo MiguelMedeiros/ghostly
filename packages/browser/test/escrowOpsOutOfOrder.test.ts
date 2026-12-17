@@ -385,7 +385,7 @@ describe("EscrowOps out-of-order P2P and offline store-and-forward convergence",
     }
   });
 
-  it("hides a member's first join that reaches another after its signed join locked the roles, and keeps a forged copy visible", async () => {
+  it("hides a member's first join that reaches another after its signed join locked the roles, and keeps a copy with another key or a broken signature visible", async () => {
     const chain: MockChain = { tipHeight: 900_050, utxosByAddress: new Map(), outspends: new Map() };
     const { groupLinkId, peers, heldQueue, setHoldRule, stopAll } = createMeshHarness(chain);
     try {
@@ -420,6 +420,14 @@ describe("EscrowOps out-of-order P2P and offline store-and-forward convergence",
         }
       });
 
+      // The arbitrator reads its own first join again under another row id after the escrow joined: hidden.
+      const ownAgain = await peers.arbitrator.deliverRow({ ...lateFirstJoin.row, id: "own_late_join_1", sender: "me" });
+      expect(ownAgain.escrowProtocol).toBe(true);
+      expect(isHiddenPlsEscrowProtocolMessage(ownAgain)).toBe(true);
+      const a = await peers.arbitrator.ops.escrowStatus({ id: escrowId });
+      expect(a.state).toBe("joined");
+      expect(a.rejectedFrames).toBe(0);
+
       const stored = await peers.seller.deliverRow(lateFirstJoin.row);
       expect(stored.escrowProtocol).toBe(true);
       expect(isHiddenPlsEscrowProtocolMessage(stored)).toBe(true);
@@ -429,16 +437,28 @@ describe("EscrowOps out-of-order P2P and offline store-and-forward convergence",
 
       // The same join with another key in it is not the one already bound: it stays visible and is counted.
       const frameText = /```pls-escrow\n([\s\S]*?)\n```/u.exec(lateFirstJoin.row.text)![1]!;
-      const frame = JSON.parse(frameText) as { xonly: string };
-      const forged: StoredMessage = {
+      const frame = JSON.parse(frameText) as { xonly: string; roleBindSig: string };
+      const otherKey: StoredMessage = {
         ...lateFirstJoin.row,
-        id: "forged_late_join_1",
+        id: "other_key_late_join_1",
         text: lateFirstJoin.row.text.replace(frame.xonly, escrowXonlyPubkeyFromSecret(new Uint8Array(32).fill(0x74))),
       };
-      const storedForged = await peers.seller.deliverRow(forged);
-      expect(storedForged.escrowProtocol).toBe(false);
-      expect(isHiddenPlsEscrowProtocolMessage(storedForged)).toBe(false);
+      const storedOtherKey = await peers.seller.deliverRow(otherKey);
+      expect(storedOtherKey.escrowProtocol).toBe(false);
+      expect(isHiddenPlsEscrowProtocolMessage(storedOtherKey)).toBe(false);
       expect((await peers.seller.ops.escrowStatus({ id: escrowId })).rejectedFrames).toBe(1);
+
+      // The bound key with a broken role signature passes the key checks but not the reducer's: visible and counted.
+      const sig = frame.roleBindSig;
+      const badSig: StoredMessage = {
+        ...lateFirstJoin.row,
+        id: "bad_sig_late_join_1",
+        text: lateFirstJoin.row.text.replace(sig, sig.slice(0, -1) + (sig.endsWith("0") ? "1" : "0")),
+      };
+      const storedBadSig = await peers.seller.deliverRow(badSig);
+      expect(storedBadSig.escrowProtocol).toBe(false);
+      expect(isHiddenPlsEscrowProtocolMessage(storedBadSig)).toBe(false);
+      expect((await peers.seller.ops.escrowStatus({ id: escrowId })).rejectedFrames).toBe(2);
     } finally {
       stopAll();
     }
