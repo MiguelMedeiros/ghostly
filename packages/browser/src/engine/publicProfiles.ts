@@ -158,8 +158,10 @@ export class PublicProfiles {
     const existing = this.inflight.get(key);
     if (existing) return existing;
     const c = this.cache[key];
-    const age = c ? this.now - c.checkedAt : Infinity;
-    const fresh = c && c.v === READERS_VERSION && this.now - c.fetchedAt < PROFILE_REFRESH_SECONDS && c.found && !this.errors.has(key);
+    // A time ahead of now (the clock set back since) counts as long ago, or the copy waits the whole step out.
+    const since = (at: number) => at > this.now ? Infinity : this.now - at;
+    const age = c ? since(c.checkedAt) : Infinity;
+    const fresh = c && c.v === READERS_VERSION && since(c.fetchedAt) < PROFILE_REFRESH_SECONDS && c.found && !this.errors.has(key);
     if (age < PROFILE_RETRY_SECONDS || (fresh && !s.force)) return;
     const task = this.ask(s).finally(() => { this.inflight.delete(key); this.host.emit(); });
     this.inflight.set(key, task);
