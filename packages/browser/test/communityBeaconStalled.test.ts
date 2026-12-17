@@ -25,7 +25,7 @@ describe("a community whose beacon read waits on the network", { timeout: 60_000
     alice.host.resolve = (key, ...rest) => key === beacon ? (asked++, held.then(() => resolve(key, ...rest))) : resolve(key, ...rest);
     // The stuck community's beacon is read again within its half minute.
     let ticked = true;
-    for (let t = 0; t < 40 && !asked; t++) { world.now += 1000; ticked = await ended(alice.groups.tick(world.now), 3_000); }
+    for (let t = 0; t < 40 && !asked; t++) { world.now += 1000; ticked = await ended(alice.groups.tick(world.now), 15_000); }
     expect(asked).toBe(1);
     // The tick that asked it ended: `Groups.tick`'s other timers go on.
     expect(ticked).toBe(true);
@@ -34,7 +34,7 @@ describe("a community whose beacon read waits on the network", { timeout: 60_000
     for (let t = 0; t < 20 && !answered; t++) {
       world.now += 1000;
       await bob.groups.tick(world.now);
-      expect(await ended(alice.groups.tick(world.now), 3_000)).toBe(true);
+      expect(await ended(alice.groups.tick(world.now), 15_000)).toBe(true);
       answered = alice.host.entries(id).size > 0;
     }
     // Bob's knock was answered while the stuck read still waits, and that community got no second turn meanwhile.

@@ -1267,8 +1267,10 @@ export class Communities {
    */
   private async tickGroups(now: number): Promise<void> {
     const first = (group: StoredGroup) => group.joining || this.host.entries(group.id).size ? 0 : 1;
+    // A turn dated after now was taken before the clock went back: long ago (`sinceLast`), so it goes first.
+    const turnedAgo = (group: StoredGroup) => Math.min(sinceLast(this.turnedAt.get(group.id) ?? 0, now), Number.MAX_SAFE_INTEGER);
     const order = [...this.stored.values()].filter(group => !this.turns.has(group.id))
-      .sort((a, b) => first(a) - first(b) || (this.turnedAt.get(a.id) ?? 0) - (this.turnedAt.get(b.id) ?? 0));
+      .sort((a, b) => first(a) - first(b) || turnedAgo(b) - turnedAgo(a));
     let timer: ReturnType<typeof setTimeout> | undefined, over = false, failed: { error: unknown } | undefined;
     const late = new Promise<false>(resolve => { timer = setTimeout(() => { over = true; resolve(false); }, TICK_WAIT_MS); });
     const next = async (): Promise<void> => {
