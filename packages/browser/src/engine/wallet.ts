@@ -167,6 +167,8 @@ type SwapOutcome =
 
 /** How many of the times melts and swaps wrote down a wallet keeps on the monotonic clock (`CashuWallet.passed`). */
 const WRITTEN_KEPT = 1_000;
+/** How far past its lapse by the wall clock a quote from an earlier run still gets a fresh window (`quoteLapsed`). */
+const QUOTE_RESTART_BOUND_MS = 24 * 3_600_000;
 
 const swapOf = (swap: PendingSwap) => swap.swap as SerializedSwapPreview;
 
@@ -885,11 +887,17 @@ export class CashuWallet {
 
   /**
    * Whether this quote's invoice can no longer be paid: its lifetime and the grace passed since it was made here (`passed`),
-   * not the mint's expiry read on this device's clock, which may run ahead of the mint's.
+   * not the mint's expiry read on this device's clock, which may run ahead of the mint's. One made in an earlier run may
+   * hold in its wall-clock age a step forward taken while the app was closed: its window starts again at its first check
+   * in this run, up to a day past its lapse by the wall clock (`QUOTE_RESTART_BOUND_MS`); past that it goes as before.
    */
   private quoteLapsed(quote: StoredQuote): boolean {
     const lifetime = invoiceLifetime(quote.invoice, expiryOf(quote), quote.createdAt);
-    return lifetime !== null && this.passed(quote.createdAt) > lifetime + INVOICE_PACE.expiryGraceMs;
+    if (lifetime === null) return false;
+    const lapse = lifetime + INVOICE_PACE.expiryGraceMs;
+    const age = Date.now() - quote.createdAt;
+    if (!this.writtenAt.has(quote.createdAt) && age > 0 && age <= lapse + QUOTE_RESTART_BOUND_MS) this.keepWritten(quote.createdAt, performance.now());
+    return this.passed(quote.createdAt) > lapse;
   }
 
   /** When this quote's invoice expires on this device's clock (`quoteLapsed`), for its pace. */

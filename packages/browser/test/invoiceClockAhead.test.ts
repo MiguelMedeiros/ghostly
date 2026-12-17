@@ -79,6 +79,23 @@ describe("an open invoice of ours on a device clock ahead of its mint's", () => 
     await wallet.stop();
   });
 
+  it("made right, the app closed and opened again with the clock two hours ahead: kept, and claimed once paid", async () => {
+    const first = setup();
+    await first.wallet.receiveLightning(100);
+    await first.wallet.stop();
+    vi.setSystemTime(Date.now() + 2 * HOUR);
+    const { wallet, events } = setup();
+    wallet.start();
+    await wallet.checkQuotes();
+    expect(mint.checkMintQuoteBolt11).toHaveBeenCalled();
+    expect(rows("quotes")).toHaveLength(1);
+    pay();
+    await wallet.checkQuotes();
+    expect(events.onQuotePaid).toHaveBeenCalledOnce();
+    expect(balance()).toBe(100);
+    await wallet.stop();
+  });
+
   it("the clock only 70 minutes ahead: kept", async () => {
     const { wallet } = setup();
     await wallet.receiveLightning(100);
