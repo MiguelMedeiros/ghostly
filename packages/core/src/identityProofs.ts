@@ -1,6 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { fromBase64Url, isZ32Key, randomBytes, toBase64Url, utf8Encode } from "./bytes";
-import { sinceRepeat } from "./clockStep";
+import { sinceRepeat, waitLeft } from "./clockStep";
 import { identityFromSeed, publicKeyFromZ32, sign, verify } from "./identity";
 import { applyIdentityEvent, type IdentityTimelineEntry, type IdentityTimelineEvent } from "./identityTimeline";
 import { hasVisible, stripHidden } from "./text";
@@ -35,8 +35,11 @@ export const IDENTITY_MAX_EVIDENCE = 16 * 1024;
 export const IDENTITY_MAX_FRAME = 32 * 1024;
 /** Unanswered challenges a verifier keeps per conversation. */
 const MAX_CHALLENGES = 8;
-/** A challenge still open at `now` (seconds): a presentation for it is still taken. */
-const liveAt = (c: { issuedAt: number }, now: number) => c.issuedAt > now - IDENTITY_CHALLENGE_WINDOW;
+/**
+ * A challenge still open at `now` (seconds): a presentation for it is still taken. One dated after now was saved before
+ * the device clock went back: it has ended (`waitLeft`), or it would stay open for the whole step, also across a restart.
+ */
+const liveAt = (c: { issuedAt: number }, now: number) => waitLeft(c.issuedAt, IDENTITY_CHALLENGE_WINDOW, now) > 0;
 /**
  * Proofs a verifier keeps from one contact. A newer proof of the same identity replaces the older one, and one no longer
  * standing (withdrawn, revoked, expired) gives its place to a new one; past that a presentation is refused before it is

@@ -538,6 +538,27 @@ describe("identity timeline, from the exchange", () => {
     expect(w.ledger(bob, alice).challenges).toEqual([]);
   });
 
+  it("challenges dated after a clock set back end at once, also after a restart: no verifying line, no refused request", async () => {
+    const w = world(), { alice, bob } = w.ids;
+    let ba = w.peer(bob, alice, "a".repeat(64));
+    const req = (i: number) => ({ t: "idp-request", id: i.toString(16).padStart(64, "0"), provider: "test" });
+    for (let i = 0; i < 8; i++) await ba.receive(req(i));
+    expect(w.ledger(bob, alice).challenges).toHaveLength(8);
+    // Bob's clock goes back a day, then the window passes: his challenges are dated after now.
+    w.advance(-86_400 + IDENTITY_CHALLENGE_WINDOW + 60);
+    await ba.expire();
+    expect(tl(w, bob, alice)).toEqual([]);
+    expect(w.ledger(bob, alice).challenges).toEqual([]);
+    // Eight more, never answered; Bob's app restarts over the same ledger and his clock goes back again.
+    for (let i = 8; i < 16; i++) await ba.receive(req(i));
+    ba = w.peer(bob, alice, "a".repeat(64));
+    w.advance(-3_600);
+    await ba.receive(req(16));
+    expect(w.errors).toEqual([]);
+    expect(w.ledger(bob, alice).challenges.map(c => c.id)).toEqual([req(16).id]);
+    expect(tl(w, bob, alice)).toEqual([expect.objectContaining({ proof: req(16).id, side: "theirs", state: "verifying" })]);
+  });
+
   it("is not repeated when the request goes again at a reconnect, nor by a refresh", async () => {
     const w = world(), { alice, bob } = w.ids;
     const ab = w.peer(alice, bob, "a".repeat(64)); w.peer(bob, alice, "a".repeat(64));
