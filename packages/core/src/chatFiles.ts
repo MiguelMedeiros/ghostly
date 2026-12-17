@@ -299,6 +299,11 @@ export interface ChatFilesHost {
   resend?(record: FileTransferRecord, sent: number): boolean;
   now?(): number;
   /**
+   * The monotonic clock the files are paced by (`FilePace`): a chunk's round trip to its confirm. Not the wall clock: the
+   * device clock set back an hour mid-upload read a round trip of 1 ms, and a 1 Gbit/s upload went at a ninth of its rate.
+   */
+  elapsed?(): number;
+  /**
    * Receiving, a confirm goes every `FILE_LIMITS.ackEveryBytes` stored, or `FILE_LIMITS.ackWaitMs` after the first
    * bytes it would confirm, not whenever the writes are all done (nearly every chunk). Not for a group's edges: on a
    * shared uplink an edge's window goes down to a chunk (`FileUplink.floor`), far less than a confirm's worth.
@@ -714,6 +719,8 @@ export class ChatFiles {
   baseRtt(): number { return this.pace.base; }
 
   private now(): number { return this.host.now?.() ?? Date.now(); }
+
+  private elapsed(): number { return this.host.elapsed?.() ?? performance.now(); }
 
   /** Records kept from before a restart. Nothing is sent until `attach`. */
   restore(records: FileTransferRecord[]): void {
@@ -1157,7 +1164,7 @@ export class ChatFiles {
         out.sent += chunk.length;
         this.moving.add(entry);
         if (out.sends[out.sends.length - 1]?.generation !== generation) out.sends.length = 0;
-        out.sends.push({ end: out.next, at: this.now(), flight: Math.max(this.inFlight(), Math.min(this.refill, this.pace.limit(this.floor()))), generation });
+        out.sends.push({ end: out.next, at: this.elapsed(), flight: Math.max(this.inFlight(), Math.min(this.refill, this.pace.limit(this.floor()))), generation });
       }
     } catch (error) {
       if (generation === out.generation) {
@@ -1637,7 +1644,7 @@ export class ChatFiles {
         // The last chunk this confirms says how long the path took (one sent before a resync says nothing).
         let sample: Outgoing["sends"][number] | undefined;
         while (out.sends.length && out.sends[0].end <= frame.offset) sample = out.sends.shift();
-        if (sample?.generation === out.generation) this.pace.paced(sample.at, sample.flight, this.now(), this.floor(), this.host.uplink?.lowestBase());
+        if (sample?.generation === out.generation) this.pace.paced(sample.at, sample.flight, this.elapsed(), this.floor(), this.host.uplink?.lowestBase());
         this.changed(outgoing, true);
         this.wakeHeld();
         if (record.confirmed === record.file.size) void this.sendSum(outgoing);
