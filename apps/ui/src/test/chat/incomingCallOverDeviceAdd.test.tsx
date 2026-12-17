@@ -1,11 +1,12 @@
 import { act, configure, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
-import { Route, Routes, useNavigate } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeviceInvite } from "@ghostly/core";
 import { AddDeviceDialog } from "../../components/devices/AddDeviceDialog";
+import { AddDeviceHost } from "../../components/devices/AddDeviceHost";
 import { JoinProfileDialog } from "../../components/devices/JoinProfileDialog";
 import { IncomingCallNotification } from "../../components/IncomingCallNotification";
+import { openAddDevice } from "../../lib/devices";
 import { hashPassword } from "../../lib/settings";
 import { renderApp } from "../render";
 
@@ -56,29 +57,29 @@ describe("a call that rings while a device is being added", () => {
     expect(document.activeElement).toBe(before);
   });
 
-  // Add a device is on the Profile page: the chat that rings is not on screen, and its Accept moves to the chat unless
-  // the card was raised over a dialog (pages/Chat.tsx). Leaving Profile would close the dialog and end the pairing.
+  // Answered over the dialog, the card says so: the chat that rings then leaves the page under it (pages/Chat.tsx;
+  // the real chat is in incomingCallOverDeviceAddChat.test.tsx).
   for (const video of [false, true]) {
-    it(`answered (${video ? "video" : "audio"}), stays on the page: the code and the enrollment keep running`, async () => {
+    it(`answered (${video ? "video" : "audio"}) over the code, says it was over a dialog: the code and the enrollment keep running`, async () => {
       localStorage.setItem("ghostly_app_settings", JSON.stringify({ lockScreen: { enabled: true, passwordHash: await hashPassword("a long password"), timeoutMinutes: 5 } }));
       const accept = vi.fn();
-      const view = renderApp(<OnProfile ringing={false} video={video} accept={accept} />, { route: "/profile" });
+      const view = renderApp(<Opened ringing={false} video={video} accept={accept} />);
       view.engine.on("deviceEnrollInvite", () => waiting);
       view.engine.on("deviceHandoffVerifier", () => undefined);
       view.engine.on("deviceEnrollCancel", () => undefined);
       view.engine.on("deviceEnrollView", () => waiting);
-      await view.user.type(screen.getByTestId("device-add-password"), "a long password");
+      act(() => openAddDevice());
+      await view.user.type(await screen.findByTestId("device-add-password"), "a long password");
       await view.user.click(screen.getByTestId("device-add-next"));
       await screen.findByTestId("device-add-code");
 
-      await act(async () => view.rerender(<OnProfile ringing video={video} accept={accept} />));
+      await act(async () => view.rerender(<Opened ringing video={video} accept={accept} />));
       const card = await screen.findByRole("alertdialog");
       await view.user.click(within(card).getByRole("button", { name: video ? "Accept video call" : "Accept audio call" }));
-      await act(async () => view.rerender(<OnProfile ringing={false} video={video} accept={accept} />));
+      await act(async () => view.rerender(<Opened ringing={false} video={video} accept={accept} />));
 
       expect(view.engine.callsTo("deviceEnrollCancel")).toEqual([]);
       expect(screen.queryByTestId("device-add-code")).not.toBeNull();
-      expect(screen.queryByTestId("chat-page")).toBeNull();
       expect(accept).toHaveBeenCalledWith(true);
     });
   }
@@ -91,18 +92,11 @@ describe("a call that rings while a device is being added", () => {
   });
 });
 
-/** Add a device on the Profile page, and a chat off screen that may ring, answered as pages/Chat.tsx answers it. */
-function OnProfile({ ringing, video, accept }: { ringing: boolean; video: boolean; accept: (overDialog: boolean) => void }) {
-  const [open, setOpen] = useState(true);
-  const navigate = useNavigate();
-  // `=== true`: a card that hands its Accept the click instead of the flag leaves the page.
-  const answer = (overDialog: boolean) => { accept(overDialog); if (overDialog !== true) navigate("/chat/casper"); };
+/** Add a device where Root opens it (`AddDeviceHost`, outside the pages), and a chat that may ring. */
+function Opened({ ringing, video, accept }: { ringing: boolean; video: boolean; accept: (overDialog: boolean) => void }) {
   return <>
-    <Routes>
-      <Route path="/profile" element={open ? <AddDeviceDialog onClose={() => setOpen(false)} /> : null} />
-      <Route path="/chat/:id" element={<p data-testid="chat-page">Casper</p>} />
-    </Routes>
-    {ringing && <IncomingCallNotification peerName="Casper" hasVideo={video} onAcceptAudio={answer} onAcceptVideo={answer} onReject={vi.fn()} />}
+    <AddDeviceHost />
+    {ringing && <IncomingCallNotification peerName="Casper" hasVideo={video} onAcceptAudio={accept} onAcceptVideo={accept} onReject={vi.fn()} />}
   </>;
 }
 

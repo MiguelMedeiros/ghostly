@@ -1,13 +1,14 @@
 import "fake-indexeddb/auto";
 import { act, configure, screen, waitFor, within } from "@testing-library/react";
 import { useCallback, useEffect, useState } from "react";
-import { Route, Routes, useLocation } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setCallOn } from "@ghostly/react";
 import { engine } from "@ghostly/browser/platform/engine";
 import { installWebRTCFakes, remote, type FakeMediaDevices } from "../../../../../packages/react/test/fakes";
-import { AddDeviceDialog } from "../../components/devices/AddDeviceDialog";
+import { AddDeviceHost } from "../../components/devices/AddDeviceHost";
 import type { LockedCall } from "../../contexts/LockScreenContext";
+import { openAddDevice } from "../../lib/devices";
 import { offerSession } from "../../lib/lockedRing";
 import { hashPassword } from "../../lib/settings";
 import { saveSession } from "../../lib/storage";
@@ -49,11 +50,11 @@ function Where() {
 }
 
 /**
- * The Profile page with Add a device open (or not), and the chat as `App` loads it while another page is on screen
- * (App.tsx, `useLoadedChats`): from the contact's offer until its call ends.
+ * The Profile page, Add a device where Root opens it (`AddDeviceHost`, outside the pages), the lock screen's own
+ * `<dialog>` when `lockDialog` (it is open the whole time the app is locked), and the chat as `App` loads it while
+ * another page is on screen (App.tsx, `useLoadedChats`): from the contact's offer until its call ends.
  */
-function Host({ dialog }: { dialog: boolean }) {
-  const [open, setOpen] = useState(dialog);
+function Host({ lockDialog = false }: { lockDialog?: boolean }) {
   const [ringing, setRinging] = useState(false);
   const [onCall, setOnCall] = useState(false);
   useEffect(() => engine.onCallSignal((linkId, value) => { if (offerSession(linkId, value)) setRinging(true); }), []);
@@ -62,12 +63,9 @@ function Host({ dialog }: { dialog: boolean }) {
     if (on) setRinging(false);
   }, []);
   return <>
-    <Routes>
-      <Route path="/profile" element={open ? <AddDeviceDialog onClose={() => setOpen(false)} /> : null} />
-      <Route path="*" element={null} />
-    </Routes>
     <Where />
-    {open && <button type="button" data-testid="host-close" onClick={() => setOpen(false)}>Close it from here</button>}
+    <AddDeviceHost />
+    {lockDialog && <dialog open data-lock-screen="">Locked</dialog>}
     {(ringing || onCall) && <Chat sessionId={ID} visible={false} onCallChange={onCallChange} callLayer={null} />}
   </>;
 }
@@ -76,9 +74,9 @@ let devices: FakeMediaDevices;
 let uninstall: () => void;
 
 /**
- * Add a device lives on the Profile page, so the chat that rings is not on screen: its Accept opens the chat, unless
- * the card was raised over a dialog still open. Leaving Profile would close Add a device, whose cleanup cancels the
- * enrollment on both devices.
+ * Add a device is opened from the Profile page, so the chat that rings is not on screen: its Accept opens the chat,
+ * unless the card was raised over a dialog still open. Then the page the dialog was opened from stays under it, and
+ * the enrollment keeps running either way.
  */
 describe("a call answered while a device is being added, the chat off screen", () => {
   beforeEach(async () => {
@@ -94,9 +92,17 @@ describe("a call answered while a device is being added, the chat off screen", (
   });
   afterEach(() => uninstall());
 
+  /** Profile with Add a device open, as its button on the page opens it. */
+  async function addDeviceOpen() {
+    const view = renderApp(<Host />, { route: "/profile" });
+    act(() => openAddDevice());
+    await screen.findByTestId("device-add-password");
+    return view;
+  }
+
   /** Profile with Add a device showing its code. */
   async function codeShown() {
-    const view = renderApp(<Host dialog />, { route: "/profile" });
+    const view = await addDeviceOpen();
     view.engine.on("deviceEnrollInvite", () => waiting);
     view.engine.on("deviceHandoffVerifier", () => undefined);
     view.engine.on("deviceEnrollCancel", () => undefined);
@@ -126,7 +132,7 @@ describe("a call answered while a device is being added, the chat off screen", (
     });
 
     it(`Accept ${video ? "video" : "audio"} with no dialog open opens the chat, as before`, async () => {
-      const view = renderApp(<Host dialog={false} />, { route: "/profile" });
+      const view = renderApp(<Host />, { route: "/profile" });
       offer(video);
       const card = await screen.findByRole("alertdialog");
       await view.user.click(within(card).getByRole("button", { name: video ? "Accept video call" : "Accept audio call" }));
@@ -136,12 +142,13 @@ describe("a call answered while a device is being added, the chat off screen", (
 
   // `raisedOver` reads whether the dialogs under the card are open still, not that there were some as it rang.
   it("Add a device closed while the card still rings: Accept opens the chat", async () => {
-    const view = renderApp(<Host dialog />, { route: "/profile" });
+    const view = await addDeviceOpen();
     view.engine.on("deviceEnrollCancel", () => undefined);
     offer(false);
     const card = await screen.findByRole("alertdialog");
-    // The card makes the page inert: the dialog goes as a page's own state change would take it.
-    act(() => screen.getByTestId("host-close").click());
+    // The card makes the dialog inert for the person: its × is pressed from here.
+    const close = document.querySelector<HTMLButtonElement>("dialog[open]:not([data-testid='incoming-call']) button[aria-label='Close']");
+    act(() => close!.click());
     expect(screen.queryByTestId("device-add-password")).toBeNull();
     await view.user.click(within(card).getByRole("button", { name: "Accept audio call" }));
     await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent(`/chat/${ID}`));
@@ -155,7 +162,7 @@ describe("a call answered while a device is being added, the chat off screen", (
     afterEach(() => { act(() => setCallOn(other, null)); });
 
     it("with no dialog open ends that call and opens this chat", async () => {
-      const view = renderApp(<Host dialog={false} />, { route: "/profile" });
+      const view = renderApp(<Host />, { route: "/profile" });
       offer(false);
       await view.user.click(await screen.findByTestId("end-and-answer"));
       expect(end).toHaveBeenCalledOnce();
@@ -189,8 +196,9 @@ describe("a call answered while a device is being added, the chat off screen", (
       expect(view.engine.callsTo("deviceEnrollCancel")).toEqual([]);
     });
 
-    it("with no dialog open opens the chat", async () => {
-      renderApp(<Host dialog={false} />, { route: "/profile" });
+    // The lock screen is a `<dialog>` open the whole time: it is not one left open under the lock.
+    it("with no dialog open but the lock screen's own, opens the chat", async () => {
+      renderApp(<Host lockDialog />, { route: "/profile" });
       lock.locked = true;
       offer(false);
       await waitFor(() => expect(lock.ringing).not.toBeNull());

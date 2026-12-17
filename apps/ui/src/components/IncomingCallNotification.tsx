@@ -9,8 +9,8 @@ interface IncomingCallNotificationProps {
   peerName: string;
   hasVideo: boolean;
   /**
-   * Answered. `overDialog`: the card was raised over a dialog that is open still (Add a device, with its code): the page
-   * under it stays, since leaving it would close the dialog and end what runs in it.
+   * Answered. `overDialog`: the card was raised over a dialog that is open still (Add a device with its code, Delete
+   * chat?): the page the dialog was opened from stays under it.
    */
   onAcceptAudio: (overDialog: boolean) => void;
   onAcceptVideo: (overDialog: boolean) => void;
