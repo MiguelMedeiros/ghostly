@@ -4,7 +4,7 @@ import { BUTTON_ID, EDIT_CAPABILITY, MAX_EDITS_PER_MESSAGE, STATUS_CARD_LIMITS, 
 import { FORWARD_MESSAGES, FORWARD_MESSAGE_GONE, FORWARD_TARGETS, copyForForward, forwardError, forwardKind, type ForwardResult } from "./forwards";
 import { STATUS_IDLE_AFTER_MS, liveStatus, personStatus, type PersonStatus, type Presence, type StatusState } from "@ghostly/core";
 import { arrivalKey, claimedTime, heardTime, receivedTimestamp, shownTime, typingActivity, type TypingKind, type GroupMention } from "@ghostly/core";
-import { INVITE_TAKEN, sanitizeDisplayText } from "@ghostly/core";
+import { INVITE_TAKEN, sanitizeDisplayText, sinceRepeat } from "@ghostly/core";
 import { REACTION_LIMITS, ReactionWindow, queueReaction, validReactionNumber } from "@ghostly/core";
 import { COMMUNITY_PIN_FRAME, PIN_LIMITS, nextPinNumber, pinIsNewer, type WirePin } from "@ghostly/core";
 import { parseLinkPreview, pairedMessageFrame, pairedMessageFits, pairedEditFits, PAIRED_FRAME_TOO_LARGE, MESSAGE_PACED, type LinkPreview, HOLD_LIMITS, MAX_DHT_TEXT_BYTES, heldFileBytes } from "@ghostly/core";
@@ -800,9 +800,10 @@ export class ChatOps {
   takeInvite(): { mine: LinkParams; inviteCode: string } {
     // A spare warmed seconds ago is worse than fresh keys: the network is still putting its first packet,
     // and a second one under the key meanwhile is refused by relays and DHT alike (for ~4 s). One not warmed yet is
-    // fresh keys like any others.
+    // fresh keys like any others. A warm dated after now was before the device clock went back: long settled
+    // (`waitLeft`), or a cold invite went out for the whole step and the warmed one was never used.
     const now = Date.now(), warmedAt = this.spare?.warmedAt;
-    const spare = this.spare && (warmedAt === undefined || (now - warmedAt >= SPARE_INVITE_MIN_AGE_MS && now - this.spare.madeAt < SPARE_INVITE_MAX_AGE_MS)) ? this.spare : this.makeSpare();
+    const spare = this.spare && (warmedAt === undefined || (waitLeft(warmedAt, SPARE_INVITE_MIN_AGE_MS, now) === 0 && this.spareAge(this.spare, now) < SPARE_INVITE_MAX_AGE_MS)) ? this.spare : this.makeSpare();
     if (spare === this.spare) { this.spare = null; this.node.prepareSpare(SPARE_INVITE_WARM_AFTER_TAKE_MS); }
     return { mine: spare.mine, inviteCode: spare.inviteCode };
   }
@@ -831,6 +832,17 @@ export class ChatOps {
 
 
   /**
+   * How old the spare is, as of `now`. One made before the device clock went back is dated after now: it read as young
+   * for the whole step, kept and warmed every few minutes for the step on top of its 15 min. It is dated now instead, so
+   * it is replaced one span after the step is seen at the latest. A clock set forward only ages it early, once.
+   */
+  private spareAge(spare: SpareInvite, now: number): number {
+    if (spare.madeAt > now) spare.madeAt = now;
+    return now - spare.madeAt;
+  }
+
+
+  /**
    * One invite warmed and waiting (`after` ms from now), warmed again every so often while it waits (the relays forget).
    * Once too old for `takeInvite` to hand out, it is replaced by a new one, warmed at once: warming it on would spend
    * two puts every few minutes on keys nobody will use, and leave the next invite on cold keys. The timer set for its age
@@ -838,7 +850,7 @@ export class ChatOps {
    */
   prepareSpare(after = 0, aged = false): void {
     if (this.node.shuttingDown || !this.node.networkOn) return;
-    if (this.spare && after === 0 && (aged || Date.now() - this.spare.madeAt >= SPARE_INVITE_MAX_AGE_MS)) {
+    if (this.spare && after === 0 && (aged || this.spareAge(this.spare, Date.now()) >= SPARE_INVITE_MAX_AGE_MS)) {
       // Replaced unused, its two keys are nobody's: the transport forgets what it kept for them (one taken is a chat's,
       // `takeInvite`, and never gets here). Kept, they added 8 keys an hour to an idle daemon's relay bookkeeping.
       const keys = [identityFromSeedB64(this.spare.mine.seedB64), this.spare.inviteKey].map((identity) => identity.pubKeyZ32);
@@ -858,7 +870,7 @@ export class ChatOps {
       this.warmedKeys.set(identity.pubKeyZ32, Date.now());
       this.warmKey(identity);
     }
-    const untilAged = Math.max(0, spare.madeAt + SPARE_INVITE_MAX_AGE_MS - Date.now());
+    const untilAged = Math.max(0, SPARE_INVITE_MAX_AGE_MS - this.spareAge(spare, Date.now()));
     const aging = untilAged <= SPARE_INVITE_WARM_EVERY_MS;
     this.spareTimer = setTimeout(() => { this.spareTimer = null; if (this.spare === spare) this.node.prepareSpare(0, aging); }, aging ? untilAged : SPARE_INVITE_WARM_EVERY_MS);
   }
@@ -2350,8 +2362,9 @@ export class ChatOps {
     if (!state || !button) return { error: "That message has no such button", refused: true };
     if (!state.open) return { error: state.card.closed ? "These buttons are closed" : "You already answered", refused: true };
     const key = `${linkId}\n${messageId}`, now = Date.now();
-    // `paced`: nothing is wrong, the tap came too soon after the last one; an app says nothing of it.
-    if (now - (this.pressedAt.get(key) ?? -Infinity) < BUTTON_PRESS_MS) return { error: "One press a second", refused: true, paced: true };
+    // `paced`: nothing is wrong, the tap came too soon after the last one; an app says nothing of it. A last press dated
+    // after now (the device clock went back) is long ago, or every press would be refused for the whole step.
+    if (sinceRepeat(this.pressedAt.get(key) ?? -Infinity, now) < BUTTON_PRESS_MS) return { error: "One press a second", refused: true, paced: true };
     if (this.pressedAt.size > 500) this.pressedAt.clear();
     this.pressedAt.set(key, now);
     if (linkId.startsWith("group:")) return this.node.sendGroupMessage({ groupId: linkId.slice("group:".length), text: button.label, replyTo: messageId, button: button.id });
@@ -2890,9 +2903,11 @@ export class ChatOps {
     if (!invite) return;
     try {
       const identity = identityFromSeedB64(invite.seedB64);
-      // Warmed ahead of time (`takeInvite`): another empty packet now would only be one the relays queue.
-      if (Date.now() - (this.warmedKeys.get(identity.pubKeyZ32) ?? 0) < SPARE_INVITE_MAX_AGE_MS) return;
-      this.warmedKeys.set(identity.pubKeyZ32, Date.now());
+      // Warmed ahead of time (`takeInvite`): another empty packet now would only be one the relays queue. A warm dated
+      // after now was before the device clock went back: long over (`waitLeft`), or the key stayed cold for the step.
+      const now = Date.now();
+      if (waitLeft(this.warmedKeys.get(identity.pubKeyZ32) ?? 0, SPARE_INVITE_MAX_AGE_MS, now) > 0) return;
+      this.warmedKeys.set(identity.pubKeyZ32, now);
       this.warmKey(identity);
     } catch { /* a malformed invite warms nothing */ }
   }
