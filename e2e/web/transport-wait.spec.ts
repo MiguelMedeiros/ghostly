@@ -17,7 +17,7 @@ async function labelsUntil(peer: Peer, until: RegExp, timeout: number): Promise<
   const seen = new Set<string>();
   await expect.poll(async () => {
     const label = (await peer.page.getByTestId("connection-options").getAttribute("aria-label")) ?? "";
-    seen.add(label.replace("Connection options: ", ""));
+    seen.add(label.replace(/^(Connection options|Reconnect): /, ""));
     return label;
   }, { timeout, intervals: [250] }).toMatch(until);
   return [...seen];
