@@ -901,7 +901,9 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     answer: holdForUnlock
       // The offer goes back to the engine for the chat the unlocked app opens, which answers it at once (lib/lockedRing).
       ? () => { if (chatLink?.id && ringing.signal) engine.keepCallOffer(chatLink.id, ringing.signal); handOverCall(sessionId, ringing.signal, incomingHasVideo); nav.conversation(chatPath(sessionId)); }
-      // A dialog left open under the lock (Add a device) keeps its page, as with the card (`overDialog` below).
+      // A dialog left open under the lock (Add a device) keeps its page, as with the card (`overDialog` below). The card
+      // only counts the dialogs it was raised over; no card is drawn while locked, so this reads every dialog open but
+      // the lock screen's own, which under the lock comes to the same ones.
       : () => { webrtc.acceptCall(incomingHasVideo); if (!visible && !document.querySelector("dialog[open]:not([data-lock-screen])")) nav.conversation(chatPath(sessionId)); },
     decline: webrtc.rejectCall,
     // Not answered, the call turned into the other kind: the offer goes back the same way, and rings there.
