@@ -3,13 +3,12 @@ import { engine } from "@ghostly/browser/platform/engine";
 import type { DeviceSetView } from "@ghostly/browser/devices/links";
 import { MAX_DEVICES } from "@ghostly/browser/devices/state";
 import { useI18n } from "../../contexts/I18nContext";
-import { DEVICE_SET_EVERY_MS, listNamesFor, openJoinAnother, removeErrorKey, useConnectionCheck, useDeviceSet } from "../../lib/devices";
+import { DEVICE_SET_EVERY_MS, listNamesFor, openAddDevice, openJoinAnother, removeErrorKey, useConnectionCheck, useDeviceSet } from "../../lib/devices";
 import { usePlatformValue } from "../../hooks/useServicesPlatform";
 import { servicesPlatform } from "../../lib/platform";
 import { Button, Notice, Row, Section, Switch } from "../wallet/ui";
 import { Menu, MenuItem, MenuSeparator } from "../Menu";
 import { hasStandby, keepAwakeForDevices, useKeepAwakeSetting } from "../../lib/keepAwake";
-import { AddDeviceDialog } from "./AddDeviceDialog";
 import { DeviceGlyph } from "./DeviceGlyph";
 import { HandoffProgress, MoveDialog } from "./Handoff";
 import { LostChecklist, RemoveDeviceDialog } from "./RemoveDeviceDialog";
@@ -51,7 +50,6 @@ export function DevicesSection() {
   // Drawn again when that changes, not on every engine state.
   const canSwitch = usePlatformValue(profilesHere);
   const [keepAwake, setKeepAwake] = useKeepAwakeSetting();
-  const [adding, setAdding] = useState(false);
   const [moving, setMoving] = useState<{ key: string; name: string } | null>(null);
   const [removing, setRemoving] = useState<{ key: string; name: string } | null>(null);
   const [removed, setRemoved] = useState<string | null>(null);
@@ -177,7 +175,8 @@ export function DevicesSection() {
           disabled button would drop it to the page. */}
       <Row testId={full ? "device-add-full" : undefined} label={t("devices.section.lead")} hint={full ? <span id={fullWhy}>{t("devices.section.full")}</span> : t("devices.section.leadHint")}
         info={full ? t("devices.section.fullInfo") : t("devices.section.info")}>
-        <Button ref={addButton} data-testid="device-add-open" onClick={() => { if (!running && !full) setAdding(true); }} disabled={!view}
+        {/* The dialog opens outside the pages (`AddDeviceHost`): a move to another page while it runs does not end it. */}
+        <Button ref={addButton} data-testid="device-add-open" onClick={() => { if (!running && !full) openAddDevice(); }} disabled={!view}
           {...notDuringMove} {...(full ? { "aria-disabled": true, "aria-describedby": fullWhy, className: "aria-disabled:opacity-40 aria-disabled:cursor-not-allowed" } as const : {})}>{t("devices.add.button")}</Button>
       </Row>
       {/* The other way round: this device, with a profile from another device. Offered while this profile has no other device. */}
@@ -257,7 +256,6 @@ export function DevicesSection() {
         <Row testId="handoff-wallet-refusal" label={t(FAILURES[handoff.failure], { device: handoffDevice, wallet: walletNameOf(handoff.wallet) })}
           hint={handoff.expiresAt !== undefined ? t("devices.handoff.staysExpires", { wallet: walletNameOf(handoff.wallet), date: dayText(handoff.expiresAt, language) }) : nextOf(FAILURES[handoff.failure], t)} />
       )}
-      {adding && <AddDeviceDialog onClose={() => setAdding(false)} />}
       {moving && <MoveDialog device={moving.name} deviceKey={moving.key} onClose={() => { setMoving(null); setMoveClosed(true); }} />}
       {removing && <RemoveDeviceDialog device={removing.name} deviceKey={removing.key} later={view?.devices.find((device) => device.key === removing.key)?.later} onClose={() => setRemoving(null)} onRemoved={() => { setGone(removing.key); setRemoved(removing.name); setFocusRemoved(true); }} />}
       {lost && <LostChecklist device={stopped?.name} onClose={() => setLost(false)} onRemove={stopped ? () => { setLost(false); setRemoving({ key: stopped.key, name: stopped.name }); } : undefined} />}
