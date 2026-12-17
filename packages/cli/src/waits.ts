@@ -118,7 +118,7 @@ const alone = (group: GroupView | undefined): boolean => group?.profile === "mes
 
 /**
  * An answer's `note` on a group write in a private group with nobody else in it (`nobodyElseIn`): `what` reaches nobody.
- * Only `group send` said it: a reaction, edit, pin, removal, forward, button update or card there answered `sent:
+ * Only `group send` said it: a reaction, edit, pin, removal, forward, button update, card or file there answered `sent:
  * false` at once with nothing more. Nothing in any other group.
  */
 export const reachesNobody = (ctx: ApiContext, groupId: string, what: string): { note?: string } => nobodyElseIn(ctx, groupId)
