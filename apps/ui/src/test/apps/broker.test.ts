@@ -719,6 +719,36 @@ describe("chat", () => {
     await vi.waitFor(() => expect(host.calls.some((c) => c.op === "chat.open")).toBe(true));
     await vi.waitFor(async () => expect((await ask("context")).value).toMatchObject({ peer: { version: "1.2.0" } }));
   });
+
+  it("opened while the contact is still joining: once the contact is heard in the chat, it opens there and hears them", async () => {
+    // The engine refuses the chat open until the contact's key is pinned. Before, the app was never opened in the chat
+    // again: the contact's `open` was dropped, and Chess waited for them for good.
+    const { host, run, ask, posted } = setup();
+    const open = host.chat.open;
+    let paired = false;
+    host.chat.open = async (linkId, ref, version) => {
+      if (!paired) { host.calls.push({ op: "chat.open refused", ref, linkId }); throw new Error("This chat is not paired yet"); }
+      return open(linkId, ref, version);
+    };
+    run();
+    expect((await ask("context")).value).toMatchObject({ inChat: true, peer: null });
+    // Another chat's frame asks nothing.
+    host.receive("link-2", { app: memoryAppId("link-2", REF), o: "open", v: "9.9.9" });
+    await Promise.resolve();
+    expect(host.calls.filter((c) => c.op.startsWith("chat.open"))).toEqual([{ op: "chat.open refused", ref: REF, linkId: LINK }]);
+    // The pairing completes and the contact opens the app: this side opens it in the chat and hears them.
+    paired = true;
+    peerOpen(host);
+    await vi.waitFor(() => expect(host.calls).toContainEqual({ op: "chat.open", ref: REF, linkId: LINK }));
+    await vi.waitFor(() => expect(posted.map((p) => p.message)).toContainEqual({ event: "chat.peer", data: { open: true, version: "1.2.0" } }));
+    expect((await ask("context")).value).toMatchObject({ peer: { version: "1.2.0" } });
+    host.receive(LINK, { app: memoryAppId(LINK, REF), d: { move: "e7e5" } });
+    expect(posted.map((p) => p.message)).toContainEqual({ event: "chat.message", data: { move: "e7e5" } });
+    // Open once: later frames ask nothing more.
+    peerOpen(host);
+    await Promise.resolve();
+    expect(host.calls.filter((c) => c.op === "chat.open")).toHaveLength(1);
+  });
 });
 
 it("jsonValueOf writes a value as JSON.stringify does, or refuses it", () => {
