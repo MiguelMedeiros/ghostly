@@ -90,6 +90,9 @@ function useSender(say: ((typing: boolean, kind: TypingKind) => void) | undefine
       if (now.keep) { clearInterval(now.keep); now.keep = null; }
       now.idle = setTimeout(stop, TYPING_IDLE_MS);
     }
+    // Told "after" now (the clock was set back since): told now, so the engine hears again a second on, not once the
+    // clock caught up. Before, the contact's typing… went out after its 6 s for the whole step while this side typed.
+    if (now.toldAt > at) now.toldAt = at;
     if (now.typing && now.kind === kind && at - now.toldAt < TELL_EVERY_MS) return;
     tell(kind);
   }, [active, say, stop, tell]);

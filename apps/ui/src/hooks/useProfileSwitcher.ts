@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { isAltLetterKey } from "../lib/appCommands";
 import { canTakeFocus } from "../lib/focus";
+import { isMacKeyboard } from "../lib/keyLabels";
 import { changesGlance, profileGlance, recounted, type ProfileGlance } from "../lib/profileData";
 import { currentProfile, listProfiles, onOwnThemeSaved, type ProfileEntry } from "../lib/profiles";
 import { PEEK_EVENT } from "../lib/profilePeek";
@@ -19,8 +20,7 @@ export function openProfileSwitcher(): void {
 
 /** Alt+Shift+P (⌥⇧P): Ctrl/Cmd+Shift+P is Firefox's private window and cannot be taken from it. */
 export const SWITCHER_SHORTCUT = "Alt+Shift+P";
-const isMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-export const shortcutLabel = () => (isMac() ? "⌥⇧P" : SWITCHER_SHORTCUT);
+export const shortcutLabel = () => (isMacKeyboard() ? "⌥⇧P" : SWITCHER_SHORTCUT);
 // The key that types P, as Ctrl+N's (appCommands.ts): on Dvorak the key at a US keyboard's P types L (the rail's).
 const isShortcut = (e: globalThis.KeyboardEvent) => e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && isAltLetterKey(e, "p");
 

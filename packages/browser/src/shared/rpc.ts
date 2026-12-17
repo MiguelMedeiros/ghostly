@@ -476,6 +476,8 @@ export interface EngineApi {
    * of `react`, or my pin numbered `pin`, the `n` of `pinMessage`): members' edges in a private group, hubs' in a community.
    */
   groupTaken(params: { groupId: string; messageId: string; edit?: number; reaction?: number; pin?: number }): number;
+  /** How many edges of a private group took my newest statement of its metadata (`meta`: a rename): 0 while none did, or in a community. */
+  groupChangeTaken(params: { groupId: string; change: "meta" }): number;
   /** The numbers of my reactions and of my pin in a 1:1 chat that the contact has not confirmed yet. */
   chatUnconfirmed(params: { linkId: string }): { reactions: number[]; pin: number | null };
   groupMessages(params: { groupId: string }): StoredMessage[];

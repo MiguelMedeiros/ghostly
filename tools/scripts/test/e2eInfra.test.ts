@@ -35,14 +35,14 @@ describe("room for e2e:full's own stack (e2e/infra/free.mjs)", () => {
     const { waitForRoom } = await import("../../../e2e/infra/free.mjs");
     const time = clock(), said: string[] = [], events: string[] = [];
     // Another checkout's stack for a minute, then its ports for half a minute more (Docker letting go of them).
-    const others = () => (time.now() < 60_000 ? ["ghostly-e2e-arkd (/home/x/wt/other/e2e/infra)"] : []);
+    const others = () => (time.now() < 60_000 ? [{ name: "ghostly-e2e-arkd", state: "running", running: true, owner: "other" }] : []);
     const held = async () => (time.now() < 90_000 ? [47010] : []);
     const down = () => { events.push(`down at ${time.now() / 1000}s`); };
     expect(await waitForRoom({ others, held, down, log: (m: string) => said.push(m), every: 15_000, ...time })).toBeNull();
     expect(events).toEqual(["down at 60s"]);
     expect(time.now()).toBe(90_000);
     expect(said).toEqual([
-      "waiting (up to 20 min): another ghostly-e2e stack runs: ghostly-e2e-arkd (/home/x/wt/other/e2e/infra)",
+      "waiting (up to 20 min): another ghostly-e2e stack runs: ghostly-e2e-arkd (running, checkout other)",
       "waiting (up to 20 min): 127.0.0.1:47010 held by something else",
     ]);
   });
@@ -51,12 +51,80 @@ describe("room for e2e:full's own stack (e2e/infra/free.mjs)", () => {
     const { waitForRoom } = await import("../../../e2e/infra/free.mjs");
     const time = clock(), events: string[] = [];
     const down = () => { events.push("down"); };
-    const busy = await waitForRoom({ others: () => ["ghostly-e2e-arkd (/elsewhere/e2e/infra)"], held: async () => [], down, log: () => {}, ...time });
-    expect(busy).toBe("gave up after 20 min waiting for room: another ghostly-e2e stack runs: ghostly-e2e-arkd (/elsewhere/e2e/infra)");
+    const busy = await waitForRoom({ others: () => [{ name: "ghostly-e2e-arkd", state: "running", running: true, owner: "elsewhere" }], held: async () => [], down, log: () => {}, ...time });
+    expect(busy).toBe("gave up after 20 min waiting for room: another ghostly-e2e stack runs: ghostly-e2e-arkd (running, checkout elsewhere). "
+      + "It is that checkout's run: this one leaves it alone");
     expect(events).toEqual([]);
     const ports = await waitForRoom({ others: () => [], held: async () => [47010, 47011], down, log: () => {}, timeoutMs: 60_000, ...clock() });
     expect(ports).toBe("gave up after 1 min waiting for room: 127.0.0.1:47010,47011 held by something else");
     expect(events).toEqual(["down"]);
+  });
+
+  it("counts another checkout's stopped containers as well as its running ones, naming the checkout by its folder alone", async () => {
+    const { otherStacks } = await import("../../../e2e/infra/free.mjs");
+    const asked: string[][] = [];
+    // `docker ps -a` as it answers on a host where a release checkout's bitcoind exited, with its volume still attached.
+    const run = (file: string, args: string[]) => {
+      asked.push([file, ...args]);
+      return { status: 0, stdout: [
+        "c1\tghostly-e2e-bitcoind\texited\t/home/x/code/ghostly-1.18.0/e2e/infra",
+        "c2\tghostly-e2e-arkd\trunning\t/home/x/wt/other/e2e/infra",
+        "c3\tghostly-e2e-lnd-alice\texited\t/home/x/wt/mine/e2e/infra",
+        "c4\tghostly-e2e-s3\tcreated\t",
+      ].join("\n") + "\n" };
+    };
+    expect(otherStacks("/home/x/wt/mine/e2e/infra", { run: run as never })).toEqual([
+      { id: "c1", name: "ghostly-e2e-bitcoind", state: "exited", running: false, owner: "ghostly-1.18.0" },
+      { id: "c2", name: "ghostly-e2e-arkd", state: "running", running: true, owner: "other" },
+      { id: "c4", name: "ghostly-e2e-s3", state: "created", running: false, owner: "no checkout" },
+    ]);
+    expect(asked[0].slice(0, 3)).toEqual(["docker", "ps", "-a"]);
+    expect(otherStacks("/home/x/wt/mine/e2e/infra", { run: (() => ({ status: 1, stdout: "" })) as never }), "no Docker here").toEqual([]);
+  });
+
+  /** Another checkout's container as `otherStacks` gives it. */
+  const box = (name: string, state: string, owner: string, id = name) => ({ id, name, state, running: !["created", "exited", "dead"].includes(state), owner });
+  /** `others` answering one list per poll, the last one from then on. */
+  const polls = (...lists: ReturnType<typeof box>[][]) => { let i = 0; return () => lists[Math.min(i++, lists.length - 1)]; };
+
+  it("waits while a stopped container's checkout still runs others (booting, a service restarted, a down under way)", async () => {
+    const { waitForRoom } = await import("../../../e2e/infra/free.mjs");
+    const time = clock(), events: string[] = [];
+    const arkd = box("ghostly-e2e-arkd", "running", "other"), bitcoind = box("ghostly-e2e-bitcoind", "exited", "other");
+    const others = polls([arkd, bitcoind], [arkd, bitcoind], [arkd], []);
+    expect(await waitForRoom({ others, held: async () => [], down: () => { events.push("down") }, log: () => {}, ...time })).toBeNull();
+    expect(events, "its own leftovers only, once the other stack is gone").toEqual(["down"]);
+    expect(time.now()).toBe(45_000);
+  });
+
+  it("waits through a stop that does not last: stopped on one poll, running or gone on the next", async () => {
+    const { waitForRoom } = await import("../../../e2e/infra/free.mjs");
+    const time = clock();
+    const others = polls([box("ghostly-e2e-bitcoind", "exited", "other")], [box("ghostly-e2e-bitcoind", "running", "other")], [box("ghostly-e2e-bitcoind", "exited", "other")], []);
+    expect(await waitForRoom({ others, held: async () => [], down: () => {}, log: () => {}, ...time })).toBeNull();
+    expect(time.now()).toBe(45_000);
+  });
+
+  it("does not count a container made again under the same name as the same stop", async () => {
+    const { waitForRoom } = await import("../../../e2e/infra/free.mjs");
+    const time = clock();
+    const first = box("ghostly-e2e-bitcoind", "exited", "other", "a1"), again = box("ghostly-e2e-bitcoind", "exited", "other", "b2");
+    const why = await waitForRoom({ others: polls([first], [again]), held: async () => [], down: () => {}, log: () => {}, ...time });
+    expect(why).toMatch(/^another checkout's ghostly-e2e containers are stopped, not removed: ghostly-e2e-bitcoind \(exited, checkout other\)/);
+    expect(time.now(), "the new one seen twice, from its first poll").toBe(30_000);
+  });
+
+  it("stopped with nothing of its checkout running, seen twice: gives up after one poll, naming the owner and the way out; never a down", async () => {
+    const { waitForRoom } = await import("../../../e2e/infra/free.mjs");
+    const time = clock(), events: string[] = [];
+    const stopped = box("ghostly-e2e-bitcoind", "exited", "ghostly-1.18.0");
+    const why = await waitForRoom({ others: () => [box("ghostly-e2e-arkd", "running", "other"), stopped], held: async () => [], down: () => { events.push("down") }, log: () => {}, ...time });
+    expect(why).toBe("another checkout's ghostly-e2e containers are stopped, not removed: ghostly-e2e-bitcoind (exited, checkout ghostly-1.18.0). "
+      + "Their owner removes them from that checkout (npm run e2e:infra:down there), or, if that folder is gone, with docker compose -p ghostly-e2e down -v "
+      + "from any copy of the repo: this run removes no other checkout's containers or volumes");
+    expect(why).not.toMatch(/\/home|\/wt\//);
+    expect(events).toEqual([]);
+    expect(time.now(), "one poll apart").toBe(15_000);
   });
 
   it("finds a port something listens on, and only that one", async () => {

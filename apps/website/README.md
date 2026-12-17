@@ -115,6 +115,26 @@ Run `npm run sync:references` once after a checkout before `npm run lint`, `npx 
 A pull request that changes any of these inputs runs the Website jobs in CI
 (`WEBSITE_INPUTS` in `tools/scripts/ci-changes.mjs` at the repository root); one that does not skips them.
 
+## robots.txt
+
+The served `https://ghostly.tools/robots.txt` has two parts, and the policy is meant:
+
+- **From the edge** (Cloudflare's managed robots.txt, set in the dashboard, not in this repository): its comments,
+  a `Content-Signal: search=yes,ai-train=no,use=reference` for every crawler, and `Disallow: /` for the AI crawlers
+  on Cloudflare's list (ClaudeBot, GPTBot, Google-Extended, Applebot-Extended, ...). Cloudflare changes that list,
+  so the repository does not copy it. app.ghostly.tools gets the same block in front of whatever the app's host
+  answers; the web app ships no robots.txt of its own.
+- **From the app** (`app/robots.ts`), last: every crawler allowed, a crawl delay for AhrefsBot and SemrushBot, and the
+  sitemap.
+
+`/llms.txt`, `/llms-full.txt` and `/agents/faq` are written for AI readers that a person sends to the site; publishing
+them gives no permission to train on them, and the edge's rules cover them like every other page.
+
+`npm run robots:edge` (`scripts/robots-edge.mjs`) fetches the live file, checks that it ends with exactly what
+`app/robots.ts` generates, and lists what the edge adds; it fails when the app's part is missing or changed. It
+takes a saved file or another URL of the site too: `npm run robots:edge -- robots.txt`.
+`scripts/robots-edge.test.mjs` (in `npm test`) checks the split, and the app's text, offline.
+
 ## WISP content has one source
 
 **WISP content lives in `docs/wisps` only; the site is generated.** Nothing about

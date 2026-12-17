@@ -9,7 +9,7 @@
 | Implementation | Several Lightning cards per network, each on its own source (Cashu mints, Fedimint, Breez, NWC, Core Lightning, LND, WebLN) |
 | Summary | Carry a Lightning invoice in the chat and pay or receive it through the wallet. |
 | Availability | Available |
-| Notes | Several Lightning cards per network, one of them the default for receiving: your Cashu mint or your own node or wallet (NWC, LND, Core Lightning, WebLN in the web app, Breez (with your own API key on Mainnet) or a Fedimint federation). Any other wallet can pay the invoice from its QR code. |
+| Notes | Several Lightning cards per network, one of them the default for receiving: your Cashu mint or your own node or wallet (NWC, LND, Core Lightning, WebLN in the web app, Breez (with a built-in or personal API key on Mainnet) or a Fedimint federation). Any other wallet can pay the invoice from its QR code. |
 | Feature | [Wallets](https://ghostly.tools/#wallets) |
 
 > This is a review draft. Candidate numbers and new wire formats are not registered standards. Normative language describes a candidate requirement, not a shipped guarantee. See the [catalogue](README.md), [implementation evidence](IMPLEMENTATION.md), and [interoperability plan](INTEROP.md).
@@ -37,7 +37,7 @@ wallet twice.
 - A source is accepted only if it reports a chain of the card's network (Bitcoin for Mainnet, any test network
   for Testnet). A Mainnet card refuses an invoice of a test network.
 - Where each source runs: the Cashu mints, NWC, Core Lightning, LND, WebLN, Fedimint and Breez on Mainnet and
-  Testnet (Breez on Mainnet with the person's own API key). The table is in
+  Testnet (Breez on Mainnet with a built-in or personal API key). The table is in
   [PROVIDERS.md](../../packages/browser/src/engine/paymentAdapters/PROVIDERS.md#built-in-providers).
 - A payment is journaled before the source is asked to pay. A source reports either "nothing was spent"
   (safe to retry) or an outcome that is unknown until it is reconciled with the same source; an unknown

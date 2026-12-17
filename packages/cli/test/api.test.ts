@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AWAITING_PEER_MS, createIdentity, OwnInviteError, type PairingProgress } from "@ghostly/core";
+import { AWAITING_PEER_MS, createIdentity, MAX_ICE_SERVERS, MAX_PKARR_RELAYS, OwnInviteError, type PairingProgress } from "@ghostly/core";
 import type { EngineState, GroupView, LinkView, Settings, StoredMessage } from "@ghostly/browser/shared/types";
 import { callApi, findChat, findGroup, hideStateSecrets, mentionsFor, redactSettings, type ApiContext } from "../src/api";
 import { chatOrGroup, findChatOrGroup, findOwnNamedChat } from "../src/apiKit";
@@ -1112,7 +1112,7 @@ describe("chat wait", () => {
     const listeners = new Set<(s: EngineState) => void>();
     const stateOf = () => ({ links, groups: [], settings: { online: true } as unknown as Settings, transport: { protocol: "p", relays: [] } }) as unknown as EngineState;
     const ctx = {
-      runtime: { server: { node: { chatView: chatViewOf, groupView: groupViewOf, getState: stateOf } }, paths: { name: "default" } },
+      runtime: { server: { node: { chatView: chatViewOf, groupView: groupViewOf, getState: stateOf, resumeTurns: { now: () => {} } } }, paths: { name: "default" } },
       hub: { onEvent: () => () => {}, onState: (l: (s: EngineState) => void) => { listeners.add(l); return () => listeners.delete(l); }, lastSeq: 0, replay: () => [] },
       mode: "daemon", version: "test",
     } as unknown as ApiContext;
@@ -1223,6 +1223,17 @@ describe("status", () => {
     // A one-shot asked no relay: nothing to say about them.
     Object.assign(ctx, { mode: "one-shot" });
     expect((await callApi(ctx, "status", {}) as { discovery: unknown }).discovery).toEqual({ protocol: "p", relays: relays.map((r) => r.relay) });
+  });
+
+  // The engine marks a relay that refused this app's origin for the apps' Network settings; `status --json` keeps its
+  // documented fields, without that mark.
+  it("leaves a relay's origin refusal out of a daemon's health", async () => {
+    const { ctx, node } = fake();
+    const relays = [{ relay: "https://relay-one.test", state: "failing", until: 1_000_000, reason: "HTTP 403", refused: "origin" }];
+    const was = node.getState;
+    node.getState = () => ({ ...was(), transport: { protocol: "p", relays: ["https://relay-one.test"], discovery: { path: null, relays } } }) as unknown as EngineState;
+    const { discovery } = await callApi(ctx, "status", {}) as { discovery: { health: object[] } };
+    expect(discovery.health).toEqual([{ relay: "https://relay-one.test", state: "failing", until: 1_000_000, reason: "HTTP 403" }]);
   });
 
   // A daemon whose clock was 30 minutes ahead: its chats did not go live and its DHT texts never came, while the engine
@@ -1841,6 +1852,26 @@ describe("settings", () => {
     // A user and password in the address, which the check takes, are not said.
     const login = await callApi(ctx, "settings.set", { iceServers: [turn("turn:u:s3cr3t@t.example.org:3478?transport=tcp, turns:u:s3cr3t@t.example.org:443")] }) as Record<string, unknown>;
     expect(login.warning).toBe("The CLI reaches TURN over UDP only: it does not use turn:t.example.org:3478?transport=tcp, turns:t.example.org:443 (the apps do). Add a turn: server over UDP for the CLI");
+  });
+
+  it("take as many Pkarr relays and ICE servers as the device record's copy holds, and say one more as a wrong value", async () => {
+    // Taken with exit 0 before, and then the copy of the settings a device set keeps stopped following them.
+    const { ctx, node } = fake();
+    const relays = (n: number) => Array.from({ length: n }, (_, i) => `https://r${i}.example.org`);
+    const turn = (n: number) => Array.from({ length: n }, (_, i) => ({ urls: `turn:t${i}.example.org:3478`, username: "u", credential: "c" }));
+    await callApi(ctx, "settings.set", { relays: relays(MAX_PKARR_RELAYS) });
+    expect(node.updateSettings).toHaveBeenLastCalledWith({ settings: { relays: relays(MAX_PKARR_RELAYS) } });
+    // A relay given twice is one relay, as the engine keeps it.
+    await callApi(ctx, "settings.set", { relays: [...relays(MAX_PKARR_RELAYS), "https://r0.example.org/"] });
+    await callApi(ctx, "settings.set", { iceServers: turn(MAX_ICE_SERVERS) });
+    expect(node.updateSettings).toHaveBeenLastCalledWith({ settings: { iceServers: turn(MAX_ICE_SERVERS) } });
+    const calls = node.updateSettings.mock.calls.length;
+    await expect(callApi(ctx, "settings.set", { relays: relays(MAX_PKARR_RELAYS + 1) })).rejects.toMatchObject({ code: "bad_request", message: `relays: use at most ${MAX_PKARR_RELAYS} Pkarr relays` });
+    await expect(callApi(ctx, "settings.set", { iceServers: turn(MAX_ICE_SERVERS + 1) })).rejects.toMatchObject({ code: "bad_request", message: `iceServers: use at most ${MAX_ICE_SERVERS} ICE servers` });
+    expect(node.updateSettings.mock.calls.length).toBe(calls);
+    // The engine's own refusal (a daemon's, say) is the same wrong value.
+    node.updateSettings.mockRejectedValueOnce(new Error(`Use at most ${MAX_PKARR_RELAYS} Pkarr relays`));
+    await expect(callApi(ctx, "settings.set", { relays: relays(1) })).rejects.toMatchObject({ code: "bad_request", message: `relays: use at most ${MAX_PKARR_RELAYS} Pkarr relays` });
   });
 });
 

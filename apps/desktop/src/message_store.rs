@@ -767,6 +767,7 @@ impl SearchWalk<'_> {
             } else {
                 None
             },
+            scanned: self.scanned,
         }
     }
 }
@@ -855,6 +856,9 @@ pub struct MessageSearchPage {
     pub messages: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<MessageSearchCursor>,
+    /// Rows this call inspected, so a caller that calls again can keep its whole `max_scan` budget.
+    #[serde(default)]
+    pub scanned: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1974,6 +1978,7 @@ impl SqliteMessageStore {
             return Ok(MessageSearchPage {
                 messages: Vec::new(),
                 next_cursor: None,
+                scanned: 0,
             });
         }
         let scopes = self.resolve_search_scopes(link_id, link_ids, cursor)?;
@@ -1981,6 +1986,7 @@ impl SqliteMessageStore {
             return Ok(MessageSearchPage {
                 messages: Vec::new(),
                 next_cursor: None,
+                scanned: 0,
             });
         }
         let use_fts =
@@ -2755,6 +2761,7 @@ impl SqliteMessageStore {
             return Ok(MessageSearchPage {
                 messages: Vec::new(),
                 next_cursor: None,
+                scanned: 0,
             });
         }
 
@@ -2859,7 +2866,9 @@ impl SqliteMessageStore {
                     if message_matches_search(&msg, walk.normalized) {
                         walk.matches.push(msg);
                         misses = 0;
-                    } else if walk.max_scan.is_none() {
+                    } else {
+                        // With a `max_scan` too: the rows the index names after the switch count toward it, and a
+                        // word found only far back is not walked to 512 rows a call (the chat list's search).
                         misses += 1;
                         if misses >= FTS_SELECTIVE_CAP {
                             switched_to_fts = true;
@@ -2955,6 +2964,7 @@ impl SqliteMessageStore {
             return Ok(MessageSearchPage {
                 messages: matches,
                 next_cursor: if stopped { last_inspected } else { None },
+                scanned,
             });
         }
 
@@ -2999,6 +3009,7 @@ impl SqliteMessageStore {
         Ok(MessageSearchPage {
             messages: matches,
             next_cursor: if stopped { last_inspected } else { None },
+            scanned,
         })
     }
 
@@ -4460,6 +4471,41 @@ mod tests {
     }
 
     #[test]
+    fn dense_query_found_only_far_back_switches_to_fts_under_max_scan() {
+        // The chat list's search asks with `max_scan` (512): a word in over 256 rows of the chat, all of them older than
+        // its newest 1,000, is found in one call, not after a walk of 512 rows a call.
+        let mut store = SqliteMessageStore::open_in_memory(SqliteStoreOptions::default()).unwrap();
+        let mut batch = Vec::with_capacity(1_300);
+        for i in 0..1_300 {
+            let text = if i < 300 {
+                format!("farneedle {i}")
+            } else {
+                format!("nothing here {i}")
+            };
+            batch.push(msg("chat-deep", &format!("r_{i:04}"), 1_000 + i, &text));
+        }
+        store.put_messages(&batch).unwrap();
+
+        let page = store
+            .search_messages("farneedle", Some("chat-deep"), None, 1, None, Some(512))
+            .unwrap();
+        assert_eq!(page.messages.len(), 1);
+        assert_eq!(page.messages[0]["id"], "r_0299");
+        // 256 misses, then the first row the index names.
+        assert_eq!(page.scanned, 257);
+        let next = page.next_cursor.expect("older matches are left");
+        assert_eq!(next.id, "r_0299");
+
+        // Within a smaller budget the walk stops at it, and its cursor goes on from there.
+        let short = store
+            .search_messages("farneedle", Some("chat-deep"), None, 1, None, Some(100))
+            .unwrap();
+        assert!(short.messages.is_empty());
+        assert_eq!(short.scanned, 100);
+        assert_eq!(short.next_cursor.unwrap().id, "r_1200");
+    }
+
+    #[test]
     fn trigram_fts_handles_rare_and_dense_queries_folding_system_lines_and_max_scan() {
         let mut store = SqliteMessageStore::open_in_memory(SqliteStoreOptions::default()).unwrap();
 
@@ -4559,6 +4605,37 @@ mod tests {
         assert_eq!(page2.messages.len(), 2);
         assert_eq!(page2.messages[0]["id"], "d_0317");
         assert_eq!(page2.messages[1]["id"], "d_0316");
+        assert_eq!((page1.scanned, page2.scanned), (2, 2));
+
+        // `scanned` counts every row inspected, the ones that don't match included (a short query walks every row).
+        let mut sparse_batch = Vec::with_capacity(41);
+        for i in 0..40 {
+            sparse_batch.push(msg(
+                "chat-sparse",
+                &format!("s_{i:04}"),
+                1_000 + i,
+                "nothing here",
+            ));
+        }
+        sparse_batch.push(msg("chat-sparse", "s_old", 900, "zq at last"));
+        store.put_messages(&sparse_batch).unwrap();
+        let sparse = store
+            .search_messages("zq", Some("chat-sparse"), None, 5, None, Some(30))
+            .unwrap();
+        assert!(sparse.messages.is_empty());
+        assert_eq!(sparse.scanned, 30);
+        let rest = store
+            .search_messages(
+                "zq",
+                Some("chat-sparse"),
+                None,
+                5,
+                sparse.next_cursor.as_ref(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(rest.messages[0]["id"], "s_old");
+        assert_eq!(rest.scanned, 11);
 
         assert_eq!(
             store

@@ -869,9 +869,12 @@ export class CashuWallet {
     if (next.length) this.scheduleQuotes(Math.min(...next));
   }
 
-  /** When the mint is next asked about this quote: at its pace, and not before the wait its mint's silence earned. */
+  /**
+   * When the mint is next asked about this quote: at its pace, and not before the wait its mint's silence earned (read
+   * through `due`, so a wait the device clock was set back across is over).
+   */
   private nextAsk(quote: StoredQuote, now: number): number {
-    return Math.max(this.quoteAsk.at(quote.quote, 0), nextInvoiceAsk({
+    return Math.max(this.quoteAsk.due(quote.quote, now) ? 0 : this.quoteAsk.at(quote.quote, 0), nextInvoiceAsk({
       createdAt: quote.createdAt,
       expiresAt: expiryOf(quote),
       watchedUntil: this.quoteWatched.get(quote.quote),

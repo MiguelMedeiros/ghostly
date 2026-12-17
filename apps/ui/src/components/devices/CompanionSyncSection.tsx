@@ -6,6 +6,7 @@ import { useI18n } from "../../contexts/I18nContext";
 import { useSettings } from "../../contexts/SettingsContext";
 import { useFocusKept } from "../../hooks/useFocusKept";
 import { useFocusLanding } from "../../hooks/useFocusLanding";
+import { namesText } from "../../lib/listText";
 import { tryLockPassword, waitSeconds } from "../../lib/lockAttempts";
 import { problemText, type Problem } from "../../lib/problemText";
 import { rawError } from "../../lib/errorText";
@@ -227,6 +228,16 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
     }
   };
 
+  const closePairing = () => {
+    setPairingOpen(false);
+    // A password step still waiting for this pairing would otherwise pair it after all.
+    if (pendingAction === "pair") {
+      setPendingAction(null);
+      setLockPassword("");
+      setLockError(null);
+    }
+  };
+
   const submitPair = (e: React.FormEvent) => {
     e.preventDefault();
     if (busy) return;
@@ -410,7 +421,8 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
           disabled={busy}
           onClick={() => {
             setError(null);
-            setPairingOpen((was) => !was);
+            if (pairingOpen) closePairing();
+            else setPairingOpen(true);
           }}
         >
           {t("devices.companion.pairButton")}
@@ -420,7 +432,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
       {status?.rePairNeeded && status.rePairNeeded.length > 0 && (
         <div className="px-4 py-3">
           <Notice tone="warning" testId="companion-repair-notice">
-            {t("devices.companion.rePairNotice", { devices: status.rePairNeeded.map((name) => `\u2068${name}\u2069`).join(", ") })}
+            {t("devices.companion.rePairNotice", { devices: namesText(status.rePairNeeded, t) })}
           </Notice>
         </div>
       )}
@@ -710,7 +722,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
                   disabled={busy}
                   onClick={() => {
                     clearPairForm();
-                    setPairingOpen(false);
+                    closePairing();
                   }}
                 >
                   {t("common.cancel")}

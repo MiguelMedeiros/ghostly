@@ -175,10 +175,15 @@ async function otherFlag(lookup: Promise<unknown>, ref: string, flag: "--from" |
   try { return await lookup; } catch (error) {
     const other = flag === "--from" ? "group" : "chat";
     // A name more than one group has: `--group` with the id of the one meant (`matches`), not `group show`. Asked of the
-    // group lookup: a `not_found` with `matches` may hold chats (`group:<name>` a chat's label has).
-    if (flag === "--from" && error instanceof CliError && error.code === "not_found" && Array.isArray(error.details?.matches)) {
+    // group lookup: a `not_found` with `matches` may hold chats (`group:<name>` a chat's label has), and a `bad_request`
+    // with them is a name more than one chat has unless they are the groups' ids. `bad_request` (exit 1), as every
+    // command refuses a name more than one group has.
+    if (flag === "--from" && error instanceof CliError && (error.code === "not_found" || error.code === "bad_request") && Array.isArray(error.details?.matches)) {
+      const given = (error.details.matches as unknown[]).map(String);
       const shared = await call("group.get", { group: ref }).then(() => undefined, sharedGroupIds);
-      if (shared) throw new CliError("not_found", `${shownValue(ref)} names more than one group, not a chat: ghostly listen --group <group>, with the id of the group meant (ghostly group list)`, { matches: shared });
+      if (shared && (error.code === "not_found" || (given.length === shared.length && given.every((id) => shared.includes(id))))) {
+        throw new CliError("bad_request", `${shownValue(ref)} names more than one group, not a chat: ghostly listen --group <group>, with the id of the group meant (ghostly group list)`, { matches: shared });
+      }
     }
     if (!(error instanceof CliError) || error.code !== "not_found" || typeof error.details?.[other] !== "string") throw error;
     if (other === "chat" && contactKeyOf(ref) === undefined) await fromChat(ref, call);
@@ -436,7 +441,7 @@ export const EVENT_TYPES: readonly string[] = [
   "app.closed", "app.message", "app.opened",
   "button.pressed",
   "call.connected", "call.ended", "call.incoming", "call.outgoing", "call.resumed", "call.stalled",
-  "chat.announced", "chat.connection", "chat.created", "chat.held", "chat.joined", "chat.pairing", "chat.pinned", "chat.released", "chat.removed", "chat.renamed",
+  "chat.announced", "chat.connection", "chat.created", "chat.held", "chat.joined", "chat.notice", "chat.pairing", "chat.pinned", "chat.released", "chat.removed", "chat.renamed",
   "companion.connected", "companion.disabled", "companion.disconnected", "companion.enabled", "companion.revoked", "companion.synced",
   "daemon.started",
   "escrow.cancelled", "escrow.cosign_requested", "escrow.disputed", "escrow.funded", "escrow.joined", "escrow.proposed", "escrow.settled",

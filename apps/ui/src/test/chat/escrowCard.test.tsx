@@ -1,4 +1,7 @@
 // covers: payments.escrow.card
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -1794,6 +1797,22 @@ describe("ActiveEscrowBar sticky top contract bar, smart selection, 1-click Join
     );
   });
 
+  it("waits behind a phone-on-its-side keyboard, bar and restore pill alike, unless the keyboard is for a field in its dropdown", async () => {
+    sessionStorage.clear();
+    const indexCss = readFileSync(join(fileURLToPath(import.meta.url), "../../../index.css"), "utf8");
+    const landscapeKeyboard = /@media\s*\(pointer:\s*coarse\)\s+and\s+\(max-height:\s*500px\)\s*\{([\s\S]*?)\n\}/.exec(indexCss)?.[1] ?? "";
+    expect(landscapeKeyboard).toMatch(/html\[data-keyboard="true"\]\s+\.escrow-bar:not\(:focus-within\)[^{]*\{\s*display:\s*none;\s*\}/);
+
+    const { user, engine } = renderApp(<ActiveEscrowBar linkId="group:grp_sticky" />);
+    engine.on("escrowStatus", () => {
+      throw new Error("not yet");
+    });
+    engine.setState({ escrows: [makeSummary({ id: "esc_side_keyboard" })] });
+    expect(await screen.findByTestId("active-escrow-bar")).toHaveClass("escrow-bar");
+    await user.click(screen.getByTestId("active-escrow-minimize"));
+    expect(await screen.findByTestId("active-escrow-minimized-row")).toHaveClass("escrow-bar");
+  });
+
   it("keeps the keyboard focus in the bar when a 1-click Join takes its button away", async () => {
     sessionStorage.clear();
     const summary = makeSummary({ id: "esc_join_focus" });
@@ -2302,6 +2321,35 @@ describe("ActiveEscrowBar sticky top contract bar, smart selection, 1-click Join
     expect(barAlert).toHaveTextContent(ptTranslator("errors.duplicate_pubkey"));
     expect(screen.getByTestId("active-escrow-bar")).toHaveAttribute("data-expanded", "true");
     errBarRender.unmount();
+  });
+
+  it("Back (Android's back gesture) closes the open dropdown alone, the chat under it kept", async () => {
+    sessionStorage.clear();
+    history.replaceState(null, "", "#/group/grp_sticky");
+    const { user, engine, unmount } = renderApp(<ActiveEscrowBar linkId="group:grp_sticky" />);
+    engine.on("escrowStatus", () => {
+      throw new Error("not cached");
+    });
+    engine.setState({ escrows: [makeSummary()] });
+
+    const toggle = await screen.findByTestId("active-escrow-toggle");
+    await user.click(toggle);
+    const bar = screen.getByTestId("active-escrow-bar");
+    expect(bar).toHaveAttribute("data-expanded", "true");
+    await waitFor(() =>
+      expect(typeof (history.state as Record<string, unknown> | null)?.ghostlyLayer).toBe("number"),
+    );
+    // The focus on a control inside the dropdown: it unmounts with it, so the focus comes back to the toggle.
+    const inside = screen.getByTestId("active-escrow-dropdown").querySelector("button");
+    expect(inside).not.toBeNull();
+    inside!.focus();
+    expect(document.activeElement).toBe(inside);
+
+    history.back();
+    await waitFor(() => expect(bar).toHaveAttribute("data-expanded", "false"));
+    expect(location.hash).toBe("#/group/grp_sticky");
+    await waitFor(() => expect(document.activeElement).toBe(toggle));
+    unmount();
   });
 });
 

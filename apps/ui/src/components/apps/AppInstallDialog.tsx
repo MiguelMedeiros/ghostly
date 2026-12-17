@@ -420,10 +420,13 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
       const code = appErrorCode(e);
       if (code === "permissions-changed" || code === "store-changed") { rereadFor.current = code === "store-changed" ? "store" : "asks"; await recheck(); }
       // Taken down since the screen read it (a store removed it, its publisher revoked it): read again, its line names
-      // the store and why, and Install goes. Read again as before, or not read, the refusal stays said.
+      // the store and why, and Install goes. Read again as another version (revoked, and a newer one pushed at the link):
+      // the screen shows that one, says the version read was taken down and to look at this one first (the header names
+      // it, isolated), and the next press installs it. Read again as before, or not read, the refusal stays said.
       else if (code === "removed" || code === "revoked") {
         const again = await engine.call("appPreview", source).catch(() => null);
         if (again && cannotInstall(again)) { setPreview(again); setError(null); }
+        else if (again && !sameScreen(preview, again)) { setPreview(again); setError({ text: t("apps.errors.takenDownNext") }); }
         else setError(appErrorView(e, t));
       }
       else setError(appErrorView(e, t));
@@ -651,7 +654,8 @@ export function InstalledAppDialog({ app, onClose, onOpen, onUninstalled }: {
       <Permissions asks={app.permissions} update={false} />
       {app.pending && (
         <div className="bg-surface rounded-xl px-4 py-3 space-y-3" data-testid="app-update">
-          <p className="text-sm text-text-primary">{withVersion(t("apps.app.updateWaits", { version: VERSION_SLOT }), app.pending.version)}</p>
+          {/* The version breaks anywhere, as in the header: unbroken, a long one ran off a phone's screen. */}
+          <p className="text-sm text-text-primary [overflow-wrap:anywhere]">{withVersion(t("apps.app.updateWaits", { version: VERSION_SLOT }), app.pending.version)}</p>
           {/* An update that no longer adds a permission to the version installed meanwhile has nothing to list. */}
           {app.pending.added.length > 0 && <Permissions asks={app.pending.added} update />}
           {/* Update grants only the update listed here: another one found since is refused, and the list read again shows it. */}
