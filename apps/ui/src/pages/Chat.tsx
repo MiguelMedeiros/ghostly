@@ -901,7 +901,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     answer: holdForUnlock
       // The offer goes back to the engine for the chat the unlocked app opens, which answers it at once (lib/lockedRing).
       ? () => { if (chatLink?.id && ringing.signal) engine.keepCallOffer(chatLink.id, ringing.signal); handOverCall(sessionId, ringing.signal, incomingHasVideo); nav.conversation(chatPath(sessionId)); }
-      : () => { webrtc.acceptCall(incomingHasVideo); if (!visible) nav.conversation(chatPath(sessionId)); },
+      // A dialog left open under the lock (Add a device) keeps its page, as with the card (`overDialog` below).
+      : () => { webrtc.acceptCall(incomingHasVideo); if (!visible && !document.querySelector("dialog[open]:not([data-lock-screen])")) nav.conversation(chatPath(sessionId)); },
     decline: webrtc.rejectCall,
     // Not answered, the call turned into the other kind: the offer goes back the same way, and rings there.
     ringOn: holdForUnlock
@@ -1548,8 +1549,10 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         <IncomingCallNotification
           peerName={shownName}
           hasVideo={incomingHasVideo}
-          onAcceptAudio={() => { webrtc.acceptCall(false); if (!visible) nav.conversation(chatPath(sessionId)); }}
-          onAcceptVideo={() => { webrtc.acceptCall(true); if (!visible) nav.conversation(chatPath(sessionId)); }}
+          // Answered over a dialog left open (Add a device, on the Profile page), the page stays: leaving it would end what
+          // runs in the dialog (its pairing). The call's own window, pinned, is there once the dialog is closed.
+          onAcceptAudio={(overDialog) => { webrtc.acceptCall(false); if (!visible && !overDialog) nav.conversation(chatPath(sessionId)); }}
+          onAcceptVideo={(overDialog) => { webrtc.acceptCall(true); if (!visible && !overDialog) nav.conversation(chatPath(sessionId)); }}
           onReject={webrtc.rejectCall}
           // On a call in another chat: End and answer ends it first (useWebRTC), or Decline. Never two calls at once.
           onCall={webrtc.otherCallOn}

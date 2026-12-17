@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useI18n } from "../contexts/I18nContext";
-import { raiseDialog, useBackCloses, useTabTrap } from "../hooks/useDismiss";
+import { raiseDialog, raisedOver, useBackCloses, useTabTrap } from "../hooks/useDismiss";
 import { useFocusKept } from "../hooks/useFocusKept";
 import { initial } from "../lib/initial";
 import { callWindowShown } from "../lib/serviceWindows";
@@ -8,8 +8,12 @@ import { callWindowShown } from "../lib/serviceWindows";
 interface IncomingCallNotificationProps {
   peerName: string;
   hasVideo: boolean;
-  onAcceptAudio: () => void;
-  onAcceptVideo: () => void;
+  /**
+   * Answered. `overDialog`: the card was raised over a dialog that is open still (Add a device, with its code): the page
+   * under it stays, since leaving it would close the dialog and end what runs in it.
+   */
+  onAcceptAudio: (overDialog: boolean) => void;
+  onAcceptVideo: (overDialog: boolean) => void;
   onReject: () => void;
   /**
    * You are on a call in another chat. The choices are then End and answer (that call ends, then this one is answered
@@ -139,6 +143,8 @@ export function IncomingCallNotification({
   useFocusKept(box);
   // Escape is taken at its keydown, so the browser makes no close request of it: the card answers nothing to it.
   const escape = (event: KeyboardEvent<HTMLDialogElement>) => { if (event.key === "Escape") event.preventDefault(); };
+  const acceptAudioCall = () => onAcceptAudio(!!box.current && raisedOver(box.current));
+  const acceptVideoCall = () => onAcceptVideo(!!box.current && raisedOver(box.current));
   return (
     // A plain dimmed backdrop: a backdrop blur is drawn again with every frame anything under it moves. Centred on the
     // whole window, not in the card a dialog draws (`dialog:modal` in index.css shrinks it below the notch).
@@ -175,7 +181,7 @@ export function IncomingCallNotification({
               <span aria-hidden="true" className="text-text-secondary text-xs">{t("calls.decline")}</span>
             </div>
             <div className="flex w-24 flex-col items-center gap-2">
-              <button ref={endAndAnswer} onClick={hasVideo ? onAcceptVideo : onAcceptAudio} className={ACCEPT} data-testid="end-and-answer"
+              <button ref={endAndAnswer} onClick={hasVideo ? acceptVideoCall : acceptAudioCall} className={ACCEPT} data-testid="end-and-answer"
                 title={t("calls.endAndAnswer")} aria-label={t("calls.endAndAnswer")}>
                 {hasVideo ? <VideoIcon /> : <PhoneIcon />}
               </button>
@@ -189,11 +195,11 @@ export function IncomingCallNotification({
             <button onClick={onReject} className={DECLINE} title={t("calls.decline")} aria-label={t("calls.decline")}>
               <DeclineIcon />
             </button>
-            <button ref={acceptAudio} onClick={onAcceptAudio} className={ACCEPT} title={t("calls.acceptAudio")} aria-label={t("calls.acceptAudio")}>
+            <button ref={acceptAudio} onClick={acceptAudioCall} className={ACCEPT} title={t("calls.acceptAudio")} aria-label={t("calls.acceptAudio")}>
               <PhoneIcon />
             </button>
             {hasVideo && (
-              <button onClick={onAcceptVideo} className={ACCEPT} title={t("calls.acceptVideo")} aria-label={t("calls.acceptVideo")}>
+              <button onClick={acceptVideoCall} className={ACCEPT} title={t("calls.acceptVideo")} aria-label={t("calls.acceptVideo")}>
                 <VideoIcon />
               </button>
             )}

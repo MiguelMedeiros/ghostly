@@ -121,6 +121,9 @@ export function raiseDialog(dialog: HTMLDialogElement) {
   dialog.showModal();
 }
 
+/** Whether a dialog open as `dialog` was raised over it (`raiseDialog`) is open still. */
+export const raisedOver = (dialog: Element) => (dialogsUnder.get(dialog) ?? []).some((under) => (under as HTMLDialogElement).open);
+
 /** Whether a <dialog> (the app shows them modal only) is open over `panel` rather than holding it. */
 const dialogOver = (panel: HTMLElement | null) => {
   const own = panel?.closest("dialog");
