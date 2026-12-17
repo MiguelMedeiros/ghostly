@@ -130,7 +130,9 @@ function InfoLine({ children, info, testId, className = "text-xs text-text-secon
   return (
     <div data-testid={testId}>
       <div className={`flex items-start gap-1.5 ${className}`}>
-        <span dir={dir} className="min-w-0">{children}</span>
+        {/* Breaks inside a long word, as its ⓘ text: "Downloads from raw.githubusercontent.com, …" at a doubled text size
+            on a 320 px phone held the host whole, past the screen's end, and the screen scrolled sideways. */}
+        <span dir={dir} className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
         {info && <InfoButton open={open} onToggle={() => setOpen(!open)} controls={id} testId={testId && `${testId}-info`} className="-my-0.5" />}
       </div>
       {info && open && <p id={id} data-testid={testId && `${testId}-text`} className="text-xs text-text-secondary leading-relaxed mt-1.5 ps-3 border-s-2 border-border [overflow-wrap:anywhere]">{info}</p>}
