@@ -321,7 +321,8 @@ const ListingRow = memo(function ListingRow({ listing, app, removed, storeName, 
       </span>
       {installedHere ? <span className="ms-auto text-xs text-text-muted">{t("apps.store.installed")}</span>
         : app ? !removed && <>
-          <span data-testid="app-listing-have" className="ms-auto text-xs text-text-muted">{t("apps.store.installedVersion", { version: isolate(app.version) })}</span>
+          {/* A version is one word of up to 64 characters: unbroken, it ran past the row's end on a phone. */}
+          <span data-testid="app-listing-have" className="ms-auto min-w-0 text-xs text-text-muted [overflow-wrap:anywhere]">{t("apps.store.installedVersion", { version: isolate(app.version) })}</span>
           <Button ref={installRef} data-testid="app-listing-update" aria-label={t("apps.install.updateNamed", { title: isolate(listing.title) })} onClick={() => onInstall(listing)}>{t("apps.install.update")}</Button>
         </>
         : !removed && <Button ref={installRef} data-testid="app-listing-install" className="ms-auto" aria-label={t("apps.install.installNamed", { title: isolate(listing.title) })} onClick={() => onInstall(listing)}>{t("apps.install.install")}</Button>}

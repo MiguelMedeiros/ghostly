@@ -654,7 +654,8 @@ export function InstalledAppDialog({ app, onClose, onOpen, onUninstalled }: {
       <Permissions asks={app.permissions} update={false} />
       {app.pending && (
         <div className="bg-surface rounded-xl px-4 py-3 space-y-3" data-testid="app-update">
-          <p className="text-sm text-text-primary">{withVersion(t("apps.app.updateWaits", { version: VERSION_SLOT }), app.pending.version)}</p>
+          {/* The version breaks anywhere, as in the header: unbroken, a long one ran off a phone's screen. */}
+          <p className="text-sm text-text-primary [overflow-wrap:anywhere]">{withVersion(t("apps.app.updateWaits", { version: VERSION_SLOT }), app.pending.version)}</p>
           {/* An update that no longer adds a permission to the version installed meanwhile has nothing to list. */}
           {app.pending.added.length > 0 && <Permissions asks={app.pending.added} update />}
           {/* Update grants only the update listed here: another one found since is refused, and the list read again shows it. */}
