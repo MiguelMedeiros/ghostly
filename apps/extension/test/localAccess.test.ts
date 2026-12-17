@@ -493,4 +493,25 @@ describe("a share in one tab while another prunes the allowed addresses (Delete 
     expect(await allowed()).toEqual(["http://localhost:9000"]);
     expect([...world.hostAccess]).toEqual(LOOPBACK);
   });
+
+  it("keeps an address allowed at another host while Chrome's access to one host is taken back", async () => {
+    await (await host()).requestLocalAccess("http://127.0.0.1/*", "http://127.0.0.1:9000");
+    // The site access to http://127.0.0.1 is turned off in chrome://extensions: the worker read every profile's list,
+    // and is writing them back without that host's addresses.
+    const set = world.chrome.storage.local.set.bind(world.chrome.storage.local) as (items: Record<string, unknown>) => Promise<void>;
+    let open!: () => void;
+    let reached!: () => void;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    const at = new Promise<void>((resolve) => { reached = resolve; });
+    vi.spyOn(world.chrome.storage.local, "set").mockImplementationOnce((async (items: Record<string, unknown>) => { reached(); await gate; return set(items); }) as never);
+    world.revokeHostAccess("http://127.0.0.1/*");
+    await at;
+    // Meanwhile the person allows an app at https://localhost in a tab.
+    const allowing = (await host()).requestLocalAccess("https://localhost/*", "https://localhost:8443");
+    await settle();
+    open();
+    expect(await allowing).toBe(true);
+    await settle();
+    expect(await allowed()).toEqual(["https://localhost:8443"]);
+  });
 });
