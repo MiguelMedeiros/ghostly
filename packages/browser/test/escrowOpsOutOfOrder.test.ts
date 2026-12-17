@@ -7,6 +7,7 @@ import {
   createIdentity,
   decodeTx,
   encodeTx,
+  escrowXonlyPubkeyFromSecret,
   signEscrowCancel,
   txHash,
   type EscrowUtxo,
@@ -379,6 +380,65 @@ describe("EscrowOps out-of-order P2P and offline store-and-forward convergence",
           expect(isHiddenPlsEscrowProtocolMessage(row)).toBe(true);
         }
       }
+    } finally {
+      stopAll();
+    }
+  });
+
+  it("hides a member's first join that reaches another after its signed join locked the roles, and keeps a forged copy visible", async () => {
+    const chain: MockChain = { tipHeight: 900_050, utxosByAddress: new Map(), outspends: new Map() };
+    const { groupLinkId, peers, heldQueue, setHoldRule, stopAll } = createMeshHarness(chain);
+    try {
+      const proposed = await peers.buyer.ops.escrowPropose({
+        linkId: groupLinkId,
+        title: "Late first join",
+        network: "mutinynet",
+        amountSats: 42_000,
+        terms: "The arbitrator joins before it reads the seller's join.",
+      });
+      const escrowId = proposed.escrow.id;
+
+      // The arbitrator does not read the seller's join before it joins itself, so its first join carries no
+      // contractSig and it signs in a second join; that first join reaches the seller only after everything else.
+      setHoldRule(
+        (from, to, row) =>
+          (from === "seller" && to === "arbitrator") ||
+          (from === "arbitrator" && to === "seller" && row.text.includes("🤝 Joined")),
+      );
+      await peers.seller.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "seller" });
+      await peers.arbitrator.ops.escrowJoin({ linkId: groupLinkId, id: escrowId, role: "arbitrator" });
+
+      const toArbitrator = heldQueue.filter((x) => x.to === "arbitrator");
+      const lateFirstJoin = heldQueue.find((x) => x.to === "seller")!;
+      heldQueue.length = 0;
+      setHoldRule(() => false);
+      for (const item of toArbitrator) await peers.arbitrator.deliverRow(item.row);
+
+      await vi.waitFor(async () => {
+        for (const role of ["buyer", "seller", "arbitrator"] as const) {
+          expect((await peers[role].ops.escrowStatus({ id: escrowId })).state).toBe("joined");
+        }
+      });
+
+      const stored = await peers.seller.deliverRow(lateFirstJoin.row);
+      expect(stored.escrowProtocol).toBe(true);
+      expect(isHiddenPlsEscrowProtocolMessage(stored)).toBe(true);
+      const s = await peers.seller.ops.escrowStatus({ id: escrowId });
+      expect(s.state).toBe("joined");
+      expect(s.rejectedFrames).toBe(0);
+
+      // The same join with another key in it is not the one already bound: it stays visible and is counted.
+      const frameText = /```pls-escrow\n([\s\S]*?)\n```/u.exec(lateFirstJoin.row.text)![1]!;
+      const frame = JSON.parse(frameText) as { xonly: string };
+      const forged: StoredMessage = {
+        ...lateFirstJoin.row,
+        id: "forged_late_join_1",
+        text: lateFirstJoin.row.text.replace(frame.xonly, escrowXonlyPubkeyFromSecret(new Uint8Array(32).fill(0x74))),
+      };
+      const storedForged = await peers.seller.deliverRow(forged);
+      expect(storedForged.escrowProtocol).toBe(false);
+      expect(isHiddenPlsEscrowProtocolMessage(storedForged)).toBe(false);
+      expect((await peers.seller.ops.escrowStatus({ id: escrowId })).rejectedFrames).toBe(1);
     } finally {
       stopAll();
     }
