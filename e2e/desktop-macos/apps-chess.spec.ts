@@ -158,7 +158,7 @@ test("release check: Chess that comes with the build opens on both Desktop apps 
       await expect.poll(() => pieces(b), { timeout: 60_000, message: "the game is back" }).toEqual(board);
     });
   } finally {
-    let log = "";
+    let log: string;
     try { log = readFileSync(LOG, "utf8"); } catch { log = "(no log)"; }
     writeFileSync(testInfo.outputPath("ghostly.log"), log);
     await testInfo.attach("ghostly.log", { path: testInfo.outputPath("ghostly.log"), contentType: "text/plain" });
