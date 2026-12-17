@@ -201,13 +201,15 @@ function StandbyHandoff({ gate }: { gate: DeviceGateView }) {
     if (was && !settleFailed) focusMove(box.current);
   }, [settleFailed]);
   // Try again on a forced takeover that could not check the turn: its button goes once the check runs, and the keyboard
-  // focus goes to the line that says it is checking, not to the page.
+  // focus goes to the line that says it is checking, not to the page. That line goes in turn when the check runs out
+  // again: a focus it had goes to Try again.
   const unsettled = !view && gate.state === "taking" && !!gate.unsettled;
   const wasUnsettled = useRef(unsettled);
   useEffect(() => {
     const was = wasUnsettled.current;
     wasUnsettled.current = unsettled;
-    if (!was || unsettled) return;
+    if (was === unsettled || (document.activeElement && document.activeElement !== document.body)) return;
+    if (unsettled) { box.current?.querySelector<HTMLElement>('[data-testid="takeover-settle-retry"]')?.focus(); return; }
     focusMove(box.current);
     if (document.activeElement && document.activeElement !== document.body) return;
     box.current?.querySelector<HTMLElement>('[data-testid="handoff-line"]')?.focus();
