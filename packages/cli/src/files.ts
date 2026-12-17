@@ -10,7 +10,7 @@ import type { EngineState, FileTransferView, GroupView, LinkView, MessageFile, S
 import { groupFileId } from "@ghostly/browser/engine/groupFiles";
 import { BLOCKED_FILE } from "@ghostly/browser/engine/fileDesk";
 import { childEnv } from "./childEnv";
-import { bool, chatOrGroup, findChatOrGroup, groupById, groupPrefixed, keptForJoin, list, noFile, nobodyJoined, node, num, oneOf, oneShotWaits, sentAt, state, str, waitForState, type ApiContext, type Method, type Params } from "./apiKit";
+import { bool, chatOf, chatOrGroup, findChatOrGroup, groupById, groupPrefixed, keptForJoin, list, noFile, nobodyJoined, node, num, oneOf, oneShotWaits, sentAt, state, str, waitForState, type ApiContext, type Method, type Params } from "./apiKit";
 import { dhtOnlyOf, groupSendRefused, notHere } from "./api";
 import { writeAll } from "./backup";
 import { CliError } from "./errors";
@@ -196,11 +196,12 @@ function fileChat(ctx: ApiContext, params: Params, fileId: string): { linkId: st
   }
   // A group named here is one the file is not of: it may name a group's file (`help file`), so the file is what is
   // wrong, not the group (it read "is a group, not a chat", the 1:1 commands' refusal).
-  const named = params.chat === undefined ? undefined : chatOrGroup(ctx, str(params, "chat", true));
-  if (named?.group) throw noFile(fileId, { group: true, ref: str(params, "chat", true) });
-  const link = named
-    ? node(ctx).chatView(named.id)
-    : ids.map((id) => node(ctx).chatView(id)).find((view) => view !== undefined);
+  let link: LinkView | undefined;
+  if (params.chat === undefined) link = ids.map((id) => node(ctx).chatView(id)).find((view) => view !== undefined);
+  else try { link = chatOf(ctx, params); } catch (error) {
+    if (error instanceof CliError && error.code === "not_found" && typeof error.details?.group === "string") throw noFile(fileId, { group: true, ref: str(params, "chat", true) });
+    throw error;
+  }
   if (!link) throw noFile(fileId);
   if (!fileId.startsWith(`${link.id}-`)) throw noFile(fileId, { group: false, ref: str(params, "chat", true) });
   return { linkId: link.id, where: { chat: link.id } };

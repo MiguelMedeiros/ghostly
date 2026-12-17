@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { EngineState, GroupView, LinkView, StoredMessage } from "@ghostly/browser/shared/types";
 import { callApi, type ApiContext } from "../src/api";
-import { chatViewOf, groupViewOf } from "./support/chatView";
+import { chatViewOf, groupViewOf, transfersOf } from "./support/chatView";
 // covers: headless.chat, headless.groups, headless.files
 
 /**
@@ -12,10 +12,10 @@ const alice = { id: "chat-one", label: "Alice", peerPubKeyZ32: "pchat-one", crea
 const team = { id: "g1", name: "team", createdAt: 1, profile: "mesh", isAdmin: true, canSend: true, status: "active", lastMessageAt: 0, invited: [], memberLinks: {}, members: [] } as unknown as GroupView;
 const mine: StoredMessage = { linkId: "chat-one", id: "me_1", text: "hi", sender: "me", timestamp: 1, via: "datalink", delivery: "delivered" };
 
-function fake() {
+function fake(links: readonly LinkView[] = [alice]) {
   const where = (linkId: string) => (linkId.startsWith("group:") ? "group" : "chat");
   const node = {
-    chatView: chatViewOf, groupView: groupViewOf, getState: () => ({ links: [alice], groups: [team], settings: {}, transport: {}, transfers: {} }) as unknown as EngineState,
+    chatView: chatViewOf, groupView: groupViewOf, getState: () => ({ links, groups: [team], settings: {}, transport: {}, transfers: {} }) as unknown as EngineState,
     getMessage: vi.fn(async (linkId: string, id: string) => (linkId === mine.linkId && id === mine.id ? mine : undefined)),
     getMessages: vi.fn(async (linkId: string) => (linkId === mine.linkId ? [mine] : [])),
     groupMessages: vi.fn(async () => []),
@@ -31,6 +31,7 @@ function fake() {
     setTyping: vi.fn(),
     messagePage: vi.fn(async ({ before }: { before?: string }) => { throw new Error(`No message ${before}`); }),
   };
+  Object.assign(node, { transfers: transfersOf(node) });
   const ctx = { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode: "daemon", version: "test" } as unknown as ApiContext;
   return ctx;
 }
@@ -93,5 +94,13 @@ describe("a file id that is not there", () => {
       ] as const)
         await expect(callApi(ctx, method, { ...params, chat, file: "nofile" }), `${method} ${chat}`).rejects.toMatchObject({ code: "not_found", message: `No file "nofile" in this group (ghostly file list ${chat})` });
     await expect(callApi(ctx, "file.action", { chat: "team", file: "chat-one-in-x", action: "accept" })).rejects.toMatchObject({ code: "not_found", message: 'No file "chat-one-in-x" in this group (ghostly file list team)' });
+  });
+
+  // The chat is still found as before by the name its contact gave itself, a group's name too: the file id says which.
+  it("named by a contact's own name a group has too, still reads the chat", async () => {
+    const two = { ...alice, id: "chat-two", label: null, peerNick: "team", peerPubKeyZ32: "pchat-two" } as unknown as LinkView;
+    const ctx = fake([alice, two]);
+    for (const action of ["accept", "cancel"])
+      await expect(callApi(ctx, "file.action", { action, chat: "team", file: "chat-two-nofile" }), action).rejects.toMatchObject({ code: "not_found", message: expect.stringMatching(/^No file "chat-two-nofile" \(/) });
   });
 });
