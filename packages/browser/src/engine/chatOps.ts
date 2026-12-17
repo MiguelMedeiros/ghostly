@@ -4,7 +4,7 @@ import { BUTTON_ID, EDIT_CAPABILITY, MAX_EDITS_PER_MESSAGE, STATUS_CARD_LIMITS, 
 import { FORWARD_MESSAGES, FORWARD_MESSAGE_GONE, FORWARD_TARGETS, copyForForward, forwardError, forwardKind, type ForwardResult } from "./forwards";
 import { STATUS_IDLE_AFTER_MS, liveStatus, personStatus, type PersonStatus, type Presence, type StatusState } from "@ghostly/core";
 import { arrivalKey, claimedTime, heardTime, receivedTimestamp, shownTime, typingActivity, type TypingKind, type GroupMention } from "@ghostly/core";
-import { INVITE_TAKEN, sanitizeDisplayText } from "@ghostly/core";
+import { INVITE_TAKEN, sanitizeDisplayText, sinceRepeat } from "@ghostly/core";
 import { REACTION_LIMITS, ReactionWindow, queueReaction, validReactionNumber } from "@ghostly/core";
 import { COMMUNITY_PIN_FRAME, PIN_LIMITS, nextPinNumber, pinIsNewer, type WirePin } from "@ghostly/core";
 import { parseLinkPreview, pairedMessageFrame, pairedMessageFits, pairedEditFits, PAIRED_FRAME_TOO_LARGE, MESSAGE_PACED, type LinkPreview, HOLD_LIMITS, MAX_DHT_TEXT_BYTES, heldFileBytes } from "@ghostly/core";
@@ -2350,8 +2350,9 @@ export class ChatOps {
     if (!state || !button) return { error: "That message has no such button", refused: true };
     if (!state.open) return { error: state.card.closed ? "These buttons are closed" : "You already answered", refused: true };
     const key = `${linkId}\n${messageId}`, now = Date.now();
-    // `paced`: nothing is wrong, the tap came too soon after the last one; an app says nothing of it.
-    if (now - (this.pressedAt.get(key) ?? -Infinity) < BUTTON_PRESS_MS) return { error: "One press a second", refused: true, paced: true };
+    // `paced`: nothing is wrong, the tap came too soon after the last one; an app says nothing of it. A last press dated
+    // after now (the device clock went back) is long ago, or every press would be refused for the whole step.
+    if (sinceRepeat(this.pressedAt.get(key) ?? -Infinity, now) < BUTTON_PRESS_MS) return { error: "One press a second", refused: true, paced: true };
     if (this.pressedAt.size > 500) this.pressedAt.clear();
     this.pressedAt.set(key, now);
     if (linkId.startsWith("group:")) return this.node.sendGroupMessage({ groupId: linkId.slice("group:".length), text: button.label, replyTo: messageId, button: button.id });
