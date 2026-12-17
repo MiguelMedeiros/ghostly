@@ -1,5 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { fromBase64Url, isZ32Key, randomBytes, toBase64Url, utf8Encode } from "./bytes";
+import { sinceRepeat } from "./clockStep";
 import { identityFromSeed, publicKeyFromZ32, sign, verify } from "./identity";
 import { applyIdentityEvent, type IdentityTimelineEntry, type IdentityTimelineEvent } from "./identityTimeline";
 import { hasVisible, stripHidden } from "./text";
@@ -463,7 +464,8 @@ export class IdentityExchange {
     const shared = this.options.storage.read().shared;
     const kindOf = (s: SharedIdentity) => s.status === "queued" || s.status === "pending" ? "request" as const : s.status === "withdrawal-pending" ? "withdraw" as const : undefined;
     for (const [id, a] of this.attempts) { const s = shared.find(x => x.id === id); if (!s || kindOf(s) !== a.kind) this.attempts.delete(id); }
-    const dueAt = (a: { at: number; tries: number }) => !paced || a.tries > IDENTITY_RESENDS ? Infinity : a.at + IdentityExchange.resendAfter(a.tries);
+    // A try dated after now went before the clock was set back: long ago, so it is due now, not after the whole step.
+    const dueAt = (a: { at: number; tries: number }) => !paced || a.tries > IDENTITY_RESENDS ? Infinity : at - sinceRepeat(a.at, at) + IdentityExchange.resendAfter(a.tries);
     // A request given up for this connection (answered without a challenge, or sent as often as it may be) holds no place.
     const opened = [...this.attempts.values()].filter(a => a.kind === "request" && a.tries <= IDENTITY_RESENDS && dueAt(a) > at);
     let open = opened.length;
