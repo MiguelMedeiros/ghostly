@@ -773,7 +773,8 @@ function listen(s: Session): void {
     meter?.stop();
     s.meters.delete(track);
   }
-  const now = Date.now();
+  // Monotonic: a device clock set back held the last voice's mark, and the active speaker, for as long as the step.
+  const now = performance.now();
   const speaking = new Set<string>();
   let loudest: string | null = null;
   let top = 0;
