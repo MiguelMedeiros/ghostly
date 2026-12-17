@@ -85,6 +85,10 @@ function behindNames(text: string, t: Translate): string {
 const TRANSPORT_WORDS: Record<string, string> = { "webrtc/1": "WebRTC", "iroh/1": "Iroh", "hyperdht/1": "HyperDHT" };
 const transportWord = (transport: string) => TRANSPORT_WORDS[transport] ?? transport;
 
+/** How far a clock is off, as the engine words it ("6 minutes", "3 hours", "2 days"), in the app's durations. */
+const DURATIONS: Record<string, TranslationKey> = { minutes: "connection.duration.minutes", hours: "connection.duration.hours", days: "connection.duration.days" };
+const clockOff = ({ n, unit }: Record<string, string>, t: Translate): Params => ({ off: t(DURATIONS[unit]!, { n: Number(n) }) });
+
 /** A copy the app could not save where the person chose (Android's document picker, apps/desktop android.rs). */
 export const SAVE_REFUSED = /^(?:The file could not be saved there|Unreadable file path)$/;
 /**
@@ -937,6 +941,10 @@ const RULES: readonly Rule[] = [
   exact("Your server did not let Ghostly write its record. Choose \"Your server, full access\" to try again.", "errors.proof.atprotoWrite", "errors.proof.atprotoWriteNext"),
   exact("Your server did not let Ghostly delete its record.", "errors.proof.atprotoDelete"),
   { match: /^Provider keys (?:could not be fetched: [\s\S]+|unavailable \(\d{3}\))$/, key: "errors.proof.oidcKeys", next: "errors.proof.laterNext", detail: true },
+  // The person's own sign-in refused for its time while this device's clock is that far off (providers/oidc.ts
+  // clockOff): by about how much, in the app's own durations, and to set the clock right.
+  { match: /^This device's clock is about (?<n>\d+) (?<unit>minutes|hours|days) fast\. Set its date and time right, then sign in again\.$/, key: "errors.proof.oidcClockFast", next: "errors.proof.oidcClockNext", params: clockOff },
+  { match: /^This device's clock is about (?<n>\d+) (?<unit>minutes|hours|days) slow\. Set its date and time right, then sign in again\.$/, key: "errors.proof.oidcClockSlow", next: "errors.proof.oidcClockNext", params: clockOff },
   // Add's sign-in and signer steps (proofs/atproto/oauth.ts, atproto/popup.ts, oidc/popup.ts, oidc/flow.ts, nostr.ts,
   // pubky.ts) and the public DID's listing (engine/did.ts): a blocked pop-up, another account signed in, a mistyped
   // bunker:// link. They read in English in every language until 2026-12. A cancel is the person's own and never shown.
