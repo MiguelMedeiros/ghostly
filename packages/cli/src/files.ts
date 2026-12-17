@@ -20,7 +20,7 @@ import { guardText } from "./secretGuard";
 import { endTyping } from "./typing";
 import { measureVoice } from "./voicePeaks";
 import { fileWaitsNote } from "./waitNotice";
-import { goesOn, nobodyElseIn, waitForGroupFrame } from "./waits";
+import { goesOn, reachesNobody, waitForGroupFrame } from "./waits";
 
 /**
  * Files and voice notes in a chat (WISP 1100, phase 3), as the app's composer sends them (packages/browser
@@ -352,9 +352,11 @@ async function sendToGroup(ctx: ApiContext, params: Params, group: GroupView, pa
   }) : node(ctx).groupTaken({ groupId: group.id, messageId });
   // A one-shot leaves now. What no edge took leaves with it: the members hear of the file once this profile is online
   // again. What an edge took, they fetch from here, its only holder: a file larger than the moment before the one-shot
-  // closed waits for this profile to be online too (a 4 MB file stayed at 0 bytes on the member's side).
+  // closed waits for this profile to be online too (a 4 MB file stayed at 0 bytes on the member's side). With nobody
+  // else in the group, nobody gets it, as `group send` says of a message: it answered `sent: false` and nothing more.
   const fetched = "Members fetch the file from this device: they get it while this profile is online (`ghostly daemon --detach`)";
-  const note = !messageId || ctx.mode !== "one-shot" || nobodyElseIn(ctx, group.id) ? undefined : edges ? fetched : `No member's edge took it yet: it ${goesOn(ctx)}`;
+  const note = !messageId ? undefined : reachesNobody(ctx, group.id, "this file").note
+    ?? (ctx.mode !== "one-shot" ? undefined : edges ? fetched : `No member's edge took it yet: it ${goesOn(ctx)}`);
   return {
     group: group.id, messageId, sent: edges > 0, edges, file: { id: fileId, name: file.name, size, mime, ...(voice ? { voice: true } : {}), ...(image ? { image } : {}) }, ...(warning ? { warning } : {}),
     ...(note ? { note } : {}),
