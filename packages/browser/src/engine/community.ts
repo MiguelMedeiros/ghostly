@@ -113,6 +113,12 @@ const BELL_FULL = MAX_KNOCKS - 1;
 /** How long the door reads every knock record after it found the bell full. */
 const CROWD_MS = 2 * 60_000;
 const BEACON_RETRY_MS = 5_000;
+/**
+ * How long a tick waits on its groups' turns, and how many groups take theirs at once, those of earlier ticks still
+ * going included (`tickGroups`): not every community's beacon is asked of the DHT at once.
+ */
+const TICK_WAIT_MS = 2_000;
+const TURNS_AT_ONCE = 16;
 /** An admission's links keep looking fast (see `keepLooking`), renewed this often, an edge for this long. */
 const REARM_MS = 20_000;
 const AWAIT_EDGE_MS = 2 * 60_000;
@@ -528,8 +534,11 @@ export class Communities {
   }
   /** A call's frames on their way (`callGroup`): sent outside the queue of what was received. */
   private readonly callSends = new Set<Promise<void>>();
-  /** Resolves once what was received so far has been handed on, and a call's frames sent (tests). */
-  async idle(): Promise<void> { await Promise.all([...this.deliveries.values(), ...this.callSends]); }
+  /** Turns of `tick` that outlasted their tick (`tickGroups`), per group, and when each group's last turn started. */
+  private readonly turns = new Map<string, Promise<void>>();
+  private readonly turnedAt = new Map<string, number>();
+  /** Resolves once what was received so far has been handed on, a call's frames sent, and the turns of `tick` ended (tests). */
+  async idle(): Promise<void> { await Promise.all([...this.deliveries.values(), ...this.callSends, ...this.turns.values()]); }
   /** Writes what the sessions still have to save (each saves within a second what it receives): the app is stopping. */
   async flush(): Promise<void> { await Promise.allSettled([...this.live.values()].map(live => live.session.flush())); }
 
@@ -1211,6 +1220,7 @@ export class Communities {
     this.knockRead.delete(groupId);
     this.knockingSince.delete(groupId);
     this.gaveUp.delete(groupId);
+    this.turnedAt.delete(groupId);
     this.lineOrder.forget(MESSAGE_LINK(groupId));
     this.calls?.forget(groupId);
     if (!keepEdges) this.leftBehind.delete(groupId);
@@ -1247,63 +1257,94 @@ export class Communities {
     for (const groupId of [...this.leftBehind.keys()]) await this.leftMoved(groupId, now);
   }
 
-  /** `tick`'s turn through each group: its knocks while it joins, a lost race or a removal, and its topology. */
+  /**
+   * `tick`'s turn through each group: up to `TURNS_AT_ONCE` groups at a time, each group's turns one after the other.
+   * One group after the other, each beacon read and write it waited on took 2.5 s once the relays' budget sent it to the
+   * DHT, and a device with 200 communities took minutes a tick: a knock on any of them, and every other group timer
+   * (`Groups.tick`), waited that long. The tick waits `TICK_WAIT_MS` at most: a turn still going then goes on by itself,
+   * its group skipped until it ends, and the groups left get their turn at the next tick, those someone is coming into
+   * (or knocking from) and those that waited longest first.
+   */
   private async tickGroups(now: number): Promise<void> {
-    for (const group of [...this.stored.values()]) {
-      const live = this.live.get(group.id);
-      if (group.joining?.check && live && live.session.status !== "active" && await this.checkTurnedKnock(group, live.session, now)) continue;
-      // Opened again while the community I left still follows its chain: the knock waits until it is done (`joinByLink`).
-      if (group.joining && (this.knocking(group, live) || group.joining.check) && !this.gaveUp.has(group.id) && !group.joining.replaced && !this.leftBehind.has(group.id)) {
-        const knocking = this.knocking(group, live), waited = now - group.joining.since;
-        if (!group.joining.host) {
-          if (knocking || waited > CHECK_MS) await this.endCheck(group);
-          if (!live) continue;
-        } else {
-          // Knocking stops as soon as a member's side of the entry session is seen, before it is up: that one is answering.
-          const answered = this.host.linkReady(group.joining.linkId, 2) || !!this.host.linkSeen?.(group.joining.linkId);
-          const since = this.knockingSince.get(group.id);
-          if (since === undefined || answered) this.knockingSince.set(group.id, now);
-          // The first tick of a run: the entry session a join gave up in the run before is back.
-          if (since === undefined) await this.reopenEntry(group.joining).catch(() => {});
-          // Nobody answered for an hour of this run: the knocks stop, and the entry session with them, until Try again.
-          else if (knocking && !answered && now - since > JOIN_GIVE_UP_MS) {
-            this.gaveUp.add(group.id);
-            countWaitingJoin(this.host, group.id, now, false);
-            traceJoin(group.id, "join.unanswered");
-            if (group.joining.linkId) await this.host.closeEdge(group.joining.linkId).catch(() => {});
-            this.host.emit(undefined, group.id);
-            continue;
-          }
-          // Nobody answering: less often the longer it waits, at one pace with the app's other joins (`joinKnockWait`).
-          const every = joinKnockWait(waited, this.timings, countWaitingJoin(this.host, group.id, now, knocking && !answered && waited > this.timings.patienceMs));
-          // A member checking it is still in does not ask for ever: nobody at the door says nothing either way.
-          if (!knocking && waited > CHECK_MS) await this.endCheck(group);
-          else if (!answered && now - (this.lastKnock.get(group.id) ?? 0) >= (this.knocked.has(group.id) ? every : Math.min(every, UNKNOCKED_RETRY_MS))) await this.knock(group, now).catch(() => {});
-          if (!live) continue;
+    const first = (group: StoredGroup) => group.joining || this.host.entries(group.id).size ? 0 : 1;
+    const order = [...this.stored.values()].filter(group => !this.turns.has(group.id))
+      .sort((a, b) => first(a) - first(b) || (this.turnedAt.get(a.id) ?? 0) - (this.turnedAt.get(b.id) ?? 0));
+    let timer: ReturnType<typeof setTimeout> | undefined, over = false, failed: { error: unknown } | undefined;
+    const late = new Promise<false>(resolve => { timer = setTimeout(() => { over = true; resolve(false); }, TICK_WAIT_MS); });
+    const next = async (): Promise<void> => {
+      for (let group = order.shift(); group && !over; group = order.shift()) {
+        if (this.turns.has(group.id)) continue;
+        this.turnedAt.set(group.id, now);
+        const wasHub = this.live.get(group.id)?.hub;
+        const turn = this.turnOf(group, now).then(() => true, error => { if (!over) failed ??= { error }; return true; });
+        this.turns.set(group.id, turn.then(() => {
+          this.turns.delete(group.id);
+          // Ended after the tick: whether this app relays for the others is said once it is known (see `tick`).
+          const l = this.live.get(group.id);
+          if (over && l && l.hub !== wasHub) this.host.emit(undefined, group.id);
+        }));
+        if (!await Promise.race([turn, late])) return;
+      }
+    };
+    try { await Promise.all(Array.from({ length: Math.max(0, TURNS_AT_ONCE - this.turns.size) }, next)); } finally { over = true; clearTimeout(timer); }
+    if (failed) throw failed.error;
+  }
+
+  /** A group's turn of `tick`: its knocks while it joins, a lost race or a removal, and its topology. */
+  private async turnOf(group: StoredGroup, now: number): Promise<void> {
+    const live = this.live.get(group.id);
+    if (group.joining?.check && live && live.session.status !== "active" && await this.checkTurnedKnock(group, live.session, now)) return;
+    // Opened again while the community I left still follows its chain: the knock waits until it is done (`joinByLink`).
+    if (group.joining && (this.knocking(group, live) || group.joining.check) && !this.gaveUp.has(group.id) && !group.joining.replaced && !this.leftBehind.has(group.id)) {
+      const knocking = this.knocking(group, live), waited = now - group.joining.since;
+      if (!group.joining.host) {
+        if (knocking || waited > CHECK_MS) await this.endCheck(group);
+        if (!live) return;
+      } else {
+        // Knocking stops as soon as a member's side of the entry session is seen, before it is up: that one is answering.
+        const answered = this.host.linkReady(group.joining.linkId, 2) || !!this.host.linkSeen?.(group.joining.linkId);
+        const since = this.knockingSince.get(group.id);
+        if (since === undefined || answered) this.knockingSince.set(group.id, now);
+        // The first tick of a run: the entry session a join gave up in the run before is back.
+        if (since === undefined) await this.reopenEntry(group.joining).catch(() => {});
+        // Nobody answered for an hour of this run: the knocks stop, and the entry session with them, until Try again.
+        else if (knocking && !answered && now - since > JOIN_GIVE_UP_MS) {
+          this.gaveUp.add(group.id);
+          countWaitingJoin(this.host, group.id, now, false);
+          traceJoin(group.id, "join.unanswered");
+          if (group.joining.linkId) await this.host.closeEdge(group.joining.linkId).catch(() => {});
+          this.host.emit(undefined, group.id);
+          return;
         }
+        // Nobody answering: less often the longer it waits, at one pace with the app's other joins (`joinKnockWait`).
+        const every = joinKnockWait(waited, this.timings, countWaitingJoin(this.host, group.id, now, knocking && !answered && waited > this.timings.patienceMs));
+        // A member checking it is still in does not ask for ever: nobody at the door says nothing either way.
+        if (!knocking && waited > CHECK_MS) await this.endCheck(group);
+        else if (!answered && now - (this.lastKnock.get(group.id) ?? 0) >= (this.knocked.has(group.id) ? every : Math.min(every, UNKNOCKED_RETRY_MS))) await this.knock(group, now).catch(() => {});
+        if (!live) return;
       }
-      if (!live) continue;
-      if (live.session.status === "lost" && !group.joining) {
-        // My admission lost a race: I am nobody's hub and nobody's door any more; I knock again with
-        // the same key, at the link I was let in by, and whoever is there lets me in. What it lost to replaced that link (or
-        // turned it off): nobody reads knocks there any more, so I am told, as a joiner holding that link is, and ask for
-        // the current one. Not let in through it on my own: the admin replaced the link to keep out whoever holds the old.
-        if (live.hub) { live.hub = false; live.leaving = 0; await this.publishBeacon(group.id, live, now, false).catch(() => {}); }
-        await this.closeEntries(group.id);
-        const lostAt = live.session.lostEntryKey;
-        await this.startJoining({ g: group.id, host: lostAt }, live.session.state.seedB64, now);
-        if (lostAt !== live.session.entryKey) await this.linkReplaced(group);
-        continue;
-      }
-      if (live.session.status !== "active") {
-        // Out (removed while a hub, say one that came back believing it was a member): no hub and no door any more.
-        if (live.hub) { live.hub = false; await this.closeEntries(group.id); await this.publishBeacon(group.id, live, now, false).catch(() => {}); }
-        live.farewells.clear(); live.ahead.clear();
-        await this.reconcile(group.id, live, now);
-        continue;
-      }
-      await this.topology(group.id, live, now).catch(() => {});
     }
+    if (!live) return;
+    if (live.session.status === "lost" && !group.joining) {
+      // My admission lost a race: I am nobody's hub and nobody's door any more; I knock again with
+      // the same key, at the link I was let in by, and whoever is there lets me in. What it lost to replaced that link (or
+      // turned it off): nobody reads knocks there any more, so I am told, as a joiner holding that link is, and ask for
+      // the current one. Not let in through it on my own: the admin replaced the link to keep out whoever holds the old.
+      if (live.hub) { live.hub = false; live.leaving = 0; await this.publishBeacon(group.id, live, now, false).catch(() => {}); }
+      await this.closeEntries(group.id);
+      const lostAt = live.session.lostEntryKey;
+      await this.startJoining({ g: group.id, host: lostAt }, live.session.state.seedB64, now);
+      if (lostAt !== live.session.entryKey) await this.linkReplaced(group);
+      return;
+    }
+    if (live.session.status !== "active") {
+      // Out (removed while a hub, say one that came back believing it was a member): no hub and no door any more.
+      if (live.hub) { live.hub = false; await this.closeEntries(group.id); await this.publishBeacon(group.id, live, now, false).catch(() => {}); }
+      live.farewells.clear(); live.ahead.clear();
+      await this.reconcile(group.id, live, now);
+      return;
+    }
+    await this.topology(group.id, live, now).catch(() => {});
   }
 
   private async topology(groupId: string, live: Live, now: number): Promise<void> {
