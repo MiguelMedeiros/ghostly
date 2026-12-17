@@ -100,6 +100,21 @@ describe("a group text cut off by the peer going away, with the device clock ste
     await expect(sending).resolves.toEqual({ error: null, messageId: "g_0" });
   }, 15_000);
 
+  it("stored 3 s after the call (a starting peer, the group's queue), then stepped back 1 h: answered as sent", async () => {
+    let release!: () => void;
+    groupPeer(new Promise<void>((resolve) => (release = resolve)));
+    const engine = await page();
+    const sending = engine.call("sendGroupMessage", { groupId: "g1", text: "on my way" });
+    await vi.waitFor(() => expect(sentToPeer()).toBe(true));
+    passed = 3_000;
+    release();
+    await vi.waitFor(() => expect(rows).toHaveLength(1));
+    step = -3_600_000;
+
+    world.endOffscreen();
+    await expect(sending).resolves.toEqual({ error: null, messageId: "g_0" });
+  }, 15_000);
+
   it.each([
     ["back 5 s", -5_000],
     ["back 1 h", -3_600_000],
