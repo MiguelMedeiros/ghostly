@@ -1,6 +1,6 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useI18n } from "../contexts/I18nContext";
-import { useBackCloses, useTabTrap } from "../hooks/useDismiss";
+import { raiseDialog, useBackCloses, useTabTrap } from "../hooks/useDismiss";
 import { useFocusKept } from "../hooks/useFocusKept";
 import { initial } from "../lib/initial";
 import { callWindowShown } from "../lib/serviceWindows";
@@ -72,7 +72,7 @@ export function IncomingCallNotification({
   onBlock,
 }: IncomingCallNotificationProps) {
   const { t } = useI18n();
-  const box = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLDialogElement>(null);
   const nameId = useId(), kindId = useId(), hintId = useId();
   // Over a contact's app too (the web draws it over everything): it closes first, so the call is seen and can take the keys.
   useEffect(callWindowShown, []);
@@ -82,24 +82,30 @@ export function IncomingCallNotification({
   // Back (Android's back gesture) answers nothing either: it would move the page hidden under the ringing, or leave the
   // app. The call takes an entry again.
   useBackCloses(() => {});
-  useEffect(() => {
-    let before = document.activeElement as HTMLElement | null;
+  // Where the focus was as it began to ring, read before the card opens: showModal() moves it into the card.
+  const opener = useRef<Element | null | undefined>(undefined);
+  if (opener.current === undefined) opener.current = document.activeElement;
+  // A modal <dialog> of its own, last in the browser's top layer: over an open dialog (Delete chat?, Forward, Add a
+  // device, Join profile) that stays as it was, inert under the card, with what runs in it (a pairing's code, its
+  // digits): a ring is no Close. Once the card goes, the dialog under it takes the keys again. A close the page can't
+  // refuse (Back, Escape pressed again with no other input) shows it again at once, as the lock screen does.
+  useLayoutEffect(() => {
     const card = box.current;
-    // An open <dialog> (Delete chat?, Forward) is modal: everything outside it, this card too, takes no click and no
-    // focus. It makes way as Escape would close it (its own cancel), and once it is gone the card takes the focus; it
-    // goes back to where the dialog put it on leaving (what opened it).
-    const open = [...document.querySelectorAll<HTMLDialogElement>("dialog[open]")];
-    for (const dialog of open.reverse()) dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+    if (!card) return;
+    const show = () => {
+      if (card.open || !card.isConnected) return;
+      try { raiseDialog(card); } catch { card.setAttribute("open", ""); }
+    };
+    show();
+    card.addEventListener("close", show);
+    return () => card.removeEventListener("close", show);
+  }, []);
+  useEffect(() => {
+    const before = opener.current as HTMLElement | null;
+    const card = box.current;
     if (card) focusBackOf.set(card, before);
     card?.focus({ preventScroll: true });
-    const gone = open.length ? setTimeout(() => {
-      if (!card?.isConnected || card.contains(document.activeElement)) return;
-      if (document.activeElement && document.activeElement !== document.body) before = document.activeElement as HTMLElement;
-      focusBackOf.set(card, before);
-      card.focus({ preventScroll: true });
-    }) : undefined;
     return () => {
-      clearTimeout(gone);
       if (document.activeElement && document.activeElement !== document.body) return;
       let back = before;
       // The target may be a button inside a card gone (the user had tabbed to it): the card that held it has the entry.
@@ -131,89 +137,91 @@ export function IncomingCallNotification({
   // that went stays in the box, not on the page under it. After the kind's effect above (effects run in order), which
   // sends the focus of an Accept video gone with the kind to Accept audio first.
   useFocusKept(box);
+  // Escape is taken at its keydown, so the browser makes no close request of it: the card answers nothing to it.
+  const escape = (event: KeyboardEvent<HTMLDialogElement>) => { if (event.key === "Escape") event.preventDefault(); };
   return (
-    // A plain dimmed overlay: a backdrop blur is drawn again with every frame anything under it moves.
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 max-md:bg-chat-bg animate-fade-in">
-      <div ref={box} role="alertdialog" aria-modal="true" aria-labelledby={nameId} aria-describedby={onCall ? `${kindId} ${hintId}` : kindId} tabIndex={-1}
-        data-testid="incoming-call" data-on-call={onCall || undefined}
-        className="incoming-call bg-surface-alt rounded-2xl p-8 shadow-2xl max-w-sm w-full mx-4 text-center space-y-6 focus:outline-none">
-        {/* Avatar */}
-        <div className="flex flex-col items-center gap-3">
-          <div aria-hidden="true" className="w-20 h-20 rounded-full bg-surface-hover flex items-center justify-center animate-ring-pulse">
-            <span className="text-text-muted text-2xl">
-              {initial(peerName)}
-            </span>
-          </div>
-          {/* A long name with no space in it (a contact's name takes 30 characters) breaks anywhere, inside the card. */}
-          <div className="max-w-full">
-            <p id={nameId} dir="auto" className="text-text-primary text-lg font-medium [overflow-wrap:anywhere]">{peerName}</p>
-            <p id={kindId} className="text-text-muted text-sm">
-              {hasVideo ? t("calls.incomingVideo") : t("calls.incomingAudio")}
-            </p>
-            {onCall && <p id={hintId} className="text-text-secondary text-sm mt-1">{t("calls.endsCurrent")}</p>}
-          </div>
+    // A plain dimmed backdrop: a backdrop blur is drawn again with every frame anything under it moves. Centred on the
+    // whole window, not in the card a dialog draws (`dialog:modal` in index.css shrinks it below the notch).
+    <dialog ref={box} role="alertdialog" aria-modal="true" aria-labelledby={nameId} aria-describedby={onCall ? `${kindId} ${hintId}` : kindId} tabIndex={-1}
+      data-testid="incoming-call" data-on-call={onCall || undefined} onKeyDown={escape} onCancel={(event) => event.preventDefault()}
+      style={{ top: 0, bottom: 0, maxHeight: "none" }}
+      className="incoming-call m-auto w-[calc(100%_-_2rem)] max-w-sm border-0 bg-surface-alt text-text-primary rounded-2xl p-8 shadow-2xl text-center space-y-6 focus:outline-none animate-fade-in backdrop:bg-black/60 max-md:backdrop:bg-chat-bg">
+      {/* Avatar */}
+      <div className="flex flex-col items-center gap-3">
+        <div aria-hidden="true" className="w-20 h-20 rounded-full bg-surface-hover flex items-center justify-center animate-ring-pulse">
+          <span className="text-text-muted text-2xl">
+            {initial(peerName)}
+          </span>
         </div>
+        {/* A long name with no space in it (a contact's name takes 30 characters) breaks anywhere, inside the card. */}
+        <div className="max-w-full">
+          <p id={nameId} dir="auto" className="text-text-primary text-lg font-medium [overflow-wrap:anywhere]">{peerName}</p>
+          <p id={kindId} className="text-text-muted text-sm">
+            {hasVideo ? t("calls.incomingVideo") : t("calls.incomingAudio")}
+          </p>
+          {onCall && <p id={hintId} className="text-text-secondary text-sm mt-1">{t("calls.endsCurrent")}</p>}
+        </div>
+      </div>
 
-        {/* The answers, and under them Block contact and Delete chat, kept together: on a phone they sit at the bottom, in thumb reach. */}
-        <div className="incoming-call-answers flex flex-col items-center gap-4">
-          {onCall ? (
-            // On a call already: two choices, each named under its button, since no icon says "End and answer".
-            <div className="flex items-start justify-center gap-10 max-md:gap-6">
-              <div className="flex w-24 flex-col items-center gap-2">
-                <button onClick={onReject} className={DECLINE} title={t("calls.decline")} aria-label={t("calls.decline")}>
-                  <DeclineIcon />
-                </button>
-                <span aria-hidden="true" className="text-text-secondary text-xs">{t("calls.decline")}</span>
-              </div>
-              <div className="flex w-24 flex-col items-center gap-2">
-                <button ref={endAndAnswer} onClick={hasVideo ? onAcceptVideo : onAcceptAudio} className={ACCEPT} data-testid="end-and-answer"
-                  title={t("calls.endAndAnswer")} aria-label={t("calls.endAndAnswer")}>
-                  {hasVideo ? <VideoIcon /> : <PhoneIcon />}
-                </button>
-                <span aria-hidden="true" className="text-text-secondary text-xs">{t("calls.endAndAnswer")}</span>
-              </div>
-            </div>
-          ) : (
-            // On a phone the gap gives way first (the screen less its 2rem sides and three 72px buttons), so on a
-            // 320-375px phone the buttons stay round instead of being squeezed into ovals.
-            <div className="flex items-center justify-center gap-4 max-md:gap-[clamp(0.5rem,calc((100vw-4rem-216px)/2),3rem)]">
+      {/* The answers, and under them Block contact and Delete chat, kept together: on a phone they sit at the bottom, in thumb reach. */}
+      <div className="incoming-call-answers flex flex-col items-center gap-4">
+        {onCall ? (
+          // On a call already: two choices, each named under its button, since no icon says "End and answer".
+          <div className="flex items-start justify-center gap-10 max-md:gap-6">
+            <div className="flex w-24 flex-col items-center gap-2">
               <button onClick={onReject} className={DECLINE} title={t("calls.decline")} aria-label={t("calls.decline")}>
                 <DeclineIcon />
               </button>
-              <button ref={acceptAudio} onClick={onAcceptAudio} className={ACCEPT} title={t("calls.acceptAudio")} aria-label={t("calls.acceptAudio")}>
-                <PhoneIcon />
+              <span aria-hidden="true" className="text-text-secondary text-xs">{t("calls.decline")}</span>
+            </div>
+            <div className="flex w-24 flex-col items-center gap-2">
+              <button ref={endAndAnswer} onClick={hasVideo ? onAcceptVideo : onAcceptAudio} className={ACCEPT} data-testid="end-and-answer"
+                title={t("calls.endAndAnswer")} aria-label={t("calls.endAndAnswer")}>
+                {hasVideo ? <VideoIcon /> : <PhoneIcon />}
               </button>
-              {hasVideo && (
-                <button onClick={onAcceptVideo} className={ACCEPT} title={t("calls.acceptVideo")} aria-label={t("calls.acceptVideo")}>
-                  <VideoIcon />
-                </button>
-              )}
+              <span aria-hidden="true" className="text-text-secondary text-xs">{t("calls.endAndAnswer")}</span>
             </div>
-          )}
-          {/* Block contact and Delete chat side by side, wrapping on a narrow phone or in a long language. */}
-          {(onBlock || onDelete) && (
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              {onBlock && (
-                <button type="button" onClick={onBlock} data-testid="incoming-call-block"
-                  className="min-h-11 rounded-lg px-4 text-sm text-danger-ink hover:bg-danger/15 focus-visible:ring-2 focus-visible:ring-danger">
-                  {t("chat.menu.block")}
-                </button>
-              )}
-              {onDelete && (
-                <button type="button" onClick={onDelete} data-testid="incoming-call-delete-chat"
-                  className="min-h-11 rounded-lg px-4 text-sm text-danger-ink hover:bg-danger/15 focus-visible:ring-2 focus-visible:ring-danger">
-                  {t("sidebar.deleteChat")}
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-        {/* In the card from the start, empty until a newer offer changes the call's kind: a region added with its text
-            is not read by every screen reader. */}
-        <p role="status" className="sr-only" data-testid="incoming-call-kind-said">
-          {kind.changed ? t(kind.video ? "calls.nowVideo" : "calls.nowAudio") : ""}
-        </p>
+          </div>
+        ) : (
+          // On a phone the gap gives way first (the screen less its 2rem sides and three 72px buttons), so on a
+          // 320-375px phone the buttons stay round instead of being squeezed into ovals.
+          <div className="flex items-center justify-center gap-4 max-md:gap-[clamp(0.5rem,calc((100vw-4rem-216px)/2),3rem)]">
+            <button onClick={onReject} className={DECLINE} title={t("calls.decline")} aria-label={t("calls.decline")}>
+              <DeclineIcon />
+            </button>
+            <button ref={acceptAudio} onClick={onAcceptAudio} className={ACCEPT} title={t("calls.acceptAudio")} aria-label={t("calls.acceptAudio")}>
+              <PhoneIcon />
+            </button>
+            {hasVideo && (
+              <button onClick={onAcceptVideo} className={ACCEPT} title={t("calls.acceptVideo")} aria-label={t("calls.acceptVideo")}>
+                <VideoIcon />
+              </button>
+            )}
+          </div>
+        )}
+        {/* Block contact and Delete chat side by side, wrapping on a narrow phone or in a long language. */}
+        {(onBlock || onDelete) && (
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {onBlock && (
+              <button type="button" onClick={onBlock} data-testid="incoming-call-block"
+                className="min-h-11 rounded-lg px-4 text-sm text-danger-ink hover:bg-danger/15 focus-visible:ring-2 focus-visible:ring-danger">
+                {t("chat.menu.block")}
+              </button>
+            )}
+            {onDelete && (
+              <button type="button" onClick={onDelete} data-testid="incoming-call-delete-chat"
+                className="min-h-11 rounded-lg px-4 text-sm text-danger-ink hover:bg-danger/15 focus-visible:ring-2 focus-visible:ring-danger">
+                {t("sidebar.deleteChat")}
+              </button>
+            )}
+          </div>
+        )}
       </div>
-    </div>
+      {/* In the card from the start, empty until a newer offer changes the call's kind: a region added with its text
+          is not read by every screen reader. */}
+      <p role="status" className="sr-only" data-testid="incoming-call-kind-said">
+        {kind.changed ? t(kind.video ? "calls.nowVideo" : "calls.nowAudio") : ""}
+      </p>
+    </dialog>
   );
 }
