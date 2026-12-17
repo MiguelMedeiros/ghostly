@@ -79,4 +79,19 @@ describe("a file id that is not there", () => {
       await expect(callApi(ctx, method, { chat: "Alice", file: "nofile" }), method).rejects.toMatchObject({ code: "not_found", message: 'No file "nofile" in this chat (ghostly file list Alice)' });
     await expect(callApi(ctx, "file.action", { chat: "Alice", file: "group-g1-in-x" })).rejects.toMatchObject({ code: "not_found", message: 'No file "group-g1-in-x" in this chat (ghostly file list Alice)' });
   });
+
+  // `help file` says the group may be named for a group's file: one not of it read `"team" is a group, not a chat
+  // (ghostly chat list)`, the 1:1 commands' refusal, as if the group were what was wrong.
+  it("named with its group, says the file is not in this group", async () => {
+    const ctx = fake();
+    for (const chat of ["team", "group:team", "g1"])
+      for (const [method, params] of [
+        ["file.action", { action: "cancel" }],
+        ["file.action", { action: "accept" }],
+        ["file.save", {}],
+        ["file.wait", {}],
+      ] as const)
+        await expect(callApi(ctx, method, { ...params, chat, file: "nofile" }), `${method} ${chat}`).rejects.toMatchObject({ code: "not_found", message: `No file "nofile" in this group (ghostly file list ${chat})` });
+    await expect(callApi(ctx, "file.action", { chat: "team", file: "chat-one-in-x", action: "accept" })).rejects.toMatchObject({ code: "not_found", message: 'No file "chat-one-in-x" in this group (ghostly file list team)' });
+  });
 });
