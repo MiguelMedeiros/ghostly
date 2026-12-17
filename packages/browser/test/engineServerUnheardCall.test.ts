@@ -39,8 +39,63 @@ async function started() {
   await server.ready;
   const told: [string, string | null][] = [];
   server.unheardCall = (linkId, signal) => void told.push([linkId, signal]);
-  return { server, node: fake.nodes.at(-1)!, told };
+  const missed: [string, string][] = [];
+  server.unheardMissed = (linkId, offer) => void missed.push([linkId, offer]);
+  return { server, node: fake.nodes.at(-1)!, told, missed };
 }
+
+/**
+ * Its notification went at the hang-up, and only a page wrote the Missed call line: a tab opened after showed no trace
+ * of a call the caller was told rang. The host is told it was missed, and keeps the line.
+ */
+describe("a call that rang with no page attached and was missed", () => {
+  it("is told to the host as missed once the contact hangs up, with the offer it rang with, once", async () => {
+    const { node, missed } = await started();
+    node.events.onCallSignal("link-1", offer());
+    // The caller's app reloaded as it rang: its newer offer is the call.
+    const newer = offer(Date.now() + 1);
+    node.events.onCallSignal("link-1", newer);
+    expect(missed).toEqual([]);
+    node.events.onCallSignal("link-1", hangUp());
+    expect(missed).toEqual([["link-1", newer]]);
+    node.events.onCallSignal("link-1", hangUp());
+    expect(missed).toHaveLength(1);
+  });
+
+  it("not when a page answered or declined it, nor when a page attached meanwhile, which rang it and writes the line", async () => {
+    const { server, node, missed } = await started();
+    node.events.onCallSignal("link-1", offer());
+    const page = client();
+    server.attach(page);
+    await server.handle(page, { kind: "request", id: 1, method: "setCallSignal", params: { linkId: "link-1", signal: answer() } } as never);
+    node.events.onCallSignal("link-1", hangUp());
+
+    server.detach(page);
+    node.events.onCallSignal("link-2", offer());
+    const late = client();
+    server.attach(late);
+    node.events.onCallSignal("link-2", hangUp());
+    expect(missed).toEqual([]);
+  });
+
+  it("a quick redial held back is missed too, as a page keeps it", async () => {
+    let now = 1_000_000;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const { node, missed } = await started();
+      const first = offer();
+      node.events.onCallSignal("link-1", first);
+      now += 100;
+      node.events.onCallSignal("link-1", hangUp());
+      now += 300;
+      const held = offer(Date.now() + 1);
+      node.events.onCallSignal("link-1", held);
+      expect(missed).toEqual([["link-1", first], ["link-1", held]]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+});
 
 describe("a call that rings with no page attached", () => {
   it("is told to the host once, and its end when the contact hangs up", async () => {
