@@ -9,6 +9,7 @@ import { Root } from "../../Root";
 import { AccountBar } from "../../components/AccountBar";
 import { DeviceStandby } from "../../components/DeviceStandby";
 import { DevicesSection } from "../../components/devices/DevicesSection";
+import { AddDeviceHost } from "../../components/devices/AddDeviceHost";
 import { HandoffProgress } from "../../components/devices/Handoff";
 import { deviceLook } from "../../components/devices/DeviceGlyph";
 import { LimitedBanner, resetLimitedStart } from "../../components/devices/LimitedStart";
@@ -516,7 +517,7 @@ describe("Profile, Devices", () => {
   });
 
   it("a move under way: neither Add a device nor a new device secret is offered, which the engine refuses as busy, until the move is cancelled", async () => {
-    const { user, engine } = renderApp(<DevicesSection />);
+    const { user, engine } = renderApp(<><DevicesSection /><AddDeviceHost /></>);
     engine.on("deviceSet", () => set());
     let handoff: HandoffView | null = { role: "giver", device: "iPhone", key: PHONE, step: "connecting", bytes: 0, total: 0 };
     engine.on("deviceHandoffView", () => handoff);
