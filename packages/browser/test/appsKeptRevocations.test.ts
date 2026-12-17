@@ -1,6 +1,7 @@
 import "fake-indexeddb/auto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { canonicalJsonBytes, isAppRef, readAppRevocationShape, signAppRevocation } from "@ghostly/core";import type * as core from "@ghostly/core";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { canonicalJsonBytes, isAppRef, readAppRevocationShape, signAppRevocation, toBase64Url, utf8Encode } from "@ghostly/core";import type * as core from "@ghostly/core";
 import { APP_REVOCATIONS_KEY } from "../src/engine/apps";
 import { PROFILE_SETTINGS_KEYS, STORES, store as dbStore, wrap } from "../src/shared/idb";
 import { BUNDLE_URL, FakeNet, PINNED_URL, PUBLISHER, REPO, STORE_URL, apps, appRows, bundle, emptyProfile, keyOf, listing, revocation, signer, storeFiles } from "./appsSupport";
@@ -11,6 +12,8 @@ vi.mock("@ghostly/core", async (importOriginal) => {
   return { ...actual, isAppRef: vi.fn(actual.isAppRef), readAppRevocationShape: vi.fn(actual.readAppRevocationShape) };
 });
 const shapeChecks = vi.mocked(readAppRevocationShape);
+/** A digest no bundle here has. */
+const appDigestOf = (label: string) => toBase64Url(sha256(utf8Encode(label)));
 const refChecks = vi.mocked(isAppRef);
 
 /*
@@ -532,6 +535,30 @@ describe("what reading them costs", () => {
     gets.mockRestore();
     // Each app is still judged with its own.
     expect(list.map((app) => app.run.status)).toEqual(["ok", "ok", "revoked", "ok"]);
+  });
+
+  it("the installed list checks each app's own once per value read, not twice per app at each list", async () => {
+    const store = apps(net);
+    const installed = await Promise.all([0, 1, 2, 3].map((i) => bundle({ name: `app${i}` })));
+    for (const [i, app] of installed.entries()) {
+      net.put(`${REPO}/app${i}.ghostlyapp`, app.bytes);
+      await store.preview({ url: `${REPO}/app${i}.ghostlyapp` });
+      await store.install({ digest: app.digest, grant: ["chat"] });
+    }
+    const kept = await Promise.all(installed.map((app, i) => revocation(app.ref, [i === 2 ? app.digest : appDigestOf(`other ${i}`)], "Leaked key")));
+    await wrap((await dbStore(STORES.settings, "readwrite")).put(installed.map((app, i) => [app.ref, [kept[i]]]), APP_REVOCATIONS_KEY));
+
+    // Kept by an older build: the engine that starts next reads them, and checks each one once.
+    const again = apps(net);
+    shapeChecks.mockClear();
+    const list = await again.list();
+    // Each app's one revocation once (4), not once for its view and once more for its run (8).
+    expect(shapeChecks).toHaveBeenCalledTimes(4);
+    expect(list.map((app) => app.run.status)).toEqual(["ok", "ok", "revoked", "ok"]);
+    // The pages read the list again (an update check told them): the value held, nothing checked again (8 more before).
+    shapeChecks.mockClear();
+    expect((await again.list()).map((app) => app.run.status)).toEqual(["ok", "ok", "revoked", "ok"]);
+    expect(shapeChecks).not.toHaveBeenCalled();
   });
 
   it("an update check after one that kept none judges every app with them as held, not read again", async () => {
