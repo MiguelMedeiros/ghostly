@@ -671,6 +671,8 @@ describe("a video not here yet", () => {
     show(file, { state: "transferring", stage: "asking", direction: "in", transferred: 0, size: file.size });
     expect(screen.getByTestId("video-accept")).toHaveClass("touch:min-h-11");
     expect(screen.getByTestId("video-decline")).toHaveClass("touch:min-h-11");
+    // Its padding and its 12 px word are classes of their own: run together, Tailwind made neither.
+    expect(screen.getByTestId("video-decline")).toHaveClass("touch:px-3", "text-[12px]");
     // Both fit the shortest frame only with no gap between them on a touch screen.
     expect(screen.getByTestId("video-accept").parentElement).toHaveClass("touch:gap-0");
   });
