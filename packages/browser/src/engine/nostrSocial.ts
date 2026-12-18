@@ -1,4 +1,4 @@
-import { sanitizeAvatar, toBase64Url, type IdentityDisplay } from "@ghostly/core";
+import { sanitizeAvatar, sinceRepeat, toBase64Url, type IdentityDisplay } from "@ghostly/core";
 import { STORES, store, transact, wrap } from "../shared/idb";
 import { cacheAvatar } from "../profiles/public";
 import { checkedEvent, publishToRelays, readRelays, type NostrEvent, type RelayReadOptions } from "../nostr/relay";
@@ -94,7 +94,8 @@ export class NostrSocial {
     if (avatar) view.avatar = avatar;
     return view;
   }
-  private stale = (fetchedAt: number) => this.now - fetchedAt > STALE_AFTER_SECONDS;
+  // A load dated after now was before the device clock went back: long ago, so stale, not fresh for the whole step.
+  private stale = (fetchedAt: number) => sinceRepeat(fetchedAt, this.now) > STALE_AFTER_SECONDS;
 
   private ownView(subject: string): NostrOwnView {
     const c = this.own[subject];

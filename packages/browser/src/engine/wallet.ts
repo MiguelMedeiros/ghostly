@@ -1048,9 +1048,12 @@ export class CashuWallet {
       .filter((m) => !network || mintNetwork(m) === network);
     /** The most a mint that holds the amount could send with its fees on top. */
     let room = 0;
-    /** The coins held at `mint` when they send the amount. */
-    const fitting = async (mint: string): Promise<StoredProof[] | undefined> => {
-      const proofs = await this.proofsAt(mint);
+    /** The proofs as stored, read once for every mint asked before its turn; and the rows opened, by what was read. */
+    let stored: StoredProof[] | undefined;
+    const opened = new Map<string, StoredProof>();
+    /** The coins held at `mint`, among `rows`, when they send the amount. */
+    const fitting = async (mint: string, rows: StoredProof[]): Promise<StoredProof[] | undefined> => {
+      const proofs = await this.freeAt(mint, rows, opened);
       if (total(proofs) < amount) return undefined;
       // At a mint that charges for each coin it takes in, the amount held may not cover its fees: the next mint may.
       const wallet = await this.wallet(mint);
@@ -1059,10 +1062,11 @@ export class CashuWallet {
       return undefined;
     };
     for (const mint of candidates) {
-      if (!(await fitting(mint))) continue;
+      stored ??= await this.proofRows();
+      if (!(await fitting(mint, stored))) continue;
       const sent = await this.locked(mint, async () => {
-        // Asked again in the mint's turn: another payment may have taken these coins since.
-        const proofs = await fitting(mint);
+        // Asked again in the mint's turn, of the store as it is now: another payment may have taken these coins since.
+        const proofs = await fitting(mint, await this.proofRows());
         if (!proofs) return undefined;
         const { inputs, keep, send, swap } = await this.split(mint, amount, proofs);
         const token = (await loadCashu()).getEncodedToken({ mint, proofs: send, unit: UNIT });
@@ -1080,6 +1084,8 @@ export class CashuWallet {
         return { token, mint };
       });
       if (sent) return sent;
+      // Its coins were taken before its turn: the next mint is asked of the store as it is now.
+      stored = undefined;
     }
     if (room > 0) throw engineError("notEnoughForFee", { amount: room });
     // The sats are there, only set aside by a split the mint has not answered: said as the first attempt said it.
@@ -2318,8 +2324,29 @@ export class CashuWallet {
     return [...new Set(mints)].sort().reduceRight<() => Promise<T>>((inner, mint) => () => this.locked(mint, inner), task)();
   }
 
+  /** Every proof as it is stored: with the data key, its secret still sealed. */
+  private async proofRows(): Promise<StoredProof[]> {
+    return wrap<StoredProof[]>((await store(STORES.proofs, "readonly")).getAll());
+  }
+
   private async allProofs(): Promise<StoredProof[]> {
-    return openRows(STORES.proofs, await wrap<StoredProof[]>((await store(STORES.proofs, "readonly")).getAll()));
+    return openRows(STORES.proofs, await this.proofRows());
+  }
+
+  /**
+   * The free proofs at `mint` among `rows` as they were read, opened. A proof's mint and whether it is reserved are never
+   * sealed, so the proofs of other mints are not opened. `opened` keeps the rows opened before by the row as it was
+   * read: a row read again unchanged is not opened again, one changed in any way is.
+   */
+  private async freeAt(mint: string, rows: StoredProof[], opened?: Map<string, StoredProof>): Promise<StoredProof[]> {
+    const free = rows.filter((p) => p.mint === mint && !p.reserved);
+    if (!opened || !hasDataKey()) return openRows(STORES.proofs, free);
+    return Promise.all(free.map(async (row) => {
+      const read = JSON.stringify(row);
+      const proof = opened.get(read) ?? await openRow(STORES.proofs, row);
+      opened.set(read, proof);
+      return proof;
+    }));
   }
 
   /**
@@ -2364,7 +2391,7 @@ export class CashuWallet {
   }
 
   private async proofsAt(mint: string): Promise<StoredProof[]> {
-    return (await this.allProofs()).filter((p) => p.mint === mint && !p.reserved);
+    return this.freeAt(mint, await this.proofRows());
   }
 
   /** After a swap: the inputs are spent, `keep` is what came back to us. Queued in the caller's transaction: all or nothing. */
