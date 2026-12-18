@@ -90,7 +90,8 @@ export class BarkWallet {
   private readonly connects = new AskBackoff(CONNECT_MS, BARK_SLOW_MS);
   private readying?: Promise<void>;
   private stopped = false;
-  private lastMaintenance = 0;
+  /** On the monotonic clock: a device clock set back does not put off the coin renewal. */
+  private lastMaintenance = -Infinity;
   private scanning = false;
   private queue: Promise<unknown> = Promise.resolve();
   private gate = new ModeGate();
@@ -242,7 +243,7 @@ export class BarkWallet {
     const onchain = await read("on-chain balance", () => adapter.onchainBalance(), undefined);
     const expiry = await read("coin expiry", () => adapter.expiry(), this.view.expiry);
     // Renewing what is close to expiry keeps money left alone spendable: every few minutes is plenty.
-    if (Date.now() - this.lastMaintenance > 5 * 60_000) { this.lastMaintenance = Date.now(); void adapter.maintain().catch((error) => console.warn("Bark maintenance:", error instanceof Error ? error.message : error)); }
+    if (performance.now() - this.lastMaintenance > 5 * 60_000) { this.lastMaintenance = performance.now(); void adapter.maintain().catch((error) => console.warn("Bark maintenance:", error instanceof Error ? error.message : error)); }
     if (this.adapter !== adapter) return;
     const balancesRead = this.view.read || (balance !== undefined && onchain !== undefined);
     const before = this.view;

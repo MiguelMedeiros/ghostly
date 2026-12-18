@@ -868,6 +868,40 @@ describe("stores", () => {
     expect(await apps(net).addStore({ url: STORE_URL })).toMatchObject({ expired: true });
   });
 
+  it("a newer index refused for its expires alone (a clock behind the store's) still stops what it removes and revokes", async () => {
+    const chess = await bundle();
+    const go = await bundle({ name: "go" });
+    const GO_URL = `${REPO}/go.ghostlyapp`;
+    net.put(BUNDLE_URL, chess.bytes);
+    net.put(GO_URL, go.bytes);
+    await net.putStore(await storeFiles({ apps: [listing(chess), listing(go, [GO_URL])] }));
+    let now = NOW_MS;
+    const store = apps(net, { now: () => now });
+    await store.addStore({ url: STORE_URL });
+    for (const b of [chess, go]) {
+      await store.preview({ store: keyOf(STORE_KEY), ref: b.ref });
+      await store.install({ digest: b.digest, grant: ["chat"] });
+    }
+    const runs = async (on = store) => Object.fromEntries((await on.list()).map((a) => [a.ref, a.run.status]));
+    expect(await runs()).toEqual({ [chess.ref]: "ok", [go.ref]: "ok" });
+    // The store takes chess down and copies go's revocation, signed 80 days ahead, read on a clock 11 days behind.
+    await net.putStore(await storeFiles({
+      sequence: 2, expires: NOW_S + 80 * 24 * 3600,
+      removed: [{ ref: chess.ref, digest: chess.digest, reason: "Malware", at: NOW_S }], revoked: [await revocation(go.ref, [go.digest])],
+    }));
+    now = NOW_MS - 11 * 24 * 3600 * 1000;
+    expect(await store.refreshStores()).toMatchObject([{ sequence: 1, problem: "expires-too-far" }]);
+    expect(await runs()).toEqual({ [chess.ref]: "removed", [go.ref]: "revoked" });
+    await expect(store.preview({ store: keyOf(STORE_KEY), ref: chess.ref }), "the held listing no longer installs it").rejects.toThrow(/^not-listed/);
+    expect(await store.refreshStores(), "read again: the same").toMatchObject([{ sequence: 1, problem: "expires-too-far" }]);
+    expect(await runs(apps(net, { now: () => now })), "after a restart").toEqual({ [chess.ref]: "removed", [go.ref]: "revoked" });
+    // The clock set right: the newer index is taken whole.
+    now = NOW_MS;
+    expect((await store.refreshStores())[0]).toMatchObject({ sequence: 2, apps: [] });
+    expect((await store.listStores())[0]!.problem).toBeUndefined();
+    store.stop();
+  });
+
   it("reads at most 4 MiB of an index and stops there (WISP 1200 § Stores, Privacy), though the format allows 16 MiB", async () => {
     expect(APP_FETCH_LIMITS.storeIndexBytes).toBe(4 * 1024 * 1024);
     let read = 0, cancelled = false;

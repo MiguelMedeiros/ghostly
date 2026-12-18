@@ -3,7 +3,7 @@ import { localAccessPattern } from "@ghostly/browser/host";
 import { databaseExists } from "@ghostly/browser/backup/database";
 import { listProfiles, namespaceOf } from "../../ui/src/lib/profiles";
 import { databaseFor, pageNamespace } from "./profile";
-import { ALLOWED_PREFIX, allowedKey, allowedOrigins, allowLocalOrigin, disallowLocalOrigin } from "./localAllowList";
+import { ALLOWED_PREFIX, allowedKey, allowedOrigins, allowLocalOrigin, disallowLocalOrigin, locked } from "./localAllowList";
 
 /**
  * Chrome's optional host permissions for this machine's apps (`http://127.0.0.1/*`). One is granted per host, for
@@ -59,20 +59,6 @@ async function patternsInUse(): Promise<Set<string>> {
 }
 
 /**
- * The Web Lock (the extension's origin: every page, the worker and the offscreen document share it) under which a page
- * reads the apps and gives a pattern back, and under which a share checks its pattern and adds its app. Without it,
- * a share in another tab, answered at once while the pattern is still granted, adds its app between the read and the
- * remove, and the remove takes the access that app needs. Never held over a prompt: the share asks before taking it.
- */
-const LOCK = "ghostly-local-access";
-
-async function locked<T>(task: () => Promise<T>): Promise<T> {
-  // Every context of the extension has `navigator.locks` (Chrome 69); a test or a context without it runs unordered.
-  const locks = (globalThis.navigator as Navigator | undefined)?.locks;
-  return locks ? await locks.request(LOCK, task) : task();
-}
-
-/**
  * Gives back those of `patterns` (with their loopback siblings) that Chrome holds and no profile needs. A profile that
  * could not be read keeps them all: asking again costs a prompt.
  */
@@ -108,9 +94,19 @@ export function withLocalAccess(pattern: string, origin: string, task: () => Pro
   });
 }
 
-/** The last app of this page's profile at `origin` went (`removeService`): off its list (localAllowList.ts), and its host's pattern, if nothing else is there. */
+/**
+ * The last app of this page's profile at `origin` went (`removeService`): off its list (localAllowList.ts), and its host's
+ * pattern, if nothing else is there. Under the lock a share allows and adds its app in, and only while none of the
+ * profile's apps is at `origin` then: a share in another tab at the same address, between the remove and this, found it
+ * still allowed, and its app would be refused to every contact. A profile that could not be read keeps it.
+ */
 export async function forgetLocalAccess(origin: string): Promise<void> {
-  await disallowLocalOrigin(pageNamespace(), origin);
+  const ns = pageNamespace();
+  await locked(async () => {
+    const shared = await sharedTargets(databaseFor(ns)).catch(() => null);
+    if (!shared || shared.some((target) => { try { return parseLocalTarget(target).origin === origin; } catch { return false; } })) return;
+    await disallowLocalOrigin(ns, origin);
+  });
   await release([localAccessPattern(origin)]);
 }
 

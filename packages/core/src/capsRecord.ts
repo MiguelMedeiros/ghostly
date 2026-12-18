@@ -2,6 +2,7 @@ import { ed25519, x25519 } from "@noble/curves/ed25519.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { fromBase64Url, isZ32Key, toBase64Url, utf8Encode } from "./bytes";
+import { sinceRepeat, waitLeft } from "./clockStep";
 import { encrypt, tryDecrypt } from "./crypto";
 import { identityFromSeed, identityFromSeedB64, publicKeyFromZ32, sign, verify, type Identity } from "./identity";
 import type { LinkParams } from "./invite";
@@ -350,6 +351,8 @@ export class CapsExchange {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   /** What the last publication of this run carried. */
   private lastOut?: CapsContent;
+  /** When (monotonic clock) this run made the publication `publishedAt` stamps. */
+  private publishedMono?: number;
   private dropped: ("name" | "extensions")[] = [];
 
   constructor(private readonly options: {
@@ -412,18 +415,19 @@ export class CapsExchange {
   update(): Promise<void> {
     return this.serialize(async () => {
       if (!this.running) return;
-      const content = this.options.local(), digest = digestOf(content), now = Date.now();
+      const content = this.options.local(), digest = digestOf(content), now = Date.now(), mono = performance.now();
       const peerKey = this.options.credentials.peerKey;
       const changed = digest !== this.state.digest;
       // A revision saved but not known to be out (its publication failed): it goes now, as it is.
       const unpublished = this.state.digest !== undefined && !this.state.publishedAt;
-      const due = changed || peerKey !== this.state.sealedFor || !this.state.publishedAt || now - this.state.publishedAt >= CAPS_REFRESH_MS;
+      const since = this.sincePublished(now, mono);
+      const due = changed || peerKey !== this.state.sealedFor || since >= CAPS_REFRESH_MS;
       // A change right after a publication waits for the spacing; a new pin does not (the contact reads it next).
       // Nor does a native transport that can be dialled now and could not at the last one (its endpoint came up after the
       // record went out): the contact waits for it to go live. Once per transport and run, so the budget barely notices.
       const dialable = !!this.lastOut && described(content).some(t => !described(this.lastOut!).includes(t));
-      const soon = changed && !dialable && peerKey === this.state.sealedFor && !!this.state.publishedAt && now - this.state.publishedAt < CAPS_PUBLISH_SPACING_MS;
-      if (due && soon) { this.schedule(this.state.publishedAt! + CAPS_PUBLISH_SPACING_MS - now); return; }
+      const soon = changed && !dialable && peerKey === this.state.sealedFor && since < CAPS_PUBLISH_SPACING_MS;
+      if (due && soon) { this.schedule(CAPS_PUBLISH_SPACING_MS - since); return; }
       if (due) {
         const options = changed || unpublished ? undefined : { background: true };
         // No relay takes it now: refused before it is sealed and saved (`LinkSession.publishOnce`). With 500 contacts
@@ -445,6 +449,7 @@ export class CapsExchange {
           throw error;
         }
         await this.persist({ publishedAt: now });
+        this.publishedMono = mono;
         this.lastOut = content;
         if (changed || unpublished) this.options.published?.(rev);
         // This side can dial it now: a contact's record that listed it with no descriptor is worth a few reads again.
@@ -453,10 +458,20 @@ export class CapsExchange {
       this.schedule();
     });
   }
+  /**
+   * How long ago the last publication went out (Infinity for none known out). `publishedAt` is saved on the wall clock:
+   * one dated after now was taken before the device clock went back and counts as long ago, or a change and the hourly
+   * republish would wait out the whole step (a day for a day), across restarts too. Within a run the monotonic clock's
+   * word counts when it says longer, so a clock set back by less than the hour does not stretch the hour either.
+   */
+  private sincePublished(now: number, mono: number): number {
+    if (!this.state.publishedAt) return Infinity;
+    return Math.max(sinceRepeat(this.state.publishedAt, now), this.publishedMono === undefined ? 0 : mono - this.publishedMono);
+  }
   private schedule(inMs?: number): void {
     if (this.timer) clearTimeout(this.timer);
     if (!this.running) return;
-    const age = Date.now() - (this.state.publishedAt ?? 0);
+    const age = this.sincePublished(Date.now(), performance.now());
     // A failed publication already scheduled its retry.
     this.timer = setTimeout(() => void this.update().catch(() => {}), inMs ?? Math.max(60_000, CAPS_REFRESH_MS - age));
   }
@@ -484,7 +499,8 @@ export class CapsExchange {
     if (!this.running) return;
     if (this.readTimer) { this.readBackground &&= background; return; }
     this.readBackground = background;
-    const wait = force ? 0 : Math.max(0, this.lastRead + CAPS_READ_SPACING_MS - Date.now());
+    // A last read dated after now (the clock went back since) is no reason to wait out the step.
+    const wait = force ? 0 : waitLeft(this.lastRead, CAPS_READ_SPACING_MS, Date.now());
     const run = () => { this.readTimer = null; void this.read(this.readBackground ? { background: true } : undefined).catch(() => {}); };
     if (!wait) { this.readTimer = setTimeout(run, 0); return; }
     this.readTimer = setTimeout(run, wait);

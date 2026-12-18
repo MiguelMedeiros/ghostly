@@ -438,6 +438,7 @@
     "count": "{{current}} de {{total}}",
     "found": "{{position}}: {{name}}, {{text}}",
     "info": "Busca en los mensajes y nombres de archivo guardados en este dispositivo. Nada sale de él.",
+    "keys": "Enter: resultado más antiguo. Shift+Enter: más reciente. Alt+Enter: va al mensaje encontrado.",
     "newer": "Resultado más reciente (Shift+Enter)",
     "none": "Sin resultados",
     "older": "Resultado más antiguo (Enter)",

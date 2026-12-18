@@ -196,6 +196,19 @@ describe("pressing a contact's buttons", () => {
     expect(await t.node.pressButton({ linkId: t.id, messageId: mine.messageId!, buttonId: "yes" })).toMatchObject({ refused: true });
   });
 
+  it("takes a press a second after the last even when the device clock went back an hour between them", async () => {
+    const t = await setup();
+    expect(await t.contact.sendMessage(QUESTION, Date.now(), WIRE("Q"), undefined, undefined, undefined, readStatusCard(ask())!)).toBeNull();
+    const question = await t.peerRow(QUESTION);
+    expect((await t.node.pressButton({ linkId: t.id, messageId: question.id, buttonId: "more" })).error).toBeNull();
+    await vi.waitFor(() => expect(t.contactGot.at(-1)).toMatchObject({ text: "Tell me more", reply: { b: "more" } }));
+    // An NTP step back of an hour, and a second goes by: the last press is dated after now, not an hour from the next.
+    const now = Date.now, clock = vi.spyOn(Date, "now").mockImplementation(() => now() - 3_600_000 + BUTTON_PRESS_MS + 50);
+    cleanup.unshift(async () => { clock.mockRestore(); });
+    expect((await t.node.pressButton({ linkId: t.id, messageId: question.id, buttonId: "yes" })).error).toBeNull();
+    await vi.waitFor(() => expect(t.contactGot.at(-1)).toMatchObject({ text: "Yes", reply: { b: "yes" } }));
+  });
+
   it("refuses a question its author closed", async () => {
     const t = await setup();
     expect(await t.contact.sendMessage(QUESTION, Date.now(), WIRE("Q"), undefined, undefined, undefined, readStatusCard(ask({ closed: true, chosen: "no" }))!)).toBeNull();

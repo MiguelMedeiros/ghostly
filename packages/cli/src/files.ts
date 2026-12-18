@@ -194,9 +194,14 @@ function fileChat(ctx: ApiContext, params: Params, fileId: string): { linkId: st
     if (named && !(named.group && named.id === groupId)) throw noFile(fileId, { group: named.group, ref: str(params, "chat", true) });
     return { linkId: `group:${groupId}`, where: { group: groupId } };
   }
-  const link = params.chat === undefined
-    ? ids.map((id) => node(ctx).chatView(id)).find((view) => view !== undefined)
-    : chatOf(ctx, params);
+  // A group named here is one the file is not of: it may name a group's file (`help file`), so the file is what is
+  // wrong, not the group (it read "is a group, not a chat", the 1:1 commands' refusal).
+  let link: LinkView | undefined;
+  if (params.chat === undefined) link = ids.map((id) => node(ctx).chatView(id)).find((view) => view !== undefined);
+  else try { link = chatOf(ctx, params); } catch (error) {
+    if (error instanceof CliError && error.code === "not_found" && typeof error.details?.group === "string") throw noFile(fileId, { group: true, ref: str(params, "chat", true) });
+    throw error;
+  }
   if (!link) throw noFile(fileId);
   if (!fileId.startsWith(`${link.id}-`)) throw noFile(fileId, { group: false, ref: str(params, "chat", true) });
   return { linkId: link.id, where: { chat: link.id } };

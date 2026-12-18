@@ -823,6 +823,10 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["Your server did not let Ghostly delete its record.", `${BROWSER}/proofs/atproto/oauth.ts`],
   ["Provider keys could not be fetched: Failed to fetch", `${BROWSER}/proofs/oidc/jwks.ts`, "`Provider keys could not be fetched: ${"],
   ["Provider keys unavailable (503)", `${BROWSER}/proofs/oidc/jwks.ts`, "`Provider keys unavailable (${response.status})`"],
+  // The person's own sign-in refused for its time while this device's clock is that far off.
+  ["This device's clock is about 6 minutes fast. Set its date and time right, then sign in again.", `${BROWSER}/proofs/providers/oidc.ts`, "`This device's clock is about ${amount} ${seconds > 0 ? \"fast\" : \"slow\"}. Set its date and time right, then sign in again.`"],
+  ["This device's clock is about 3 hours slow. Set its date and time right, then sign in again.", `${BROWSER}/proofs/providers/oidc.ts`, "`${Math.round(minutes / 60)} hours`"],
+  ["This device's clock is about 2 days fast. Set its date and time right, then sign in again.", `${BROWSER}/proofs/providers/oidc.ts`, "`${Math.round(minutes / 1440)} days`"],
   // Add's sign-in and signer steps, and the public DID's listing: a blocked pop-up, another account, a mistyped bunker link.
   ["Allow pop-ups for Ghostly to sign in.", `${BROWSER}/proofs/atproto/popup.ts`],
   ["Sign-in returned to an unexpected address.", `${BROWSER}/proofs/oidc/flow.ts`],
@@ -1032,6 +1036,16 @@ describe("errors in the app's language", () => {
     expect(problemText(new Error(exponent), t)).toEqual({ tone: "error", title: t("errors.proof.pgpExponent", { bits: "65" }), next: t("errors.proof.pgpExponentNext") });
     const v5 = "This is an OpenPGP v5 key, which Ghostly does not accept. Use a v4 key (gpg makes Ed25519 ones) or a v6 key.";
     expect(problemText(new Error(v5), t)).toEqual({ tone: "error", title: t("errors.proof.pgpKeyVersion", { version: "5" }), next: t("errors.proof.pgpKeyVersionNext") });
+  });
+
+  it.each(LANGUAGES)("an own sign-in proof refused because this device's clock is off says so, which way and about how far in %s, and to set it right", (language) => {
+    const t = translators[language];
+    const raw = (amount: string, way: string) => `This device's clock is about ${amount} ${way}. Set its date and time right, then sign in again.`;
+    expect(problemText(new Error(raw("6 minutes", "fast")), t)).toEqual({ tone: "error", title: t("errors.proof.oidcClockFast", { off: t("connection.duration.minutes", { n: 6 }) }), next: t("errors.proof.oidcClockNext") });
+    expect(problemText(new Error(raw("3 hours", "slow")), t)).toEqual({ tone: "error", title: t("errors.proof.oidcClockSlow", { off: t("connection.duration.hours", { n: 3 }) }), next: t("errors.proof.oidcClockNext") });
+    expect(problemText(new Error(raw("2 days", "fast")), t).title).toBe(t("errors.proof.oidcClockFast", { off: t("connection.duration.days", { n: 2 }) }));
+    for (const way of ["fast", "slow"]) expect(problemText(new Error(raw("45 minutes", way)), t).title).not.toMatch(/\{\{|45 minutes/);
+    if (language === "en") expect(problemText(new Error(raw("6 minutes", "fast")), t).title).toBe("This device's clock is about 6 min fast");
   });
 
   it.each(LANGUAGES)("a key keys.openpgp.org serves without its user IDs says why it cannot be checked and what to do in %s", (language) => {

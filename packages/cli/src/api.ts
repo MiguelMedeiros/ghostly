@@ -11,7 +11,7 @@ import { DESTRUCTIVE_CALLS, ENGINE_METHODS, ENGINE_PARAMS, ENGINE_READS, READ_PA
 import { asCliError, CliError, shownRelay, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
 import {
-  bool, chatNow, chatOf, chatOrGroup, dhtOnly, findChatOrGroup, findGroup, groupById, groupCalled, groupNameOf, groupOf, groupPrefixed, groupsNotChat, inCall, inviteTaken, keptForJoin, list, messageOf, noMessage, nobodyJoined, node, notInYet, notInYetError, num, oneOf, oneShotWaits, onlyKeys, settingsOf, sharedGroupIds, shownName, sinceSeq, somebodyJoined, startNamedChats as startChats, state, str, transportOffered, waitForChat, waitForState,
+  bool, chatNow, chatOf, chatOrGroup, dhtOnly, findChatOrGroup, findGroup, groupById, groupCalled, groupNameOf, groupOf, groupPrefixed, groupsNotChat, inCall, inviteTaken, keptForJoin, list, messageOf, noMessage, nobodyJoined, node, notInYet, notInYetError, num, oneOf, oneShotWaits, onlyKeys, paymentsOf, settingsOf, sharedGroupIds, shownName, sinceSeq, somebodyJoined, startNamedChats as startChats, state, str, transportOffered, waitForChat, waitForState,
   type ApiContext, type CallScope, type Lookup, type Method, type Params, type RefPlace,
 } from "./apiKit";
 import { FILE_METHODS, fileKept, waitForFile } from "./files";
@@ -535,8 +535,11 @@ const METHODS: Record<string, Method> = {
    */
   async "status.get"(ctx) {
     const own = node(ctx).getOwnStatus();
-    // The presence contacts see (`settings set daemonPresence true`, said only by a daemon), null when none is said.
-    return { ...statusJson(own.status), presence: own.sharePresence ? own.presence ?? null : null };
+    // The presence contacts see (`settings set daemonPresence true`, said only by a daemon), null when none is said. Offline
+    // (`settings set online false`) the daemon kept saying it to nobody: no session, no dot, and `active` read here. The
+    // setting alone, not `state` (a view of every chat and group, ~38 ms at 2,000 chats on the daemon's thread).
+    const shown = own.sharePresence && settingsOf(ctx).online;
+    return { ...statusJson(own.status), presence: shown ? own.presence ?? null : null };
   },
   async "status.set"(ctx, params) {
     const until = params.until === undefined ? undefined : num(params, "until", 0, { min: 1, whole: true });
@@ -1186,6 +1189,11 @@ const METHODS: Record<string, Method> = {
     const ms = num(params, "timeout", 60, { min: 1, max: 86_400 }) * 1000;
     // The chat as the person named it, as the waiting notice says it (waitNotice.ts): its id read as another chat.
     const ref = str(params, "chat", true);
+    // Waiting for the chat to go live is wanting it now, as opening it or writing to it is: one still waiting its turn
+    // to resume after a restart (`ResumeTurns`, a few chats at a time) starts at once, ahead of the line, and the others
+    // keep their order. Asked once, here; the wait then only waits, to its timeout. Only a chat in that line moves:
+    // never one on DHT only or held, nor any while offline. One live already has nothing to ask.
+    if (until === "live" && !isLive(chatNow(ctx, link.id))) node(ctx).resumeTurns.now(link.id);
     const view = await waitForChat(ctx, link.id, (now) => {
       if (!now) throw new CliError("not_found", `Chat ${link.id} was removed`);
       // Live: a session that exists now, never one remembered from the last run (`isLive`). Paired: the contact's key
@@ -1388,7 +1396,16 @@ const METHODS: Record<string, Method> = {
     // Nothing to accept, said with why: before, a community this profile is in or was removed from answered done, exit
     // 0 (the engine's knock again does nothing there), and a private group "No invitation to accept".
     if (!group.invitation) throw new CliError("refused", `${outOf(group) ?? `You are in ${group.name} already`}: there is no invitation to accept`);
+    if (group.invitation.takenBack) {
+      const id = shellWord(str(params, "group", true), group.id);
+      throw new CliError("refused", `Its invitation to ${groupCalled(group)} was taken back: ghostly group decline ${id} drops it`);
+    }
+    if (group.invitation.viaLink && group.invitation.stage === "replaced") {
+      const id = shellWord(str(params, "group", true), group.id);
+      throw new CliError("refused", `${REPLACED}, or ghostly group decline ${id} ${group.status ? "stops it" : "drops it"}`);
+    }
     await node(ctx).acceptGroupInvitation({ groupId: group.id });
+    if (ctx.mode === "one-shot" && group.invitation.viaLink) return letIn(ctx, group.id, "", undefined);
     return { group: group.id };
   },
   async "group.decline"(ctx, params) {
@@ -1950,12 +1967,13 @@ async function historyOf(ctx: ApiContext, chat: string, params: Params, linesOf:
 
 /**
  * The payment lines of a group's history page that are twins of a payment note's line (`groupPayTwins`), as the app
- * tells them. A note whose line is not on the page is read as its one row, as the originals of replies are.
+ * tells them. A note whose line is not on the page is read as its one row, as the originals of replies are. The
+ * payments are the engine's alone (`paymentsOf`): each page with a payment line built every chat's view for them.
  */
 async function groupPayTwinsOf(ctx: ApiContext, group: GroupView, page: readonly StoredMessage[]): Promise<ReadonlyMap<string, string>> {
   const rows = page.filter((m) => m.paymentId && !m.groupPay);
   if (!rows.length) return new Map();
-  const payments = state(ctx).payments ?? {};
+  const payments = paymentsOf(ctx);
   const notes = new Map(page.flatMap((m) => (m.groupPay ? [[m.groupPay.id, m.groupPay] as const] : [])));
   for (const id of new Set(rows.map((m) => groupPayNoteId(m.paymentId!, payments[m.paymentId!])))) {
     if (notes.has(id)) continue;

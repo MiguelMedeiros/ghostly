@@ -198,14 +198,16 @@ function heldBytes(request: ServiceRequestMessage): number {
  * too, rather than running on their machine and holding one of the link's places. Ghostly's viewer policy and the
  * guards each page of the app runs first are the services worker's to add (`guarded` in worker.ts), as the bridge
  * registered it for Hide my IP from contacts (`workerScript`): the port this answer goes back on passes the bridge, on
- * the app's own origin, so the app's pages could answer in this page's place.
+ * the app's own origin, so the app's pages could answer in this page's place. `page`: told, for a page the app's frame
+ * asked for, what this page said in its place (null: the contact's page went).
  */
-export async function serve(port: MessagePort, data: unknown, send: ServiceSend, jar: CookieJar, words: OpenerWords, view?: AbortSignal): Promise<void> {
+export async function serve(port: MessagePort, data: unknown, send: ServiceSend, jar: CookieJar, words: OpenerWords, view?: AbortSignal, page?: (said: string | null) => void): Promise<void> {
   const request = readRequest(data);
   // Once an error went, nothing more does: the port is the worker's, and it took that as the whole answer.
   let ended = false;
   const post = (reply: ServiceReply, transfer: Transferable[] = []) => {
     if (ended) return;
+    if (request?.destination === "iframe" && (reply.type === "head" || reply.type === "error")) page?.(reply.type === "error" ? reply.text : null);
     if (reply.type === "error") {
       ended = true;
       // Said in the profile's language and direction, as the app's page reads them.
@@ -243,6 +245,8 @@ export async function serve(port: MessagePort, data: unknown, send: ServiceSend,
     stop.abort();
   }, ANSWER_BY_MS);
   let release: (() => void) | null = null;
+  // The wait for the frame to read an event stream on (below).
+  let unreadFor: ReturnType<typeof setTimeout> | undefined;
   try {
     // Its turn on the link, after the app's requests sent before it: none past the room this page keeps for them.
     release = await holdRoom(jar, heldBytes(request), stop.signal);
@@ -289,6 +293,20 @@ export async function serve(port: MessagePort, data: unknown, send: ServiceSend,
       }
       return ahead;
     };
+    // An event stream stays open on the link through quiet spells while this page waits on it (`stream`), and the page
+    // waits on it until the frame is `ANSWER_AHEAD_BYTES` behind: one whose frame read nothing of what went ahead for
+    // `READ_STALL_MS` is let go before that, as past it, or a quiet stream the frame never reads keeps the request's
+    // place for minutes. One timer at a time, from the first chunk the frame has not read: none while it is caught up.
+    const events = request.flow && answer.headers.some(([name, value]) => name.toLowerCase() === "content-type" && /^\s*text\/event-stream\s*(;|$)/i.test(value));
+    const watchRead = (from: number) => {
+      unreadFor = setTimeout(() => {
+        unreadFor = undefined;
+        if (stop.signal.aborted || lost || aheadNow() === 0) return;
+        if (read > from) return watchRead(read);
+        // The link's request goes, which ends the body here: the frame gets the error, and the place goes on.
+        stop.abort();
+      }, READ_STALL_MS);
+    };
     for await (const chunk of body) {
       if (stop.signal.aborted) break;
       const bytes = ownsBuffer(chunk) ? chunk : chunk.slice();
@@ -299,6 +317,7 @@ export async function serve(port: MessagePort, data: unknown, send: ServiceSend,
         unread.push({ end: sent, counted });
       }
       post({ type: "chunk", bytes }, [bytes.buffer]);
+      if (events && unreadFor === undefined) watchRead(read);
       // Not read on from the link until the frame takes what went ahead: left unread there, the engine lets it go.
       while (request.flow && aheadNow() > ANSWER_AHEAD_BYTES && !stop.signal.aborted && !lost) {
         const before = read;
@@ -322,6 +341,7 @@ export async function serve(port: MessagePort, data: unknown, send: ServiceSend,
   } finally {
     release?.();
     clearTimeout(late);
+    clearTimeout(unreadFor);
     view?.removeEventListener("abort", pageGone);
     port.close();
   }
@@ -507,6 +527,8 @@ export async function openServiceView(options: { host: ServicesHost; tag: string
   const src = `${origin}${BRIDGE_PAGE}`;
   /** Why the bridge shows no app (`BRIDGE_REFUSED`), in the profile's words: said until Try again. */
   let refused: string | null = null;
+  /** What this page said in place of the last page the bridge's frame asked for (`serve`), null once one came. */
+  let pageSaid: string | null = null;
   /** What the notice says now: null while the app is on screen. */
   let shown: string | null = null;
   /** Try again is asking the engine to reach the contact; `tried`: it did, and they were still offline after. */
@@ -652,7 +674,9 @@ export async function openServiceView(options: { host: ServicesHost; tag: string
       return;
     }
     if (message?.type === BRIDGE_REFUSED) {
-      refused = message.reason === "blocked" ? options.words.blocked : options.words.unguarded;
+      // The worker says this page's words for the frame's page in a page of its own origin (`said` in worker.ts), which
+      // the bridge cannot read and so takes for an unguarded one: they are said here instead.
+      refused = message.reason === "blocked" ? options.words.blocked : pageSaid ?? options.words.unguarded;
       present();
       return;
     }
@@ -662,10 +686,12 @@ export async function openServiceView(options: { host: ServicesHost; tag: string
     ports.clear();
     bridge.abort();
     bridge = new AbortController();
+    pageSaid = null;
     const { signal } = bridge;
     const channel = new MessageChannel();
     ports.add(channel.port1);
-    channel.port1.onmessage = (request) => { if (request.ports[0]) void serve(request.ports[0], request.data, options.send, jar, options.words, signal); };
+    const page = (said: string | null) => { if (!signal.aborted) pageSaid = said; };
+    channel.port1.onmessage = (request) => { if (request.ports[0]) void serve(request.ports[0], request.data, options.send, jar, options.words, signal, page); };
     // With Hide my IP on, the bridge runs the WebRTC guard too (the app's frame, on its origin, reaches its window), and
     // registers the services worker that guards the app's pages for it (`workerScript`). Its frame of the app is named
     // in the profile's language too, as a screen reader reaches both, but never by `label`: the app reads that name.

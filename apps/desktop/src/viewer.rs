@@ -817,8 +817,10 @@ const CLIPBOARD_GUARD: &str = r#"(function noClipboardWrites(w) {
 /// system clipboard from a timer seconds after a tap in the page, and `readText` and `read` read it, whatever the
 /// `clipboard-write=()` and `clipboard-read=()` the window is sent (`PERMISSIONS_POLICY`). This runs in every frame of
 /// the window after the guards, whatever the setting, and in each frame of the page's it reaches: a write only while
-/// the person's own input in that frame is being dispatched (`CLIPBOARD_GUARD`'s test for a copy), never a read. The
-/// web needs none: there the browser keeps the app's frames off the API.
+/// the person's own input in that frame is being dispatched (`CLIPBOARD_GUARD`'s test for a copy), never a read. A page
+/// that rewrites itself (`document.open()`, or a write once it has loaded) takes the window's listeners away: it
+/// listens for those inputs again, before what the page wrote runs, as `CLIPBOARD_GUARD` does. The web needs none:
+/// there the browser keeps the app's frames off the API.
 const ASYNC_CLIPBOARD_GUARD: &str = r#"(function noAsyncClipboard(w) {
   "use strict";
   try {
@@ -852,7 +854,10 @@ const ASYNC_CLIPBOARD_GUARD: &str = r#"(function noAsyncClipboard(w) {
       } catch (e) {}
     };
     const taps = ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "auxclick", "dblclick", "contextmenu", "touchstart", "touchend", "keydown", "keypress", "keyup"];
-    for (let i = 0; i < taps.length; i++) apply(listen, w, [taps[i], seen, true]);
+    const hear = () => {
+      for (let i = 0; i < taps.length; i++) apply(listen, w, [taps[i], seen, true]);
+    };
+    hear();
     const tapping = () => {
       try { return tap !== null && apply(trusted, tap, []) === true && apply(phase, tap, []) !== 0 && time() - tapped <= 1000; } catch (e) { return false; }
     };
@@ -912,6 +917,33 @@ const ASYNC_CLIPBOARD_GUARD: &str = r#"(function noAsyncClipboard(w) {
         const root = apply(attachShadow, this, arguments);
         try { watch(root); } catch (e) {}
         return root;
+      };
+    }
+    const proto = w.Document.prototype;
+    const reheard = (doc) => {
+      try {
+        if (apply(view, doc, []) !== w) return;
+        apply(listen, doc, ["load", sweep, true]);
+        hear();
+      } catch (e) {}
+    };
+    const reopen = proto.open;
+    if (typeof reopen === "function") {
+      proto.open = function () {
+        const got = apply(reopen, this, arguments);
+        reheard(this);
+        return got;
+      };
+    }
+    const blank = proto.write;
+    const writes = ["write", "writeln"];
+    for (let i = 0; i < writes.length; i++) {
+      const real = proto[writes[i]];
+      if (typeof real !== "function") continue;
+      proto[writes[i]] = function () {
+        try { if (apply(view, this, []) === w) apply(blank, this, [""]); } catch (e) {}
+        reheard(this);
+        return apply(real, this, arguments);
       };
     }
     watch(w.document);
@@ -2896,6 +2928,9 @@ mod routing_tests {
         ));
         assert!(ASYNC_CLIPBOARD_GUARD.contains("if (!writes || !tapping()) return refuse();"));
         assert!(ASYNC_CLIPBOARD_GUARD.contains("configurable: false"));
+        // It listens again once the page rewrites itself (apps/ui/src/test/desktop/asyncClipboardGuard.test.ts).
+        assert!(ASYNC_CLIPBOARD_GUARD.contains("proto.open = function () {"));
+        assert!(ASYNC_CLIPBOARD_GUARD.contains(r#"const writes = ["write", "writeln"];"#));
     }
 
     /// The clipboard guard is the web runner's, word for word.

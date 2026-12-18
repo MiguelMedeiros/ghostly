@@ -88,8 +88,9 @@ export async function withNostrSigner<T>(options: { bunker?: string; signal: Abo
         if (closed) throw new Error('Signer request cancelled');
         // SimplePool's own settings, with the WebSocket closed once (above).
         pool = new AbstractSimplePool({ verifyEvent, websocketImplementation: closingOnce(), maxWaitForConnection: 3_000 }); clientKey = generateSecretKey();
-        // No timeout of nostr-tools' own (30 s since 2.26): the person approves on their phone, within the wait above.
-        signer = BunkerSigner.fromBunker(clientKey, bp, { pool, skipSwitchRelays: true, timeout: 0, onauth: url => {
+        // No timeout of nostr-tools' own (30 s since 2.26, 5 minutes once the signer sends an approval page): the person
+        // approves on their phone or that page, within the wait above (the CLI's --timeout, up to an hour).
+        signer = BunkerSigner.fromBunker(clientKey, bp, { pool, skipSwitchRelays: true, timeout: 0, authTimeout: 0, onauth: url => {
           try { const u = new URL(url); if (!closed && u.protocol === 'https:' && !u.username && !u.password) options.onAuth(u.href); } catch { /* Invalid signer URL: never navigate. */ }
         } });
         await signer.sendRequest('connect', [bp.pubkey, bp.secret ?? '', options.permissions ?? 'sign_event:30078', JSON.stringify({ name: options.appName ?? 'Ghostly — optional conversation proof' })]);

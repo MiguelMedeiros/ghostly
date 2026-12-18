@@ -57,6 +57,8 @@ export class TransportSwitch {
   private actual?: PairedTransport;
   private plan: SwitchPlan | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** The policies the follower's `timer` waits for an answer to (`reconcile`): a newer choice waits its own time. */
+  private unanswered = "";
   private settled = "";
   private failed = "";
   private preparing = false;
@@ -206,7 +208,7 @@ export class TransportSwitch {
   }
   private clearPlan(): void {
     if (this.timer) clearTimeout(this.timer);
-    this.timer = null; this.plan = null; this.preparing = false; this.dialStarted = false;
+    this.timer = null; this.plan = null; this.preparing = false; this.dialStarted = false; this.unanswered = "";
   }
   /** The coordinator starts dialling the pending plan (a move back to WebRTC first waits for the old session to retire). */
   dialing(plan: SwitchPlan): void { if (this.plan === plan) this.dialStarted = true; }
@@ -308,7 +310,12 @@ export class TransportSwitch {
     const upgrade = this.isUpgrade(local, remote);
     this.options.state(undefined, upgrade ? undefined : choices[0]);
     if (this.options.key > this.options.peerKey) {
-      if (!this.timer) this.timer = setTimeout(() => {
+      // Each choice waits its own time for an answer. A newer one made while an older one waited kept the older timer:
+      // 30 s after the older choice it gave up on the older target, and the newer choice was never given up on at all.
+      if (this.timer && this.unanswered === signature) return;
+      if (this.timer) clearTimeout(this.timer);
+      this.unanswered = signature;
+      this.timer = setTimeout(() => {
         this.failed = signature; this.clearPlan();
         if (upgrade) { this.options.state(); return; }
         this.unreached(choices[0], "Your contact did not acknowledge the transport change. Retry when both peers are connected.", "Your contact did not answer");
