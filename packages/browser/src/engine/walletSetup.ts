@@ -35,23 +35,27 @@ export interface WalletSetupHost {
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /**
- * The record a profile goes on with at this version, or undefined when it is there already: what it had left, without
- * retired kinds, and the kinds the list gained since its version. No record (a new profile, or one from before the
- * setup): every default kind. A kind it does not list is never added back, so one made, removed or skipped stays so.
+ * The record a profile goes on with at version `current`, or undefined when it is there already: what it had left,
+ * without retired kinds, and the kinds the list gained since its version. No record, or one at version 0 (a new
+ * profile, or one from before the setup): every default kind. A kind the person removed (`removed`) is never added,
+ * at this version or any later one; a kind it does not list is never added back, so one made or skipped stays so.
+ * `current` and `addedIn` are this build's, except in a test of a later version.
  */
-function upgraded(record: WalletSetupRecord | undefined): WalletSetupRecord | undefined {
+export function upgraded(record: WalletSetupRecord | undefined, current = WALLET_SETUP_VERSION, addedIn = ADDED_IN): WalletSetupRecord | undefined {
   const version = record ? record.version ?? 1 : 0;
-  if (version >= WALLET_SETUP_VERSION) return undefined;
-  const added = record ? Object.entries(ADDED_IN).flatMap(([v, kinds]) => (Number(v) > version ? kinds : [])) : DEFAULT_WALLETS;
-  const left = [...new Set([...(record?.left ?? []).filter((t) => !RETIRED.includes(t)), ...added.filter((t) => DEFAULT_WALLETS.includes(t))])];
+  if (version >= current) return undefined;
+  const removed = record?.removed ?? [];
+  const added = version === 0 ? DEFAULT_WALLETS : Object.entries(addedIn).flatMap(([v, kinds]) => (Number(v) > version && Number(v) <= current ? kinds : []));
+  const left = [...new Set([...(record?.left ?? []).filter((t) => !RETIRED.includes(t)), ...added.filter((t) => DEFAULT_WALLETS.includes(t))])].filter((t) => !removed.includes(t));
   const failed = Object.fromEntries(Object.entries(record?.failed ?? {}).filter(([t]) => left.includes(t as WalletType)));
-  return { version: WALLET_SETUP_VERSION, left, ...(Object.keys(failed).length ? { failed } : {}) };
+  return { version: current, left, ...(removed.length ? { removed } : {}), ...(Object.keys(failed).length ? { failed } : {}) };
 }
 
 /**
  * The wallet setup: every profile gets its default Mainnet wallets in the background, each kind once. What is made is
- * never made again, so a wallet the person removes stays removed, and a kind the profile already has is left as it
- * is. A kind that could not be made (a server down, no network) keeps its reason for the Wallet page and is tried
+ * never made again, and a kind the person removed on Mainnet is remembered (`removed`), so it stays removed at every
+ * later start and version; a kind the profile already has is left as it is. A kind that could not be made (a server
+ * down, no network) keeps its reason for the Wallet page and is tried
  * again quietly at the next start, or when the person asks. Creating a wallet moves no money.
  */
 export class WalletSetup {
@@ -94,6 +98,22 @@ export class WalletSetup {
     if (network === SETUP_NETWORK) await this.drop(type);
   }
 
+  /**
+   * The person removed their wallet of this kind on this network. A default kind on Mainnet is remembered as removed,
+   * kept across versions, so the setup never makes it again; a profile with no record gets one (at version 0: still
+   * to be set up, without that kind).
+   */
+  async removed(type: WalletType, network: WalletNetwork): Promise<void> {
+    if (network !== SETUP_NETWORK || !DEFAULT_WALLETS.includes(type)) return;
+    const record: WalletSetupRecord = this.host.record() ?? { version: 0, left: [] };
+    if (record.removed?.includes(type)) return;
+    const { failed: before, ...rest } = record;
+    const failed = { ...before };
+    delete failed[type];
+    await this.host.save({ ...rest, left: record.left.filter((t) => t !== type), removed: [...(record.removed ?? []), type], ...(Object.keys(failed).length ? { failed } : {}) });
+    this.host.changed();
+  }
+
   /** The person does not want this kind made for them: it is not tried again. */
   async dismiss(type: WalletType): Promise<void> {
     await this.drop(type);
@@ -103,6 +123,9 @@ export class WalletSetup {
   private async work(only?: WalletType): Promise<void> {
     for (const type of [...this.host.record()?.left ?? []]) {
       if (only && type !== only) continue;
+      // Removed (or made) while this run went on: never made here.
+      const now = this.host.record();
+      if (!now?.left.includes(type) || now.removed?.includes(type)) continue;
       const offer = await this.host.offer(type);
       if (offer?.exists) { await this.drop(type); continue; }
       // Not made here yet, or it asks for something (a form, a key): it waits, and says nothing.

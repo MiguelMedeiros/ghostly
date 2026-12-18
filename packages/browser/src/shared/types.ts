@@ -1180,12 +1180,15 @@ export interface TestCoinsResult {
  */
 export interface WalletSetupRecord {
   /**
-   * The version of the default list this record was brought to (`WALLET_SETUP_VERSION`); absent: 1. A record behind it
-   * gets, once, the kinds the list gained since; a kind it no longer lists is never added back.
+   * The version of the default list this record was brought to (`WALLET_SETUP_VERSION`); absent: 1; 0: not set up yet
+   * (a record that only remembers a removal). A record behind it gets, once, the kinds the list gained since; a kind it
+   * no longer lists is never added back.
    */
   version?: number;
   /** Kinds not made yet, tried again at each start. A kind that asks for something (a form, a key) waits quietly. */
   left: WalletType[];
+  /** Default kinds whose Mainnet wallet the person removed: never made by the setup again, kept across versions. */
+  removed?: WalletType[];
   /** Why the last try failed, per kind still left. */
   failed?: Partial<Record<WalletType, string>>;
 }

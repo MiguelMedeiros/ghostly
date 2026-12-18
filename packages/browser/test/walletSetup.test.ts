@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_WALLETS, WALLET_SETUP_VERSION, WalletSetup, type WalletSetupHost } from "../src/engine/walletSetup";
+import { DEFAULT_WALLETS, WALLET_SETUP_VERSION, WalletSetup, upgraded, type WalletSetupHost } from "../src/engine/walletSetup";
 import { WALLET_SETUP_TEST_KEY, defaultWalletsAllowed } from "../src/platform/walletSetupSwitch";
 import type { WalletOffer, WalletSetupRecord, WalletType } from "../src/shared/types";
 // covers: wallet.instances.first-run
@@ -185,6 +185,64 @@ describe("a profile's default Mainnet wallets", () => {
     await setup.begin();
     expect(state.made.has("bitcoin")).toBe(false);
     expect(state.record).toEqual({ version: WALLET_SETUP_VERSION, left: [] });
+  });
+});
+
+describe("a default wallet the person removes is remembered, and never made again", () => {
+  it("no record (a profile from before the setup, or a CLI one): its Mainnet Cashu removed, USDT kept, gets Ark and Bark, never Cashu", async () => {
+    const { setup, host, state } = profile({ made: ["usdt"] });
+    await setup.removed("cashu", "mainnet");
+    expect(state.record).toEqual({ version: 0, left: [], removed: ["cashu"] });
+    await setup.begin();
+    expect(created(host)).toEqual(["arkade", "bark"]);
+    expect(state.record).toEqual({ version: WALLET_SETUP_VERSION, left: [], removed: ["cashu"] });
+    await setup.begin();
+    expect(host.create).toHaveBeenCalledTimes(2);
+  });
+
+  it("a record from the first list (no version) whose hand-made Mainnet Bark was removed gets Ark only", async () => {
+    const { setup, host, state } = profile({ record: { left: [] }, made: ["cashu", "usdt"] });
+    await setup.removed("bark", "mainnet");
+    expect(state.record).toEqual({ left: [], removed: ["bark"] });
+    await setup.begin();
+    expect(created(host)).toEqual(["arkade"]);
+    expect(state.record).toEqual({ version: WALLET_SETUP_VERSION, left: [], removed: ["bark"] });
+  });
+
+  it("a Bark removed now is not made at the next start, nor by a later list that adds Bark again", async () => {
+    const { setup, host, state } = profile();
+    await setup.begin();
+    state.made.delete("bark");
+    await setup.removed("bark", "mainnet");
+    await setup.begin();
+    expect(host.create).toHaveBeenCalledTimes(4);
+    const later = upgraded(state.record, WALLET_SETUP_VERSION + 1, { [WALLET_SETUP_VERSION + 1]: ["bark", "usdt"] });
+    expect(later).toEqual({ version: WALLET_SETUP_VERSION + 1, left: ["usdt"], removed: ["bark"] });
+  });
+
+  it("a kind left to make (it failed) and then removed by hand leaves the list, its reason too; a run makes nothing of it", async () => {
+    const { setup, host, state } = profile({ record: { version: WALLET_SETUP_VERSION, left: ["bark", "arkade"], failed: { bark: "down", arkade: "down" } } });
+    await setup.removed("bark", "mainnet");
+    expect(state.record).toEqual({ version: WALLET_SETUP_VERSION, left: ["arkade"], removed: ["bark"], failed: { arkade: "down" } });
+    await setup.run("bark");
+    expect(host.create).not.toHaveBeenCalled();
+    // A list that names a removed kind anyway: skipped all the same.
+    state.record = { version: WALLET_SETUP_VERSION, left: ["bark"], removed: ["bark"] };
+    await setup.run();
+    expect(host.create).not.toHaveBeenCalled();
+  });
+
+  it("a Testnet wallet, a Lightning card or an on-chain wallet removed writes nothing; a second removal adds nothing", async () => {
+    const { setup, state } = profile();
+    await setup.removed("cashu", "testnet");
+    await setup.removed("lightning", "mainnet");
+    await setup.removed("bitcoin", "mainnet");
+    expect(state.record).toBeUndefined();
+    await setup.removed("usdt", "mainnet");
+    const saves = state.saves;
+    await setup.removed("usdt", "mainnet");
+    expect(state.saves).toBe(saves);
+    expect(state.record).toEqual({ version: 0, left: [], removed: ["usdt"] });
   });
 });
 

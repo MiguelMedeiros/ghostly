@@ -715,8 +715,8 @@ export class WalletOps {
 
   /**
    * The wallet setup, where the app runs it (`NodeOptions.defaultWallets`): a profile is brought to the current default
-   * list once, then what is left is made. Where the app does not run it (the CLI, under test) the record is never
-   * written, so nothing changes for that profile.
+   * list once, then what is left is made. Where the app does not run it (the CLI, under test) nothing is made, and the
+   * record is written only to remember a removed default wallet (`walletRemove`).
    */
   async startWalletSetup(): Promise<void> {
     const option = this.node.options.defaultWallets;
@@ -1069,6 +1069,8 @@ export class WalletOps {
     } finally {
       await this.node.refreshWallet();
     }
+    // A default Mainnet kind removed is never made again by the setup (`WalletSetup.removed`), wherever it runs.
+    await this.walletSetup.removed(type, network);
     // Another Lightning card of the network still takes what the chats accept on it.
     if (!this.walletView.wallets?.some((w) => w.type === type && w.network === network)) await this.forgetChatNetwork(type as PaymentMethodName, network);
     // Its backup reminder goes with it: another wallet of the kind has its own phrase, and asks again.

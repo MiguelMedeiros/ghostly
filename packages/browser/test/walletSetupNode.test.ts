@@ -72,6 +72,7 @@ describe("a profile's default Mainnet wallets, made by themselves", () => {
     expect(backupDue(view.backupReminders, view.wallets, Date.now())).toEqual([]);
 
     await first.node.walletRemove({ type: "usdt", network: "mainnet" });
+    expect(first.node["settings"].walletSetup).toEqual({ version: WALLET_SETUP_VERSION, left: [], removed: ["usdt"] });
     await first.node.shutdown();
     const again = peer({ defaultWallets: true });
     const create = vi.spyOn(again.node, "walletCreate");
@@ -162,6 +163,50 @@ describe("a profile's default Mainnet wallets, made by themselves", () => {
     const { node } = peer();
     await node.start();
     await node.updateSettings({ settings: { walletSetup: { version: WALLET_SETUP_VERSION, left: ["cashu"] } } });
+    expect(node["settings"].walletSetup).toBeUndefined();
+  });
+});
+
+describe("a default Mainnet wallet removed is remembered, and the setup never makes it again", () => {
+  it("a profile with no record (made where the setup does not run) removes its Mainnet Cashu, keeps USDT: the app makes Ark and Bark, never Cashu", async () => {
+    const cli = peer();
+    await cli.node.start();
+    await cli.node.walletCreate({ type: "cashu", network: "mainnet" });
+    await cli.node.walletCreate({ type: "usdt", network: "mainnet" });
+    await cli.node.walletRemove({ type: "cashu", network: "mainnet" });
+    expect(cli.node["settings"].walletSetup).toEqual({ version: 0, left: [], removed: ["cashu"] });
+    await cli.node.shutdown();
+
+    const app = peer({ defaultWallets: true });
+    const create = vi.spyOn(app.node, "walletCreate");
+    await app.node.start();
+    await vi.waitFor(() => expect(app.node["settings"].walletSetup).toEqual({ version: WALLET_SETUP_VERSION, left: [], removed: ["cashu"] }));
+    expect(create.mock.calls.map(([params]) => params.type)).toEqual(["arkade", "bark"]);
+    expect(app.wallets()).not.toContain("cashu:mainnet");
+  });
+
+  it("a profile set up by the first list whose hand-made Mainnet Bark was removed gets Ark only, never Bark again", async () => {
+    await db.putSettings({ online: false, nick: "", relays: [], iceServers: [], mints: [DEFAULT_MINTS[0]], mintsInitialized: true, walletSetup: { left: [] } });
+    const cli = peer();
+    await cli.node.start();
+    await cli.node.walletCreate({ type: "bark", network: "mainnet" });
+    await cli.node.walletRemove({ type: "bark", network: "mainnet" });
+    expect(cli.node["settings"].walletSetup).toEqual({ left: [], removed: ["bark"] });
+    await cli.node.shutdown();
+
+    const app = peer({ defaultWallets: true });
+    const create = vi.spyOn(app.node, "walletCreate");
+    await app.node.start();
+    await vi.waitFor(() => expect(app.node["settings"].walletSetup).toEqual({ version: WALLET_SETUP_VERSION, left: [], removed: ["bark"] }));
+    expect(create.mock.calls.map(([params]) => params.type)).toEqual(["arkade"]);
+    expect(app.wallets()).not.toContain("bark:mainnet");
+  });
+
+  it("a Testnet wallet removed is not remembered: the record stays as it was", async () => {
+    const { node } = peer();
+    await node.start();
+    await node.walletCreate({ type: "usdt", network: "testnet" });
+    await node.walletRemove({ type: "usdt", network: "testnet" });
     expect(node["settings"].walletSetup).toBeUndefined();
   });
 });
