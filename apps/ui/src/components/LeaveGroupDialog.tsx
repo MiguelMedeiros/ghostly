@@ -78,8 +78,8 @@ export function LeaveGroupDialog({ group, onClose, onConfirm, returnFocus, forge
         {/* A private group's link works from the admin's app: the one shared so far stops working with the role. */}
         {group.entryLink && !community && <> {withName(t("group.link.endsOnHandover", { name: NAME }), successorName)}</>}</p>}
       {/* My deletes for everyone no member took yet go with the group's record: the members keep those messages.
-          Said, not refused: Leave stays on. */}
-      {!!group.removalsPending && <p data-testid="group-leave-removals">{t("group.leave.removalsPending", { count: group.removalsPending })}</p>}
+          Said, not refused: Leave stays on. With nobody else left, no one keeps them. */}
+      {others.length > 0 && !!group.removalsPending && <p data-testid="group-leave-removals">{t("group.leave.removalsPending", { count: group.removalsPending })}</p>}
       {unsaid && <Notice tone="warning" className="text-sm" testId="leave-unsaid" title={t("group.leave.blockedCommunity")} next={t("group.leave.unsaidNext")} />}
       {blocked && <Notice tone={community ? "wait" : "error"} className="text-sm" testId="leave-blocked" title={community ? t("group.leave.blockedCommunity") : t("group.leave.blocked")} next={t(blockedNext)} />}
     </div>

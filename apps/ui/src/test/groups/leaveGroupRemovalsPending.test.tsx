@@ -34,4 +34,9 @@ describe("Leave group with my deletes for everyone not said yet", () => {
     renderApp(<LeaveGroupDialog group={groupView({ status: "active", name: "Club", members })} onClose={() => {}} onConfirm={async () => {}} />);
     expect(screen.queryByTestId("group-leave-removals")).not.toBeInTheDocument();
   });
+
+  it("says nothing of them when I am the last one in: no member is left to keep the message", () => {
+    renderApp(<LeaveGroupDialog group={groupView({ status: "active", name: "Club", members: [members[0]], removalsPending: 2 })} onClose={() => {}} onConfirm={async () => {}} />);
+    expect(screen.queryByTestId("group-leave-removals")).not.toBeInTheDocument();
+  });
 });

@@ -26,6 +26,11 @@ export interface Removal {
    * takes it; absent (also in a removal kept before this flag) counts as reached.
    */
   reached?: false;
+  /**
+   * A community's, not reached yet: the id of my frame that carries it (`Communities.sendEdit`). A member's catch-up
+   * after a restart takes that frame, and only this says which removal it carried.
+   */
+  frame?: string;
 }
 
 /** Removals a chat keeps: as many as the ids it remembers deleting. */

@@ -514,6 +514,8 @@ export class Communities {
   private readonly frames = new FramesTaken((groupId, key) => this.frameTaken?.(groupId, key));
   /** Told of each of my frames an edge took (`Groups.frameTaken`). */
   frameTaken?: (groupId: string, key: string) => void;
+  /** Told of the frame each edit of mine went in (`Groups.editCarried`). */
+  editCarried?: (groupId: string, frame: string, key: string) => void;
   private readonly carriers = new Map<string, string>();
   /** The lines of each history among the messages of their moment (`GroupLineOrder`). */
   private readonly lineOrder: GroupLineOrder;
@@ -960,6 +962,7 @@ export class Communities {
     const result = await live.session.sendEdit({ id: edit.id, v: edit.e, ts: edit.ts, text: edit.m, mentions: edit.k, ...(edit.sc && { card: edit.sc }), ...(edit.rm && { remove: true }) }, this.host.myNick?.(), this.now());
     if ("error" in result) return result.error;
     this.carry(groupId, result.id, editKey(edit.id, edit.e));
+    this.editCarried?.(groupId, result.id, editKey(edit.id, edit.e));
     return null;
   }
 

@@ -1213,6 +1213,7 @@ export class Groups {
     this.meshCalls = new GroupMeshCalls(host, () => this.now());
     this.communities.calls = this.meshCalls;
     this.communities.frameTaken = (groupId, key) => this.frameTaken(groupId, key);
+    this.communities.editCarried = (groupId, frame, key) => this.editCarried(groupId, frame, key);
     // Rows placed again: the "@"s `MentionsBack` keeps may no longer go newest first.
     const placedAgain = host.placeAgain && (async (linkId: string, ids: readonly string[]) => {
       try { await host.placeAgain!(linkId, ids); } finally { forgetMentions(this.marks, linkId.slice(MESSAGE_LINK("").length)); }
@@ -1471,14 +1472,25 @@ export class Groups {
     return this.removals(groupId).filter(r => r.pending || r.reached === false).length;
   }
 
-  /** My frame `key` was taken by an edge: a removal of mine it carries reached the group, and is no longer counted. */
+  /**
+   * My frame `key` was taken by an edge: a removal of mine it carries reached the group, and is no longer counted. `key`
+   * is its `editKey`, or (a community's, after a restart forgot what the frame carried) the frame's id (`Removal.frame`).
+   */
   private frameTaken(groupId: string, key: string): void {
-    const group = this.record(groupId), removal = group?.removals?.find(r => r.reached === false && editKey(r.id, r.e) === key);
+    const group = this.record(groupId), removal = group?.removals?.find(r => r.reached === false && (editKey(r.id, r.e) === key || r.frame === key));
     if (!group || !removal) return;
-    const { reached: _reached, ...reached } = removal;
+    const { reached: _reached, frame: _frame, ...reached } = removal;
     group.removals = group.removals!.map(r => r === removal ? reached : r);
     this.saveSoon(group);
     this.host.emit(undefined, groupId);
+  }
+
+  /** A community's edit of mine went in my frame `frame`: a removal not reached yet keeps that id, across restarts. */
+  private editCarried(groupId: string, frame: string, key: string): void {
+    const group = this.record(groupId), removal = group?.removals?.find(r => r.reached === false && editKey(r.id, r.e) === key);
+    if (!group || !removal || removal.frame === frame) return;
+    group.removals = group.removals!.map(r => r === removal ? { ...removal, frame } : r);
+    this.saveSoon(group);
   }
 
   /** Whether the group's pin names a message its author deleted for everyone (shown as unpinned: `pinned`). */
