@@ -19,6 +19,17 @@ import { dropDevicesDatabase, putDeviceRecord } from "./helpers/deviceRecord";
 import { FakeTurnNetwork } from "./helpers/turnNetwork";
 // covers: devices.enroll, devices.enroll.session
 
+/** Runs once the real read of the device's identity, or the real making of its key, is done: a test cancels there. */
+const after = vi.hoisted(() => ({ identity: null as (() => void) | null, key: null as (() => void) | null }));
+vi.mock("../src/devices/setup", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../src/devices/setup")>();
+  return { ...real, deviceIdentity: async (...args: Parameters<typeof real.deviceIdentity>) => { const got = await real.deviceIdentity(...args); after.identity?.(); return got; } };
+});
+vi.mock("../src/devices/signingKey", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../src/devices/signingKey")>();
+  return { ...real, createDeviceSigningKey: async (...args: Parameters<typeof real.createDeviceSigningKey>) => { const got = await real.createDeviceSigningKey(...args); after.key?.(); return got; } };
+});
+
 /*
  * Adding a device (WISP 06 § Adding a device), as the two state machines run it over a one-time session: here a pair
  * of pipes that authenticates as a paired session does (the inviter takes the first joiner's key and refuses any
@@ -185,7 +196,7 @@ beforeEach(async () => {
   network = new FakeTurnNetwork();
   pipe = new Pipe();
 });
-afterEach(async () => { await closeDevicesDb(); await closeDeviceKeysDb(); });
+afterEach(async () => { after.identity = null; after.key = null; await closeDevicesDb(); await closeDeviceKeysDb(); });
 
 describe("adding a device", () => {
   it("a single profile and a new device: the same digits, a standby that finished, and a turn record that lists both", async () => {
@@ -475,14 +486,21 @@ describe("refusals", () => {
     const starting = a.start();
     await a.cancel();
     expect(await starting).toMatchObject({ step: "failed", reason: "cancelled" });
-    // A profile with no device set yet: the cancel lands while its turn address is read, after the key was made.
-    const late: EnrollInviter = new EnrollInviter({
+    // A profile with no device set yet: the cancel lands while its seed is read, after the key was made; it reads no turn.
+    const seeded: EnrollInviter = new EnrollInviter({
       profile: C, network, open: pipe.openInviter, name: "MacBook", sleep: noSleep, timing: quick, forceSeed: true,
-      didSeed: async () => { void late.cancel(); return didSeed; },
+      didSeed: async () => { void seeded.cancel(); return didSeed; },
     });
+    expect(await seeded.start()).toMatchObject({ step: "failed", reason: "cancelled" });
+    expect(network.reads()).toBe(0);
+    // Or while its turn address is read.
+    const late = new EnrollInviter({ profile: C, network, open: pipe.openInviter, didSeed: async () => didSeed, name: "MacBook", sleep: noSleep, timing: quick, forceSeed: true });
+    network.afterRead = () => { void late.cancel(); };
     expect(await late.start()).toMatchObject({ step: "failed", reason: "cancelled" });
+    expect(network.reads()).toBe(1);
     expect(pipe.inviter).toBeNull();
     expect(a.current()).toMatchObject({ step: "failed", reason: "cancelled" });
+    expect(seeded.current()).toMatchObject({ step: "failed", reason: "cancelled" });
     expect(late.current()).toMatchObject({ step: "failed", reason: "cancelled" });
   });
 
@@ -496,6 +514,29 @@ describe("refusals", () => {
     expect(await starting).toMatchObject({ step: "failed", reason: "cancelled" });
     expect(pipe.joiners).toHaveLength(0);
     expect(await loadDeviceSigningKey(B)).toBeNull();
+    expect(b.current()).toMatchObject({ step: "failed", reason: "cancelled" });
+    await a.cancel();
+  });
+
+  it("an active device's inviter cancelled while it reads its own identity opens no link and shows no code", async () => {
+    const first = inviter(), b = joiner();
+    await toDigits(first, b); await first.confirm(true); await until(() => first.ended && b.ended);
+    pipe = new Pipe();
+    const a = inviter();
+    after.identity = () => { void a.cancel(); };
+    expect(await a.start()).toMatchObject({ step: "failed", reason: "cancelled" });
+    expect(pipe.inviter).toBeNull();
+    expect(a.current()).toMatchObject({ step: "failed", reason: "cancelled" });
+  });
+
+  it("a joiner cancelled while it makes its key opens no link", async () => {
+    const a = inviter();
+    const waiting = await a.start();
+    if (waiting.step !== "waiting") throw new Error("no code");
+    const b = joiner();
+    after.key = () => { void b.cancel(); };
+    expect(await b.start(waiting.code)).toMatchObject({ step: "failed", reason: "cancelled" });
+    expect(pipe.joiners).toHaveLength(0);
     expect(b.current()).toMatchObject({ step: "failed", reason: "cancelled" });
     await a.cancel();
   });
