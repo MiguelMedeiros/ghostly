@@ -391,6 +391,42 @@ describe("my message in a private group deleted for everyone", () => {
     await node.forgetQuotesOf(row);
     expect(await texts()).toEqual({ record: false, live: false, next: 1 });
   }, 30_000);
+
+  /*
+   * Said with nobody online, the removal is handed to the group at once and no member takes it: leaving the group then
+   * would drop it with the group's record, and the members keep the message. The group's view counts it (what Leave
+   * group says), across a restart too, until an edge takes it.
+   */
+  it("is counted in the group's view while no member took it, across a restart, and not once one did", async () => {
+    const { node, groupId, session, members: [away] } = await adminOf(["away"]);
+    const chat = `group:${groupId}`;
+    const { messageId } = await node.sendGroupMessage({ groupId, text: "oops" }) as { messageId: string };
+    const shown = (on: GhostlyNode) => on.getState().groups.find(g => g.id === groupId)?.removalsPending;
+    expect(shown(node)).toBeUndefined();
+    expect(await node.removeMessage({ linkId: chat, messageId })).toMatchObject({ error: null });
+    await vi.waitFor(() => expect(shown(node)).toBe(1));
+
+    await node.shutdown();
+    nodes.splice(nodes.indexOf(node), 1);
+    const transport = { publish: vi.fn(async () => {}), resolve: vi.fn(async () => null), describe: () => ({ protocol: "in-process", relays: [] }) };
+    const again = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() } as never, { transport, automaticWallets: false });
+    nodes.push(again);
+    await again.start();
+    expect(shown(again)).toBe(1);
+
+    // The member comes up, its sync holding nothing of mine, and is handed the removal: it reached the group.
+    const inner = again as unknown as Inner, live = await startedEdge(() => [...inner.links.values()].find(l => l.stored.id === away.linkId));
+    const wire = { open: false, groups: true };
+    standIn(live.link, wire, []);
+    const events = (live.link as unknown as { options: { events: EdgeEvents } }).options.events;
+    wire.open = true;
+    events.onDataLinkState("open");
+    events.onGroupsSupport(true);
+    await settle();
+    const top = inner.groups.sessions.get(groupId) ?? session;
+    await events.onGroupFrame({ t: "group-sync", g: groupId, e: top.epoch, h: commitHash(top.top), have: {}, secrets: [], mt: "" });
+    await vi.waitFor(() => expect(shown(again)).toBeUndefined());
+  }, 30_000);
 });
 
 describe("a hub and an edge to someone out of the roster", () => {
