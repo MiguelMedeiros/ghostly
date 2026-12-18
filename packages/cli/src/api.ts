@@ -2,9 +2,9 @@ import { AWAITING_PEER_MS, COMMUNITY_LIMITS, DHT_EDIT_FITS, DHT_PACKET_BUDGET, D
 import type { EngineState, GroupView, LinkView, Settings, StoredMessage } from "@ghostly/browser/shared/types";
 import { iceServerProblem, iceServerSetting } from "@ghostly/browser/shared/ice";
 import { shownAddress } from "@ghostly/browser/shared/shownAddress";
-import { DEFAULT_HYPERDHT_RELAY } from "@ghostly/browser/shared/hyperdhtRelay";
+import { DEFAULT_HYPERDHT_RELAY, hyperdhtRelayProblem } from "@ghostly/browser/shared/hyperdhtRelay";
 import { groupPayLineId, groupPayNoteId } from "@ghostly/browser/shared/groupPayNotes";
-import { DEFAULT_IROH_RELAYS } from "@ghostly/browser/platform/irohWeb";
+import { DEFAULT_IROH_RELAYS, irohRelayProblem } from "@ghostly/browser/platform/irohWeb";
 import { FORWARD_MESSAGES, FORWARD_TARGETS } from "@ghostly/browser/engine/forwards";
 import { checkGuardedSize, findSecret, guardText, secretWords } from "./secretGuard";
 import { DESTRUCTIVE_CALLS, ENGINE_METHODS, ENGINE_PARAMS, ENGINE_READS, READ_PARAMS, SECRET_RESULTS, engineParamsProblem, engineTakesLine, hideSecretFields } from "./engineMethods";
@@ -131,6 +131,25 @@ function relayRefused(error: unknown, patch: Record<string, unknown>): unknown {
   // The address the engine names, as given, without its credentials (`shownRelay`).
   const said = error.message.replace(/^(.*? relay address: )([\s\S]+)$/, (_, words: string, address: string) => words + shownRelay(address));
   return new CliError("bad_request", `${keys.join(", ") || "relays"}: ${said.replace(/^Enter /, "give ").replace(/^(Not|Use) /, (word) => word.toLowerCase())}`);
+}
+
+/**
+ * The relay of a `relays`, `irohRelays` or `hyperdhtRelay` value given with a user or a password in it. The engine
+ * refuses an Iroh or HyperDHT one as "not a relay address", naming it without them: an address it then takes (bug hunt,
+ * 2026-12-18). So one of those counts only when it is right without them; else the engine's words say what is wrong.
+ */
+function relayWithLogin(key: string, value: unknown): string | undefined {
+  const problem = key === "irohRelays" ? irohRelayProblem : key === "hyperdhtRelay" ? hyperdhtRelayProblem : () => null;
+  const given = key === "hyperdhtRelay" ? [value as string].filter(Boolean) : key === "relays" || key === "irohRelays" ? value as string[] : [];
+  return given.find((relay) => {
+    try {
+      const url = new URL(relay.trim());
+      if (!url.username && !url.password) return false;
+      url.username = "";
+      url.password = "";
+      return problem(url.href) === null;
+    } catch { return false; }
+  });
 }
 
 // ---------- chat names ----------
@@ -597,8 +616,8 @@ const METHODS: Record<string, Method> = {
       if (unread !== undefined) throw relayRefused(new Error(relayUrlProblem(unread) ?? ""), { relays: value });
       // Nor one with a user or password in it: the engine keeps it as `normalizeRelayUrl` spells it, without them, unsaid,
       // so a relay that needs them was asked without them. Refused as the app's Settings refuses it.
-      const login = key === "relays" ? (value as string[]).find((relay) => { try { const url = new URL(relay.trim()); return !!(url.username || url.password); } catch { return false; } }) : undefined;
-      if (login !== undefined) throw new CliError("bad_request", `relays: leave the user and password out of the address: ${shownRelay(login.trim())}`);
+      const login = relayWithLogin(key, value);
+      if (login !== undefined) throw new CliError("bad_request", `${key}: leave the user and password out of the address: ${shownRelay(login.trim())}`);
       // No more than the device record's copy of the settings holds, counted as the engine keeps them (each once).
       if (key === "relays" && new Set((value as string[]).map(normalizeRelayUrl).filter((relay) => relay !== null)).size > MAX_PKARR_RELAYS) {
         throw relayRefused(new Error(`Use at most ${MAX_PKARR_RELAYS} Pkarr relays`), { relays: value });
