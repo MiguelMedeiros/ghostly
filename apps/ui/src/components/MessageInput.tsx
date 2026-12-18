@@ -164,6 +164,14 @@ const PROGRESS_EVERY_MS = 250;
 /** The pause in the typing after which the draft is written (and the secret guard reads it). */
 const DRAFT_SAVE_PAUSE = 400;
 
+/** What could not go: each message's words, with the members it named. */
+type Failed = { words: string; named: GroupMention[] }[];
+/**
+ * The composers showing each draft, the last mounted taking back what a composer of that chat left behind could not
+ * send: the chat opened again meanwhile, its field holds the draft and writes it over the stored one.
+ */
+const takers = new Map<string, ((failed: Failed) => void)[]>();
+
 /** The same file on disk, picked again: a picker gives a new File each time. */
 
 /**
@@ -513,11 +521,12 @@ export function MessageInput({
 
   /**
    * What could not go comes back to the field, before what is typed there now: the failed words, then those that waited
-   * behind them. Nothing is dropped. With the chat left meanwhile, it is its draft that gets them. With an edit open, the
-   * field holds the edit: they go to the draft set aside (and to storage, as the chat may be left before the edit ends).
-   * The members each named come back with them, in their places, and so do those picked in what is there now.
+   * behind them. Nothing is dropped. With the chat left meanwhile, the composer it was opened again in gets them, or
+   * else its draft. With an edit open, the field holds the edit: they go to the draft set aside (and to storage, as the
+   * chat may be left before the edit ends). The members each named come back with them, in their places, and so do
+   * those picked in what is there now.
    */
-  const giveBack = (failed: { words: string; named: GroupMention[] }[]) => {
+  const giveBack = (failed: Failed) => {
     const back = (now: string, kept: ChosenMention[]) => {
       const parts = [...failed, { words: now, named: [] }].filter((part) => part.words.trim());
       const picks: ChosenMention[] = [];
@@ -548,9 +557,21 @@ export function MessageInput({
     }
     const id = draftIdRef.current;
     if (!id) return;
+    const taker = takers.get(id)?.slice(-1)[0];
+    if (taker) { taker(failed); return; }
     const { text: words, picks } = back(getSessionDraft(id), getSessionDraftMentions(id));
     setSessionDraft(id, words, picks);
   };
+  const giveBackRef = useRef(giveBack); giveBackRef.current = giveBack;
+  useEffect(() => {
+    if (!draftId) return;
+    const take = (failed: Failed) => giveBackRef.current(failed);
+    takers.set(draftId, [...takers.get(draftId) ?? [], take]);
+    return () => {
+      const rest = (takers.get(draftId) ?? []).filter((other) => other !== take);
+      if (rest.length) takers.set(draftId, rest); else takers.delete(draftId);
+    };
+  }, [draftId]);
 
   /**
    * The messages waiting, one after the other. It goes on after the chat is left (the component is keyed by chat), so
@@ -573,7 +594,8 @@ export function MessageInput({
         if (err) {
           // A translation comes back as the draft it was made from: sent from the field again, it would go as plain text.
           const failed = outbox.current.splice(0).map((o) => o.translated ? { words: o.translated.original, named: o.originalNamed ?? [] } : { words: o.words, named: o.named });
-          if (mounted.current) showToast(err);
+          // Its card too: on the composer showing the chat now, or on the next one.
+          if (mounted.current) showToast(err); else if (draftIdRef.current) sayInChat(draftIdRef.current, err);
           giveBack(failed);
           return;
         }
@@ -1338,8 +1360,9 @@ export function MessageInput({
             onMouseDown={(e) => e.preventDefault()} onClick={() => guardThen(() => drafting.start(text, picker.compose(text)))} disabled={disabled}
             className="composer-icon-button shrink-0"><TranslateIcon /></button>
         )}
-        {/* Send button; the mic while there is nothing to send, as in WhatsApp */}
-        {onSendFile && canRecord && (recording || !text.trim()) ? (
+        {/* Send button; the mic while there is nothing to send, as in WhatsApp. Not while editing: an edit is text only, so an emptied
+            one keeps Send (disabled). Before, the mic took its place and sent a new voice message beside the edit. */}
+        {onSendFile && canRecord && (recording || (!text.trim() && !edit)) ? (
           <VoiceRecorderButton
             onSend={(file, voice) => onSendFile(file, voice)}
             unavailable={fileUnavailable}

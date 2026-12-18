@@ -107,6 +107,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["Listener released for another chat. Open this chat to restore it; your messages and transport identity are saved.", "packages/browser/src/engine/transportOps.ts"],
   ["Native adapter could not start. Reopen this chat to retry.", "packages/browser/src/engine/transportOps.ts"],
   ["Transport unavailable", "packages/browser/src/engine/transportOps.ts", "throw new Error(\"Transport unavailable\")"],
+  ["Transport unavailable in this runtime", `${CORE}/ghostlink.ts`, "throw new Error(\"Transport unavailable in this runtime\")"],
   ["At most 64 items can wait for this contact. Wait until some are picked up.", `${BROWSER}/engine/hold.ts`, " items can wait for this contact. Wait until some are picked up."],
   ["Items waiting for this contact would exceed 64 MB. Wait until some are picked up.", `${BROWSER}/engine/hold.ts`, "Items waiting for this contact would exceed ${"],
   ["Message exceeds 16384 UTF-8 bytes.", "packages/browser/src/engine/chatOps.ts", "Message exceeds ${LIMITS.maxChatMessageBytes} UTF-8 bytes."],
@@ -181,6 +182,7 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["Your contact needs an updated Ghostly for calls", `${CORE}/ghostlink.ts`],
   ["Calls are not available in this app", `${CORE}/ghostlink.ts`],
   ["You blocked this contact. Unblock them to call", `${BROWSER}/engine/stateSnapshot.ts`],
+  ["You blocked this contact. Unblock them to receive it", `${BROWSER}/engine/fileDesk.ts`],
   ["All native connection slots are in use. This chat takes one once a chat live over one has been quiet for 2 minutes. Disconnect a native connection in another chat to free one now.", "packages/browser/src/engine/transportOps.ts"],
   ["Could not reach the HyperDHT relay", `${BROWSER}/platform/hyperdhtRelay.ts`],
   ["The HyperDHT relay did not answer", `${BROWSER}/platform/hyperdhtRelay.ts`],
@@ -630,6 +632,31 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["This profile's data was cleared", `${BROWSER}/engine/identities.ts`],
   ["Unknown kind of identity", `${BROWSER}/engine/identities.ts`],
   ["Choose between 1 and 365 days", `${BROWSER}/engine/identities.ts`, "`Choose between 1 and ${p.validity.maxDays} days`"],
+  // The Nostr cards' own refusals: Post, Update profile, Follow and Unfollow, a load that failed.
+  ["Publishing on Nostr is off. Turn it on in Identities → Nostr first.", `${BROWSER}/engine/nostrSocial.ts`],
+  ["No Nostr identity with this key in your profile", `${BROWSER}/engine/nostrSocial.ts`],
+  ["This contact has not shared a verified Nostr identity with this key", `${BROWSER}/engine/nostrSocial.ts`],
+  ["No relay answered; publishing now could replace what you published elsewhere", `${BROWSER}/engine/nostrSocial.ts`],
+  ["That is your own key", `${BROWSER}/engine/nostrSocial.ts`],
+  ["That is not a Nostr public key", `${BROWSER}/engine/nostrSocial.ts`],
+  ["That is not a Nostr note", `${BROWSER}/engine/nostrSocial.ts`],
+  ["This draft is too old. Start again.", `${BROWSER}/engine/nostrSocial.ts`],
+  ["The signer did not return a valid signed event", `${BROWSER}/engine/nostrSocial.ts`],
+  ["Your signer holds a different key than this identity", `${BROWSER}/engine/nostrSocial.ts`, "\"Your signer holds a different key than this identity\""],
+  ["The signer changed the event; nothing was published", `${BROWSER}/engine/nostrSocial.ts`],
+  ["No relay accepted it: wss://relay.example: blocked: rate-limited", `${BROWSER}/engine/nostrSocial.ts`, "`No relay accepted it: ${"],
+  ["Write something to post", `${BROWSER}/nostr/social.ts`],
+  ["A note is at most 4000 characters", `${BROWSER}/nostr/social.ts`, "`A note is at most ${MAX_NOTE_LENGTH} characters`"],
+  ["Already followed", `${BROWSER}/nostr/social.ts`],
+  ["Not followed", `${BROWSER}/nostr/social.ts`],
+  ["At most 2000 follows", `${BROWSER}/nostr/social.ts`, "`At most ${MAX_FOLLOWS} follows`"],
+  ["The handle is not valid", `${BROWSER}/nostr/social.ts`, "\"The handle\""],
+  ["The name is not valid", `${BROWSER}/nostr/social.ts`, "\"The name\""],
+  ["The bio is not valid", `${BROWSER}/nostr/social.ts`, "\"The bio\""],
+  ["The picture address (https://…) is not valid", `${BROWSER}/nostr/social.ts`, "\"The picture address (https://…)\""],
+  ["The NIP-05 address (name@domain) is not valid", `${BROWSER}/nostr/social.ts`, "\"The NIP-05 address (name@domain)\""],
+  ["The website (https://…) is not valid", `${BROWSER}/nostr/social.ts`, "\"The website (https://…)\""],
+  ["The profile is too long", `${BROWSER}/nostr/social.ts`],
   // What the Add dialog's field refuses (agents#2222).
   ["Enter a domain name, like example.com", `${CORE}/domainProofs.ts`],
   ["Enter only the domain name, without a path or port", `${CORE}/domainProofs.ts`],
@@ -702,9 +729,11 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   [`Use a shorter relay address: wss://${"a".repeat(32)}…`, `${BROWSER}/shared/hyperdhtRelay.ts`, "Use a shorter relay address: ${shownAddress(url)}"],
   [`Use a shorter relay address: https://${"a".repeat(32)}…`, `${BROWSER}/platform/irohWeb.ts`, "Use a shorter relay address: ${shownAddress(value)}"],
   ["Use a shorter relay address: https://…", `${BROWSER}/platform/irohWeb.ts`, "Use a shorter relay address: ${shownAddress(value)}"],
+  [`Use a shorter relay address: https://push.example.org/${"a".repeat(15)}…`, `${BROWSER}/shared/pushRelay.ts`, "Use a shorter relay address: ${shownAddress(url)}"],
   ["Enter a relay address (https://…)", `${BROWSER}/shared/pushRelay.ts`],
   ["Leave the user and password out of the address", `${BROWSER}/shared/pushRelay.ts`],
   ["Use at most five Iroh relays", `${BROWSER}/engine/node.ts`],
+  ["Use at most 16 Pkarr relays", `${BROWSER}/engine/node.ts`, "Use at most ${MAX_PKARR_RELAYS} Pkarr relays"],
   ["Enter the TURN server address", `${BROWSER}/shared/ice.ts`],
   ["“https://turn.example.org” is not a TURN or STUN address (turn:host:port)", `${BROWSER}/shared/ice.ts`, "” is not a TURN or STUN address (turn:host:port)"],
   ["A TURN server needs its username and credential", `${BROWSER}/shared/ice.ts`],
@@ -796,6 +825,10 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["Your server did not let Ghostly delete its record.", `${BROWSER}/proofs/atproto/oauth.ts`],
   ["Provider keys could not be fetched: Failed to fetch", `${BROWSER}/proofs/oidc/jwks.ts`, "`Provider keys could not be fetched: ${"],
   ["Provider keys unavailable (503)", `${BROWSER}/proofs/oidc/jwks.ts`, "`Provider keys unavailable (${response.status})`"],
+  // The person's own sign-in refused for its time while this device's clock is that far off.
+  ["This device's clock is about 6 minutes fast. Set its date and time right, then sign in again.", `${BROWSER}/proofs/providers/oidc.ts`, "`This device's clock is about ${amount} ${seconds > 0 ? \"fast\" : \"slow\"}. Set its date and time right, then sign in again.`"],
+  ["This device's clock is about 3 hours slow. Set its date and time right, then sign in again.", `${BROWSER}/proofs/providers/oidc.ts`, "`${Math.round(minutes / 60)} hours`"],
+  ["This device's clock is about 2 days fast. Set its date and time right, then sign in again.", `${BROWSER}/proofs/providers/oidc.ts`, "`${Math.round(minutes / 1440)} days`"],
   // Add's sign-in and signer steps, and the public DID's listing: a blocked pop-up, another account, a mistyped bunker link.
   ["Allow pop-ups for Ghostly to sign in.", `${BROWSER}/proofs/atproto/popup.ts`],
   ["Sign-in returned to an unexpected address.", `${BROWSER}/proofs/oidc/flow.ts`],
@@ -834,6 +867,13 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["companion-bad-name: Device name must be 64 characters or fewer.", `${BROWSER}/engine/companionPeer.ts`],
   ["companion-self-key: Cannot pair this device with its own companion key.", `${BROWSER}/engine/companionPeer.ts`],
   ["companion-roster-full: A companion roster holds at most 5 devices.",`${BROWSER}/engine/companionPeer.ts`, "`companion-roster-full: A companion roster holds at most ${COMPANION_SYNC_LIMITS.maxDevices} devices.`"],
+  // Companion sync's other codes: its saved settings, a device no longer paired, and one not read by name.
+  ["companion-not-initialized: Companion sync is not configured on this profile.", `${BROWSER}/engine/companionPeer.ts`],
+  ["companion-not-found: No enrolled companion device matching Home Pi.", `${BROWSER}/engine/companionPeer.ts`, "companion-not-found: No enrolled companion device matching ${options.device}."],
+  ["companion-storeUnavailable: Could not read the saved companion sync settings; nothing was changed. Try again.", `${BROWSER}/engine/companionPeer.ts`, "Could not read the saved companion sync settings; nothing was changed. Try again."],
+  ["companion-corrupt: Corrupt companion store: invalid role", `${BROWSER}/engine/companionPeer.ts`, "Corrupt companion store: invalid role"],
+  ["companion-unsupportedVersion: Unsupported companion store version", `${BROWSER}/engine/companionPeer.ts`, "Unsupported companion store version"],
+  ["companion-bad-role: Role must be client or companion.", `${BROWSER}/engine/companionPeer.ts`],
 ];
 
 const translators = Object.fromEntries(LANGUAGES.map((l) => [l, translateWith(LOCALES[l], l)]));
@@ -1000,6 +1040,16 @@ describe("errors in the app's language", () => {
     expect(problemText(new Error(v5), t)).toEqual({ tone: "error", title: t("errors.proof.pgpKeyVersion", { version: "5" }), next: t("errors.proof.pgpKeyVersionNext") });
   });
 
+  it.each(LANGUAGES)("an own sign-in proof refused because this device's clock is off says so, which way and about how far in %s, and to set it right", (language) => {
+    const t = translators[language];
+    const raw = (amount: string, way: string) => `This device's clock is about ${amount} ${way}. Set its date and time right, then sign in again.`;
+    expect(problemText(new Error(raw("6 minutes", "fast")), t)).toEqual({ tone: "error", title: t("errors.proof.oidcClockFast", { off: t("connection.duration.minutes", { n: 6 }) }), next: t("errors.proof.oidcClockNext") });
+    expect(problemText(new Error(raw("3 hours", "slow")), t)).toEqual({ tone: "error", title: t("errors.proof.oidcClockSlow", { off: t("connection.duration.hours", { n: 3 }) }), next: t("errors.proof.oidcClockNext") });
+    expect(problemText(new Error(raw("2 days", "fast")), t).title).toBe(t("errors.proof.oidcClockFast", { off: t("connection.duration.days", { n: 2 }) }));
+    for (const way of ["fast", "slow"]) expect(problemText(new Error(raw("45 minutes", way)), t).title).not.toMatch(/\{\{|45 minutes/);
+    if (language === "en") expect(problemText(new Error(raw("6 minutes", "fast")), t).title).toBe("This device's clock is about 6 min fast");
+  });
+
   it.each(LANGUAGES)("a key keys.openpgp.org serves without its user IDs says why it cannot be checked and what to do in %s", (language) => {
     const t = translators[language];
     const raw = "This copy of the key has no user IDs (keys.openpgp.org leaves them out until you confirm an email there), so it cannot be checked. Paste your public key instead.";
@@ -1112,8 +1162,16 @@ describe("errors in the app's language", () => {
     expect(knownErrorParts(refused, english)).toEqual({ title: "This transport isn't available right now", next: "Choose another transport, or use Automatic." });
     expect(knownErrorParts(refused, translators.pt)).toEqual({ title: "Este transporte não está disponível agora", next: "Escolha outro transporte ou use o Automático." });
     expect(knownErrorParts(refused, translators.ar)?.title).toBe("وسيلة النقل هذه غير متاحة الآن");
-    // Only that exact refusal: the core's longer one is another message.
-    expect(knownErrorParts(new Error("Transport unavailable in this runtime"), english)).toBeNull();
+    // The chat's link refuses one in longer words, as the Fallback switch on a chat whose pick out of DHT only still
+    // waited for its listener did: the same refusal, not English in every language. Only those two.
+    const linkRefused = new Error("Transport unavailable in this runtime");
+    expect(knownErrorParts(linkRefused, english)).toEqual(knownErrorParts(refused, english));
+    const said = "Este transporte não está disponível agora. Escolha outro transporte ou use o Automático.";
+    expect(knownErrorText(linkRefused, translators.pt)).toBe(said);
+    expect(knownErrorText(refused, translators.pt)).toBe(said);
+    for (const other of ["Transport unavailable in this runtime: iroh/1", "Transport unavailable for now", "Transport unavailables"]) {
+      expect(knownErrorParts(new Error(other), english), other).toBeNull();
+    }
   });
 
   it("a part of Ghostly that did not load is said in the language, not in the browser's English", () => {
@@ -1312,6 +1370,37 @@ describe("errors in the app's language", () => {
     expect(errorText(lines[3], translators.ar, "testnet")).toContain("الـ sats تجريبية");
   });
 
+  // A Testnet Cashu card's ecash the mint's fee takes whole, its refused or unquoted Lightning payment and its Remove
+  // mint still said "sats" there.
+  it("the sats a Cashu card's ecash, Lightning or Remove mint refusal names are test sats on Testnet, in every language", () => {
+    const lines = [
+      engineText("ecashFeeTakesAll", { amount: "2" }),
+      engineText("ecashFeeTakesAll", { amount: "1" }),
+      engineText("lightningRefused", { reason: "Lightning payment failed: no route" }),
+      engineText("mintFailedQuote", { host: "testnut.cashu.space", reason: "internal error" }),
+      engineText("mintHoldsSats"),
+    ];
+    // The words as each line counts them: two (Arabic's dual), one, or no amount at all.
+    const counts = [2, 1, undefined, undefined, undefined];
+    for (const language of LANGUAGES) {
+      const translate = translators[language];
+      const test = translate("wallet.sats.testnet");
+      for (const [i, line] of lines.entries()) {
+        const words = counts[i] === undefined ? test : translate("wallet.sats.testnet", { count: counts[i] });
+        expect(errorText(line, translate, "testnet"), `${language}: ${line}`).toContain(words);
+        expect(errorText(line, translate, "mainnet"), `${language}: ${line}`).not.toContain(test);
+        expect(errorText(line, translate), `${language}: ${line}`).not.toContain("{{");
+      }
+    }
+    const en = translators.en;
+    expect(errorText(lines[0], en, "testnet")).toMatch(/^The mint keeps all 2 test sats of this ecash as its fee/);
+    expect(errorText(lines[1], en, "testnet")).toMatch(/^The mint keeps this ecash's 1 test sat as its fee/);
+    expect(errorText(lines[1], en)).toMatch(/^The mint keeps this ecash's 1 sat as its fee/);
+    expect(errorText(lines[2], en, "testnet")).toBe("The mint refused this Lightning payment. No test sats left your wallet. It's safe to try again.");
+    expect(errorText(lines[4], en, "testnet")).toBe("Move your test sats out of this mint before removing it");
+    expect(errorText(lines[4], en)).toBe("Move your sats out of this mint before removing it");
+  });
+
   it("the \"Error: \" String(error) adds on the way through the extension goes, and an unknown message stays as it came", () => {
     expect(rawError("Error: The Ghostly peer did not start. Reopen the extension to retry.")).toBe("The Ghostly peer did not start. Reopen the extension to retry.");
     expect(errorText(new Error("Error: Ghostly needs your permission to reach that local address"), translators.pt))
@@ -1385,7 +1474,7 @@ describe("the engine's known errors (@ghostly/core ENGINE_ERRORS)", () => {
 
   it("a mint's refusal of a Lightning payment says, in the language, that no sats left; its own words go behind the ⓘ (agents#2253)", () => {
     const raw = engineText("lightningRefused", { reason: "Lightning payment failed: no route" });
-    expect(problemText(new Error(raw), translators.pt)).toEqual({ tone: "error", title: "A mint recusou este pagamento Lightning", next: "Nenhum sat saiu da sua carteira. Pode tentar de novo com segurança.", detail: raw });
+    expect(problemText(new Error(raw), translators.pt)).toEqual({ tone: "error", title: "A mint recusou este pagamento Lightning", next: "Seus sats não saíram da sua carteira. Pode tentar de novo com segurança.", detail: raw });
     expect(problemText(new Error(raw), english)).toEqual({ tone: "error", title: "The mint refused this Lightning payment", next: "No sats left your wallet. It's safe to try again.", detail: raw });
     for (const language of LANGUAGES) expect(errorText(raw, translators[language]), language).not.toContain("no route");
   });
@@ -1393,7 +1482,7 @@ describe("the engine's known errors (@ghostly/core ENGINE_ERRORS)", () => {
   it("a mint that failed a quote or the faucet is named with the next step, in the language; its own words go behind the ⓘ", () => {
     const values = { host: "testnut.cashu.space", reason: "fetch failed (other side closed, UND_ERR_SOCKET) at https://testnut.cashu.space" };
     const quote = engineText("mintFailedQuote", values), faucet = engineText("mintFailedFaucet", values);
-    expect(problemText(new Error(quote), translators.pt)).toEqual({ tone: "error", title: "testnut.cashu.space não conseguiu aceitar este pagamento agora", next: "Nenhum sat saiu da sua carteira. Tente de novo mais tarde.", detail: quote });
+    expect(problemText(new Error(quote), translators.pt)).toEqual({ tone: "error", title: "testnut.cashu.space não conseguiu aceitar este pagamento agora", next: "Seus sats não saíram da sua carteira. Tente de novo mais tarde.", detail: quote });
     expect(problemText(new Error(faucet), english)).toEqual({ tone: "error", title: "testnut.cashu.space couldn't give test coins right now", next: "Try again later.", detail: faucet });
     for (const language of LANGUAGES) for (const raw of [quote, faucet]) expect(errorText(raw, translators[language]), language).not.toContain("UND_ERR");
   });

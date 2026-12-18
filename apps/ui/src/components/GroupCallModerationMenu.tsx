@@ -40,7 +40,7 @@ export function TileModerationMenu({ identity, name, moderation, host, onAsk }: 
   return (
     <div ref={anchor} className="absolute top-1.5 end-1.5 z-10">
       <button type="button" onClick={() => setOpen(!open)} data-testid="group-call-moderate" aria-label={label} title={label} aria-expanded={open} aria-haspopup="true"
-        className="grid h-8 w-8 max-md:h-[44px] max-md:w-[44px] cursor-pointer place-items-center rounded-full bg-black/60 text-white transition-colors hover:bg-black/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+        className="grid h-8 w-8 touch:h-[44px] touch:w-[44px] cursor-pointer place-items-center rounded-full bg-black/60 text-white transition-colors hover:bg-black/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="12" cy="19" r="2" /></svg>
       </button>
       <Menu open={open} onClose={() => setOpen(false)} anchorRef={anchor} testId="group-call-moderate-menu" label={label} portal focusFirst host={host.current}>
@@ -129,7 +129,7 @@ export function RemovedFromCall({ moderation, nameOf, host, overPicture = false 
   return (
     <div ref={anchor} className="relative shrink-0">
       <button type="button" onClick={() => setOpen(!open)} data-testid="group-call-removed" aria-expanded={open} aria-haspopup="true"
-        className={`min-h-8 max-md:min-h-11 cursor-pointer rounded-full px-2 text-xs transition-colors ${overPicture ? "bg-black/70 text-white hover:bg-black/80" : "text-text-secondary hover:bg-surface-hover hover:text-text-primary"} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`}>
+        className={`min-h-8 touch:min-h-11 cursor-pointer rounded-full px-2 text-xs transition-colors ${overPicture ? "bg-black/70 text-white hover:bg-black/80" : "text-text-secondary hover:bg-surface-hover hover:text-text-primary"} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`}>
         {label}
       </button>
       <Menu open={open} onClose={() => setOpen(false)} anchorRef={anchor} testId="group-call-removed-menu" label={label} portal focusFirst align="start" host={host.current}>

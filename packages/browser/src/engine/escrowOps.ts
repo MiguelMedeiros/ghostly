@@ -127,6 +127,38 @@ export function clampMainnetSettlementFeeRate(rawEstimate: number | undefined): 
 
 const ESCROW_USED_ADDRESSES_KEY = "escrowUsedAddresses";
 const ESCROW_PROCESSED_MSGS_KEY = "escrowProcessedMsgs";
+/**
+ * The messages whose frames are all held for a frame not read yet, oldest first: left out of the processed list and
+ * read again by the next start (`rereadHeldMessages`), since a plain start reads no history and held frames live in memory.
+ */
+const ESCROW_HELD_MSGS_KEY = "escrowHeldMsgs";
+/** At most this many messages wait with held frames (the oldest is dropped), in memory and in `ESCROW_HELD_MSGS_KEY`. */
+const MAX_HELD_MESSAGES = 512;
+
+/** A message whose frames are all held, and when it was first held (the hold's TTL counts from then, across restarts). */
+interface HeldMessageRef {
+  linkId: string;
+  messageId: string;
+  heldAt: number;
+}
+
+/** `ESCROW_HELD_MSGS_KEY`'s rows that are well formed, the newest `MAX_HELD_MESSAGES`. */
+function storedHeldMessages(raw: unknown): HeldMessageRef[] {
+  if (!Array.isArray(raw)) return [];
+  const out: HeldMessageRef[] = [];
+  for (const item of raw.slice(-MAX_HELD_MESSAGES) as Partial<HeldMessageRef>[]) {
+    if (
+      item &&
+      typeof item.linkId === "string" &&
+      typeof item.messageId === "string" &&
+      typeof item.heldAt === "number" &&
+      Number.isFinite(item.heldAt)
+    ) {
+      out.push({ linkId: item.linkId, messageId: item.messageId, heldAt: Math.min(item.heldAt, Date.now()) });
+    }
+  }
+  return out;
+}
 
 const SECP256K1_ORDER = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
 const BASE_POLL_MS = 15_000;
@@ -148,6 +180,24 @@ function watchIntervalMs(state: EscrowMachineState["state"], quietMs: number): n
   if (quietMs < 60 * 60_000) return 60_000;
   if (quietMs < 24 * 60 * 60_000) return 5 * 60_000;
   return state === "joined" ? 60 * 60_000 : 15 * 60_000;
+}
+
+/** The longest wait the watcher gives an escrow between two looks: its slowest pace, or the backoff after failures. */
+const MAX_WATCH_WAIT_MS = Math.max(60 * 60_000, MAX_BACKOFF_MS);
+
+/**
+ * When the watcher looks at `rec` next (undefined: never set). A time further off than the wait it was given is a
+ * device clock set back (NTP, a manual change): it is due now, not held for the whole step.
+ */
+function nextPollOf(rec: EscrowStoredRecord, now: number): number | undefined {
+  const at = rec.nextPollAt;
+  if (at === undefined) return undefined;
+  const given = rec.pollWaitMs;
+  const wait =
+    typeof given === "number" && Number.isFinite(given) && given >= 0
+      ? Math.min(given, MAX_WATCH_WAIT_MS)
+      : MAX_WATCH_WAIT_MS;
+  return at - now > wait ? now : at;
 }
 
 export type EscrowGatedAction = "fund" | "release" | "refund" | "arbitrate" | "sweep";
@@ -176,6 +226,8 @@ export interface EscrowStoredRecord {
   pollFailures: number;
   lastPolledAt?: number;
   nextPollAt?: number;
+  /** The wait `nextPollAt` was set with; a record stored without it is held to the longest wait the watcher gives. */
+  pollWaitMs?: number;
 }
 
 export interface PendingEscrowApproval {
@@ -1070,9 +1122,22 @@ export class EscrowOps {
     string,
     { messageId: string; senderPeer: string; frame: EscrowWireFrame; queuedAt: number }[]
   >();
+  /**
+   * Messages with held frames, by message key. `applied`: one of its frames has already changed a record, so reading
+   * the message again would refuse that frame as a replay; until then the message is stored in `ESCROW_HELD_MSGS_KEY`
+   * instead of as processed (`persist`), and the next start reads it again and holds it again. `heldAt`: its first hold.
+   */
   private readonly pendingProtocolMessages = new Map<
     string,
-    { linkId: string; messageId: string; remaining: number; failed: boolean; pureEnvelope: boolean }
+    {
+      linkId: string;
+      messageId: string;
+      remaining: number;
+      failed: boolean;
+      pureEnvelope: boolean;
+      applied: boolean;
+      heldAt: number;
+    }
   >();
   private readonly pendingOwnProtocolCardIds = new Set<string>();
   private readonly inFlightAutoContractSigs = new Set<string>();
@@ -1178,6 +1243,7 @@ export class EscrowOps {
   async start(): Promise<void> {
     this.stopped = false;
     this.abortController = new AbortController();
+    let held: HeldMessageRef[] = [];
     await this.serial(async () => {
       try {
         const storedRecords = await wrap<EscrowStoredRecord[] | undefined>(
@@ -1217,6 +1283,10 @@ export class EscrowOps {
             if (typeof k === "string") this.processedMessageKeys.add(k);
           }
         }
+        held = storedHeldMessages(
+          await wrap<unknown>((await store(STORES.settings, "readonly")).get(ESCROW_HELD_MSGS_KEY)),
+        );
+        for (const h of held) this.processedMessageKeys.delete(`${h.linkId}\n${h.messageId}`);
       } catch {
         // Storage unavailable in minimal harnesses; continue with in-memory maps.
       }
@@ -1231,7 +1301,34 @@ export class EscrowOps {
       }
       this.started = true;
     });
+    await this.rereadHeldMessages(held);
     this.scheduleWatcher(250);
+  }
+
+  /**
+   * Reads again, at start, the stored messages whose frames were all held when the state was last stored: a plain start
+   * reads no history, and held frames live only in memory. Each is held again from its first hold's time, so the hold's
+   * TTL runs as without the restart; one refused now is stamped as `onStoredMessage` stamps it. A message no longer
+   * stored is skipped. At most `MAX_HELD_MESSAGES` rows, each read by its id.
+   */
+  private async rereadHeldMessages(held: HeldMessageRef[]): Promise<void> {
+    const storage = this.node.storage;
+    if (held.length === 0 || typeof storage?.getMessage !== "function") return;
+    for (const h of held) {
+      if (this.stopped) return;
+      const row = await storage.getMessage(h.linkId, h.messageId).catch(() => undefined);
+      if (!row) continue;
+      const prevProto = row.escrowProtocol;
+      const res = await this.ingestEscrowFrames(row, h.heldAt);
+      const stamped = row.escrowProtocol;
+      if (res.processed && prevProto === undefined && stamped !== undefined) {
+        await storage
+          .patchMessage?.(row.linkId, row.id, (cur) =>
+            cur.escrowProtocol === undefined ? { escrowProtocol: stamped } : null,
+          )
+          .catch(() => undefined);
+      }
+    }
   }
 
   isAcceptedProtocolMessage(linkId: string, messageId: string): boolean {
@@ -1260,6 +1357,8 @@ export class EscrowOps {
     this.fallbackPayoutAddresses.clear();
     this.fallbackPayoutSeedHex = null;
     this.marketSeedHex = null;
+    // Held frames are dropped here: their messages are read again (and held again) by the next start.
+    for (const h of this.unappliedHeldMessages()) this.processedMessageKeys.delete(`${h.linkId}\n${h.messageId}`);
     this.pendingFramesByEscrow.clear();
     this.pendingProtocolMessages.clear();
     this.inFlightAutoContractSigs.clear();
@@ -1284,12 +1383,15 @@ export class EscrowOps {
       const recordsArr = [...this.records.values()];
       const usedObj = Object.fromEntries(this.usedAddresses.entries());
       const approvalsArr = [...this.approvals.values()].slice(-256);
-      const processedArr = [...this.processedMessageKeys].slice(-4096);
+      const heldArr = this.unappliedHeldMessages();
+      const unapplied = new Set(heldArr.map((h) => `${h.linkId}\n${h.messageId}`));
+      const processedArr = [...this.processedMessageKeys].filter((k) => !unapplied.has(k)).slice(-4096);
       await transact([STORES.settings], (s) => {
         s[STORES.settings].put(recordsArr, ESCROW_RECORDS_KEY);
         s[STORES.settings].put(usedObj, ESCROW_USED_ADDRESSES_KEY);
         s[STORES.settings].put(approvalsArr, ESCROW_APPROVALS_KEY);
         s[STORES.settings].put(processedArr, ESCROW_PROCESSED_MSGS_KEY);
+        s[STORES.settings].put(heldArr, ESCROW_HELD_MSGS_KEY);
       });
     } catch {
       // Non-fatal in transient/closed DB states during shutdown.
@@ -2117,6 +2219,7 @@ export class EscrowOps {
     messageId: string,
     senderPeer: string,
     frame: EscrowWireFrame,
+    queuedAt: number,
     protocolPatches: { linkId: string; messageId: string; accepted: boolean }[],
   ): void {
     const MAX_DEFERRED_ESCROWS = 64;
@@ -2143,7 +2246,14 @@ export class EscrowOps {
         this.failDeferredTracker(linkId, dropped.messageId, protocolPatches);
       }
     }
-    bucket.push({ messageId, senderPeer, frame, queuedAt: Date.now() });
+    bucket.push({ messageId, senderPeer, frame, queuedAt });
+  }
+
+  /** The messages whose held frames have changed nothing yet, oldest first: stored in `ESCROW_HELD_MSGS_KEY`. */
+  private unappliedHeldMessages(): HeldMessageRef[] {
+    return [...this.pendingProtocolMessages.values()]
+      .filter((t) => !t.applied)
+      .map(({ linkId, messageId, heldAt }) => ({ linkId, messageId, heldAt }));
   }
 
   private failDeferredTracker(
@@ -2169,6 +2279,7 @@ export class EscrowOps {
     const key = `${linkId}\n${messageId}`;
     const tracker = this.pendingProtocolMessages.get(key);
     if (!tracker) return;
+    tracker.applied = true;
     tracker.remaining = Math.max(0, tracker.remaining - 1);
     if (tracker.remaining === 0) {
       this.pendingProtocolMessages.delete(key);
@@ -2345,6 +2456,7 @@ export class EscrowOps {
 
   private async ingestEscrowFrames(
     message: StoredMessage,
+    heldAt?: number,
   ): Promise<{ processed: boolean; accepted: boolean; deferred?: boolean }> {
     if (typeof message.text !== "string" || !message.text.includes("```pls-escrow")) {
       return { processed: false, accepted: false };
@@ -2415,6 +2527,7 @@ export class EscrowOps {
     }
 
     let stateChanged = false;
+    let heldNew = false;
     const wellFormedAll = frames.length === rawBodies.length && malformedTargetIds.length === 0;
     let allFramesAccepted = wellFormedAll;
     let anyFrameRejected = !wellFormedAll;
@@ -2460,8 +2573,7 @@ export class EscrowOps {
       }
 
       if (!anyFrameRejected && deferredForMsg.length > 0) {
-        const MAX_DEFERRED_MESSAGES = 512;
-        if (this.pendingProtocolMessages.size >= MAX_DEFERRED_MESSAGES) {
+        if (this.pendingProtocolMessages.size >= MAX_HELD_MESSAGES) {
           const oldestMsgKey = this.pendingProtocolMessages.keys().next().value as string | undefined;
           if (oldestMsgKey !== undefined) {
             const old = this.pendingProtocolMessages.get(oldestMsgKey);
@@ -2471,16 +2583,21 @@ export class EscrowOps {
             }
           }
         }
+        const queuedAt = heldAt ?? Date.now();
         this.pendingProtocolMessages.set(msgKey, {
           linkId: message.linkId,
           messageId: message.id,
           remaining: deferredForMsg.length,
           failed: false,
           pureEnvelope,
+          applied: touchedEscrowIds.size > 0,
+          heldAt: queuedAt,
         });
         for (const df of deferredForMsg) {
-          this.enqueueDeferredFrame(message.linkId, message.id, senderPeer, df, deferredProtocolPatches);
+          this.enqueueDeferredFrame(message.linkId, message.id, senderPeer, df, queuedAt, deferredProtocolPatches);
         }
+        // A new hold is stored at once (`ESCROW_HELD_MSGS_KEY`), so a restart before the next change still reads it again.
+        if (heldAt === undefined) heldNew = true;
       }
 
       for (const escrowId of touchedEscrowIds) {
@@ -2491,7 +2608,7 @@ export class EscrowOps {
         deferredProtocolPatches.push(...drained.protocolPatches);
       }
 
-      if (stateChanged) {
+      if (stateChanged || heldNew) {
         await this.persist();
       }
     });
@@ -2703,6 +2820,12 @@ export class EscrowOps {
       { allowMainnet: existing.machine.network === "bitcoin" },
     );
     if (!reduced.ok) {
+      // A party that joins before it reads every key signs in a second join, and its first can reach us after that
+      // one (or after the roles locked). Checked as the reducer checks it while the slot was open, and naming only the
+      // key, address and signature already bound, it is late, not wrong: accepted (hidden) and it changes nothing.
+      if (frame.op === "escrow.join" && this.isLateBoundJoin(existing, senderPeer, frame)) {
+        return { changed: false, accepted: true, pollNow: false, checkAutoSign: false };
+      }
       if (allowDefer && this.shouldDeferAgainstExisting(existing, senderPeer, frame, reduced)) {
         return { changed: false, accepted: false, deferred: true, pollNow: false, checkAutoSign: false };
       }
@@ -2747,6 +2870,24 @@ export class EscrowOps {
       !existing.addressMismatch;
 
     return { changed: true, accepted: true, pollNow, checkAutoSign };
+  }
+
+  private isLateBoundJoin(existing: EscrowStoredRecord, senderPeer: string, frame: EscrowJoinFrame): boolean {
+    const m = existing.machine;
+    const slot = m.roles[frame.role];
+    if (!slot || isUnpinnedEscrowPeer(slot.peer, frame.role) || slot.peer !== senderPeer || slot.xonly !== frame.xonly) {
+      return false;
+    }
+    if (frame.payoutAddress !== undefined && slot.payoutAddress === undefined) return false;
+    if (frame.contractSig !== undefined && slot.contractSig === undefined) return false;
+    if (frame.recomputedAddress !== undefined && m.recomputedAddress === undefined) return false;
+    const lastFrameTsByRoleOp = { ...m.lastFrameTsByRoleOp };
+    delete lastFrameTsByRoleOp[`${frame.role}:escrow.join`];
+    return reduceEscrowState(
+      { ...m, state: "proposed", lastFrameTsByRoleOp },
+      { type: "wire", authorPeer: senderPeer, frame },
+      { allowMainnet: m.network === "bitcoin" },
+    ).ok;
   }
 
   private async maybeAutoCompleteMyContractSig(escrowId: string): Promise<void> {
@@ -2879,7 +3020,8 @@ export class EscrowOps {
   private watchIntervalOf(rec: EscrowStoredRecord): number {
     const now = Date.now();
     let since = this.watchChangedAt.get(rec.id);
-    if (since === undefined || !Number.isFinite(since)) {
+    // A change dated after now is a clock set back: the quiet time counts from here, not from the step's end.
+    if (since === undefined || !Number.isFinite(since) || since > now) {
       since = now;
       this.watchChangedAt.set(rec.id, since);
     }
@@ -2897,7 +3039,10 @@ export class EscrowOps {
 
     const now = Date.now();
     const earliestDue = Math.min(
-      ...watchable.map((r) => (r.nextPollAt !== undefined ? Math.max(0, r.nextPollAt - now) : BASE_POLL_MS)),
+      ...watchable.map((r) => {
+        const at = nextPollOf(r, now);
+        return at !== undefined ? Math.max(0, at - now) : BASE_POLL_MS;
+      }),
     );
     const wait = delayMs !== undefined ? delayMs : Math.max(500, earliestDue);
     this.pollTimer = setTimeout(() => {
@@ -2910,9 +3055,11 @@ export class EscrowOps {
   private async runWatcherCycle(): Promise<void> {
     if (this.stopped || !this.node.networkOn) return;
     const now = Date.now();
-    const due = [...this.records.values()].filter(
-      (r) => this.isWatchable(r) && (r.nextPollAt === undefined || r.nextPollAt <= now),
-    );
+    const due = [...this.records.values()].filter((r) => {
+      if (!this.isWatchable(r)) return false;
+      const at = nextPollOf(r, now);
+      return at === undefined || at <= now;
+    });
     await Promise.allSettled(due.map((r) => this.pollEscrowNow(r.id, undefined, { coalesce: true })));
     if (!this.stopped) this.scheduleWatcher();
   }
@@ -3126,7 +3273,8 @@ export class EscrowOps {
       this.pollErrors.delete(record.id);
       record.pollFailures = 0;
       record.lastPolledAt = Date.now();
-      record.nextPollAt = Date.now() + this.watchIntervalOf(record);
+      record.pollWaitMs = this.watchIntervalOf(record);
+      record.nextPollAt = Date.now() + record.pollWaitMs;
       if (changed) this.node.metaChanged();
     } catch (err) {
       this.pollErrors.set(record.id, this.refreshErrorOf(err, network, esploraUrl, record.lastPolledAt));
@@ -3135,7 +3283,8 @@ export class EscrowOps {
         MAX_BACKOFF_MS,
         BASE_POLL_MS * 2 ** Math.min(4, record.pollFailures - 1),
       );
-      record.nextPollAt = Date.now() + Math.max(backoff, this.watchIntervalOf(record));
+      record.pollWaitMs = Math.max(backoff, this.watchIntervalOf(record));
+      record.nextPollAt = Date.now() + record.pollWaitMs;
     }
     return this.viewOf(record);
   }
@@ -3179,9 +3328,17 @@ export class EscrowOps {
 
   // ---- WISP 406 Human-in-the-Loop Owner Approval Gate ----
 
+  /**
+   * Refuses an owner chat no escrow action could use, as each would (`unsafe_owner_chat`): `settings set
+   * escrowOwnerChat` checks it as it is set. Without a contract, the contract's chat and its parties are not checked.
+   */
+  checkOwnerChat(rawOwner: string): void {
+    this.resolveOwnerLinkId(rawOwner);
+  }
+
   private resolveOwnerLinkId(
     rawOwner: string | undefined,
-    record: EscrowStoredRecord,
+    record?: EscrowStoredRecord,
   ): { linkId: string; ownerPeerKey: string } | undefined {
     const trimmed = rawOwner?.trim();
     if (!trimmed) return undefined;
@@ -3237,7 +3394,7 @@ export class EscrowOps {
       }
     }
 
-    if (matchedLinkId === record.linkId) {
+    if (record && matchedLinkId === record.linkId) {
       throw new PlsEscrowError(
         "invalid_transition",
         "Refused (unsafe_owner_chat): ownerChat must be your private chat with your human owner, never the escrow chat or group",
@@ -3252,6 +3409,7 @@ export class EscrowOps {
       );
     }
 
+    if (!record) return { linkId: matchedLinkId, ownerPeerKey };
     const candidateOwnerKeys = new Set<string>([ownerPeerKey]);
     if (matchedLive.stored.pairedPeerKey) candidateOwnerKeys.add(matchedLive.stored.pairedPeerKey);
     if (matchedLive.stored.peerPubKeyZ32) candidateOwnerKeys.add(matchedLive.stored.peerPubKeyZ32);
@@ -4875,6 +5033,20 @@ export class EscrowOps {
     const myRole = this.myRoleIn(rec);
     if (myRole !== "buyer" && myRole !== "seller") {
       throw new PlsEscrowError("invalid_transition", "Only buyer or seller may cancel before funding");
+    }
+    const m = rec.machine;
+    if (m.state === "cancelled") {
+      throw new PlsEscrowError("invalid_transition", `Escrow ${m.id} is already cancelled`);
+    }
+    // Same rule the receivers apply to `escrow.cancel`: refuse before posting a frame they would reject.
+    const preFunding = m.state === "proposed" || m.state === "joined";
+    if (!preFunding || m.verifiedUtxos.length > 0) {
+      const funded = preFunding || m.state === "funded_mempool" || m.state === "funded_confirmed";
+      throw new PlsEscrowError(
+        "invalid_transition",
+        `Escrow ${m.id} can only be cancelled before funding (current state: ${m.state})` +
+          (funded ? "; use escrow refund to return the collateral" : ""),
+      );
     }
     const mySk = await this.contractSecretKey(rec.id, myRole);
     const cancelFrame = signEscrowCancel(mySk, {

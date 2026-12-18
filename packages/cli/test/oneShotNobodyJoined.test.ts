@@ -29,6 +29,8 @@ const CASES: [string, (chat: string, messageId: string, dir: string) => string[]
     writeFileSync(path, "a small file");
     return ["file", "send", chat, path];
   }],
+  ["message retry", (chat, id) => ["message", "retry", chat, id]],
+  ["escrow market post", (chat) => ["escrow", "market", "post", chat, "--type", "offer", "--title", "Logo design"]],
 ];
 
 describe("a one-shot on a chat nobody joined yet", () => {
@@ -47,6 +49,24 @@ describe("a one-shot on a chat nobody joined yet", () => {
     const answer = ok(await ghostly(["--home", dir, "task", "update", chat, task, "--status", "done"]));
     expect(performance.now() - from).toBeLessThan(15_000);
     expect(answer).toMatchObject({ confirmed: false, note: expect.stringContaining("Nobody joined this chat yet") });
+  });
+
+  // A message sent again by hand is no longer only waiting here: its removal is kept for the contact, and the delete sat
+  // its whole 30 s, then failed `timeout` (exit 4), though its own words said nobody had joined.
+  it("a delete for everyone of a message sent again answers at once too", { timeout: 60_000 }, async () => {
+    const { dir, chat, messageId } = await unjoined("delete-everyone");
+    ok(await ghostly(["--home", dir, "message", "retry", chat, messageId]));
+    const from = performance.now();
+    const answer = ok(await ghostly(["--home", dir, "message", "delete", chat, messageId, "--everyone"]));
+    expect(performance.now() - from).toBeLessThan(15_000);
+    expect(answer).toMatchObject({ messageId, everyone: true, confirmed: false, note: expect.stringMatching(/^Nobody joined this chat yet: the removal goes once they join while this profile is online/) });
+  });
+
+  it("a listing's close says so too", { timeout: 60_000 }, async () => {
+    const { dir, chat } = await unjoined("market-close");
+    const { listing } = ok(await ghostly(["--home", dir, "escrow", "market", "post", chat, "--type", "offer", "--title", "Logo design"])) as { listing: { id: string } };
+    const answer = ok(await ghostly(["--home", dir, "escrow", "market", "close", chat, listing.id]));
+    expect(answer.note).toMatch(/^Nobody joined this chat yet: .+ goes once they join while this profile is online/);
   });
 
   it("still waits when --wait is given, and its timeout says it goes once the contact joins", { timeout: 60_000 }, async () => {

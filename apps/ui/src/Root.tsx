@@ -25,9 +25,10 @@ import { LimitedStartGate, useLimited } from "./components/devices/LimitedStart"
 import { useDeviceGate } from "./hooks/useDeviceGate";
 import { useViewportHeight } from "./hooks/useViewportHeight";
 import { JoinHost } from "./components/devices/JoinHost";
+import { AddDeviceHost } from "./components/devices/AddDeviceHost";
 import { isDeviceCode, offerDeviceLink, readDeviceLink, takeDeviceLinkFromAddress } from "./lib/devices";
 import { INVITE_REFUSAL_MESSAGE, chatPath, chatRouteSession, classifyInvite, decodePart, inviteRouteCode, protocolLinkCode, readInvite, undoubledRoute } from "./lib/url";
-import { onJoinNotice, showJoinNotice, type JoinNoticeKey } from "./lib/joinNotice";
+import { onJoinNotice, showJoinNotice, type JoinNoticeDetail } from "./lib/joinNotice";
 import { onChatNotStored, reportChatNotStored } from "./lib/chatNotStored";
 import { LINK_GROUPS_WAITING, groupPath, linkGroupId, linkGroupsWaiting } from "./lib/groups";
 import { useEngineValue } from "./lib/engineState";
@@ -115,7 +116,7 @@ function ChatLinkIntake() {
     // This profile's own invite opens the chat that owns it, never a second one; one already joined by opens its chat.
     const outcome = classifyInvite(keys);
     let sessionId: string | null;
-    if (outcome.kind === "own") { sessionId = outcome.sessionId; showJoinNotice("join.own"); }
+    if (outcome.kind === "own") { sessionId = outcome.sessionId; showJoinNotice("join.own", sessionId); }
     else if (outcome.kind === "new" && linkChatsWaiting() >= LINK_CHATS_WAITING) {
       setInvalid("join.tooManyLinks");
       navigate("/", { replace: true });
@@ -126,7 +127,7 @@ function ChatLinkIntake() {
         if (cause instanceof Error && cause.message === NO_ROOM_FOR_CHAT) { reportChatNotStored(cause); navigate("/", { replace: true }); return; }
         sessionId = null;
       }
-      if (sessionId && outcome.kind === "joined") showJoinNotice("join.alreadyIn");
+      if (sessionId && outcome.kind === "joined") showJoinNotice("join.alreadyIn", sessionId);
     }
     if (!sessionId) {
       setInvalid("join.invalid");
@@ -195,20 +196,25 @@ function ChatLinkIntake() {
     : null;
 }
 
-/** "You're already in this chat", or "This is your own invite" from a link: said over the chat it opened, for a moment. */
+/**
+ * "You're already in this chat", or "This is your own invite" from a link: said over the chat it opened, for a moment,
+ * and only while that chat is shown. Links held under the lock open one after the other, and a group's link answers
+ * later: an earlier one's notice would sit over the chat or group the app lands on.
+ */
 function JoinNotice() {
   const { t } = useI18n();
-  const [notice, setNotice] = useState<JoinNoticeKey | null>(null);
+  const [notice, setNotice] = useState<JoinNoticeDetail | null>(null);
+  const shown = chatRouteSession(useLocation().pathname);
   useEffect(() => onJoinNotice(setNotice), []);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(null), 6000);
     return () => clearTimeout(timer);
   }, [notice]);
-  return notice ? (
+  return notice && notice.sessionId === shown ? (
     <div role="status" data-testid="join-notice" onClick={() => setNotice(null)}
       className="top-notice rounded-lg border border-border bg-panel-header px-4 py-2 text-sm text-text-primary shadow-xl cursor-pointer">
-      {t(notice)}
+      {t(notice.key)}
     </div>
   ) : null;
 }
@@ -249,7 +255,7 @@ function ClosableTopNotice({ problem, testId, onClose }: { problem: Problem; tes
       className="top-notice flex cursor-pointer items-start gap-2 rounded-lg border border-border bg-panel-header py-2 ps-4 pe-2 shadow-xl">
       <Notice problem={problem} testId={testId} className="min-w-0 text-sm" />
       <button type="button" data-testid={`${testId}-close`} onClick={() => close.current()} aria-label={t("common.close")}
-        className="-my-1 h-8 w-8 shrink-0 cursor-pointer rounded-md text-lg leading-none text-text-secondary hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">×</button>
+        className="tap-target -my-1 h-8 w-8 shrink-0 cursor-pointer rounded-md text-lg leading-none text-text-secondary hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">×</button>
     </div>
   );
 }
@@ -509,6 +515,9 @@ export function Root() {
                   <LimitedStartGate>
                   <AttentionFeedback />
                   <NameStep />
+                  {/* Add a device, opened on Profile: outside the routes, so a move to another page while it runs (a
+                      notification's chat, a call answered) does not end the pairing. */}
+                  <AddDeviceHost />
                   {/* A new route says in ROUTE_RETURNS (lib/profiles.ts) whether a profile left on it reopens there. */}
                   <Routes>
                     <Route path="*" element={<NoPage />} />

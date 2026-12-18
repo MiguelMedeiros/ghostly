@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { IdentityCheckUnavailable, identityStatement, newIdentityBinding, type IdentityStatement } from '@ghostly/core';
+import { IDENTITY_CLOCK_SKEW, IdentityCheckUnavailable, identityStatement, newIdentityBinding, type IdentityStatement } from '@ghostly/core';
 import type { IdentityFetch, RedirectSigner, SignerContext } from '../src/proofs/contract';
 import type { OidcHost } from '../src/host';
 import { createOidcIdentityProvider, type OidcEvidence } from '../src/proofs/providers/oidc';
@@ -111,6 +111,43 @@ describe('OpenID Connect identity provider', () => {
     const gone = network(test, () => []);
     const elsewhere = createOidcIdentityProvider({ providers: () => [test], jwks: new JwksCache(), host: () => undefined });
     await expect(verifyIdentity([elsewhere], s, { token: await token(key, s) }, ctx(gone.fetch, later))).rejects.toThrow(/does not publish the key/);
+  });
+
+  it('refused on the person’s own check because this device’s clock is off, says the clock and by how much, with the same windows', async () => {
+    const key = await testKey('k1', 'ES256');
+    const provider = createOidcIdentityProvider({ providers: () => [test], jwks: new JwksCache(), host: () => undefined });
+    const net = network(test, () => [key]);
+    const real = 1_800_000_000;
+    // The device makes the statement on its clock; the person signs in 30 s later, dated on the provider's right clock.
+    const own = async (offSeconds: number, opts: { madeAgo?: number; own?: boolean } = {}) => {
+      const device = real + offSeconds;
+      const s = statementFor(ISSUER, device - (opts.madeAgo ?? 0));
+      const evidence = { token: await token(key, s, { iat: real + 30, exp: real + 3630 }) };
+      const c = { ...ctx(net.fetch, device + 30), ...(opts.own === false ? {} : { own: true as const }) };
+      return verifyIdentity([provider], s, evidence, c).then(() => 'saved', (e: Error) => e.message);
+    };
+    const words = (amount: string, way: 'fast' | 'slow') => `This device's clock is about ${amount} ${way}. Set its date and time right, then sign in again.`;
+    // Within the 5 minutes a proof's clocks may be apart, either way: saved, as before.
+    expect(await own(0)).toBe('saved');
+    expect(await own(4 * 60)).toBe('saved');
+    expect(await own(-4 * 60)).toBe('saved');
+    // Ahead (the sign-in reads as from before the statement) and behind (not valid yet): the clock, which way, how far.
+    expect(await own(6 * 60)).toBe(words('6 minutes', 'fast'));
+    expect(await own(30 * 60)).toBe(words('30 minutes', 'fast'));
+    expect(await own(3 * 3600)).toBe(words('3 hours', 'fast'));
+    expect(await own(3 * 86400)).toBe(words('3 days', 'fast'));
+    expect(await own(-10 * 60)).toBe(words('10 minutes', 'slow'));
+    expect(await own(-60 * 60)).toBe(words('60 minutes', 'slow'));
+    expect(await own(-5 * 86400)).toBe(words('5 days', 'slow'));
+    // The windows did not move: a clock just past them is still refused, just inside them still saved.
+    expect(await own(IDENTITY_CLOCK_SKEW + 31)).toBe(words('6 minutes', 'fast'));
+    expect(await own(-(IDENTITY_CLOCK_SKEW + 31))).toBe(words('6 minutes', 'slow'));
+    expect(await own(IDENTITY_CLOCK_SKEW + 29)).toBe('saved');
+    // A right clock with a sign-in that really came at another time (a statement made 20 minutes before): as before.
+    expect(await own(0, { madeAgo: 20 * 60 })).toBe('The sign-in does not belong to this proof: it happened at another time');
+    // A contact's check compares the signer's clocks, not this device's: its words do not change.
+    expect(await own(6 * 60, { own: false })).toBe('The sign-in does not belong to this proof: it happened at another time');
+    expect(await own(-10 * 60, { own: false })).toBe('Token is not valid yet');
   });
 
   it('could not run, rather than failed, while the provider keys cannot be fetched', async () => {

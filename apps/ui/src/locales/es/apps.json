@@ -27,8 +27,10 @@
     "uninstall": "Desinstalar",
     "uninstallText": "Se borran sus archivos y sus datos en todos los chats. Exporta los datos antes para conservarlos.",
     "uninstallTitle": "¿Desinstalar {{title}}?",
+    "uninstalled": "Se desinstaló {{title}}.",
     "updateAsks": "Una actualización te espera",
     "updateWaits": "La versión {{version}} está lista.",
+    "updated": "{{title}} se actualizó a la versión {{version}}.",
     "version": "Versión {{version}}"
   },
   "builtIn": {
@@ -41,7 +43,8 @@
     "remove": "Quitar",
     "removeNamed": "Quitar {{title}}",
     "removeText": "No se te ofrecerá de nuevo. Para recuperarla, instálala desde una tienda.",
-    "removeTitle": "¿Quitar {{title}}?"
+    "removeTitle": "¿Quitar {{title}}?",
+    "removed": "Se quitó {{title}}."
   },
   "card": {
     "ask": "Pide a {{name}} un enlace",
@@ -100,6 +103,7 @@
     "storageInfo": "Ghostly guarda los archivos de cada app en este dispositivo. Las ventanas privadas, como la Navegación privada de Safari, no lo permiten, y un disco lleno también lo impide.",
     "storeChanged": "Cambió de dónde recibe esta app sus actualizaciones. Revísala de nuevo antes de instalarla.",
     "storeKey": "Esa tienda está firmada con otra clave.",
+    "takenDownNext": "Esa versión fue retirada. El enlace tiene ahora otra: revísala antes de instalarla.",
     "tooLarge": "Demasiado grande.",
     "unlistedVersion": "El enlace tiene una versión que esta tienda aún no lista.",
     "updateFilesGone": "Los archivos de la actualización ya no están. Ghostly los vuelve a buscar en la próxima comprobación.",
@@ -131,6 +135,7 @@
     "install": "Instalar",
     "installNamed": "Instalar {{title}}",
     "installOpen": "Instalar y abrir",
+    "installed": "Se instaló {{title}}.",
     "ipInfo": "Ghostly descarga la app de {{host}}, que conoce tu dirección IP y cuándo.",
     "ipInfoOffline": "La app no tiene acceso a internet, pero su editor aún puede conocer tu dirección IP y cuándo la abres.",
     "ipLine": "Se descarga de {{host}}, que ve tu dirección IP.",
@@ -162,6 +167,7 @@
     "unknownPublisher": "Editor desconocido",
     "unknownPublisherInfo": "Cualquiera puede firmar una app con una clave nueva. Solo una tienda que añadiste puede responder por su editor. Compara la clave con la que publica el editor.",
     "update": "Actualizar",
+    "updateNamed": "Actualizar {{title}}",
     "webkit": "En este navegador, una app aún puede contactar con otros servidores.",
     "webkitInfo": "Safari y cualquier navegador en iPhone o iPad dejan que una app abra conexiones que Ghostly no puede bloquear. Esos servidores conocen tu dirección IP. La app de escritorio las bloquea."
   },
@@ -184,6 +190,7 @@
     "title": "Abrir {{title}} en un chat"
   },
   "store": {
+    "added": "Se añadió la tienda {{name}}.",
     "clockLate": "La lista de esta tienda tiene una fecha posterior al reloj de este dispositivo. Revisa la fecha y la hora de este dispositivo.",
     "count": "{{count}} apps",
     "count_one": "{{count}} app",
@@ -195,6 +202,7 @@
     "fromStore": "De la tienda",
     "indexed": "Indexada",
     "installed": "Instalada",
+    "installedVersion": "Versión {{version}} instalada",
     "noMatch": "Ninguna app de esta tienda coincide.",
     "notRead": "Aún sin leer",
     "read": "Leer",
@@ -210,10 +218,12 @@
     "removeTakenDown": "Retiró apps que instalaste: {{titles}}. Quitar la tienda pone fin a esa retirada.",
     "removeTakenDownOne": "Retiró una app que instalaste: {{titles}}. Quitar la tienda pone fin a esa retirada.",
     "removeTitle": "¿Quitar {{name}}?",
+    "removed": "Se quitó la tienda {{name}}.",
     "rollback": "El enlace de esta tienda ahora tiene una lista más antigua que la tuya. Ghostly conservó la tuya.",
     "showMore": "Mostrar más ({{count}})",
     "stale": "Desactualizada desde el {{date}}",
-    "tooLarge": "La lista de esta tienda es demasiado grande para que Ghostly la lea."
+    "tooLarge": "La lista de esta tienda es demasiado grande para que Ghostly la lea.",
+    "updated": "Se actualizó la tienda {{name}}."
   },
   "title": "Apps",
   "view": {

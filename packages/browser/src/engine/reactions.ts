@@ -1,4 +1,4 @@
-import { REACTION_LIMITS, ReactionWindow, nextReactionNumber, reactionEmoji, reactionIsNewer, replySnippet, withoutAppLink, type WireReaction } from "@ghostly/core";
+import { REACTION_LIMITS, ReactionWindow, nextReactionNumber, reactionEmoji, reactionIsNewer, replySnippet, waitLeft, withoutAppLink, type WireReaction } from "@ghostly/core";
 import { replyRef } from "../shared/replies";
 import { isSystemLine } from "../shared/systemLines";
 import type { ReactionNote, ReactionNoteKind, StoredMessage, WaitingReaction } from "../shared/types";
@@ -40,6 +40,11 @@ export interface ReactionsHost {
   believed?(chat: string, by: string): boolean;
   /** My member key in a private group's chat (none in a community or a 1:1 chat): a new one each time I am invited back. */
   memberKey?(chat: string): string | undefined;
+  /**
+   * A community's chat: when a welcome let me back in under a member key other than the one I held (`StoredGroup.myKeySince`),
+   * since when I hold it. Undefined while I hold the key I first joined with: nothing of mine is from before.
+   */
+  keySince?(chat: string): number | undefined;
   /**
    * My highest reaction number in a chat or group as it keeps it (`StoredLink.reactionsLast`, `StoredGroup.reactionsLast`,
    * written by the caller of `mine` with each one): the first reaction of mine in a run reads no history for it.
@@ -214,7 +219,7 @@ export class Reactions {
       if (!e && !current?.e) return { error: "No reaction of yours to take back" };
       let history: StoredMessage[] | undefined;
       const read = async () => history ??= await this.host.messages(chat);
-      if (group && current?.e && current.at < await this.joinedAt(chat, read)) return { error: "Your reaction to this message is from before you were removed and invited back, and stays as it is" };
+      if (group && current?.e && current.at < (this.host.keySince?.(chat) ?? await this.joinedAt(chat, read))) return { error: "Your reaction to this message is from before you were removed and invited back, and stays as it is" };
       let last = this.last.get(chat) ?? this.host.lastMine?.(chat) ?? lastMine(await read());
       for (const p of pending) last = Math.max(last, p.n);
       // And the row's own: one of mine on it from my other device, synced here, goes past it on that message whatever.
@@ -375,7 +380,7 @@ export class Reactions {
     const id = replyRef(message, isGroup(message.linkId));
     if (!id || !list.some(w => w.reaction.id === id)) return Promise.resolve();
     return this.run(async () => {
-      const now = this.now(), all = (this.waiting.get(message.linkId) ?? []).filter(w => w.until > now);
+      const all = this.live(this.waiting.get(message.linkId) ?? [], this.now());
       // A group member's taken only while still one, as one that waited for its window (`takeHeld`).
       const mine = all.filter(w => w.reaction.id === id && (!this.host.believed || !isGroup(message.linkId) || this.host.believed(message.linkId, w.by)))
         .sort((a, b) => a.reaction.n - b.reaction.n);
@@ -426,23 +431,40 @@ export class Reactions {
     return reactionTarget(await this.host.messages(chat), id, group);
   }
 
-  /** Whether a received reaction may read the chat whole now; if not, a read of those that wait is due when it may. */
+  /**
+   * Whether a received reaction may read the chat whole now; if not, a read of those that wait is due when it may. A
+   * last read dated after now was taken before the device clock went back: over (`waitLeft`), or the next read waited
+   * the whole step and what waited for it gave up first.
+   */
   private lookupDue(chat: string): boolean {
     const now = this.now();
     let state = this.lookups.get(chat);
     if (!state) this.lookups.set(chat, state = { at: -Infinity });
-    if (now - state.at >= REACTION_LOOKUP_MS) { state.at = now; return true; }
+    const left = waitLeft(state.at, REACTION_LOOKUP_MS, now);
+    if (left === 0) { state.at = now; return true; }
     if (!state.timer && !this.stopped) {
       const due = state;
-      due.timer = setTimeout(() => { due.timer = undefined; void this.lookUpWaiting(chat, due).catch(() => {}); }, due.at + REACTION_LOOKUP_MS - now);
+      due.timer = setTimeout(() => { due.timer = undefined; void this.lookUpWaiting(chat, due).catch(() => {}); }, left);
     }
     return false;
+  }
+
+  /**
+   * What still waits in a list at `now`. A wait ending further off than `REACTION_LIMITS.bufferMs` was set before the
+   * device clock went back: it ends that long from now, written back, not the whole step later (holding a sender's
+   * room meanwhile). A clock set forward only ends a wait early.
+   */
+  private live(list: readonly WaitingReaction[], now: number): WaitingReaction[] {
+    return list.filter(w => {
+      if (w.until - now > REACTION_LIMITS.bufferMs) w.until = now + REACTION_LIMITS.bufferMs;
+      return w.until > now;
+    });
   }
 
   /** The chat read whole once for the reactions that wait in it: those whose row it has land, newest last. */
   private lookUpWaiting(chat: string, due: { at: number }): Promise<void> {
     return this.run(async () => {
-      const now = this.now(), list = (this.waiting.get(chat) ?? []).filter(w => w.until > now);
+      const now = this.now(), list = this.live(this.waiting.get(chat) ?? [], now);
       if (this.stopped || this.lookups.get(chat) !== due || !list.length) return;
       due.at = now;
       const messages = await this.host.messages(chat);
@@ -461,7 +483,7 @@ export class Reactions {
    */
   restore(chat: string, waiting: readonly WaitingReaction[], messages: readonly StoredMessage[]): Promise<void> {
     return this.run(async () => {
-      const now = this.now(), list = waiting.filter(w => w.until > now);
+      const list = this.live(waiting, this.now());
       const found = list.flatMap(w => { const target = reactionTarget(messages, w.reaction.id, false); return target ? [{ ...w, target }] : []; });
       const rest = list.filter(w => !found.some(f => f.by === w.by && f.reaction === w.reaction));
       this.waiting.set(chat, [...this.waiting.get(chat) ?? [], ...rest]);
@@ -507,13 +529,13 @@ export class Reactions {
   waits(chat: string, by: string, reaction: WireReaction): boolean {
     const now = this.now(), held = this.held.get(chat)?.get(by)?.get(reaction.id);
     if (held && held.n >= reaction.n) return true;
-    return (this.waiting.get(chat) ?? []).some(w => w.by === by && w.reaction.id === reaction.id && w.reaction.n >= reaction.n && w.until > now);
+    return this.live(this.waiting.get(chat) ?? [], now).some(w => w.by === by && w.reaction.id === reaction.id && w.reaction.n >= reaction.n);
   }
 
   /** A reaction to a message not here yet waits for it: in a 1:1 chat, on disk before it is confirmed (`keep`). */
   private async wait(chat: string, by: string, reaction: WireReaction): Promise<ReactionOutcome> {
     const now = this.now();
-    const list = (this.waiting.get(chat) ?? []).filter(w => w.until > now);
+    const list = this.live(this.waiting.get(chat) ?? [], now);
     // The same person's reaction to that message, waiting already: the newer one of the two waits.
     const same = list.find(w => w.by === by && w.reaction.id === reaction.id);
     if (same && same.reaction.n >= reaction.n) return "stale";

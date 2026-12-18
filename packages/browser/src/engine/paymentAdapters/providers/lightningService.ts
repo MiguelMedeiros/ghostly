@@ -471,10 +471,13 @@ export class LightningService {
             this.sources.answered(provider);
             if (!(await unchanged())) continue;
             if (status.state === "paid") { await this.put({ ...op, state: "paid", settledAt: Date.now() }); this.sources.balanceChanged(provider); this.events.received(op); }
+            // The source decides when its invoice is over. Its "open" holds whatever this device's clock reads: a clock
+            // ahead, even for a minute, made the invoice final here and a payment inside its real hour was never seen
+            // (the view still shows it expired past the expiry, `shownExpiredAt`, and it is asked about at its pace).
             // A source says "expired" as soon as its clock passes the expiry: a payment settling at the boundary (an
             // HTLC in flight, a node's clock behind) would never be seen. It counts past the grace, as the view's. One
             // said before the expiry is the node's final word (LND CANCELED, NWC failed, Fedimint canceled): at once.
-            else if (op.expiresAt + INVOICE_PACE.expiryGraceMs < Date.now() || (status.state === "expired" && Date.now() < op.expiresAt)) await this.put({ ...op, state: "expired" });
+            else if (status.state === "expired" && (op.expiresAt + INVOICE_PACE.expiryGraceMs < Date.now() || Date.now() < op.expiresAt)) await this.put({ ...op, state: "expired" });
             else invoiceDue = Math.min(invoiceDue, this.nextAsk(op, Date.now()));
           } else {
             const status = await provider.paymentStatus({ invoice: op.invoice, paymentHash: op.paymentHash, ref: op.ref });
@@ -501,9 +504,12 @@ export class LightningService {
     }
   }
 
-  /** When the source is next asked about this open invoice of ours: at its pace, and not before the wait its silence earned. */
+  /**
+   * When the source is next asked about this open invoice of ours: at its pace, and not before the wait its silence
+   * earned (read through `due`, so a wait the device clock was set back across is over).
+   */
   private nextAsk(op: LightningOp, now: number): number {
-    return Math.max(this.invoiceAsk.at(op.paymentHash, 0), nextInvoiceAsk({
+    return Math.max(this.invoiceAsk.due(op.paymentHash, now) ? 0 : this.invoiceAsk.at(op.paymentHash, 0), nextInvoiceAsk({
       createdAt: op.createdAt,
       expiresAt: op.expiresAt,
       watchedUntil: this.watched.get(op.paymentHash),
