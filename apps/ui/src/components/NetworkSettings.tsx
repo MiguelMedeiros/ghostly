@@ -63,6 +63,14 @@ function hostOf(relay: string): string {
   try { return new URL(relay).host; } catch { return relay; }
 }
 
+/** A relay with a user or password in it: the engine keeps it as `normalizeRelayUrl` spells it, without them, unsaid. */
+function withLogin(relay: string): boolean {
+  try { const url = new URL(relay); return !!(url.username || url.password); } catch { return false; }
+}
+
+/** A Pkarr relay as the engine keeps it, login and all. */
+const keptRelay = (relay: string) => !!normalizeRelayUrl(relay) && !withLogin(relay);
+
 function refusedField(message: string, irohRelays: readonly string[]): FieldName | undefined {
   if (/^Enter at least one relay address|Pkarr relays$/.test(message)) return "relays";
   if (/Iroh relays$/.test(message)) return "iroh";
@@ -148,14 +156,17 @@ export function NetworkSettings() {
     // The engine keeps only the Pkarr relays it can read and drops the rest unsaid: a typo next to working relays is
     // named instead (with nothing usable at all, the engine's own "Enter at least one relay address" says it).
     const relayList = relays.split(/\s+/).filter(Boolean);
-    const badRelayLine = relayList.some(normalizeRelayUrl) ? relays.split("\n").find((line) => !line.trim().split(/\s+/).filter(Boolean).every(normalizeRelayUrl)) : undefined;
+    // A relay with a login is named too, as the push relay's is: the engine would keep it without its user and password.
+    const badRelayLine = relayList.some(normalizeRelayUrl) ? relays.split("\n").find((line) => !line.trim().split(/\s+/).filter(Boolean).every(keptRelay)) : undefined;
     const refused: Problems = {};
     // No more than the device record's copy of the settings holds, counted as the engine keeps them (each once). The
     // relays saved now (over it before), in any order, are not new: another field's Save sends them again.
     const keptRelays = new Set(relayList.map(normalizeRelayUrl).filter((url) => url !== null));
     const savedRelays = new Set(network.relays.map(normalizeRelayUrl).filter((url) => url !== null));
     const tooManyRelays = keptRelays.size > MAX_PKARR_RELAYS && (keptRelays.size !== savedRelays.size || [...keptRelays].some((url) => !savedRelays.has(url)));
-    const relaysProblem = badRelayLine !== undefined ? relayUrlProblem(badRelayLine) : tooManyRelays ? `Use at most ${MAX_PKARR_RELAYS} Pkarr relays` : null;
+    const loginLine = badRelayLine?.trim().split(/\s+/).every(normalizeRelayUrl);
+    const relaysProblem = badRelayLine === undefined ? (tooManyRelays ? `Use at most ${MAX_PKARR_RELAYS} Pkarr relays` : null)
+      : loginLine ? "Leave the user and password out of the address" : relayUrlProblem(badRelayLine);
     if (relaysProblem) refused.relays = errorText(relaysProblem, t);
     const relayProblem = relay ? hyperdhtRelayProblem(relay) : null;
     if (relayProblem) refused.hyperdht = errorText(relayProblem, t);
