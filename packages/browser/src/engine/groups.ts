@@ -238,10 +238,13 @@ export const metaKey = (e: number, r: number) => `#m${e}.${r}`;
  */
 export class FramesTaken {
   private readonly counts = new Map<string, number>();
+  /** `taken`: told of each frame taken (a removal of mine reached the group: `Groups.frameTaken`). */
+  constructor(private readonly taken?: (groupId: string, key: string) => void) {}
   add(groupId: string, key: string): void {
     const at = `${groupId}\n${key}`;
     this.counts.set(at, (this.counts.get(at) ?? 0) + 1);
     if (this.counts.size > 2048) this.counts.delete(this.counts.keys().next().value!);
+    this.taken?.(groupId, key);
   }
   count(groupId: string, key: string): number { return this.counts.get(`${groupId}\n${key}`) ?? 0; }
 }
@@ -1168,7 +1171,7 @@ export class Groups {
   /** Community groups (`group-community/1`) live in their own engine; this class routes to it. */
   readonly communities: Communities;
   /** My messages and edits an edge of a private group took. */
-  private readonly frames = new FramesTaken();
+  private readonly frames = new FramesTaken((groupId, key) => this.frameTaken(groupId, key));
   /** Each member's messages in the order that member wrote them, though catch-up answers race (WISP 400, requirement 10). */
   private readonly authorOrder: GroupAuthorOrder;
   /** The lines of each history among the messages of their moment (`GroupLineOrder`). */
@@ -1209,6 +1212,7 @@ export class Groups {
     this.typings = new GroupTypings(host);
     this.meshCalls = new GroupMeshCalls(host, () => this.now());
     this.communities.calls = this.meshCalls;
+    this.communities.frameTaken = (groupId, key) => this.frameTaken(groupId, key);
     // Rows placed again: the "@"s `MentionsBack` keeps may no longer go newest first.
     const placedAgain = host.placeAgain && (async (linkId: string, ids: readonly string[]) => {
       try { await host.placeAgain!(linkId, ids); } finally { forgetMentions(this.marks, linkId.slice(MESSAGE_LINK("").length)); }
@@ -1453,15 +1457,28 @@ export class Groups {
     return pin ? { ...view, pin } : view;
   }
 
-  /** My removals not said to the group yet, while I am in it: leaving or deleting the group drops them with its record. */
+  /** My removals no member took yet, while I am in the group: leaving or deleting the group drops them with its record. */
   private withRemovals(view: GroupView): GroupView {
     const pending = view.status === "active" ? this.removalsPending(view.id) : 0;
     return pending ? { ...view, removalsPending: pending } : view;
   }
 
-  /** How many of my removals in a group no member was told of yet (`Removal.pending`). */
+  /**
+   * How many of my removals in a group no member (or hub) took yet: not handed to the group (`Removal.pending`), or
+   * handed while no edge was open (`Removal.reached`). A removal kept before that flag counts as reached.
+   */
   removalsPending(groupId: string): number {
-    return this.removals(groupId).filter(r => r.pending).length;
+    return this.removals(groupId).filter(r => r.pending || r.reached === false).length;
+  }
+
+  /** My frame `key` was taken by an edge: a removal of mine it carries reached the group, and is no longer counted. */
+  private frameTaken(groupId: string, key: string): void {
+    const group = this.record(groupId), removal = group?.removals?.find(r => r.reached === false && editKey(r.id, r.e) === key);
+    if (!group || !removal) return;
+    const { reached: _reached, ...reached } = removal;
+    group.removals = group.removals!.map(r => r === removal ? reached : r);
+    this.saveSoon(group);
+    this.host.emit(undefined, groupId);
   }
 
   /** Whether the group's pin names a message its author deleted for everyone (shown as unpinned: `pinned`). */

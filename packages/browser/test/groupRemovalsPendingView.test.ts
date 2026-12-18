@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { REMOVED_TEXT } from "@ghostly/core";
 import { CommunityWorld } from "./communityWorld";
 import type { Removal } from "../src/engine/removals";
 // covers: groups.leave, groups.forget
@@ -27,5 +28,23 @@ describe("a group's view counts my removals not said yet", { timeout: 120_000 },
 
     await alice.groups.setRemovals(id, [said, { ...said, id: "mine:1" }, { ...said, id: "mine:3" }]);
     expect(alice.groups.view(id)?.removalsPending).toBeUndefined();
+  });
+
+  it.each(["mesh", "community"] as const)("in a %s group: said with nobody taking it, counted until an edge takes it", async (kind) => {
+    const world = new CommunityWorld();
+    vi.spyOn(Date, "now").mockImplementation(() => world.now);
+    const [alice, bob] = ["alice", "bob"].map(name => world.add(name));
+    const id = kind === "mesh" ? await alice.groups.create("Club", "mesh") : await alice.groups.create("Club");
+    await bob.groups.joinByLink(await alice.groups.enableLink(id));
+    await world.until(() => world.member(bob, id), 5 * 60_000);
+    const { messageId } = await alice.groups.send(id, "oops");
+    await world.until(() => bob.messages.some(m => m.id === messageId), 60_000);
+
+    // Handed to the group (no longer pending) while no edge took it yet; a removal kept before the flag is not counted.
+    await alice.groups.setRemovals(id, [{ id: messageId!, e: 1, at: world.now, reached: false }, { id: "mine:old", e: 1, at: world.now }]);
+    expect(alice.groups.view(id)?.removalsPending).toBe(1);
+    expect(await alice.groups.sendEdit(id, { id: messageId!, e: 1, ts: world.now, m: REMOVED_TEXT, rm: true })).toBeNull();
+    await world.until(() => alice.groups.view(id)?.removalsPending === undefined, 60_000);
+    expect(alice.groups.removals(id).find(r => r.id === messageId)).not.toHaveProperty("reached");
   });
 });

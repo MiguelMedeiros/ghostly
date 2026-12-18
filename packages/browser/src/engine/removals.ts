@@ -21,6 +21,11 @@ export interface Removal {
   at: number;
   /** Not confirmed (a 1:1 chat) or not said to the group yet. */
   pending?: true;
+  /**
+   * A group's: no member (or hub) took it yet, as when it was said with nobody online. Dropped the first time an edge
+   * takes it; absent (also in a removal kept before this flag) counts as reached.
+   */
+  reached?: false;
 }
 
 /** Removals a chat keeps: as many as the ids it remembers deleting. */

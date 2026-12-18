@@ -626,7 +626,7 @@ export interface GroupView {
    */
   formerNames?: Record<string, string>;
   /**
-   * While I am in the group: how many messages I deleted for everyone no member was told of yet (nobody online, say).
+   * While I am in the group: how many messages I deleted for everyone no member (or hub) took yet (nobody online, say).
    * Leaving or deleting the group drops them, and the members keep those messages. Absent for none.
    */
   removalsPending?: number;

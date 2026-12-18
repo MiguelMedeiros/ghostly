@@ -511,7 +511,9 @@ export class Communities {
   /** Joiners: the knock record a knock read whose write the relays refused, and when it was read (`knock`). */
   private readonly knockRead = new Map<string, { n: number; knocks: Knock[]; at: number }>();
   /** My frames an edge took, and which of them carry an edit (`frame id → editKey`). */
-  private readonly frames = new FramesTaken();
+  private readonly frames = new FramesTaken((groupId, key) => this.frameTaken?.(groupId, key));
+  /** Told of each of my frames an edge took (`Groups.frameTaken`). */
+  frameTaken?: (groupId: string, key: string) => void;
   private readonly carriers = new Map<string, string>();
   /** The lines of each history among the messages of their moment (`GroupLineOrder`). */
   private readonly lineOrder: GroupLineOrder;
