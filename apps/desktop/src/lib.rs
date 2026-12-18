@@ -29,6 +29,9 @@ mod device_state;
 mod diagnostics;
 mod downloads;
 mod dropped_files;
+// One Save or files.pick dialog at a time (Android has its own picker).
+#[cfg(not(target_os = "android"))]
+mod file_dialog;
 // The macOS end-to-end tests' way into the page (debug builds with `--features e2e-driver` only).
 #[cfg(any(test, feature = "e2e-driver"))]
 #[cfg_attr(not(feature = "e2e-driver"), allow(dead_code))]

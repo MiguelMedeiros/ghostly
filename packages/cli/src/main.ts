@@ -745,7 +745,8 @@ export const SPECIAL: [usage: string, summary: string, options?: Record<string, 
   ["settings get [--show-secret]", "The profile's settings: each key settings set takes with its value in effect (unset: the default)", { "show-secret": o("boolean", "Show credentials too") }],
   ["settings set <key> <json-value> [--force]", "Change one: relays, irohRelays, hyperdhtRelay, iceServers, publicProfiles, online, shareProfile, sendTyping, autoDownloads, serveFiles, daemonPresence, nick, escrowAutoApproveSats, escrowOwnerChat, escrowMainnetBeta. daemonPresence true: contacts see this profile online while a daemon runs it (off by default). hyperdhtRelay is kept for the apps: this CLI's own HyperDHT does not dial through it. <json-value> - (or none, piped) reads it from stdin: a TURN password stays out of ps; pipe it, a terminal is refused", { force: o("boolean", "Set a nick even if it looks like a seed, a key or ecash") }],
   ["engine <method> [json-params | -] [--confirm-real] [--show-secret] [--yes] [--force]", "Any call of the app's engine, with its own parameters (engine --list --verbose names them)", { "confirm-real": o("boolean", "Confirm a Mainnet (real money) spend"), "show-secret": o("boolean", "Print a call's secrets"), yes: o("boolean", "Confirm a call that deletes chats or groups"), force: o("boolean", "Send a text that looks like a secret, or remove a chat (or clear the profile) while a delete for everyone has not reached the contact") }],
-  ["engine --list [--verbose]", "The engine's calls", { verbose: o("boolean", "With what each call takes: { linkId, label }, ? for an optional one") }],
+  // --list names the row, in its usage: no text, so it is no line of the Options.
+  ["engine --list [--verbose]", "The engine's calls", { list: o("boolean", ""), verbose: o("boolean", "With what each call takes: { linkId, label }, ? for an optional one") }],
   ["call pipe [<chat|call>]", "A call's audio on stdin/stdout: raw s16le mono PCM at the call's rate (e.g. with sox or ffmpeg)"],
   ["identity add <provider> [subject] [--signer id] [--field name=value]... [--stdin] [--days n] [--timeout s]", "Make an identity proof (a tool's or a published one finishes with identity complete)", {
     signer: o("string", "Which signer makes the proof (identity providers lists them)"), field: o("list", "A field of the provider's form, name=value"),
@@ -2172,7 +2173,7 @@ async function callPipeCommand(argv: string[]): Promise<void> {
  * null. `--help=false` asks for none: the command runs. A `-h` or `--help` that is an option's value, as the parser
  * reads it (`profile set --name --help`, `edit … --text "$NEW"`), asks for none either: it printed the help with exit 0
  * and changed nothing. A `help` line takes the global options and its topic's own: any other option, or a global one
- * with no value, is a usage error (thrown).
+ * with no value or an empty one, is a usage error (thrown).
  */
 function helpAsked(argv: readonly string[]): string[] | null {
   const end = argv.indexOf("--");
@@ -2215,7 +2216,11 @@ function helpAsked(argv: readonly string[]): string[] | null {
       if (option.optionalValue && !(i + 1 < head.length && head[i + 1] !== "" && Number.isFinite(Number(head[i + 1])))) continue;
       i++;
     }
-    parseArgs(line, own, undefined, { command: "help" });
+    const { options } = parseArgs(line, own, undefined, { command: "help" });
+    // An empty one (`--profile="$P"`, P unset) too, in the words every command refuses it with (`globals`): help
+    // answered with exit 0.
+    if (options.home === "") ghostlyHome("");
+    if (options.profile === "") currentProfile("", "");
     return topic;
   }
   const options = optionsOf(words(head));
@@ -2230,12 +2235,16 @@ function helpAsked(argv: readonly string[]): string[] | null {
   return null;
 }
 
-/** The options of the command `words` name (its longest command), with the global ones: what takes a value on its line. */
+/**
+ * The options of the command `words` name (its longest command), with the global ones: what takes a value on its line.
+ * Every row with those words counts: `engine --list [--verbose]` is a row of its own beside `engine <method>`, and
+ * `help engine --list --verbose` blamed --list.
+ */
 function optionsOf(words: readonly string[]): Record<string, OptionSpec> {
   for (let n = words.length; n > 0; n--) {
     const asked = words.slice(0, n).join(" ");
-    const row = helpRows().find((r) => commandWords(r.usage).join(" ") === asked);
-    if (row) return { ...GLOBAL_OPTIONS, ...row.options };
+    const rows = helpRows().filter((r) => commandWords(r.usage).join(" ") === asked);
+    if (rows.length) return Object.assign({ ...GLOBAL_OPTIONS }, ...rows.map((row) => row.options));
   }
   return GLOBAL_OPTIONS;
 }

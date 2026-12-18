@@ -355,23 +355,26 @@ describe("a private group's saves", () => {
 
 /** Groups kept in memory as the engine's database keeps them, and the characters each write took. `old`: as apps from before, records alone. */
 function counted(old = false) {
-  const groups = new Map<string, StoredGroup>(), live = new Map<string, GroupLive>(), seqs = new Map<string, CommunitySeq>(), counts = { records: 0, chars: 0 };
-  const memory: Required<Pick<GroupStore, "getGroups" | "putGroup" | "deleteGroup" | "getMessages" | "getGroupLive" | "putGroupLive" | "getCommunitySeqs" | "putCommunitySeq">> = {
+  const groups = new Map<string, StoredGroup>(), live = new Map<string, GroupLive>(), light = new Map<string, GroupLight>(), seqs = new Map<string, CommunitySeq>(), counts = { records: 0, chars: 0, lights: 0 };
+  const memory: Required<Pick<GroupStore, "getGroups" | "putGroup" | "deleteGroup" | "getMessages" | "getGroupLive" | "putGroupLive" | "getGroupLight" | "putGroupLight" | "getCommunitySeqs" | "putCommunitySeq">> = {
     getGroups: async () => [...groups.values()].map(g => structuredClone(g)),
     putGroup: async (g, row) => {
       counts.records++; counts.chars += JSON.stringify(g).length + (row ? JSON.stringify(row).length : 0);
       groups.set(g.id, structuredClone(g));
+      if (row !== undefined) light.delete(g.id);
       if (row) live.set(g.id, structuredClone(row)); else if (row === null) live.delete(g.id);
     },
-    deleteGroup: async id => { groups.delete(id); live.delete(id); seqs.delete(id); },
+    deleteGroup: async id => { groups.delete(id); live.delete(id); light.delete(id); seqs.delete(id); },
     getMessages: async () => [],
     getGroupLive: async () => structuredClone(live),
     putGroupLive: async (id, row) => { counts.chars += JSON.stringify(row).length; live.set(id, structuredClone(row)); },
+    getGroupLight: async () => structuredClone(light),
+    putGroupLight: async (id, row) => { counts.lights++; counts.chars += JSON.stringify(row).length; light.set(id, structuredClone(row)); },
     getCommunitySeqs: async () => structuredClone(seqs),
     putCommunitySeq: async (id, counter) => { counts.chars += JSON.stringify(counter).length; seqs.set(id, { ...counter }); },
   };
   const as = (before: boolean): GroupStore => before ? { getGroups: memory.getGroups, putGroup: g => memory.putGroup(g), deleteGroup: memory.deleteGroup, getMessages: memory.getMessages } : memory;
-  return { store: as(old), as, groups, live, seqs, counts };
+  return { store: as(old), as, groups, live, light, seqs, counts };
 }
 
 const communityOf = (groups: Groups, id: string) => groups.communities.session(id)!;
@@ -417,6 +420,94 @@ describe("a community's saves", () => {
     await groups.send(id, "and again");
     expect(memory.counts.records - records).toBeLessThanOrEqual(1);
   }, 300_000);
+
+  it("a reaction I send or the chat list's reaction line, or a pin, writes their row, not the whole record, and they are there when the app starts again", async () => {
+    const memory = counted();
+    const now = engine(memory.store);
+    await now.groups.load();
+    const id = await now.groups.create("Ghosts", "community");
+    const session = communityOf(now.groups, id);
+    for (let i = 1; i < 250; i++) await session.admit(createIdentity().pubKeyZ32);
+    await now.groups.send(id, "hi");
+    await now.groups.flush();
+    const { records, lights } = memory.counts;
+    for (let i = 1; i <= 20; i++) {
+      // Mine: my highest reaction number goes up.
+      now.groups.keepReactionsLast(id, i);
+      await now.groups.flush();
+      // A member's to a line of mine: the chat list's line changes.
+      now.groups.record(id)!.reactionShown = { message: `m${i}`, by: "ana", emoji: "👍", at: 1_000 + i };
+      now.groups.saveGroupLight(id);
+      await now.groups.flush();
+    }
+    now.groups.record(id)!.pin = { id: "ana:7", by: "ana", at: 5 } as unknown as StoredGroup["pin"];
+    now.groups.saveGroupLight(id);
+    await now.groups.flush();
+    expect(memory.counts.records - records, "the whole record").toBe(0);
+    expect(memory.counts.lights - lights, "their row").toBe(41);
+    expect(memory.groups.get(id)!.reactionsLast, "the record is behind").toBeUndefined();
+
+    const again = engine(memory.store);
+    await again.groups.load();
+    const group = again.groups.record(id)!;
+    expect(group.reactionsLast).toBe(20);
+    expect(group.reactionShown).toEqual({ message: "m20", by: "ana", emoji: "👍", at: 1_020 });
+    expect(group.pin).toMatchObject({ id: "ana:7" });
+    // A message writes the small row alone, not their row again.
+    const before = memory.counts.lights;
+    await again.groups.send(id, "after the restart");
+    await again.groups.flush();
+    expect(memory.counts.lights).toBe(before);
+
+    // An app from before reads the record alone: a reaction it takes writes the record, and back here the record counts.
+    const old = engine(memory.as(true));
+    await old.groups.load();
+    old.groups.keepReactionsLast(id, 30);
+    await old.groups.flush();
+    const back = engine(memory.store);
+    await back.groups.load();
+    expect(back.groups.record(id)!.reactionsLast).toBe(30);
+    expect(back.groups.record(id)!.reactionShown, "the record's: the row is not what it went with").toBeUndefined();
+
+    // A delete for everyone still writes the record whole: its copy of the messages must lose the deleted text.
+    const whole = memory.counts.records;
+    back.groups.record(id)!.removedIds = ["ana:3"];
+    back.groups.saveGroupLight(id);
+    await back.groups.flush();
+    expect(memory.counts.records - whole, "a delete for everyone").toBe(1);
+    expect(memory.groups.get(id)!.removedIds).toEqual(["ana:3"]);
+  }, 300_000);
+
+  it("two saves on their way at once, the second taking back the reaction line or the pin the first set: their row ends as the second says, after a start too", async () => {
+    const set = { reactionShown: { message: "m1", by: "ana", emoji: "👍", at: 1_001 }, pin: { id: "ana:7", by: "ana", at: 5 } };
+    for (const field of ["reactionShown", "pin"] as const) {
+      const memory = counted();
+      const now = engine(memory.store);
+      await now.groups.load();
+      const id = await now.groups.create("Ghosts", "community");
+      await now.groups.send(id, "hi");
+      await now.groups.flush();
+      // Their row's writes wait until both saves are on their way, as two frames handled at once.
+      const put = memory.store.putGroupLight!;
+      let open!: () => void;
+      const gate = new Promise<void>(resolve => { open = resolve; });
+      memory.store.putGroupLight = async (groupId, row) => { await gate; await put(groupId, row); };
+      const save = (now.groups as unknown as { store: GroupStore }).store;
+      const group = now.groups.record(id)!;
+      (group as Record<string, unknown>)[field] = set[field];
+      const first = save.putGroup(group);
+      delete group[field];
+      const second = save.putGroup(group);
+      open();
+      await Promise.all([first, second]);
+      await now.groups.flush();
+      expect(memory.light.get(id)?.[field], field).toBeUndefined();
+
+      const again = engine(memory.store);
+      await again.groups.load();
+      expect(again.groups.record(id)![field], field).toBeUndefined();
+    }
+  }, 60_000);
 
   it("started again, an app from before reading the record alone sends above every number used; back here, so does this one", async () => {
     const memory = counted();

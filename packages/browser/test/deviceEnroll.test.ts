@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import {
-  DEVICE_INVITE_LIFETIME_S, ENROLL_GRANT, MAX_IROH_RELAYS, enrollCancelFrame, fromBase64Url, identityFromSeed, randomBytes, readTurnPacket, sign, signTurnPacket, toBase64Url, turnKeys,
+  DEVICE_INVITE_LIFETIME_S, ENROLL_DONE, ENROLL_GRANT, MAX_IROH_RELAYS, enrollCancelFrame, fromBase64Url, identityFromSeed, randomBytes, readTurnPacket, sign, signTurnPacket, toBase64Url, turnKeys,
   type DeviceFrame, type LinkParams, type Signer, type TurnRecord,
 } from "@ghostly/core";
 import {
@@ -125,11 +125,11 @@ function inviter(options: { crash?: EnrollCrashPoint; name?: string; profile?: s
     ...(options.crash ? { crash: (at) => { if (at === options.crash) throw new EnrollCrash(at); } } : {}),
   });
 }
-function joiner(options: { crash?: EnrollCrashPoint; name?: string; profile?: string; userAgent?: string } = {}): EnrollJoiner {
+function joiner(options: { crash?: EnrollCrashPoint; on?: (at: EnrollCrashPoint) => void; name?: string; profile?: string; userAgent?: string } = {}): EnrollJoiner {
   return new EnrollJoiner({
     profile: options.profile ?? B, network, open: pipe.openJoiner, about: { name: options.name ?? "Phone", kind: "web", app: "1.1.0" }, sleep: shortSleep, timing: quick, forceSeed: true,
     install: options.userAgent ? { userAgent: options.userAgent } : { userAgent: "Mozilla/5.0 (X11; Linux x86_64)" },
-    ...(options.crash ? { crash: (at) => { if (at === options.crash) throw new EnrollCrash(at); } } : {}),
+    ...(options.crash ? { crash: (at) => { if (at === options.crash) throw new EnrollCrash(at); } } : options.on ? { crash: options.on } : {}),
   });
 }
 
@@ -487,6 +487,89 @@ describe("refusals", () => {
     expect(await loadDeviceSigningKey(B)).toBeNull();
     expect(b.current()).toMatchObject({ step: "failed", reason: "cancelled" });
     await a.cancel();
+  });
+
+  /** They match, and the other device goes away (it cancels, its link drops, or the ten minutes end) as the answer is taken. */
+  async function droppedAtAnswer(a: EnrollInviter, b: EnrollJoiner): Promise<void> {
+    await toDigits(a, b);
+    const answered = a.confirm(true);
+    pipe.drop();
+    expect(await answered).toMatchObject({ step: "failed", reason: "dropped" });
+    await new Promise((resolve) => setTimeout(resolve, quick.doneMs + 50));
+    expect(a.current()).toMatchObject({ step: "failed", reason: "dropped" });
+    expect(pipe.frames.some(({ frame }) => frame.t === ENROLL_GRANT)).toBe(false);
+  }
+
+  it("an enrollment that ends while They match writes the first device set stays failed: no grant goes out, no Adding", async () => {
+    await droppedAtAnswer(inviter(), joiner());
+  });
+
+  it("an enrollment that ends while They match reads the record again stays failed: no grant goes out, no Adding", async () => {
+    await (async () => { const a = inviter(), b = joiner(); await toDigits(a, b); await a.confirm(true); await until(() => a.ended && b.ended); })();
+    pipe = new Pipe();
+    await droppedAtAnswer(inviter(), joiner({ profile: C, name: "Firefox" }));
+  });
+
+  /**
+   * The cancel landed while the new device stored the grant: it sends no done, so the active device never lists it. Its
+   * end stays the cancel's, with Scan a new code, never "Finishing…" for good; the grant it stored goes, and a new code
+   * adds it.
+   */
+  async function cancelledWhileStored(a: EnrollInviter, b: EnrollJoiner): Promise<void> {
+    await until(() => a.ended && b.ended);
+    // Long past the write, and the reads a finish would make.
+    await new Promise((resolve) => setTimeout(resolve, quick.finishRounds * quick.finishEveryMs + 200));
+    expect(b.current()).toMatchObject({ role: "joiner", step: "failed", reason: "cancelled" });
+    expect(pipe.frames.some(({ from, frame }) => from === "joiner" && frame.t === ENROLL_DONE)).toBe(false);
+    expect(await readDeviceRecord(B)).toBeNull();
+    expect(await loadDeviceSigningKey(B)).toBeNull();
+    // The active device lists only itself and still notes the grant: its set moves to a new `D`.
+    const own = await readDeviceRecord(A);
+    expect(own?.deviceSet.flatMap((slot) => (slot ? [slot.name] : []))).toEqual(["MacBook"]);
+    expect(own?.unfinishedGrants?.map((grant) => grant.name)).toEqual(["Phone"]);
+    pipe = new Pipe();
+    const again = inviter(), next = joiner();
+    await toDigits(again, next);
+    await again.confirm(true);
+    await until(() => again.ended && next.ended);
+    expect(next.current()).toMatchObject({ step: "done" });
+    expect((await readDeviceRecord(B))?.state).toBe("standby");
+  }
+
+  it("the active device cancelling just after They match, as the new device stores the grant, ends the new device failed: no Finishing, nothing kept", async () => {
+    const a = inviter(), b = joiner();
+    await toDigits(a, b);
+    expect(await a.confirm(true)).toMatchObject({ step: "adding" });
+    await a.cancel();
+    await cancelledWhileStored(a, b);
+  });
+
+  it("the new device cancelled while it stores the grant ends failed: no Finishing, nothing kept", async () => {
+    const a = inviter();
+    const b: EnrollJoiner = joiner({ on: (at) => { if (at === "joiner:grant-received") void b.cancel(); } });
+    await toDigits(a, b);
+    await a.confirm(true);
+    await cancelledWhileStored(a, b);
+  });
+
+  it("a cancel one step later, once the grant is stored, ends the new device Not finished; with no cancel both are done", async () => {
+    const a = inviter();
+    const b = joiner({ on: (at) => { if (at === "joiner:after-write") void a.cancel(); } });
+    await toDigits(a, b);
+    await a.confirm(true);
+    await until(() => a.ended && b.ended);
+    expect(a.current()).toMatchObject({ step: "failed", reason: "cancelled" });
+    expect(b.current()).toMatchObject({ step: "unfinished", device: "MacBook" });
+    expect(enrollmentUnfinished(await readDeviceRecord(B))).toBe(true);
+    await restart(); await dropDevicesDatabase(); await dropKeys();
+    network = new FakeTurnNetwork();
+    pipe = new Pipe();
+    const control = inviter(), plain = joiner();
+    await toDigits(control, plain);
+    await control.confirm(true);
+    await until(() => control.ended && plain.ended);
+    expect([control.current().step, plain.current().step]).toEqual(["done", "done"]);
+    expect(enrollmentUnfinished(await readDeviceRecord(B))).toBe(false);
   });
 });
 

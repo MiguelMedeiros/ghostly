@@ -57,6 +57,8 @@
     "offByAdmin": "Turned off by the admin",
     "p2p": {
       "cantReach": "Can't reach",
+      "cantReachNames": "Can't reach {{names}}",
+      "connectingTo": "Connecting to {{names}}...",
       "full": "Call is full ({{n}}/{{max}})",
       "fullInfo": "This call links everyone's devices directly, so there's no room for more. Try again when someone leaves.",
       "hubs": "Calls aren't available in this group yet",
