@@ -660,6 +660,115 @@ describe("opening a contact's app", () => {
         vi.useRealTimers();
       }
     });
+
+    /**
+     * A streamed answer the worker says what the frame read of (`flow`), of `type` (an event stream unless said): the
+     * frame reads chunk `i` `readAfter(i)` ms after it went, or never (null). `event` feeds one chunk off the link.
+     */
+    async function streamed(readAfter: (i: number) => number | null, type = "text/event-stream; charset=utf-8") {
+      const link = linkClient();
+      const { port, replies } = workerPort();
+      const sent = port.postMessage.bind(port);
+      let chunks = 0;
+      let taken = 0;
+      port.postMessage = ((reply: ServiceReply, transfer?: Transferable[]) => {
+        const length = reply.type === "chunk" ? reply.bytes.byteLength : 0;
+        sent(reply, transfer as Transferable[]);
+        if (reply.type !== "chunk") return;
+        const after = readAfter(chunks++);
+        if (after !== null) setTimeout(() => { taken += length; port.onmessage?.({ data: { type: "read", bytes: taken } } as MessageEvent); }, after);
+      }) as typeof port.postMessage;
+      let ended = false;
+      const done = serve(port, { type: "request", method: "GET", path: "/events", headers: [["accept", type]], body: null, flow: true }, (request) => link.client.request("app", request), new CookieJar(), words).then(() => { ended = true; });
+      await vi.waitFor(() => expect(link.controls().some((f) => f.t === "req")).toBe(true));
+      link.client.handleResponse({ t: "res", id: 1, st: 200, h: [["content-type", type]], b: true });
+      const event = (bytes: number, end = false) => link.chunk(1, new Uint8Array(bytes), end);
+      const reset = () => link.controls().some((f) => f.t === "rst" && f.id === 1);
+      const last = () => replies[replies.length - 1];
+      return { done, ended: () => ended, event, reset, last };
+    }
+
+    it("lets go of an event stream its frame reads none of after READ_STALL_MS, not after the minutes the link keeps a quiet one open", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const answer = await streamed(() => null);
+        answer.event(10);
+        await vi.advanceTimersByTimeAsync(READ_STALL_MS - 1_000);
+        expect(answer.reset()).toBe(false);
+        expect(answer.ended()).toBe(false);
+        await vi.advanceTimersByTimeAsync(2_000);
+        // The link's request ended, and the page's own place for it given back: the app's next request goes.
+        expect(answer.reset()).toBe(true);
+        expect(answer.ended()).toBe(true);
+        expect(answer.last()).toEqual({ type: "error", status: 502, text: "Failed" });
+        await vi.advanceTimersByTimeAsync(11 * 60_000);
+        expect(answer.last()).toEqual({ type: "error", status: 502, text: "Failed" });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("lets go of an event stream its frame stopped reading, though an event comes in every 9.5 minutes", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        // The frame reads the first event, then none.
+        const answer = await streamed((i) => (i === 0 ? 0 : null));
+        answer.event(10);
+        // All read, and quiet: kept open, as a browser keeps it.
+        await vi.advanceTimersByTimeAsync(9.5 * 60_000);
+        expect(answer.reset()).toBe(false);
+        answer.event(1);
+        await vi.advanceTimersByTimeAsync(READ_STALL_MS - 1_000);
+        expect(answer.reset()).toBe(false);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(answer.reset()).toBe(true);
+        expect(answer.ended()).toBe(true);
+        expect(answer.last()).toEqual({ type: "error", status: 502, text: "Failed" });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each([
+      ["as each event comes", 0],
+      ["each one 25 s after it came, a slow reader", 25_000],
+    ])("keeps open an event stream with an event every 20 s that its frame reads %s", async (_, delay) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const answer = await streamed(() => delay);
+        for (let i = 0; i < 60; i++) {
+          answer.event(1);
+          await vi.advanceTimersByTimeAsync(20_000);
+        }
+        expect(answer.reset()).toBe(false);
+        expect(answer.ended()).toBe(false);
+        answer.event(1, true);
+        await vi.advanceTimersByTimeAsync(READ_STALL_MS);
+        await answer.done;
+        expect(answer.last()).toEqual({ type: "end" });
+        expect(answer.reset()).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("leaves an answer that is no event stream, coming in a byte every 20 s, to the link while its frame reads none of it", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const answer = await streamed(() => null, "application/x-ndjson");
+        for (let i = 0; i < 15; i++) {
+          answer.event(1);
+          await vi.advanceTimersByTimeAsync(20_000);
+        }
+        expect(answer.reset()).toBe(false);
+        expect(answer.ended()).toBe(false);
+        answer.event(1, true);
+        await answer.done;
+        expect(answer.last()).toEqual({ type: "end" });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   describe("a contact's app shown over the app", () => {
@@ -831,6 +940,66 @@ describe("opening a contact's app", () => {
       // A page of the app the bridge would not show.
       refused("unguarded");
       expect(notice.textContent).toBe("This page of Demo cannot be shown hereTry again");
+    });
+
+    it("says why the app's page did not come when the bridge shows the worker's page for it, not that the page keeps Ghostly's protections out", async () => {
+      // The worker says this view's words in a page of its own origin (`said` in worker.ts), which the bridge cannot
+      // read, and so refuses as unguarded: the words it held are this view's own, from the last page the frame asked for.
+      const stopped = "Demo is not running on your contact's machine.";
+      const pages: string[] = [];
+      const send = async (request: ClientRequest) => {
+        pages.push(request.path);
+        if (request.path === "/next") return answer(502, [["x-ghostly-error", "unreachable"]], []);
+        if (request.path === "/broken.png") throw new Error("boom");
+        return answer(200, [["content-type", "text/html"]], ["<p>hi</p>"]);
+      };
+      const hostError = (headers: readonly (readonly [string, string])[]) => headers.some(([name]) => name === "x-ghostly-error") ? stopped : null;
+      await openServiceView({ host, tag: "ybndrfg8ejkmcpqx", peer: PEER, service: "demo", title: "Demo", send, words: { ...words, hostError } });
+      const view = document.getElementById(SERVICE_VIEW_ID)!;
+      const notice = view.querySelector<HTMLElement>("[data-testid=service-view-offline]")!;
+      const frame = view.querySelector<HTMLIFrameElement>("[data-testid=service-view-frame]")!;
+      const origin = new URL(frame.src).origin;
+      const inFrame = { postMessage: vi.fn() };
+      Object.defineProperty(frame, "contentWindow", { value: inFrame, configurable: true });
+      const say = (data: unknown) => dispatchEvent(new MessageEvent("message", { data, origin, source: inFrame as unknown as Window }));
+      const ready = () => {
+        inFrame.postMessage.mockClear();
+        say({ type: BRIDGE_READY });
+        return (inFrame.postMessage.mock.calls[0]![2] as MessagePort[])[0]!;
+      };
+      const ask = (channel: MessagePort, path: string, destination?: string) => new Promise<ServiceReply>((resolve) => {
+        const reply = new MessageChannel();
+        reply.port1.onmessage = (event) => resolve(event.data as ServiceReply);
+        channel.postMessage({ type: "request", method: "GET", path, headers: [], body: null, ...(destination ? { destination } : {}) }, [reply.port2]);
+      });
+      let channel = ready();
+      expect(await ask(channel, "/", "iframe")).toMatchObject({ type: "head", status: 200 });
+      say({ type: BRIDGE_SHOWN });
+      // The app stops, and the person follows a link in it.
+      expect(await ask(channel, "/next", "iframe")).toMatchObject({ type: "error", status: 502, text: stopped });
+      say({ type: BRIDGE_REFUSED, reason: "unguarded" });
+      expect(notice.hidden).toBe(false);
+      expect(notice.textContent).toBe(`${stopped}Try again`);
+      // A page of the app that came in the same frame forgets those words: a later refusal is the page's own.
+      expect(await ask(channel, "/", "iframe")).toMatchObject({ type: "head", status: 200 });
+      say({ type: BRIDGE_REFUSED, reason: "unguarded" });
+      expect(notice.textContent).toBe("This page of Demo cannot be shown hereTry again");
+      // Try again loads the bridge anew: a page of the app it would not show is said as such, its picture's failure
+      // aside (no page of its own the worker says it in).
+      view.querySelector<HTMLButtonElement>("[data-testid=service-view-retry]")!.click();
+      channel = ready();
+      expect(await ask(channel, "/", "iframe")).toMatchObject({ type: "head", status: 200 });
+      expect(await ask(channel, "/broken.png", "image")).toMatchObject({ type: "error", text: "Failed" });
+      say({ type: BRIDGE_REFUSED, reason: "unguarded" });
+      expect(notice.textContent).toBe("This page of Demo cannot be shown hereTry again");
+      // A browser that refuses the bridge its worker is said as that, whatever the last page was.
+      view.querySelector<HTMLButtonElement>("[data-testid=service-view-retry]")!.click();
+      channel = ready();
+      expect(await ask(channel, "/next", "iframe")).toMatchObject({ type: "error", text: stopped });
+      say({ type: BRIDGE_REFUSED, reason: "blocked" });
+      expect(notice.textContent).toBe("This browser blocks Demo hereTry again");
+      expect(pages).toEqual(["/", "/next", "/", "/", "/broken.png", "/next"]);
+      closeServiceView();
     });
 
     it("says the app is opening, over its frame, until a page of it has loaded, and again once Try again loads it anew", async () => {

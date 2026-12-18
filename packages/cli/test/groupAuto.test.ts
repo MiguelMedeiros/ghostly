@@ -183,6 +183,19 @@ describe("group auto", () => {
     expect(w.auto.autoJoins("chat-owner")).toBe(false);
   });
 
+  it("asks the granted chat's own view, never the engine's whole state, when 32 invitations wait", () => {
+    // The engine asks it once per chat among the 32 waiting for each new invitation: each built every chat's and group's
+    // view (~38 ms at 2,000 chats), up to ~33 times per invitation a contact sent.
+    const w = world();
+    w.auto.set({ on: true, from: ["Miguel"] });
+    const getState = vi.spyOn(w.engine, "getState");
+    w.engine.chatView = (id: string) => w.s.links.find((l) => l.id === id);
+    expect([w.auto.autoJoins("chat-owner"), w.auto.autoJoins("chat-other"), w.auto.autoJoins("chat-gone")]).toEqual([true, false, false]);
+    w.s.links = w.s.links.map((l) => (l.id === "chat-owner" ? { ...l, peerPubKeyZ32: "new-key" } : l));
+    expect(w.auto.autoJoins("chat-owner")).toBe(false);
+    expect(getState).not.toHaveBeenCalled();
+  });
+
   it("an invitation over a granted chat kept beside another contact's under the same id is the one taken; the CLI shows both", async () => {
     // The engine's invitations with the wiring `openHost` makes: another contact who knows the group's id invites first.
     const admin = createIdentity().pubKeyZ32, g = "G".repeat(22);

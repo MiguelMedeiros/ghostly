@@ -725,6 +725,9 @@
     "offlineFirst": "Sei offline: prima vai online",
     "offlineRecheck": "Sei offline: vai online per verificarla di nuovo",
     "oidcCannotFinish": "Questo provider non può completare l'accesso qui",
+    "oidcClockFast": "L'orologio di questo dispositivo è avanti di circa {{off}}",
+    "oidcClockNext": "Imposta correttamente data e ora, poi accedi di nuovo.",
+    "oidcClockSlow": "L'orologio di questo dispositivo è indietro di circa {{off}}",
     "oidcKeys": "Non è stato possibile leggere le chiavi del provider di accesso",
     "oidcNotSetUp": "Questo provider non è configurato in questa versione di Ghostly",
     "oidcNotSetUpNext": "Scegli un altro provider.",
@@ -927,6 +930,7 @@
     "noneAnswered": "I relay non hanno risposto",
     "noneAnsweredNext": "Controlla la connessione, poi riprova.",
     "notAddress": "Non è un indirizzo di relay: {{address}}",
+    "pkarrAtMost": "Usa al massimo {{max}} relay Pkarr",
     "useHttps": "Usa https:// nell'indirizzo del relay: {{address}}",
     "useShorter": "Usa un indirizzo di relay più corto: {{address}}",
     "useWss": "Usa wss:// nell'indirizzo del relay"

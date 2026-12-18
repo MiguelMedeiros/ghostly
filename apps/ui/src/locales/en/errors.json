@@ -725,6 +725,9 @@
     "offlineFirst": "Offline: turn the network on first",
     "offlineRecheck": "Offline: turn the network on to check again",
     "oidcCannotFinish": "This provider cannot finish the sign-in here",
+    "oidcClockFast": "This device's clock is about {{off}} fast",
+    "oidcClockNext": "Set its date and time right, then sign in again.",
+    "oidcClockSlow": "This device's clock is about {{off}} slow",
     "oidcKeys": "The sign-in provider's keys could not be read",
     "oidcNotSetUp": "This provider is not set up in this Ghostly build",
     "oidcNotSetUpNext": "Choose another provider.",
@@ -927,6 +930,7 @@
     "noneAnswered": "The relays did not answer",
     "noneAnsweredNext": "Check your connection, then try again.",
     "notAddress": "Not a relay address: {{address}}",
+    "pkarrAtMost": "Use at most {{max}} Pkarr relays",
     "useHttps": "Use an https:// relay address: {{address}}",
     "useShorter": "Use a shorter relay address: {{address}}",
     "useWss": "Use a wss:// relay address"

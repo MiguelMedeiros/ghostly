@@ -287,7 +287,7 @@ function createThreePeerMainnetHarness(chain: MockMainnetChain) {
               ...(card ? { card: structuredClone(card) } : {}),
             };
             if (targetRole !== role && card?.kind === "escrow") {
-              await peers[targetRole].ops.onPeerCardObserved(params.linkId, card);
+              await peers[targetRole].ops.onPeerCardObserved(list[idx], card);
             }
           }
         }

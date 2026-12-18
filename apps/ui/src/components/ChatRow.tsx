@@ -117,14 +117,16 @@ const rowAction = (hover = "hover:text-accent") =>
   `flex h-7 w-7 items-center justify-center rounded-full text-text-secondary transition-colors cursor-pointer hover:bg-text-primary/10 ${hover} data-[pinned]:text-accent aria-expanded:bg-text-primary/10 aria-expanded:text-accent data-[muted]:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`;
 
 /**
- * The row's actions, laid over its marks and time (RowText's `timeCover`). Pointer devices only: a phone opens the
- * chat on a tap, and mutes and pins from the chat's ⋮. Hover or keyboard focus on one of them shows them, a click's
+ * The row's actions, laid over its marks and time (RowText's `timeCover`). Pointer devices only: a touch screen of any
+ * width (a phone, one on its side, a tablet) opens the chat on a tap, and mutes and pins from the chat's ⋮. Hidden there,
+ * not only see-through: under 768 px alone, a tap on the row's time on a wider touch screen landed on an unseen Pin,
+ * Mute or Delete and the chat did not open. Hover or keyboard focus on one of them shows them, a click's
  * leftover focus does not (else the layer would hide the new mark once the pointer leaves); an open menu keeps them up.
  * Keyboard focus elsewhere in the row (the identity marks, whose card it opens) leaves them down.
  */
 function RowActions({ active, children }: { active: boolean; children: ReactNode }) {
   return (
-    <div data-testid="chat-row-actions" className={`max-md:hidden absolute top-1/2 end-0 flex min-w-full -translate-y-1/2 items-center justify-end gap-1 rounded-md ps-1 opacity-0 transition-opacity group-hover:opacity-100 has-[:focus-visible]:opacity-100 has-[[aria-expanded=true]]:opacity-100 ${active ? "bg-surface-hover" : "bg-surface-alt"}`}>
+    <div data-testid="chat-row-actions" className={`touch:hidden absolute top-1/2 end-0 flex min-w-full -translate-y-1/2 items-center justify-end gap-1 rounded-md ps-1 opacity-0 transition-opacity group-hover:opacity-100 has-[:focus-visible]:opacity-100 has-[[aria-expanded=true]]:opacity-100 ${active ? "bg-surface-hover" : "bg-surface-alt"}`}>
       {children}
     </div>
   );

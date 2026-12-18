@@ -508,7 +508,7 @@
       "fedimint": "招待コードで参加するフェデレーションの Ecash。",
       "intro": "各ウォレットは 1 つのネットワークにあります。テスト用コインと本物のお金が混ざることはありません。",
       "lightning": "あなた自身の Lightning ウォレットやノード：NWC、LND、Core Lightning など。",
-      "spark": "Bitcoin 上の Spark ウォレット（Breez）。Breez の API キーを使います。",
+      "spark": "Bitcoin 上の Spark ウォレット（Breez）。",
       "sparkTestnet": "Spark ウォレット（Breez）、regtest 上。",
       "usdt": "Ethereum 上の USDT。",
       "usdtTestnet": "Sepolia 上のテスト用 USDT。"
