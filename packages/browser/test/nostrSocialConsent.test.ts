@@ -153,9 +153,9 @@ describe("Nostr social: consent and failures", () => {
 
   it("drafts expire after ten minutes, at most eight wait, and stopping the engine drops them", async () => {
     const { engine } = bobsEngine(relay, { settings: { publish: true } });
-    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
     const old = await engine.draft({ subject: B, action: "note", content: "old" });
-    vi.setSystemTime(Date.now() + 11 * 60_000);
+    vi.advanceTimersByTime(11 * 60_000);
     await expect(engine.publish({ draftId: old.draftId, event: finalizeEvent(old.template, bob) })).rejects.toThrow(/too old/);
     const drafts = [];
     for (let i = 0; i < 9; i++) drafts.push(await engine.draft({ subject: B, action: "note", content: `n${i}` }));
