@@ -594,7 +594,10 @@ export function Apps() {
     setJustInstalled(null);
     if (justInstalled.said) said(justInstalled.said);
   }, [justInstalled, installing, first, picking, installed, said]);
-  const installedHere = useCallback((app: InstalledAppView) => setJustInstalled({ ref: app.ref, said: t("apps.install.installed", { title: isolate(app.title) }) }), [t]);
+  // A store's or a link's newer version of an installed app (its Update): said as the app's own Update says it.
+  const installedHere = useCallback((app: InstalledAppView, update: boolean) => setJustInstalled({ ref: app.ref, said: update
+    ? t("apps.app.updated", { title: isolate(app.title), version: `⁦${app.version}⁩` })
+    : t("apps.install.installed", { title: isolate(app.title) }) }), [t]);
   // An app uninstalled or a store removed: the control that had the focus went with its row, so the focus goes to Add
   // rather than being lost on the page. Only once the row is gone and its screen closed, and only if nothing has it.
   // A row gone from under the focus otherwise (another tab uninstalled, allowed or removed its app) is gone already (an
