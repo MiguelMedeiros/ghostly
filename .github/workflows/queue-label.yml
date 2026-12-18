@@ -4,6 +4,14 @@ name: Queue label
 # on its end (`workflow_run`, the default branch's copy, which holds the queue app's key) with its head, as it does when
 # CI ends. Any other label skips the job, and a skipped run wakes nothing.
 #
+# Except on a pull request that conflicts with its base: GitHub starts no `pull_request` run for it ("Workflows will
+# not run on `pull_request` activity if the pull request has a merge conflict", docs.github.com, Events that trigger
+# workflows, pull_request). Such a label wakes nothing, and the train sees it at its next run started by another event:
+# CI ending on a queued pull request's or a batch's head, a person's push to the base, a waiting batch's deadline, the
+# 15-minute schedule (which GitHub keeps only loosely), or a run by hand (`gh workflow run merge-queue.yml`). That run
+# deals with the conflict as with any other (a note in the position comment, or `queue:conflict`). docs/TESTING.md,
+# "The merge queue", says the same.
+#
 # merge-queue.yml listened to the labels itself with pull_request_target until GitHub began refusing to start that
 # event on a public repository without an Actions policy that allows it (2026-12-02: every such run ended in
 # startup_failure, and a queued green pull request waited for the next CI run to end or the schedule).
