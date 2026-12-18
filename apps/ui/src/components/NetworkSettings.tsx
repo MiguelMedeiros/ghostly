@@ -3,6 +3,7 @@ import { MAX_PKARR_RELAYS, irohRelayUrl, normalizeRelayUrl, relayUrlProblem } fr
 import { shownAddress } from "@ghostly/browser/shared/shownAddress";
 import { iceServerProblem } from "@ghostly/browser/shared/ice";
 import { hyperdhtRelayProblem } from "@ghostly/browser/shared/hyperdhtRelay";
+import { RELAY_LOGIN_REFUSED } from "@ghostly/browser/shared/relayLogin";
 import { pushRelayProblem } from "@ghostly/browser/shared/pushRelay";
 import { usePlatformValue } from "../hooks/useServicesPlatform";
 import { servicesPlatform } from "../lib/platform";
@@ -79,6 +80,8 @@ const keptRelay = (relay: string) => !!normalizeRelayUrl(relay) && !withLogin(re
 function refusedField(message: string, irohRelays: readonly string[]): FieldName | undefined {
   if (/^Enter at least one relay address|Pkarr relays$/.test(message)) return "relays";
   if (/Iroh relays$/.test(message)) return "iroh";
+  // Said without the address, which holds the password: the HyperDHT and push relays are checked before saving.
+  if (message === RELAY_LOGIN_REFUSED && irohRelays.some(withLogin)) return "iroh";
   // The refusal quotes the address as `shownAddress` says it (no login, cut at 32 characters).
   const address = /: (\S+)$/.exec(message)?.[1];
   if (address && irohRelays.some((url) => shownAddress(url) === address)) return "iroh";
