@@ -1,5 +1,5 @@
 import {
-  APP_BUNDLE_LIMITS, APP_BUNDLE_MAGIC, APP_ICON_PATH, APP_STATEMENT_LIMITS, APP_STORE_LIMITS, appDigest, appViewOf, appFingerprint, appRef, appRefPublisher, appRevocationFor, appRevocationsNaming, appsListed, appStoreDecision,
+  APP_BUNDLE_LIMITS, APP_BUNDLE_MAGIC, APP_ICON_PATH, APP_STATEMENT_LIMITS, APP_STORE_LIMITS, appDigest, appViewOf, appFingerprint, appRef, appRefPublisher, appRevocationFor, appRevocationId, appRevocationsNaming, appsListed, appStoreDecision,
   addedAppPermissions, appUpdateDecision, canonicalJson, canonicalJsonBytes, checkAppBeforeRun, isAppHash, isAppKey, isAppRef, planAppUpdate, readAppBundleAsync, readAppRevocation, readAppRevocationShape,
   appRevocationsFileEntries,
   pacer, readAppStoreSteps, readCanonicalJson, sha256Paced, toBase64Url, utf8Decode, utf8Encode, verifyAppRevocation,
@@ -430,6 +430,23 @@ const isPinnedAppUrl = (u: string): boolean => new URL(u).hostname.toLowerCase()
 function listingUrls(urls: readonly string[]): string[] {
   const readable = urls.filter(isAppFetchUrl);
   return [...readable.filter(isPinnedAppUrl), ...readable.filter((u) => !isPinnedAppUrl(u))];
+}
+
+/**
+ * The held index with what a newer index of the store removes and revokes, that newer one refused for its `expires` alone
+ * (this device's clock behind the store's): its takedowns still stop the apps they name, and a listing it removed no
+ * longer installs, while nothing it adds is taken. The held index itself when it adds nothing: a read that changes
+ * nothing is not written. Its `sequence` and digest stay the held one's, so the newer index is taken whole once it reads.
+ */
+function withTakedowns(held: AppStoreIndex, newer: AppStoreIndex): AppStoreIndex {
+  const removal = (r: { ref: string; digest: string }) => `${r.ref} ${r.digest}`;
+  const removals = new Set(held.removed.map(removal));
+  const removed = newer.removed.filter((r) => !removals.has(removal(r)));
+  const revocations = new Set(held.revoked.map(appRevocationId));
+  const revoked = newer.revoked.filter((r) => !revocations.has(appRevocationId(r)));
+  if (!removed.length && !revoked.length) return held;
+  const gone = new Set(removed.map(removal));
+  return { ...held, apps: held.apps.filter((l) => !gone.has(removal(l))), removed: [...held.removed, ...removed], revoked: [...held.revoked, ...revoked] };
 }
 
 /**
@@ -2055,6 +2072,11 @@ export class Apps {
       const { problemStatus: _status, ...unread } = now;
       let next: AddedAppStore = read.ok ? this.withIndex(now, read.store.index, read.store.digest)
         : { ...unread, problem: read.reason, ...("status" in read && read.status !== undefined && { problemStatus: read.status }) };
+      // A newer index refused for its `expires` alone: what it removes and revokes is taken all the same (`withTakedowns`).
+      const early = !read.ok && "signed" in read ? read.signed : undefined;
+      if (early && next.index && appStoreDecision({ key: next.key, sequence: next.index.sequence, digest: next.digest ?? "" }, { key: early.index.key, sequence: early.index.sequence, digest: early.digest }) === "update") {
+        next = { ...next, index: withTakedowns(next.index, early.index) };
+      }
       const fromCopy = copy?.ok ? this.withIndex(now, copy.store.index, copy.store.digest) : null;
       if (next.copyUrl !== undefined && !next.problem) {
         // Its own URL holds the index held, or a newer one: the copy is not read any more.
