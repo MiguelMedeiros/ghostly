@@ -586,7 +586,9 @@ export class CashuWallet {
     // What a swap is about: the proofs it spends, or what a redeem would bring.
     const about = (s: PendingSwap) => s.kind === "send" ? swapOf(s).inputs.reduce((sum, p) => sum + Number(p.amount), 0) : s.tx?.amount ?? 0;
     // Inputs that read spent at a mint that cannot say what it gave for them are not "set aside": they may not return.
-    const spentAway = new Set(swaps.filter((s) => s.stuck && s.kind === "send").flatMap((s) => swapOf(s).inputs.map((p) => p.secret)));
+    // The proofs are as stored (`readStored`): a sealed one is under the hash of its secret.
+    const sealed = hasDataKey();
+    const spentAway = new Set(swaps.filter((s) => s.stuck && s.kind === "send").flatMap((s) => swapOf(s).inputs.flatMap((p) => sealed ? [p.secret, proofKey(p.secret)] : [p.secret])));
     const pendingOnchainSwaps = await this.onchain.listPendingOnchainSwaps({ network });
     return {
       mints,
@@ -607,9 +609,12 @@ export class CashuWallet {
     return newestWalletTx<WalletTx>((mint) => !network || mintNetwork(mint) === network, count);
   }
 
-  /** Every proof and swap stored, read once for the views of every network: each read is the whole store. */
+  /**
+   * Every proof and swap stored, read once for the views of every network: each read is the whole store. The proofs as
+   * stored: a view needs their mint, amount and whether they are reserved, never kept sealed, so none is opened.
+   */
   async readStored(): Promise<StoredCashu> {
-    const proofs = await this.allProofs();
+    const proofs = await this.proofRows();
     return { proofs, swaps: await this.readSwaps() };
   }
 
@@ -628,14 +633,15 @@ export class CashuWallet {
     if (this.stopped) return;
     const waiting = (p: StoredProof) => !!p.unchecked && !p.reserved;
     let changed = false, next = Infinity;
-    const mints = new Set((await this.allProofs()).filter(waiting).map((p) => p.mint));
+    // Whether a proof waits is never sealed: only the waiting ones are opened, those of the mint being asked.
+    const mints = new Set((await this.proofRows()).filter(waiting).map((p) => p.mint));
     this.restoredAsk.keepOnly(mints);
     for (const mint of mints) {
       if (paced && !this.restoredAsk.due(mint, Date.now())) { next = Math.min(next, this.restoredAsk.at(mint, Date.now())); continue; }
       let again = false;
       try {
         await this.locked(mint, async () => {
-          const proofs = (await this.allProofs()).filter((p) => p.mint === mint && waiting(p));
+          const proofs = await openRows(STORES.proofs, (await this.proofRows()).filter((p) => p.mint === mint && waiting(p)));
           if (!proofs.length) return;
           const states = await (await this.wallet(mint)).checkProofsStates(proofs);
           if (states.length !== proofs.length) throw new Error("The mint answered for another number of proofs");
@@ -689,14 +695,14 @@ export class CashuWallet {
     return { url: normalized, name };
   }
 
-  /** What `view(network).balance` says, from the proofs alone: no swaps, no history. */
+  /** What `view(network).balance` says, from the proofs alone: no swaps, no history. No proof is opened. */
   async balance(network?: WalletNetwork): Promise<number> {
     const here = new Set(this.getMints(network));
-    return total((await this.allProofs()).filter((p) => here.has(p.mint) && !p.reserved));
+    return total((await this.proofRows()).filter((p) => here.has(p.mint) && !p.reserved));
   }
 
   async balanceAt(mint: string): Promise<number> {
-    return total((await this.allProofs()).filter((p) => p.mint === mint && !p.reserved));
+    return total((await this.proofRows()).filter((p) => p.mint === mint && !p.reserved));
   }
 
   // -- Lightning in ----------------------------------------------------------
@@ -1048,9 +1054,12 @@ export class CashuWallet {
       .filter((m) => !network || mintNetwork(m) === network);
     /** The most a mint that holds the amount could send with its fees on top. */
     let room = 0;
-    /** The coins held at `mint` when they send the amount. */
-    const fitting = async (mint: string): Promise<StoredProof[] | undefined> => {
-      const proofs = await this.proofsAt(mint);
+    /** The proofs as stored, read once for every mint asked before its turn; and the rows opened, by what was read. */
+    let stored: StoredProof[] | undefined;
+    const opened = new Map<string, StoredProof>();
+    /** The coins held at `mint`, among `rows`, when they send the amount. */
+    const fitting = async (mint: string, rows: StoredProof[]): Promise<StoredProof[] | undefined> => {
+      const proofs = await this.freeAt(mint, rows, opened);
       if (total(proofs) < amount) return undefined;
       // At a mint that charges for each coin it takes in, the amount held may not cover its fees: the next mint may.
       const wallet = await this.wallet(mint);
@@ -1059,10 +1068,11 @@ export class CashuWallet {
       return undefined;
     };
     for (const mint of candidates) {
-      if (!(await fitting(mint))) continue;
+      stored ??= await this.proofRows();
+      if (!(await fitting(mint, stored))) continue;
       const sent = await this.locked(mint, async () => {
-        // Asked again in the mint's turn: another payment may have taken these coins since.
-        const proofs = await fitting(mint);
+        // Asked again in the mint's turn, of the store as it is now: another payment may have taken these coins since.
+        const proofs = await fitting(mint, await this.proofRows());
         if (!proofs) return undefined;
         const { inputs, keep, send, swap } = await this.split(mint, amount, proofs);
         const token = (await loadCashu()).getEncodedToken({ mint, proofs: send, unit: UNIT });
@@ -1080,6 +1090,8 @@ export class CashuWallet {
         return { token, mint };
       });
       if (sent) return sent;
+      // Its coins were taken before its turn: the next mint is asked of the store as it is now.
+      stored = undefined;
     }
     if (room > 0) throw engineError("notEnoughForFee", { amount: room });
     // The sats are there, only set aside by a split the mint has not answered: said as the first attempt said it.
@@ -1281,7 +1293,7 @@ export class CashuWallet {
    * instead of one payment after another finding out.
    */
   private async recheck(mint:string):Promise<void> {
-    const free=(await this.allProofs()).filter(p=>p.mint===mint && !p.reserved && !p.unchecked);
+    const free=await this.freeAt(mint, (await this.proofRows()).filter(p=>!p.unchecked));
     if(free.length>0)await this.sealedTransact([STORES.proofs], {[STORES.proofs]:free}, stores=>{ for(const p of free)stores[STORES.proofs].put({...p,unchecked:true} satisfies StoredProof); });
     await this.checkRestored();
   }
@@ -2318,8 +2330,29 @@ export class CashuWallet {
     return [...new Set(mints)].sort().reduceRight<() => Promise<T>>((inner, mint) => () => this.locked(mint, inner), task)();
   }
 
+  /** Every proof as it is stored: with the data key, its secret still sealed. */
+  private async proofRows(): Promise<StoredProof[]> {
+    return wrap<StoredProof[]>((await store(STORES.proofs, "readonly")).getAll());
+  }
+
   private async allProofs(): Promise<StoredProof[]> {
-    return openRows(STORES.proofs, await wrap<StoredProof[]>((await store(STORES.proofs, "readonly")).getAll()));
+    return openRows(STORES.proofs, await this.proofRows());
+  }
+
+  /**
+   * The free proofs at `mint` among `rows` as they were read, opened. A proof's mint and whether it is reserved are never
+   * sealed, so the proofs of other mints are not opened. `opened` keeps the rows opened before by the row as it was
+   * read: a row read again unchanged is not opened again, one changed in any way is.
+   */
+  private async freeAt(mint: string, rows: StoredProof[], opened?: Map<string, StoredProof>): Promise<StoredProof[]> {
+    const free = rows.filter((p) => p.mint === mint && !p.reserved);
+    if (!opened || !hasDataKey()) return openRows(STORES.proofs, free);
+    return Promise.all(free.map(async (row) => {
+      const read = JSON.stringify(row);
+      const proof = opened.get(read) ?? await openRow(STORES.proofs, row);
+      opened.set(read, proof);
+      return proof;
+    }));
   }
 
   /**
@@ -2364,7 +2397,7 @@ export class CashuWallet {
   }
 
   private async proofsAt(mint: string): Promise<StoredProof[]> {
-    return (await this.allProofs()).filter((p) => p.mint === mint && !p.reserved);
+    return this.freeAt(mint, await this.proofRows());
   }
 
   /** After a swap: the inputs are spent, `keep` is what came back to us. Queued in the caller's transaction: all or nothing. */

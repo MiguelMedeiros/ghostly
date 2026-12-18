@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { CallState } from "../lib/types";
 import { CORNERS, useFloatingBox, type Corner } from "../hooks/useFloatingBox";
 import type { CallDevices } from "../hooks/useCallDevices";
+import { useMediaRef } from "../hooks/useMediaRef";
 import { applySpeaker, type DeviceKind } from "../lib/mediaDevices";
 import { useI18n } from "../contexts/I18nContext";
 import { useIsLocked } from "../contexts/LockScreenContext";
@@ -84,22 +85,6 @@ const MINI_KEY = "ghostly_call_mini";
  * theme. White on a 10 % white tint was about 1.0:1 on a light theme's pale window: the buttons all but vanished.
  */
 export const CALL_BUTTON = "border border-field-border bg-surface-hover text-text-primary";
-
-/**
- * A ref for one of the call's <video>s or its <audio> that takes the stream back from the element as it leaves the page:
- * the call ends, or the camera is turned off. Left holding the stream, WebKitGTK kept its player for as long as the
- * page lived, with its GStreamer threads and sockets: two threads and nine sockets more after each video call on Linux.
- */
-function useMediaRef<T extends HTMLMediaElement>(ref: RefObject<T | null>): (element: T | null) => (() => void) | undefined {
-  return useCallback((element: T | null) => {
-    ref.current = element;
-    if (!element) return undefined;
-    return () => {
-      element.srcObject = null;
-      if (ref.current === element) ref.current = null;
-    };
-  }, [ref]);
-}
 
 /** Corner grips of a floating box; they show when the pointer is over it. */
 function Grips({ handleProps }: { handleProps: (corner: Corner) => Record<string, unknown> }) {
@@ -336,7 +321,7 @@ export function CallOverlay({
     >
       {mini && !compact && <Grips handleProps={miniWindow.handleProps} />}
       {/* The one-line bar's who (index.css): the contact's picture or avatar, which says it otherwise, has no room there. */}
-      {compact && <p dir="auto" className="call-compact-name min-w-0 truncate text-text-primary text-sm font-medium">{peerName}</p>}
+      {compact && <p dir="auto" title={peerName} className="call-compact-name min-w-0 truncate text-text-primary text-sm font-medium">{peerName}</p>}
       {/* Shrink to a floating window, or back to the whole screen */}
       <button
         onClick={() => (pinned ? onReturnToChat?.() : setMini(!mini))}
@@ -377,7 +362,8 @@ export function CallOverlay({
                 {initial(peerName)}
               </span>
             </div>
-            <p dir="auto" className="call-name max-w-full truncate text-text-primary text-lg font-medium">{peerName}</p>
+            {/* Cut with "…" when long: its title shows it whole, as the ringing card does. */}
+            <p dir="auto" title={peerName} className="call-name max-w-full truncate text-text-primary text-lg font-medium">{peerName}</p>
           </div>
           {showSelf && (
             <div className="call-peer call-self flex flex-col items-center gap-4">
@@ -398,7 +384,7 @@ export function CallOverlay({
           {!remoteHasVideo && isVideoOff && callState === "connected" && (
             <span className="inline-block text-accent">{t("calls.audio")}</span>
           )}
-          {/* Each part a block of its own: wrapped, the line breaks between "Llamada de audio" and "Reconectando...". */}
+          {/* Each part a block of its own: wrapped, the line breaks between "Llamada de voz" and "Reconectando...". */}
           {statusText && (
             <span className={`inline-block ${callState === "connected" ? "ms-2" : ""}`}>
               {statusText}
