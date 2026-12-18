@@ -131,17 +131,17 @@ tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(verifyRustlsP
 dependencies {
     implementation(rustlsPlatformVerifierAar)
     implementation("androidx.webkit:webkit:1.14.0")
-    implementation("androidx.appcompat:appcompat:1.7.1")
+    implementation("androidx.appcompat:appcompat:1.8.0")
     implementation("androidx.activity:activity-ktx:1.10.1")
-    implementation("com.google.android.material:material:1.12.0")
+    implementation("com.google.android.material:material:1.14.0")
     implementation("androidx.lifecycle:lifecycle-process:2.10.0")
     // Tauri's Android libraries ask for older jackson versions (tauri 2.12.2 and tauri-plugin-notification 2.8.1:
     // 2.15.3); Gradle links the highest version any module asks for, so these are what the APK ships. Constraints, so
     // nothing new comes in (tauri excludes org.json, which Android has). The security scan reads both sides.
     constraints {
-        implementation("com.fasterxml.jackson.core:jackson-databind:2.18.12")
-        implementation("com.fasterxml.jackson.core:jackson-core:2.18.12")
-        implementation("com.fasterxml.jackson.datatype:jackson-datatype-json-org:2.18.12")
+        implementation("com.fasterxml.jackson.core:jackson-databind:2.23.0")
+        implementation("com.fasterxml.jackson.core:jackson-core:2.23.0")
+        implementation("com.fasterxml.jackson.datatype:jackson-datatype-json-org:2.23.0")
     }
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
