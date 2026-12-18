@@ -78,3 +78,13 @@ test("who joins a group call is named app by app, and the CLI is not one of them
     }
   }
 });
+
+test("while a group with no call node mounts its direct call, the WISP map's 600 Media row says 603 is built, not proposed", () => {
+  assert.match(read("apps/ui/src/pages/GroupChat.tsx"), /!groupCallOf\(group\) && <P2PGroupCallSlot\b/, "a group with no call node mounts P2PGroupCallSlot");
+  // MAP.md is linked from the site's llms.txt; its scope column lists what each contract does, one item per "; ".
+  const media = file("docs/wisps/MAP.md").split("\n").find((line) => line.startsWith("| [600 Media]")) ?? "";
+  const scope = media.split("|").at(-2) ?? "";
+  const p2p = scope.split(/;\s/).filter((item) => /\b603\b/.test(item));
+  assert.ok(p2p.length > 0, "the 600 Media row names 603 in its scope");
+  for (const item of p2p) assert.doesNotMatch(item, /\b(?:proposed|planned|not built)\b/i, item.trim());
+});
