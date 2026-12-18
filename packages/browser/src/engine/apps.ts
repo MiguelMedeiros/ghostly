@@ -578,7 +578,9 @@ function keptOf(all: ReadonlyMap<string, unknown[]>, ref: string, checked: AppRe
 /**
  * Queues, on the settings store of an open transaction, these revocations of each app (by reference) kept with the others
  * (each once): one read and one write for them all, as two calls in one transaction would each read the value before
- * either wrote, and the second would drop the first's. `written`: as the changed value is put.
+ * either wrote, and the second would drop the first's. The ones added go last, kept already or not: past
+ * `REVOCATIONS_KEPT.each`, the others are dropped first, those kept longest ago first. `written`: as the changed value
+ * is put.
  */
 function keepRevocations(settings: IDBObjectStore, adds: ReadonlyMap<string, readonly SignedAppRevocation[]>, checked: AppRevocationsChecked, written: () => void): void {
   if (![...adds.values()].some((add) => add.length)) return;
@@ -589,7 +591,11 @@ function keepRevocations(settings: IDBObjectStore, adds: ReadonlyMap<string, rea
     for (const [ref, add] of adds) {
       const before = keptOf(kept, ref, checked);
       const merged = new Map(before.map((r) => [canonicalJson(r), r]));
-      for (const r of add) if (r.statement.app === ref) merged.set(canonicalJson(r), r);
+      for (const r of add) {
+        if (r.statement.app !== ref) continue;
+        merged.delete(canonicalJson(r));
+        merged.set(canonicalJson(r), r);
+      }
       if (merged.size === before.length) continue;
       kept.delete(ref);
       kept.set(ref, [...merged.values()].slice(-REVOCATIONS_KEPT.each));
@@ -2759,15 +2765,23 @@ export class Apps {
     // version not found yet): a file that changes does not pile up.
     const revocations = before || after ? [...(before ?? []), ...(after ?? [])] : null;
     // Each one read is kept beside the record too (`APP_REVOCATIONS_KEY`): the record keeps only those that stop one of
-    // these versions, and a file read later without one (moved, or serving part of the list) drops it from there.
-    const keptAlready = new Set(kept.map((r) => canonicalJson(r)));
-    if (revocations?.some((r) => !keptAlready.has(canonicalJson(r)))) {
-      const tx = await this.writing(STORES.settings);
-      keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, revocations]]), this.checkedRevocations, this.keptWritten);
-      await done(tx);
+    // these versions, and a file read later without one (moved, or serving part of the list) drops it from there. At
+    // most `REVOCATIONS_KEPT.each` of one app are kept, so of more read only the last ones are, those that stop one of
+    // these versions (read now or kept before) taken last: a file serving more is written once, not at every check with
+    // its kept ones turned over, and one its publisher adds later that stops what runs is still kept.
+    const versions = this.versionsOf(app);
+    if (revocations) {
+      const read = new Map(revocations.map((r) => [canonicalJson(r), r]));
+      const stops = new Map(stopping(versions, [...kept, ...read.values()]).map((r) => [canonicalJson(r), r]));
+      const keep = [...[...read].flatMap(([id, r]) => stops.has(id) ? [] : [r]), ...stops.values()].slice(-REVOCATIONS_KEPT.each);
+      const keptIds = new Set(kept.map((r) => canonicalJson(r)));
+      if (keep.some((r) => !keptIds.has(canonicalJson(r)))) {
+        const tx = await this.writing(STORES.settings);
+        keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, keep]]), this.checkedRevocations, this.keptWritten);
+        await done(tx);
+      }
     }
     // A store's index carries some too: those that stop one of these are kept, as a store may drop them or be removed.
-    const versions = this.versionsOf(app);
     const stays = revocations ? stopping(versions, app.revocations ?? []) : app.revocations ?? [];
     const carried = stopping(versions, storesRevoking(stores, app.ref));
     const merged = new Map([...stays, ...stopping(versions, revocations ?? []), ...carried].map((r) => [canonicalJson(r), r]));
