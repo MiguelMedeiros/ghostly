@@ -33,7 +33,7 @@ import type {
 import { CashuOnchainSwapError, isTerminalOnchainSwapState } from "./cashuOnchainRows";
 import { LazyCashuOnchain, loadCashuOnchain } from "./cashuOnchainLazy";
 import { AskBackoff } from "./askBackoff";
-import { INVOICE_PACE, nextInvoiceAsk } from "./invoicePace";
+import { INVOICE_PACE, invoiceLifetime, nextInvoiceAsk } from "./invoicePace";
 import { BITCOIN_INVOICE_ON_TESTNET, checkInvoiceNetwork, fakesLightning, isTestMint, mintNetwork, mintUrlSpelling, paysItsOwnInvoices } from "../shared/mints";
 import type {
   CashuInspection,
@@ -167,6 +167,8 @@ type SwapOutcome =
 
 /** How many of the times melts and swaps wrote down a wallet keeps on the monotonic clock (`CashuWallet.passed`). */
 const WRITTEN_KEPT = 1_000;
+/** How far past its lapse by the wall clock a quote from an earlier run still gets a fresh window (`quoteLapsed`). */
+const QUOTE_RESTART_BOUND_MS = 24 * 3_600_000;
 
 const swapOf = (swap: PendingSwap) => swap.swap as SerializedSwapPreview;
 
@@ -723,7 +725,7 @@ export class CashuWallet {
       mint,
       amount,
       invoice: response.request,
-      createdAt: Date.now(),
+      createdAt: this.stamp(),
       expiresAt: invoiceExpiry(response.expiry, response.request),
       paymentId,
       // A test mint says "paid" to every invoice: that is not someone paying this one.
@@ -797,7 +799,7 @@ export class CashuWallet {
       mint,
       amount,
       invoice: response.request,
-      createdAt: Date.now(),
+      createdAt: this.stamp(),
       expiresAt: invoiceExpiry(response.expiry, response.request),
       testCoins: true,
     };
@@ -852,7 +854,7 @@ export class CashuWallet {
     const gone = new Set<string>();
 
     // A held quote is not asked about: its mint's "paid" means nothing. It only goes once it has expired.
-    for (const held of quotes.filter((q) => q.held && (expiryOf(q) ?? Infinity) + INVOICE_PACE.expiryGraceMs < Date.now())) {
+    for (const held of quotes.filter((q) => q.held && this.quoteLapsed(q))) {
       await committed((await store(STORES.quotes, "readwrite")).delete(held.quote));
       gone.add(held.quote);
     }
@@ -876,11 +878,32 @@ export class CashuWallet {
   private nextAsk(quote: StoredQuote, now: number): number {
     return Math.max(this.quoteAsk.due(quote.quote, now) ? 0 : this.quoteAsk.at(quote.quote, 0), nextInvoiceAsk({
       createdAt: quote.createdAt,
-      expiresAt: expiryOf(quote),
+      expiresAt: this.quoteExpiry(quote),
       watchedUntil: this.quoteWatched.get(quote.quote),
       closed: !!quote.paymentId && !!this.events.requestClosed?.(quote.paymentId),
       paid: !!quote.paid,
     }, this.quoteAsked.get(quote.quote), now));
+  }
+
+  /**
+   * Whether this quote's invoice can no longer be paid: its lifetime and the grace passed since it was made here (`passed`),
+   * not the mint's expiry read on this device's clock, which may run ahead of the mint's. One made in an earlier run may
+   * hold in its wall-clock age a step forward taken while the app was closed: its window starts again at its first check
+   * in this run, up to a day past its lapse by the wall clock (`QUOTE_RESTART_BOUND_MS`); past that it goes as before.
+   */
+  private quoteLapsed(quote: StoredQuote): boolean {
+    const lifetime = invoiceLifetime(quote.invoice, expiryOf(quote), quote.createdAt);
+    if (lifetime === null) return false;
+    const lapse = lifetime + INVOICE_PACE.expiryGraceMs;
+    const age = Date.now() - quote.createdAt;
+    if (!this.writtenAt.has(quote.createdAt) && age > 0 && age <= lapse + QUOTE_RESTART_BOUND_MS) this.keepWritten(quote.createdAt, performance.now());
+    return this.passed(quote.createdAt) > lapse;
+  }
+
+  /** When this quote's invoice expires on this device's clock (`quoteLapsed`), for its pace. */
+  private quoteExpiry(quote: StoredQuote): number | null {
+    const lifetime = invoiceLifetime(quote.invoice, expiryOf(quote), quote.createdAt);
+    return lifetime === null ? null : quote.createdAt + lifetime;
   }
 
   /** The next round at `at`, unless one is due sooner. */
@@ -934,10 +957,7 @@ export class CashuWallet {
     const { state } = answer;
 
     if (state === "UNPAID") {
-      const expiresAt = expiryOf(quote);
-      if (expiresAt && expiresAt + 60_000 < Date.now()) {
-        await committed((await store(STORES.quotes, "readwrite")).delete(quote.quote));
-      }
+      if (this.quoteLapsed(quote)) await committed((await store(STORES.quotes, "readwrite")).delete(quote.quote));
       return null;
     }
     const saved = (quote.outputs as SerializedOutputData[] | undefined)?.map((o) => OutputData.deserialize(o));

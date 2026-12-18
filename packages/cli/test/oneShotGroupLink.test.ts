@@ -6,7 +6,9 @@ import { error, ghostly, home, hyperdhtTestnet, localRelay, ok, Running } from "
  * A one-shot `group accept` (an invitation that came over a 1:1 chat) and `group invite` over a paired chat, with no
  * daemon: the one-shot started its chats and called the engine at once, before the chat had connected, and was refused
  * every time with the contact online ("The contact who invited you is not connected", "This contact is not connected
- * right now"), a retry hitting the same race. They wait for the chat now, bounded, and say so when it never came.
+ * right now"), a retry hitting the same race. They wait for the chat now, bounded, and say so when it never came. An
+ * admin's one-shot `group leave` and `group forget` were refused the same way ("nobody else is online to take over"),
+ * before any member's edge was up: they wait for a member now.
  */
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -52,6 +54,14 @@ describe("one-shot group accept and invite over a paired chat", { timeout: 240_0
     }
     await until(() => groupsOf((...a) => D(a)), (gs) => ["Inv", "Inv2", "Inv3"].every((n) => gs.some((g) => g.id === ids[n] && g.status === "invited")));
     for (const name of ["Desk", "Desk2"]) ids[name] = ok(await D(["group", "create", name, "--mesh"])).group as string;
+    // Dave's groups with Erin in them: Dave is their admin.
+    for (const name of ["Lead", "Lead2", "Lead3"]) {
+      ids[name] = ok(await D(["group", "create", name, "--mesh"])).group as string;
+      ok(await D(["group", "invite", name, "erin"]));
+    }
+    await until(() => groupsOf(E), (gs) => ["Lead", "Lead2", "Lead3"].every((n) => gs.some((g) => g.id === ids[n] && g.status === "invited")));
+    for (const name of ["Lead", "Lead2", "Lead3"]) ok(await E("group", "accept", ids[name]));
+    for (const name of ["Lead", "Lead2", "Lead3"]) await until(async () => ok(await D(["group", "show", name])).members as unknown[], (m) => m.length === 2);
     ok(await D(["daemon", "stop"]));
     await daveDaemon.exited(20_000);
   }, 240_000);
@@ -77,6 +87,18 @@ describe("one-shot group accept and invite over a paired chat", { timeout: 240_0
     expect(ok(await D(["group", "decline", "Inv3"]))).toEqual({ group: ids.Inv3 });
   });
 
+  // The one-shot called the engine before any member's edge was up: "nobody else is online to take over", every time.
+  it("an admin's leave and forget with a member online hand the role on", async () => {
+    const left = ok(await D(["group", "leave", "Lead", "--yes"]));
+    expect(left.left).toBe(ids.Lead);
+    expect((left.admin as { name: string }).name).toBe("Erin");
+    expect(ok(await D(["group", "forget", "Lead2", "--yes"]))).toEqual({ forgotten: ids.Lead2 });
+    for (const name of ["Lead", "Lead2"]) {
+      const group = await until(async () => ok(await E("group", "show", ids[name])), (g) => g.admin === true && (g.members as unknown[]).length === 1);
+      expect(group.admin).toBe(true);
+    }
+  });
+
   it("with the contact away, waits a bounded time and says the chat did not connect", async () => {
     await erinDaemon.stop();
     const short = { GHOSTLY_TEST_ONE_SHOT_LINK_MS: "3000" };
@@ -87,6 +109,12 @@ describe("one-shot group accept and invite over a paired chat", { timeout: 240_0
     // Nothing was answered or sent: the invitation still waits, and Desk2 still has Dave alone.
     expect((await groupsOf((...a) => D(a))).find((g) => g.id === ids.Inv2)?.status).toBe("invited");
     expect(ok(await D(["group", "show", "Desk2"])).members).toHaveLength(1);
+    // An admin's leave and forget with the member away: refused after the wait, with what a one-shot can do about it.
+    for (const verb of ["leave", "forget"]) {
+      const refused = error(await D(["group", verb, "Lead3", "--yes"], short), "engine", 1);
+      expect(refused.message).toBe(`You are the admin and no other member of Lead3 came online within 3 s to take over, and a command without a daemon has no connection before it runs: keep this profile online (ghostly daemon --detach) and ${verb} once a member is, or make one the admin first (ghostly group admin Lead3 <member key>)`);
+    }
+    expect(ok(await D(["group", "show", "Lead3"])).members).toHaveLength(2);
   });
 
   // A chat on DHT only never opens a session: nothing to wait for, refused at once as before.
