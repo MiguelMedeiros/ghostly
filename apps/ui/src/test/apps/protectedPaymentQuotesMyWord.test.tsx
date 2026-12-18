@@ -9,7 +9,7 @@ import { renderApp } from "../render";
 
 /*
  * Someone whose name is the app's word for me ("You") is quoted in Protected Payment, as in the group's own lists: as
- * the recipient, among the recipients and mediators, and on the Auto arbitrator pill. Offered plainly, "You" read as
+ * the recipient, among the recipients and mediators, on the mediator pill and in the invite notices. Offered plainly, "You" read as
  * paying or naming myself.
  */
 
@@ -73,6 +73,21 @@ describe("Protected Payment from a 1:1 chat with a contact named You", () => {
     expect(plain(screen.getByTestId("pls-protected-arb-pill"))).toContain("Auto arbitrator: “You”");
     await user.click(screen.getByTestId("pls-protected-arb-pill"));
     expect(texts("pls-protected-arb-option")).toContain("“You”");
+  });
+
+  it("quotes them as a mediator from another contact's chat, with no group in common", async () => {
+    fakeEngine.setState({ settings: { nick: "Ana" } as never, links: [contact("link-you", "You", "y"), contact("link-bob", "Bob", "b")], groups: [] });
+    const { user } = renderApp(<PlsEscrowStudio chat={{ linkId: "link-bob", contactName: "Bob" }} onClose={vi.fn()} />, { route: "/chat/link-bob" });
+    expect(plain(screen.getByTestId("pls-protected-arb-pill"))).toContain("Invite mediator: “You”");
+    await user.click(screen.getByTestId("pls-protected-arb-pill"));
+    expect(texts("pls-protected-arb-option")).toContain("“You”");
+  });
+
+  it("quotes them among the recipients when opened outside a chat", async () => {
+    fakeEngine.setState({ settings: { nick: "Ana" } as never, links: [contact("link-you", "You", "y"), contact("link-bob", "Bob", "b")], groups: [] });
+    const { user } = renderApp(<PlsEscrowStudio onClose={vi.fn()} />, { route: "/" });
+    await user.click(screen.getByTestId("pls-protected-seller-toggle"));
+    expect(texts("pls-protected-seller-option")).toEqual(["“You”", "Bob"]);
   });
 
   it("quotes them in the notice that waits for them to join the new group", async () => {
