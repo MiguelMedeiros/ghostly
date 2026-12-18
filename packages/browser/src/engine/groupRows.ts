@@ -438,6 +438,15 @@ export class GroupRows {
 }
 
 /**
+ * Another profile's groups as its engine would load them, each record with its small row (`ProfilePeek`): what it took
+ * of a community since its record was last written whole is in the row alone. Reads only.
+ */
+export async function withRows(groups: StoredGroup[], rows: Map<string, GroupLive>): Promise<void> {
+  const refused = async () => { throw new Error("Reads only"); };
+  await new GroupRows({ getGroups: async () => groups, putGroup: refused, deleteGroup: refused, getMessages: async () => [], getGroupLive: async () => rows }).load(groups);
+}
+
+/**
  * Whether a record holding `written` (its `recordKey` `key`) holds `state` too, but for what the small row says. Not
  * when it keeps a frame of mine whose message was deleted for everyone since (`removedIds`): the record is written whole
  * only when the rest changes, so its copy of my last frames kept that text, readable with the secrets beside it, long
