@@ -180,6 +180,32 @@ describe("what one member's answers lacked is still asked of the others, and of 
     expect(bob.texts).toHaveLength(100);
   });
 
+  it("a frame lost at the bottom of a later answer, after the lowest was sure, is asked again", async () => {
+    const net = new Net();
+    const alice = net.create("Alice");
+    const bob = await net.admit(alice, "Bob");
+    const carol = await net.admit(alice, "Carol");
+    await net.settle();
+    // Carol paced 2 s a message: unpaced, one author's sends stop short of rolling the store.
+    bob.online = false;
+    for (let i = 0; i < 300; i++) { net.now += 2_000; await say(net, carol, `Carol ${i}`); }
+    bob.online = true;
+    for (let r = 0; r < 3; r++) await round(net, bob, [alice]);
+    expect(bob.texts).toHaveLength(COMMUNITY_LIMITS.store);
+    // Away again for 10; back, the lowest of them is lost on the way: Alice's answer's lowest is higher than the sure
+    // one, but one answer is not twice.
+    bob.online = false;
+    for (let i = 300; i < 310; i++) { net.now += 2_000; await say(net, carol, `Carol ${i}`); }
+    bob.online = true;
+    let dropped = 0;
+    net.drop = (from, to, frame) => from === "Alice" && to === "Bob" && frame.t === "group-msg" && dropped++ < 1;
+    await round(net, bob, [alice]);
+    net.drop = undefined;
+    expect(bob.texts).toHaveLength(COMMUNITY_LIMITS.store + 9);
+    for (let r = 0; r < 5; r++) await round(net, bob, [alice]);
+    expect(bob.texts).toHaveLength(COMMUNITY_LIMITS.store + 10);
+  });
+
   it("a frame handed on live inside an answer says nothing of what that member's store holds", async () => {
     const net = new Net();
     const alice = net.create("Alice");

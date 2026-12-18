@@ -1406,7 +1406,7 @@ export class CommunitySession {
   private readonly answerOf = new Map<string, { have: Record<string, Record<string, number>>; top: Record<string, Record<string, number>>; low: Record<string, Record<string, number>>; heard: boolean }>();
   /**
    * Per member asked, author and commit: the lowest number its last answer handed, and whether the answer before it
-   * handed nothing lower (`sure`). Then what is below it is not in that member's store, and my syncs to that member only
+   * handed the same lowest (`sure`). Then what is below it is not in that member's store, and my syncs to that member only
    * stop asking for it (`haveOf`); to the others they still ask, and `GAP_ASKS` still gives it up for good. One answer
    * can't tell a frame out of its member's store from one lost on the way. In memory only.
    */
@@ -1861,7 +1861,7 @@ export class CommunitySession {
       for (const [sender, byKey] of Object.entries(answer.low)) for (const [key, low] of Object.entries(byKey)) {
         if (!this.state.seen[sender]?.[key]) continue;
         const was = lows[sender]?.[key];
-        (lows[sender] ??= {})[key] = { low, sure: was !== undefined && low >= was.low };
+        (lows[sender] ??= {})[key] = { low, sure: was !== undefined && low === was.low };
       }
       if (Object.keys(lows).length) this.lowOf.set(from, lows);
       for (const marks of [answer.have, answer.top]) for (const [sender, byKey] of Object.entries(marks)) for (const [key, upTo] of Object.entries(byKey)) {
