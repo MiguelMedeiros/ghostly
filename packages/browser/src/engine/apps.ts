@@ -1,5 +1,5 @@
 import {
-  APP_BUNDLE_LIMITS, APP_BUNDLE_MAGIC, APP_ICON_PATH, APP_STATEMENT_LIMITS, APP_STORE_LIMITS, appDigest, appViewOf, appFingerprint, appRef, appRefPublisher, appRevocationFor, appsListed, appStoreDecision,
+  APP_BUNDLE_LIMITS, APP_BUNDLE_MAGIC, APP_ICON_PATH, APP_STATEMENT_LIMITS, APP_STORE_LIMITS, appDigest, appViewOf, appFingerprint, appRef, appRefPublisher, appRevocationFor, appRevocationsNaming, appsListed, appStoreDecision,
   addedAppPermissions, appUpdateDecision, canonicalJson, canonicalJsonBytes, checkAppBeforeRun, isAppHash, isAppKey, isAppRef, planAppUpdate, readAppBundleAsync, readAppRevocation, readAppRevocationShape,
   appRevocationsFileEntries,
   pacer, readAppStoreSteps, readCanonicalJson, sha256Paced, toBase64Url, utf8Decode, utf8Encode, verifyAppRevocation,
@@ -724,6 +724,14 @@ function stopping(versions: readonly AppVersion[], revocations: readonly SignedA
 }
 
 /**
+ * Of these stores' indexes, the revocations that name this app: each store's `revoked` (up to 4096 entries, almost all of
+ * other apps) is read by app once (`appRevocationsNaming`), not tried whole against every installed app.
+ */
+function storesRevoking(stores: Iterable<AddedAppStore>, ref: string): SignedAppRevocation[] {
+  return [...stores].flatMap((s) => appRevocationsNaming(s.index?.revoked ?? [], ref));
+}
+
+/**
  * What installing `version` over `installed` does, for the install screen and for Install alike: the update rule, and an
  * equivocation for another bundle at the number of the update waiting (two different versions of that number exist).
  */
@@ -1298,11 +1306,11 @@ export class Apps {
       }
       const had = new Set((was?.revocations ?? []).map((r) => canonicalJson(r)));
       app = withRevocations(app, (now?.revocations ?? []).filter((r) => !had.has(canonicalJson(r))));
-      const revoked = [...stores.values()].flatMap((s) => (s.removed ? [] : s.index?.revoked ?? []));
+      const revoked = storesRevoking([...stores.values()].filter((s) => !s.removed), app.ref);
       app = withRevocations(app, stopping(this.versionsOf(app), [...revoked, ...keptRevocations(kept.result, app.ref, this.checkedRevocations).mine]));
       // Those of its other versions are kept with the profile's, as `keepStoreRevocations` does for an app installed when
       // the index was read: one installed after it, the store's next index without them, would install a version revoked.
-      keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, revoked.filter((r) => r.statement.app === app.ref)]]), this.checkedRevocations, this.keptWritten);
+      keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, revoked]]), this.checkedRevocations, this.keptWritten);
       const { store: pin, ...unpinned } = app;
       tx.objectStore(STORES.apps).put(pin !== undefined && stores.get(pin)?.removed ? unpinned : app);
       put = true;
@@ -1361,10 +1369,10 @@ export class Apps {
     if (!revoked.length) return;
     const reread = async (ref: string) => wrap<InstalledApp | undefined>((await store(STORES.apps, "readonly")).get(ref));
     const installed = await this.installed();
-    const mine = new Map(installed.map((app) => [app.ref, revoked.filter((r) => r.statement.app === app.ref)] as const).filter(([, r]) => r.length));
+    const mine = new Map(installed.map((app) => [app.ref, [...appRevocationsNaming(revoked, app.ref)]] as const).filter(([, r]) => r.length));
     for (const { bundle } of this.staged.values()) {
       const version = versionOf(bundle.manifest, bundle.digest);
-      const stops = stopping([version], revoked);
+      const stops = stopping([version], appRevocationsNaming(revoked, version.ref));
       if (stops.length) mine.set(version.ref, [...(mine.get(version.ref) ?? []), ...stops]);
     }
     if (mine.size) {
@@ -1375,7 +1383,7 @@ export class Apps {
     for (const first of installed) {
       // A record changed meanwhile (the update check wrote it) is read again: the revocation is not dropped.
       for (let app: InstalledApp | undefined = first; app; app = await reread(first.ref)) {
-        const next = withRevocations(app, stopping(this.versionsOf(app), revoked));
+        const next = withRevocations(app, stopping(this.versionsOf(app), appRevocationsNaming(revoked, app.ref)));
         // With the store the record has at the write, as `keepOnRecord`.
         if ((next.revocations?.length ?? 0) <= (app.revocations?.length ?? 0) || await this.putAppIfUnchanged(next, app, "kept")) break;
       }
@@ -2229,7 +2237,7 @@ export class Apps {
     const [installed, stores] = await Promise.all([this.app(version.ref), this.stores()]);
     // What a store's index revokes of it is kept too (the person is shown it revoked): the store removed, or its next index
     // without it, does not let this version install, as `keepStoreRevocations` does for an installed app.
-    await this.keepStopping(version, stores.flatMap((s) => s.index?.revoked ?? []));
+    await this.keepStopping(version, storesRevoking(stores, version.ref));
     // What Install will answer: a clash with the update waiting is one too.
     const decision = installDecision(installed, version);
     const install = decision === "other-app" ? "new" : decision;
@@ -2421,7 +2429,7 @@ export class Apps {
     // Refused for good: it goes now, as the check drops it (the store's revocations that stop it kept, as there). Kept,
     // its Update was offered and refused the same way at every press until that check.
     if (run.status !== "ok") {
-      const stops = stopping([version], stores.flatMap((s) => s.index?.revoked ?? []));
+      const stops = stopping([version], storesRevoking(stores, version.ref));
       await this.keepStopping(version, stops);
       // Read again: what was kept on the record changed it. One changed otherwise meanwhile is left as it is.
       const now = await this.app(ref);
@@ -2639,7 +2647,8 @@ export class Apps {
     const judge = (version: AppVersion) => this.runStatus(version, this.storeViews(stores), [...held(), ...kept]);
     // A waiting update its publisher revoked, or a store of the person's removed, goes too: Accept would refuse it.
     if (app.pending && judge(versionOf(app.pending.manifest, app.pending.digest)).status !== "ok") {
-      const stops = stopping([versionOf(app.pending.manifest, app.pending.digest)], [...held(), ...stores.flatMap((s) => s.index?.revoked ?? [])]);
+      const waiting = versionOf(app.pending.manifest, app.pending.digest);
+      const stops = stopping([waiting], [...held(), ...storesRevoking(stores, waiting.ref)]);
       if (stops.length) {
         const tx = await this.writing(STORES.settings);
         keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, stops]]), this.checkedRevocations, this.keptWritten);
@@ -2760,7 +2769,7 @@ export class Apps {
     // A store's index carries some too: those that stop one of these are kept, as a store may drop them or be removed.
     const versions = this.versionsOf(app);
     const stays = revocations ? stopping(versions, app.revocations ?? []) : app.revocations ?? [];
-    const carried = stopping(versions, stores.flatMap((s) => s.index?.revoked ?? []));
+    const carried = stopping(versions, storesRevoking(stores, app.ref));
     const merged = new Map([...stays, ...stopping(versions, revocations ?? []), ...carried].map((r) => [canonicalJson(r), r]));
     // Removed meanwhile: not put back, and the files this check fetched go too. Pinned, moved or unpinned meanwhile: the
     // record keeps the store it has at the write.
