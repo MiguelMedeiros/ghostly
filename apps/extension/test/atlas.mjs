@@ -48,11 +48,20 @@ const HASH_JS = `export async function sha256(buffer) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }`;
 
+/**
+ * Whether Atlas got a request tagged `?from=<tag>` (test/attacks.mjs tags each of Evil's tries at it this way).
+ * Reads the recorded `url`, query included: `path` alone has no query, so it could never match.
+ */
+export function reachedFrom(requests, tag) {
+  return requests.some((r) => new URL(r.url, "http://localhost").searchParams.getAll("from").includes(tag));
+}
+
 export function startAtlas(port = 0) {
   const requests = [];
   const server = createServer((req, res) => {
     const url = new URL(req.url, "http://localhost");
-    requests.push({ method: req.method, path: url.pathname, headers: req.headers });
+    // `path` without the query, as the end-to-end specs compare it; `url` with it, for `reachedFrom`.
+    requests.push({ method: req.method, path: url.pathname, url: req.url, headers: req.headers });
     const send = (status, type, body, extra = {}) => {
       res.writeHead(status, { "content-type": type, ...extra });
       res.end(body);
