@@ -2014,6 +2014,9 @@ export interface ContactLinkView {
   error?: string;
 }
 
+/** Mainline keeps a mutable item about two hours: a DID put longer ago than this, and not put since, is gone. */
+export const DID_KEPT_MS = 2 * 60 * 60_000;
+
 export interface ProfileDidView {
   /** `did:dht:…` */
   id: string;
