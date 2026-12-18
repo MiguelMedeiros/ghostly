@@ -22,6 +22,22 @@ const MARK = /\/\/\s*quarantine:\s*#(\d+)\s+until\s+(\S+)/;
 // drops. A longer tag (@quarantine-later, @quarantine:x) is neither dropped nor counted.
 const TAG = /(?<=^|[\s"'`])@quarantine(?=$|[\s"'`])/;
 const NEAR = 5;
+// A comment that says "quarantine:" in any case: a quarantine line, read or not.
+const LIKE_MARK = /(\/\/|\/\*|^\s*\*)\s*quarantine\s*:/i;
+const FORM = "`// quarantine: #<issue> until <YYYY-MM-DD>`";
+
+/** What keeps a line that looks like a quarantine line from reading as one, one fix each. */
+function markFixes(line) {
+  const fixes = [];
+  const [, opener] = LIKE_MARK.exec(line);
+  if (opener !== "//") fixes.push("make it a // comment");
+  if (!/quarantine\s*:/.test(line)) fixes.push("write quarantine in lowercase");
+  const rest = line.slice(line.search(/quarantine\s*:/i)).replace(/^quarantine\s*:\s*/i, "");
+  const issue = /^(\S*?)#?(\d+)/.exec(rest);
+  if (!/^#\d+/.test(rest)) fixes.push(issue ? `write the issue as #${issue[2]}, not ${issue[0]}` : "write the issue as #<issue>");
+  if (!/^\S*\d+\s+until\s+\S/.test(rest)) fixes.push("write until <YYYY-MM-DD> after the issue");
+  return fixes;
+}
 
 const plusDays = (day, days) => new Date(Date.parse(`${day}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
 const isDay = (day) => /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(`${day}T00:00:00Z`)) && plusDays(day, 0) === day;
@@ -48,7 +64,8 @@ export function checkEntries(entries, { today, issues }) {
 
 /**
  * A spec's quarantined tests: each "@quarantine" tag with the `// quarantine:` line at most 5 lines above it and no
- * other tag between them.
+ * other tag between them. A tag without one is refused with what is wrong: the line too far above, or a comment that says
+ * "quarantine:" in those 5 lines but does not read as the line.
  */
 export function specMarks(file, text) {
   const lines = text.split("\n");
@@ -58,12 +75,24 @@ export function specMarks(file, text) {
   lines.forEach((line, i) => {
     if (!TAG.test(line)) return;
     let at = -1;
-    // Up to the tag above at most: that tag's line is not this test's.
-    for (let j = i; j >= Math.max(0, i - NEAR); j--) {
-      if (MARK.test(lines[j])) { at = j; break; }
+    let like = -1;
+    let far = -1;
+    // Up to the tag above at most: that tag's line is not this test's. Past the 5 lines, only to say how far it is.
+    for (let j = i; j >= 0; j--) {
       if (j < i && TAG.test(lines[j])) break;
+      if (MARK.test(lines[j])) {
+        if (j >= i - NEAR) at = j;
+        else far = j;
+        break;
+      }
+      if (like < 0 && j >= i - NEAR && LIKE_MARK.test(lines[j])) like = j;
     }
-    if (at < 0) return errors.push(`${file}:${i + 1}: @quarantine without a \`// quarantine: #<issue> until <YYYY-MM-DD>\` line above it`);
+    if (at < 0 && like >= 0) return errors.push(`${file}:${i + 1}: @quarantine with a quarantine line it cannot read (line ${like + 1}): ${markFixes(lines[like]).join("; ")}, as ${FORM}`);
+    if (at < 0 && far >= 0) {
+      used.add(far);
+      return errors.push(`${file}:${i + 1}: @quarantine with its quarantine line ${i - far} lines above it (line ${far + 1}): move it to at most ${NEAR} lines above the tag`);
+    }
+    if (at < 0) return errors.push(`${file}:${i + 1}: @quarantine without a ${FORM} line above it`);
     used.add(at);
     const [, issue, until] = MARK.exec(lines[at]);
     entries.push({ where: `${file}:${i + 1}`, issue: Number(issue), until });
