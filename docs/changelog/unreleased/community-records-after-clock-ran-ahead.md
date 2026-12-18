@@ -1,0 +1,4 @@
+---
+section: Fixed / Groups
+---
+- When a device's clock runs ahead for a moment (a wrong time zone, a time set by hand and then put right), the records a community's members use to find each other no longer stay stuck for as long as the clock was ahead. Before, after a new admin's clock ran an hour ahead for a few seconds, relays refused every later update of those records for that hour, from the new admin and from members whose clocks were right, so a member that had read them before (such as the former admin, after a restart) found no one to connect to and kept the old invite link after the new admin reset it. Now the next update after such a refusal goes through, and members take it the first time they read it. The ten-minute limit on how far ahead of a reader's clock a record may be dated is unchanged; records dated more than a day ahead are still refused as before.
