@@ -308,11 +308,18 @@ function ownerOnlyUmask(): (() => void) | null {
 const NONCE = /^(?:[0-9a-f]{2}){16,64}$/;
 
 /**
+ * The most calls one connection has open at once; the next is refused `busy` until one answers. Each open wait holds a
+ * listener or a poll (`chat wait` up to a day): 100,000 written at once on one connection held 204 MB.
+ */
+export const MAX_OPEN_CALLS = 1_024;
+
+/**
  * `answering`: the calls of every connection still open, which a stopping daemon answers before it ends them.
  * `replays`: the connections whose replay is not read yet, oldest first (`MAX_REPLAYS_UNREAD`).
  */
 function connection(ctx: ApiContext, socket: Socket, secret: Buffer, answering: Set<Promise<void>>, replays: Set<Socket>): void {
   const unsubscribes: (() => void)[] = [];
+  let open = 0;
   // A replay raises the limit by what it wrote; once the client has read everything, it is MAX_UNREAD again.
   let limit = MAX_UNREAD;
   const unsubscribe = () => { for (const off of unsubscribes.splice(0)) off(); };
@@ -389,10 +396,12 @@ function connection(ctx: ApiContext, socket: Socket, secret: Buffer, answering: 
       for (const event of queued) if (event.seq > last) write({ event });
       return;
     }
+    if (open >= MAX_OPEN_CALLS) { write({ id, error: new CliError("busy", `This connection has ${MAX_OPEN_CALLS} calls open: wait for one to answer, or open another connection`, { open }).toJSON() }); return; }
+    open++;
     const answered = callApi(ctx, request.method, request.params ?? {}, { gone: gone.signal }).then(
       (result) => write({ id, result: result ?? null }),
       (error) => write({ id, error: asCliError(error).toJSON() }),
-    );
+    ).finally(() => { open--; });
     answering.add(answered);
     void answered.then(() => answering.delete(answered));
   });
