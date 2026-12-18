@@ -18,6 +18,16 @@ it("takes TURN and STUN addresses a browser can use, and says what is wrong with
   expect(iceServerProblem({ urls: "  " })).toContain("Enter the TURN server address");
 });
 
+it("refuses a user or password in the address, which browsers refuse with every connection, and says it without them", () => {
+  // Chromium: "ICE server parsing failed: Invalid url with long deprecated user@host syntax"; WebKit: "Bad Configuration
+  // Parameters". Taken before, so calls and files stopped, and `ghostly settings get` printed the password.
+  for (const urls of ["turn:alice:hunter2@turn.example.org:3478", "turn:alice@turn.example.org:3478", "turns:alice:hunter2@turn.example.org:5349?transport=tcp", "stun:alice@stun.example.org", "stun:a.example.org, turn:alice:hunter2@b.example.org:3478"]) {
+    const problem = iceServerProblem({ urls, username: "u", credential: "c" });
+    expect(problem, urls).toBe("Leave the user and password out of the address");
+    expect(problem, urls).not.toMatch(/alice|hunter/);
+  }
+});
+
 it("quotes a refused address without its user, password, query or fragment", () => {
   for (const [urls, shown] of [
     ["turn:host?token=s3cr3t", "turn:host"],

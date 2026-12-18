@@ -1,3 +1,4 @@
+import { RELAY_LOGIN_REFUSED } from "./relayLogin";
 import { shownAddress } from "./shownAddress";
 import type { IceServerSetting } from "./types";
 
@@ -18,6 +19,9 @@ export function iceServerProblem(server: IceServerSetting): string | null {
       const split = urls.slice(i + 1).some((next) => next.includes("@"));
       return `“${shownAddress(split ? `${url}#@` : url)}” is not a TURN or STUN address (turn:host:port)`;
     }
+    // `turn:user:password@host`: browsers refuse it ("long deprecated user@host syntax"), and with it every connection,
+    // as a malformed address. They go in its username and credential; said without them, since bots log the refusal.
+    if (url.includes("@")) return RELAY_LOGIN_REFUSED;
     if (/^turns?:/i.test(url) && (!server.username?.trim() || !server.credential?.trim())) return "A TURN server needs its username and credential";
   }
   return null;
