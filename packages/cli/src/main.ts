@@ -2323,6 +2323,17 @@ export const APP_WORDS: Readonly<Record<string, string>> = {
   "group pin": "pin <group> <message>",
   "group unpin": "pin <group> --remove",
   "group members": "group show <group>",
+  // `group send` and its kin are under `group`; a chat's are top-level, so `chat send` names them.
+  "chat send": "send <chat> [text...]",
+  "chat edit": "edit <chat> <message>",
+  "chat react": "react <chat> <message> <emoji>",
+  "chat typing": "typing <chat>",
+  "chat pin": "pin <chat> <message>",
+  "chat forward": "forward <chat> <message> --to <chat>",
+  "chat file": "file send <chat> <path>",
+  "chat delete": "chat remove <chat> --yes",
+  "group delete": "group forget <group> --yes",
+  "group file": "file send <group> <path>",
 };
 
 /** The app's search (in a chat and in the chat list), which the CLI does not have: `chat history` and jq do it. */
