@@ -504,6 +504,8 @@ receive|address|redeem|withdrawOnchain`, `wallet.mint.add`, `lightning.default|r
 `events.replay`, `events.subscribe`, `daemon.stop`, `daemon.hello`, and `engine.call` with
 `{"method":"<engine call>","params":{…},"confirmReal":false,"yes":false}` for anything else the app does. Parameters are the
 commands' (see `src/api.ts`). Errors: `{"id":…,"error":{"code","message","details"?}}` with the codes above.
+A connection has at most 1,024 calls open at once (unanswered, a wait among them): the next is refused `busy`, with
+`details.open`, until one answers; a program that needs more open at once opens another connection.
 The methods that move money, or choose where it comes from (`pay`, `chat.pay|payRequest|accept`, `payment.reclaim`,
 `wallet.receive|faucet|remove|redeem`, `escrow.propose|join|fund|release|refund|arbitrate|cancel|sweep`), take only the
 keys their command sends: any other is refused before anything moves (`bad_request`, naming it, with `details.unknown`
