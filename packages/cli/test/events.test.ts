@@ -286,6 +286,24 @@ describe("the event stream", () => {
     ]);
   });
 
+  it("a contact's status reaching its until on the clock sends one chat.status with status null", async () => {
+    const { h, events } = await hub("peer-status-until.jsonl");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const lunch = { availability: "busy", text: "At lunch", until: Date.now() + 60_000 } as const;
+      h.baseline(state([link("c1", { peerStatus: lunch, peerPresence: "active" })]), new Map());
+      // Only the clock moves: the same status, drawn again past its until, then the engine's redraw without it.
+      vi.setSystemTime(lunch.until + 1);
+      h.sink.post({ kind: "state", state: state([link("c1", { peerStatus: lunch, peerPresence: "active" })]) });
+      h.sink.post({ kind: "state", state: state([link("c1", { peerPresence: "active" })]) });
+      expect(events.map(({ type, chat, status, presence }) => ({ type, chat, status, presence }))).toEqual([
+        { type: "chat.status", chat: "c1", status: null, presence: "active" },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a contact's proof back at a status it had before is a new fact, with its own id and the reason", async () => {
     const { h, events } = await hub("identity-status.jsonl");
     h.baseline(state([link("c1")]), new Map());
