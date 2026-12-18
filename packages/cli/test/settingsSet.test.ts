@@ -118,10 +118,10 @@ describe("settings set", () => {
 
   it("refuses a HyperDHT relay with a login or a token, which every contact would be told, and keeps none", { timeout: 60_000 }, async () => {
     const dir = home("settings-hyperdht-relay");
-    for (const bad of ["wss://alice:hunter2@relay.example", "wss://relay.example/?token=s3cr3t", "wss://relay.example/#s3cr3t"]) {
+    for (const [bad, words] of [["wss://alice:hunter2@relay.example", "leave the user and password out of the address"], ["wss://relay.example/?token=s3cr3t", "not a relay address"], ["wss://relay.example/#s3cr3t", "not a relay address"]]) {
       // The refusal names the relay without its login, password, query or fragment.
       const { message } = error(await ghostly(["--home", dir, "settings", "set", "hyperdhtRelay", bad]), "bad_request", 1);
-      expect(message).toMatch(/^hyperdhtRelay: not a relay address: wss:\/\/relay\.example\/?$/);
+      expect(message).toMatch(new RegExp(`^hyperdhtRelay: ${words}: wss://relay\\.example/?$`));
       expect(message).not.toMatch(/alice|hunter2|s3cr3t/);
     }
     // None kept: the default (none) is what `settings get` shows.
