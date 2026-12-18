@@ -459,8 +459,12 @@ describe("granular EngineState invalidation", () => {
     await node.setGroupTransport({ groupId: mesh1.id, transport: "webrtc/1" });
     expectOnlyGroupRebuilt(mesh1.id, true);
 
-    // 4. Renaming mesh1 via Groups engine
+    // 4. Renaming mesh1 via Groups engine. Its line in the history is stored after the rename returns
+    // (`Groups.metaChanged`): waited for, so that its change counts with mesh1's rename, not with the next step's.
+    const metaChanged = vi.spyOn(node["groups"] as unknown as { metaChanged(...args: unknown[]): Promise<void> }, "metaChanged");
     await node.renameGroup({ groupId: mesh1.id, name: "Mesh One Renamed" });
+    expect(metaChanged).toHaveBeenCalledTimes(1);
+    await metaChanged.mock.results[0]!.value;
     expectOnlyGroupRebuilt(mesh1.id);
 
     // 5. Renaming 16-member community comm1 via Communities engine

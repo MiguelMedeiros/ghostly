@@ -16,6 +16,21 @@ const require = createRequire(import.meta.url)
 const monotonicNow = () => performance.now()
 
 /**
+ * HyperDHT spaces the random-NAT holepunches of the relay's node, one per `randomPunchInterval` (20 s): it stamps
+ * `_lastRandomPunch` with Date.now() when one ends, and both holepunch paths refuse the next while Date.now() is
+ * within the interval of that stamp. A host clock set back kept them refusing for the whole step, and with no relay
+ * token they give up at once (an incoming punch is answered TRY_LATER, a dial throws HOLEPUNCH_ABORTED), so browsers
+ * on this relay reached no contact behind a random NAT for that long. The stamp is held as the monotonic time it was
+ * taken at and read back relative to Date.now(): what they compare is monotonic time. tools/patches/hyperdht does
+ * the same in the repository's copies; the image installs hyperdht without the repository's patches.
+ */
+Object.defineProperty(DHT.prototype, '_lastRandomPunch', {
+  configurable: true,
+  get() { return this._lastRandomPunchAt === null ? 0 : Date.now() - (monotonicNow() - this._lastRandomPunchAt) },
+  set(stamp) { this._lastRandomPunchAt = stamp === 0 ? null : monotonicNow() - (Date.now() - stamp) }
+})
+
+/**
  * What one relay accepts. A Ghostly browser holds one WebSocket, listens once per saved chat or group link (at most
  * eight native listeners per app, and one per linked device) and dials a contact now and then; everything above that
  * is someone else's traffic.

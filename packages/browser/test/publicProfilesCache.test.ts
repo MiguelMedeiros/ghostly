@@ -63,6 +63,29 @@ describe("public profile cache", () => {
     expect(t.read).toHaveBeenCalledTimes(5);
   });
 
+  /**
+   * The times are kept with the copy: a clock set back a day after a read (or a profile read while the clock ran a day
+   * ahead) left the copy "newer than now", and every ask, the five-minute one too, waited the whole step out.
+   */
+  it("a clock set back since the last read does not hold the next ask for the step", async () => {
+    const t = setup();
+    await t.fresh();
+    t.answers.set("alice", new Error("The Pubky index answered 502"));
+    await t.cache.request(ALICE);
+    t.answers.set("alice", { found: true, name: "Alice", hosts: ["nexus.pubky.app"] });
+    t.later(-PROFILE_REFRESH_SECONDS);
+    await t.cache.request(ALICE);
+    expect(t.read).toHaveBeenCalledTimes(2);
+    expect(t.cache.view(ALICE)).toMatchObject({ found: true, name: "Alice" });
+    // A copy found, read with the clock a day ahead, is not kept as fresh for that day either.
+    t.later(-PROFILE_REFRESH_SECONDS);
+    await t.cache.request(ALICE);
+    expect(t.read).toHaveBeenCalledTimes(3);
+    // Read again at the new time: kept as before.
+    t.later(PROFILE_RETRY_SECONDS + 1); await t.cache.request(ALICE);
+    expect(t.read).toHaveBeenCalledTimes(3);
+  });
+
   it("a copy kept by older readers (before WebP pictures) is asked again without waiting a day; the reason a picture is missing is shown", async () => {
     const t = setup();
     await t.fresh();

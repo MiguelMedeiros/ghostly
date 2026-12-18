@@ -439,6 +439,7 @@
     "count": "{{current}} sur {{total}}",
     "found": "{{position}} : {{name}}, {{text}}",
     "info": "Cherche dans les messages et les noms de fichiers gardés sur cet appareil. Rien n'en sort.",
+    "keys": "Entrée : résultat plus ancien. Maj+Entrée : plus récent. {{alt}}Entrée : va au message trouvé.",
     "newer": "Résultat plus récent (Maj+Entrée)",
     "none": "Aucun résultat",
     "older": "Résultat plus ancien (Entrée)",

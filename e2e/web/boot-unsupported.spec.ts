@@ -184,8 +184,10 @@ test("a lock another tab holds is still \"open in another tab\", not an error", 
 // ---------- the boot guard: the app never drew ----------
 
 const FATAL: [string, string][] = [
-  // What an engine older than the bundle's floor fails on first (Chrome and WebView before 93, Safari before 15.4).
-  ["an engine too old for the bundle (no Object.hasOwn)", `Object.hasOwn = undefined;`],
+  // A built-in the start calls and this browser lacks, as on an engine older than the bundle's floor: the entry throws
+  // before it draws. There is no case that removes what such an engine lacks: the start calls none of it any more.
+  // `Object.hasOwn` (Chrome 93) was the first call to fail until @noble/hashes 2.5 stopped using it, and with every
+  // built-in Chrome 92 lacks removed (`structuredClone`, `findLast`, `AbortSignal.timeout`, `toSorted`…) the app starts.
   ["no matchMedia", remove("window", "matchMedia")],
 ];
 

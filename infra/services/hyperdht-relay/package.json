@@ -10,7 +10,7 @@
   },
   "dependencies": {
     "@hyperswarm/dht-relay": "0.4.3",
-    "hyperdht": "6.36.0",
+    "hyperdht": "6.37.0",
     "ws": "8.23.2"
   }
 }

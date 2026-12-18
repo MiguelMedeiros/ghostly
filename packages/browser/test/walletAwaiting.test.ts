@@ -37,7 +37,7 @@ describe("what a wallet still waits for", () => {
 
   it("Cashu: a quote kept with no expiry (its mint gave none) waits for nothing once its invoice expired", () => {
     const invoice = fakeInvoice(100, new Uint8Array(32).fill(1));
-    const kept = (now: number) => ({ quotes: [quote({ quote: "q1", amount: 100, invoice, expiresAt: null })], now });
+    const kept = (now: number) => ({ quotes: [quote({ quote: "q1", amount: 100, invoice, createdAt: Date.now(), expiresAt: null })], now });
     expect(read(kept(Date.now()))).toEqual([{ type: "cashu", kind: "invoice", amount: 100 }]);
     // An hour long: two hours on, removing its mint or its wallet loses nothing.
     expect(read(kept(Date.now() + 2 * 3_600_000))).toEqual([]);

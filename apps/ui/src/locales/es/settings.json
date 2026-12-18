@@ -75,7 +75,7 @@
   "escrowMainnetBetaConfirm": "Activar Mainnet (Beta)",
   "escrowMainnetBetaDialogBody": "Activar Mainnet (Beta) permite que este perfil cree, se una y deposite en contratos de Pago Protegido Taproot 2 de 3 con Bitcoin real (bc1p...). Las transacciones en cadena son irreversibles y pagan comisiones reales.",
   "escrowMainnetBetaDialogSeed": "Antes de depositar en cualquier contrato Mainnet, comprueba que la copia de tu perfil Ghostly y la semilla de tu billetera Bitcoin estan guardadas en un lugar seguro.",
-  "escrowMainnetBetaDialogTitle": "Activar Pagos Protegidos en Mainnet (Beta)?",
+  "escrowMainnetBetaDialogTitle": "¿Activar Pagos Protegidos en Mainnet (Beta)?",
   "escrowMainnetBetaHint": "Permite contratos escrow Taproot 2 de 3 con Bitcoin real (bc1p...). Desactivado por defecto.",
   "escrowSection": "Pagos Protegidos",
   "groupDownloads": {

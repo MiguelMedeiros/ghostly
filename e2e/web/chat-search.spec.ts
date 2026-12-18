@@ -85,6 +85,33 @@ test("search a long chat: case and accents, a file's name, next and previous lan
   await expect(page.locator("[data-search-match]")).toHaveCount(0);
 });
 
+test("Alt+Enter in the search puts the keyboard's focus on the message found, far up a long chat too", { tag: ["@feature:chat.search"] }, async ({ peer }) => {
+  test.setTimeout(3 * 60_000);
+  const alice = await peer("search-goto-alice");
+  const page = alice.page;
+  await seedChat(alice);
+  await chat(alice).click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press("ControlOrMeta+f");
+  await page.keyboard.type("CAFE");
+  await expect(count(page)).toHaveText("1 of 1");
+
+  // Enter and Shift+Enter keep the focus in the field: Alt+Enter is the way to the message, the search left open.
+  await field(page).press("Alt+Enter");
+  await expect(row(page, "cafe")).toBeFocused();
+  await expect(row(page, "cafe")).toBeInViewport();
+  await expect(bar(page)).toBeVisible();
+  // Tab goes on into its buttons, and the row is a stop no more.
+  await page.keyboard.press("Tab");
+  await expect.poll(() => row(page, "cafe").evaluate((el) => el !== document.activeElement && el.contains(document.activeElement))).toBe(true);
+  await expect(row(page, "cafe")).not.toHaveAttribute("tabindex");
+
+  // Nothing found: the focus stays in the field.
+  await field(page).fill("nothing like this");
+  await expect(count(page)).toHaveText("No results");
+  await field(page).press("Alt+Enter");
+  await expect(field(page)).toBeFocused();
+});
+
 test("↑ keeps the keyboard's focus when the search's last match goes, and the keys go on from there",{ tag: ["@feature:chat.search"] }, async ({ peer }) => {
   test.setTimeout(2 * 60_000);
   const alice = await peer("search-focus-alice");
