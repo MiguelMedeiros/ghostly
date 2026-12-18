@@ -8,7 +8,7 @@ import { EditQueue } from "../src/engine/edits";
 import { mayReach } from "../src/engine/serviceAccess";
 import { STORES, fileStore, transact } from "../src/shared/idb";
 import { endedFileTransfer, storedBlob } from "../src/shared/storedFiles";
-import type { GroupEdgeView, StoredLink } from "../src/shared/types";
+import type { EngineState, GroupEdgeView, StoredLink } from "../src/shared/types";
 // covers: core.peer-keys, chat.paired.send, chat.paired.receipts, chat.paired.nickname-sync, files.paired.send, files.size-limit, files.persistence, delivery.hold.text, delivery.hold.picture, groups.protocol.link-frames, chat.waiting, chat.caps-record
 
 /**
@@ -2127,6 +2127,28 @@ describe("a 1:1 session that opens", () => {
     closes(back);
     await settle();
     expect.soft(await historyReads(chat.id, () => opens(back)), "whole-history reads at the next open").toBe(0);
+  });
+
+  // Delete chat said nothing of a removal still on its way: the chat's row took it with it, and the contact kept the
+  // message for good. The chat's view counts them, so the app can say so before the chat goes.
+  it("a removal of mine on its way is counted in the chat's view until it goes, and not before one is made", async () => {
+    const chat = await chatWithHistory(0);
+    const { node, linkOf, events } = await hosted(chat);
+    const link = linkOf(chat.id);
+    closes(link);
+    // As the app last heard it: the state the engine pushed, not one read anew.
+    const view = () => events.onState.mock.calls.map(([state]) => (state as EngineState).links?.find((l) => l.id === chat.id)).findLast(Boolean);
+    expect(view()?.removalsPending).toBeUndefined();
+    expect(await node.removeMessage({ linkId: chat.id, messageId: `me_${WIRE_OLD}` })).toMatchObject({ error: null });
+    await vi.waitFor(() => expect(view()?.removalsPending).toBe(1));
+    // Back: the removal goes, and once the contact has it, the count goes too.
+    const sendEdit = wire(link, true);
+    opens(link);
+    await vi.waitFor(() => expect(sendEdit).toHaveBeenCalledWith(expect.objectContaining({ id: WIRE_OLD }), expect.anything()));
+    expect(view()?.removalsPending).toBe(1);
+    const { e } = sendEdit.mock.calls.at(-1)![0] as { e: number };
+    link.options.events.onEditReceipt!(WIRE_OLD, e);
+    await vi.waitFor(() => expect(view()?.removalsPending).toBeUndefined());
   });
 
   it("from the start to its first session open, the chat's history is hydrated via bounded pages with zero whole-history reads", async () => {
