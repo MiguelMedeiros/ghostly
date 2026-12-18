@@ -73,7 +73,7 @@
     "@tauri-apps/plugin-updater": "^2.14.1",
     "highlight.js": "~11.11.0",
     "jsqr": "^1.4.0",
-    "livekit-client": "2.24.0",
+    "livekit-client": "2.26.3",
     "lowlight": "^3.3.0",
     "mediabunny": "^1.66.7",
     "qrcode.react": "^4.2.0",
