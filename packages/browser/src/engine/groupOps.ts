@@ -239,7 +239,10 @@ export class GroupOps {
         }
         return updated;
       }
+      const before = this.groups.removalsPending(groupId);
       await this.groups.setRemovals(groupId, patched.list);
+      // Said to the group, and taken: its view's count of removals on their way goes down (`GroupView.removalsPending`).
+      if (this.groups.removalsPending(groupId) !== before) this.node.groupChanged(groupId);
       return patched.row;
     },
     changed: (chat, id) => this.node.messagesChanged(chat, [id]),
@@ -256,7 +259,8 @@ export class GroupOps {
     remove: (chat, id) => this.node.forgetGroupMessage(chat, id),
     removeMine: async (chat, message, removal) => {
       const groupId = chat.slice("group:".length);
-      await this.groups.setRemovals(groupId, withRemoval(this.groups.removals(groupId), removal));
+      // Not reached until an edge takes it (`Groups.frameTaken`): said with nobody online, it is still counted.
+      await this.groups.setRemovals(groupId, withRemoval(this.groups.removals(groupId), { ...removal, reached: false }));
       await this.node.forgetGroupMessage(chat, message.id, message);
     },
     // The group's "@" in the list as it is without the mention, as a removal's (`forgetGroupMessage`): the row stays.
