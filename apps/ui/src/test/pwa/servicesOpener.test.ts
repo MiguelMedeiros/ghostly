@@ -833,6 +833,62 @@ describe("opening a contact's app", () => {
       expect(notice.textContent).toBe("This page of Demo cannot be shown hereTry again");
     });
 
+    it("says why the app's page did not come when the bridge shows the worker's page for it, not that the page keeps Ghostly's protections out", async () => {
+      // The worker says this view's words in a page of its own origin (`said` in worker.ts), which the bridge cannot
+      // read, and so refuses as unguarded: the words it held are this view's own, from the last page the frame asked for.
+      const stopped = "Demo is not running on your contact's machine.";
+      const pages: string[] = [];
+      const send = async (request: ClientRequest) => {
+        pages.push(request.path);
+        if (request.path === "/next") return answer(502, [["x-ghostly-error", "unreachable"]], []);
+        if (request.path === "/broken.png") throw new Error("boom");
+        return answer(200, [["content-type", "text/html"]], ["<p>hi</p>"]);
+      };
+      const hostError = (headers: readonly (readonly [string, string])[]) => headers.some(([name]) => name === "x-ghostly-error") ? stopped : null;
+      await openServiceView({ host, tag: "ybndrfg8ejkmcpqx", peer: PEER, service: "demo", title: "Demo", send, words: { ...words, hostError } });
+      const view = document.getElementById(SERVICE_VIEW_ID)!;
+      const notice = view.querySelector<HTMLElement>("[data-testid=service-view-offline]")!;
+      const frame = view.querySelector<HTMLIFrameElement>("[data-testid=service-view-frame]")!;
+      const origin = new URL(frame.src).origin;
+      const inFrame = { postMessage: vi.fn() };
+      Object.defineProperty(frame, "contentWindow", { value: inFrame, configurable: true });
+      const say = (data: unknown) => dispatchEvent(new MessageEvent("message", { data, origin, source: inFrame as unknown as Window }));
+      const ready = () => {
+        inFrame.postMessage.mockClear();
+        say({ type: BRIDGE_READY });
+        return (inFrame.postMessage.mock.calls[0]![2] as MessagePort[])[0]!;
+      };
+      const ask = (channel: MessagePort, path: string, destination?: string) => new Promise<ServiceReply>((resolve) => {
+        const reply = new MessageChannel();
+        reply.port1.onmessage = (event) => resolve(event.data as ServiceReply);
+        channel.postMessage({ type: "request", method: "GET", path, headers: [], body: null, ...(destination ? { destination } : {}) }, [reply.port2]);
+      });
+      let channel = ready();
+      expect(await ask(channel, "/", "iframe")).toMatchObject({ type: "head", status: 200 });
+      say({ type: BRIDGE_SHOWN });
+      // The app stops, and the person follows a link in it.
+      expect(await ask(channel, "/next", "iframe")).toMatchObject({ type: "error", status: 502, text: stopped });
+      say({ type: BRIDGE_REFUSED, reason: "unguarded" });
+      expect(notice.hidden).toBe(false);
+      expect(notice.textContent).toBe(`${stopped}Try again`);
+      // Try again loads the bridge anew: a page of the app it would not show is said as such, its picture's failure
+      // aside (no page of its own the worker says it in).
+      view.querySelector<HTMLButtonElement>("[data-testid=service-view-retry]")!.click();
+      channel = ready();
+      expect(await ask(channel, "/", "iframe")).toMatchObject({ type: "head", status: 200 });
+      expect(await ask(channel, "/broken.png", "image")).toMatchObject({ type: "error", text: "Failed" });
+      say({ type: BRIDGE_REFUSED, reason: "unguarded" });
+      expect(notice.textContent).toBe("This page of Demo cannot be shown hereTry again");
+      // A browser that refuses the bridge its worker is said as that, whatever the last page was.
+      view.querySelector<HTMLButtonElement>("[data-testid=service-view-retry]")!.click();
+      channel = ready();
+      expect(await ask(channel, "/next", "iframe")).toMatchObject({ type: "error", text: stopped });
+      say({ type: BRIDGE_REFUSED, reason: "blocked" });
+      expect(notice.textContent).toBe("This browser blocks Demo hereTry again");
+      expect(pages).toEqual(["/", "/next", "/", "/broken.png", "/next"]);
+      closeServiceView();
+    });
+
     it("says the app is opening, over its frame, until a page of it has loaded, and again once Try again loads it anew", async () => {
       // Until then the frame shows only the bridge's empty white page, for as long as the contact takes to answer.
       let offline = false;
