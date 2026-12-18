@@ -237,6 +237,13 @@ describe("a video in the chat", () => {
     await waitFor(() => expect(saveFile).toHaveBeenCalledWith(file.id, "clip.webm"));
   });
 
+  it("on a phone the Download after \"can't play\" takes taps on 44 × 44 px, not a 16 px word, and the sentence's line stays as it was", () => {
+    canPlay = (type) => (type === "video/webm" ? "" : "maybe");
+    show(video({ name: "clip.webm", mime: "video/webm" }));
+    expect(screen.getByTestId("video-download")).toHaveClass("tap-target");
+    expect(screen.getByTestId("video-download").className).not.toMatch(/min-h/);
+  });
+
   it("a .mov is tried where an MP4 plays (Chromium says no to QuickTime, yet plays an H.264 one); with no MP4 either, Download", () => {
     canPlay = (type) => (type === "video/quicktime" ? "" : "maybe");
     const view = show(video({ name: "IMG_0001.MOV", mime: "video/quicktime" }));
@@ -662,10 +669,12 @@ describe("a video not here yet", () => {
   it("Download and Decline take a thumb's tap on a phone, as a file's do", () => {
     const file = video();
     show(file, { state: "transferring", stage: "asking", direction: "in", transferred: 0, size: file.size });
-    expect(screen.getByTestId("video-accept")).toHaveClass("max-md:min-h-11");
-    expect(screen.getByTestId("video-decline")).toHaveClass("max-md:min-h-11");
-    // Both fit the shortest frame only with no gap between them on a phone.
-    expect(screen.getByTestId("video-accept").parentElement).toHaveClass("max-md:gap-0");
+    expect(screen.getByTestId("video-accept")).toHaveClass("touch:min-h-11");
+    expect(screen.getByTestId("video-decline")).toHaveClass("touch:min-h-11");
+    // Its side padding and 12 px word are two classes: run together, neither applied.
+    expect(screen.getByTestId("video-decline")).toHaveClass("touch:px-3", "text-[12px]");
+    // Both fit the shortest frame only with no gap between them on a touch screen.
+    expect(screen.getByTestId("video-accept").parentElement).toHaveClass("touch:gap-0");
   });
 
   it("Download keeps its size on one line, inside the frame", () => {

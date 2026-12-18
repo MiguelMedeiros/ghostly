@@ -5,8 +5,8 @@
  * (test networks, missing features) in the line it applies to.
  */
 
-/** Where a wallet runs: Mainnet, test networks only, or Mainnet with a key of your own. */
-type Net = "main" | "test" | "key";
+/** Where a wallet runs: Mainnet or test networks only. */
+type Net = "main" | "test";
 export const home = {
   meta: {
     title: "Ghostly: Find each other. Talk peer to peer.",
@@ -155,7 +155,7 @@ export const home = {
         icon: "video",
         title: "Be a little closer.",
         body: "Voice, video and screen sharing, one to one. Turn the camera on or share your screen without calling again.",
-        extra: "In the browser, the extension and the desktop app, Linux included. Screen sharing needs a computer, not Linux yet. A call rings while the chat is live, not over the DHT. Group calls in communities, through the node their admin names, but not from the desktop app on Linux or the CLI yet.",
+        extra: "In the browser, the extension and the desktop app, Linux included. Screen sharing needs a computer, not Linux yet. A call rings while the chat is live, not over the DHT. Group calls of up to 8 with everyone's devices linked directly, or in a community through the node its admin names, but not from the desktop app on Linux or the CLI yet.",
       },
       {
         id: "sats",
@@ -169,7 +169,7 @@ export const home = {
         icon: "group",
         title: "Bring the whole group.",
         body: "A private group of up to 32, or a community of up to 256 that anyone with its link can join. Invite people from your chats or share the link.",
-        extra: "Text, @mentions, replies, edits, reactions, a group picture and payments between members. Files, photos and voice messages too, up to 100 MB each, fetched from whoever in the group has them. Typing shows in private groups. A community can hold group calls through the node its admin names, joined from the web app, the extension, Android and the desktop app on macOS and Windows; not from the desktop app on Linux or the CLI yet.",
+        extra: "Text, @mentions, replies, edits, reactions, a group picture and payments between members. Files, photos and voice messages too, up to 100 MB each, fetched from whoever in the group has them. Typing shows in private groups. Group calls too, of up to 8 with everyone's devices linked directly (not in a private group past 16 members), or through the node a community's admin names, joined from the web app, the extension, Android and the desktop app on macOS and Windows; not from the desktop app on Linux or the CLI yet.",
       },
       {
         id: "identities",
@@ -246,7 +246,7 @@ export const home = {
         net: "main" as Net,
         network: "Mainnet",
         body: "Pay and receive Lightning invoices from the chat, and pay Lightning addresses. Keep several cards; one is the default for receiving.",
-        limits: "The source is your Cashu mint, or your own node or wallet: NWC, LND, Core Lightning, a browser wallet (WebLN, web app only), Breez (Mainnet with your own Breez API key) or a Fedimint federation. Any other wallet can pay your invoice from its QR code.",
+        limits: "The source is your Cashu mint, or your own node or wallet: NWC, LND, Core Lightning, a browser wallet (WebLN, web app only), Breez (included in official builds) or a Fedimint federation. Any other wallet can pay your invoice from its QR code.",
       },
       {
         id: "ark",
@@ -270,10 +270,10 @@ export const home = {
         id: "spark",
         name: "Spark",
         kind: "wallet to wallet",
-        net: "key" as Net,
-        network: "Mainnet with your own key",
+        net: "main" as Net,
+        network: "Mainnet",
         body: "Bitcoin on Spark, from one Spark wallet to another in a chat. Each request carries a Spark invoice made for it.",
-        limits: "Experimental. Mainnet needs your own Breez API key (free); a Testnet wallet runs on regtest with none. The same wallet can be your Lightning source too.",
+        limits: "Experimental. Official builds include Breez access and set up Spark for new profiles. Testnet uses regtest. The same wallet can be your Lightning source too.",
       },
       {
         id: "fedimint",

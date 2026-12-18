@@ -1133,7 +1133,9 @@ export class SqliteMessageStore {
         if (messageMatchesSearch(msg, normalized)) {
           matches.push(msg);
           misses = 0;
-        } else if (maxScan === undefined && ++misses >= FTS_SELECTIVE_CAP) {
+        } else if (++misses >= FTS_SELECTIVE_CAP) {
+          // With a `maxScan` too: the rows the index names after the switch count toward it, and a word found only
+          // far back is not walked to 512 rows a call (the chat list's search).
           switchedToFts = true;
           break;
         }

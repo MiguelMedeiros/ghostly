@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { GhostLink, GroupSession, PIN_LIMITS, createIdentity, identityFromSeedB64, type GroupCommit, type GroupEdgeFrame } from "@ghostly/core";
+import { GhostLink, GroupSession, PIN_LIMITS, commitHash, createIdentity, identityFromSeedB64, type GroupCommit, type GroupEdgeFrame } from "@ghostly/core";
 import { GhostlyNode } from "../src/engine/node";
 import { FAREWELL_OPEN_MS, type Groups, type GroupsHost } from "../src/engine/groups";
 import { MeshHubs, removalEpoch } from "../src/engine/meshHubs";
@@ -391,6 +391,42 @@ describe("my message in a private group deleted for everyone", () => {
     await node.forgetQuotesOf(row);
     expect(await texts()).toEqual({ record: false, live: false, next: 1 });
   }, 30_000);
+
+  /*
+   * Said with nobody online, the removal is handed to the group at once and no member takes it: leaving the group then
+   * would drop it with the group's record, and the members keep the message. The group's view counts it (what Leave
+   * group says), across a restart too, until an edge takes it.
+   */
+  it("is counted in the group's view while no member took it, across a restart, and not once one did", async () => {
+    const { node, groupId, session, members: [away] } = await adminOf(["away"]);
+    const chat = `group:${groupId}`;
+    const { messageId } = await node.sendGroupMessage({ groupId, text: "oops" }) as { messageId: string };
+    const shown = (on: GhostlyNode) => on.getState().groups.find(g => g.id === groupId)?.removalsPending;
+    expect(shown(node)).toBeUndefined();
+    expect(await node.removeMessage({ linkId: chat, messageId })).toMatchObject({ error: null });
+    await vi.waitFor(() => expect(shown(node)).toBe(1));
+
+    await node.shutdown();
+    nodes.splice(nodes.indexOf(node), 1);
+    const transport = { publish: vi.fn(async () => {}), resolve: vi.fn(async () => null), describe: () => ({ protocol: "in-process", relays: [] }) };
+    const again = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() } as never, { transport, automaticWallets: false });
+    nodes.push(again);
+    await again.start();
+    expect(shown(again)).toBe(1);
+
+    // The member comes up, its sync holding nothing of mine, and is handed the removal: it reached the group.
+    const inner = again as unknown as Inner, live = await startedEdge(() => [...inner.links.values()].find(l => l.stored.id === away.linkId));
+    const wire = { open: false, groups: true };
+    standIn(live.link, wire, []);
+    const events = (live.link as unknown as { options: { events: EdgeEvents } }).options.events;
+    wire.open = true;
+    events.onDataLinkState("open");
+    events.onGroupsSupport(true);
+    await settle();
+    const top = inner.groups.sessions.get(groupId) ?? session;
+    await events.onGroupFrame({ t: "group-sync", g: groupId, e: top.epoch, h: commitHash(top.top), have: {}, secrets: [], mt: "" });
+    await vi.waitFor(() => expect(shown(again)).toBeUndefined());
+  }, 30_000);
 });
 
 describe("a hub and an edge to someone out of the roster", () => {
@@ -597,3 +633,27 @@ describe("my pin in a private group counts once an edge took it", () => {
     expect(frames(bob).filter(f => f.t === "group-pin")).toHaveLength(pins);
   }, 30_000);
 });
+/**
+ * A one-shot `group rename` waits for an edge to take the new name (`groupChangeTaken`), as `group react` does for a
+ * reaction. Nothing counted it, so the CLI answered at once and left before any edge was open: the members kept the old name.
+ */
+describe("my rename of a private group counts once an edge took it", () => {
+  it("each open edge that takes it counts; one that was down counts when it opens and hears it", async () => {
+    const { node, groupId, session, members: [bob, away] } = await adminOf(["bob", "away"]);
+    const taken = () => node.groupChangeTaken({ groupId, change: "meta" });
+    expect(taken()).toBe(0);
+    await node.renameGroup({ groupId, name: "Ghosts, renamed" });
+    expect(frames(bob).filter(f => f.t === "group-meta")).toHaveLength(1);
+    expect(taken()).toBe(1);
+    // A new rename is a new statement: the old one taken says nothing of it, and it is not taken while nobody is there.
+    bob.wire.open = false;
+    bob.events.onDataLinkState("closed");
+    await node.renameGroup({ groupId, name: "Ghosts, again" });
+    expect(taken()).toBe(0);
+    // The member that was away comes up, its sync holding no statement, and is handed the newest: that edge took it.
+    await away.comeUp();
+    await away.events.onGroupFrame({ t: "group-sync", g: groupId, e: session.epoch, h: commitHash(session.top), have: {}, secrets: [], mt: "" });
+    await vi.waitFor(() => expect(taken()).toBe(1));
+  }, 30_000);
+});
+

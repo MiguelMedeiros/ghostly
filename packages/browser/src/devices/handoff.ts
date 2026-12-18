@@ -6,7 +6,7 @@ import {
   handoffManifestFrames, handoffOfferFrame, handoffPakeFrame, handoffReleaseFrame, handoffRequestFrame, handoffRetryAfter, handoffStreamKey,
   handoffVerifiedFrame, handoffVersions, newHandoffId, openHandoffPiece, readHandoffAck, readHandoffBusy, readHandoffCancel, readHandoffData,
   readHandoffDone, readHandoffHave, readHandoffHello, readHandoffManifest, readHandoffPake, readHandoffRelease, readHandoffTurnFrame,
-  readHandoffVerified, sealHandoffPiece, signTurnRelease, toBase64Url, turnReleaseMessage, verify,
+  readHandoffVerified, sealHandoffPiece, signTurnRelease, sinceRepeat, toBase64Url, turnReleaseMessage, verify,
   type DeviceFrame, type HandoffBusyReason, type HandoffCancelReason, type HandoffHello, type HandoffPart, type TurnRelease,
   TURN_MAX,
 } from "@ghostly/core";
@@ -401,12 +401,6 @@ function timeLimit(ms: number): { readonly over: boolean; readonly reached: Prom
   return { get over() { return over; }, reached };
 }
 
-/**
- * How long ago a repeat stamp (`changedAt`, `saidAgainAt`) was taken, as of `now`. One dated after now was taken before
- * the device clock went back: long ago, or progress and say-agains would stop for as long as the clock went back.
- */
-const sinceStamp = (stamp: number, now: number): number => (stamp > now ? Infinity : now - stamp);
-
 // -- sending and receiving parts ------------------------------------------------------------------------------------
 
 export interface OutPart { name: string; size: number; read(offset: number, length: number): Promise<Uint8Array> }
@@ -525,7 +519,8 @@ export class HandoffGiver {
 
   constructor(private readonly ports: GiverPorts) {
     this.now = ports.now ?? Date.now;
-    this.sender = new PartSender(this.now);
+    // The pause (`stallMs`) counts on the monotonic clock, so a step of the device clock neither holds it nor ends it.
+    this.sender = new PartSender(elapsed);
   }
 
   /**
@@ -1180,7 +1175,7 @@ export class HandoffGiver {
     // A list cut off as an earlier handoff stopped is not part of this one's.
     this.haveBuffer = emptyHave();
     this.offerHellos.clear();
-    this.sender = new PartSender(this.now);
+    this.sender = new PartSender(elapsed);
   }
 
   private reset(failure: HandoffFailure, refused = false): void {
@@ -1244,7 +1239,7 @@ export class HandoffGiver {
 
   private changedAt = 0;
   private changedSoon(): void {
-    if (sinceStamp(this.changedAt, this.now()) > 250) this.changed();
+    if (sinceRepeat(this.changedAt, this.now()) > 250) this.changed();
   }
   private changed(): void {
     this.changedAt = this.now();
@@ -1664,6 +1659,7 @@ export class HandoffTaker {
     await this.sendHave();
   }
 
+  /** When the last piece arrived, on the monotonic clock (`elapsed`): what the say-again wait counts from. */
   private lastDataAt = 0;
   /** When the giver last sent anything on this handoff. */
   private heardAt = 0;
@@ -1676,7 +1672,7 @@ export class HandoffTaker {
    */
   private watchIdle(): void {
     clearInterval(this.idleTimer);
-    this.lastDataAt = this.now();
+    this.lastDataAt = elapsed();
     this.heard();
     this.idleTimer = setInterval(() => void this.exclusive(async () => {
       // The last frame dated again from the monotonic time since: a step of the device clock either way since then
@@ -1692,8 +1688,8 @@ export class HandoffTaker {
         return;
       }
       const waiting = [...this.incoming.values()].some((part) => !part.done);
-      if (!waiting || !this.peer || !this.ports.links.live(this.peer) || this.now() - this.lastDataAt < HANDOFF_TIMINGS.idleMs) return;
-      this.lastDataAt = this.now();
+      if (!waiting || !this.peer || !this.ports.links.live(this.peer) || elapsed() - this.lastDataAt < HANDOFF_TIMINGS.idleMs) return;
+      this.lastDataAt = elapsed();
       await this.sendHave();
     }), HANDOFF_TIMINGS.idleMs / 2);
   }
@@ -1801,7 +1797,7 @@ export class HandoffTaker {
     // so the giver goes on with this session's key. A piece that opens and is not the part is caught by its digest.
     if (!piece) { await this.sayAgain(); return; }
     if (part.got + piece.length > part.size) { await this.badPart(part); return; }
-    this.lastDataAt = this.now();
+    this.lastDataAt = elapsed();
     // A write that fails (the disk is full, storage was taken away) ends the handoff at once, said to both screens.
     try { if (part.id) await this.staging!.append(part.id, part.got, piece); else part.chunks!.push(piece); }
     catch { await this.noRoom(); return; }
@@ -1860,7 +1856,7 @@ export class HandoffTaker {
   private saidAgainAt = 0;
   /** `handoff-have` again, at most every two seconds. */
   private async sayAgain(): Promise<void> {
-    if (sinceStamp(this.saidAgainAt, this.now()) < 2_000) return;
+    if (sinceRepeat(this.saidAgainAt, this.now()) < 2_000) return;
     this.saidAgainAt = this.now();
     await this.sendHave();
   }
@@ -2131,7 +2127,7 @@ export class HandoffTaker {
 
   private changedAt = 0;
   private changedSoon(): void {
-    if (sinceStamp(this.changedAt, this.now()) > 250) this.changed();
+    if (sinceRepeat(this.changedAt, this.now()) > 250) this.changed();
   }
   private changed(): void {
     this.changedAt = this.now();

@@ -87,7 +87,7 @@ it("the web image empties it before its build, a self-hosted one with no GHOSTLY
   const dockerfile = readFileSync(join(ROOT, "apps/web/Dockerfile"), "utf8");
   const empty = dockerfile.indexOf("ENV VITE_TRANSLATE=\n");
   expect(empty).toBeGreaterThan(0);
-  expect(empty).toBeLessThan(dockerfile.indexOf("RUN npm run build -w @ghostly/web"));
+  expect(empty).toBeLessThan(dockerfile.search(/^RUN .*npm run build -w @ghostly\/web$/m));
 });
 
 const workflow = (file: string) => readFileSync(join(ROOT, ".github/workflows", file), "utf8");
