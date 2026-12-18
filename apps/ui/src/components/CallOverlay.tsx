@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import type { CallState } from "../lib/types";
 import { CORNERS, useFloatingBox, type Corner } from "../hooks/useFloatingBox";
 import type { CallDevices } from "../hooks/useCallDevices";
+import { useMediaRef } from "../hooks/useMediaRef";
 import { applySpeaker, type DeviceKind } from "../lib/mediaDevices";
 import { useI18n } from "../contexts/I18nContext";
 import { useIsLocked } from "../contexts/LockScreenContext";
@@ -131,6 +132,9 @@ export function CallOverlay({
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
   const remoteAudioRef = useRef<HTMLAudioElement>(null);
+  const localVideo = useMediaRef(localVideoRef);
+  const remoteVideo = useMediaRef(remoteVideoRef);
+  const remoteAudio = useMediaRef(remoteAudioRef);
   const [duration, setDuration] = useState(0);
 
   // The call can shrink into a floating window, so the chat underneath stays usable.
@@ -317,7 +321,7 @@ export function CallOverlay({
     >
       {mini && !compact && <Grips handleProps={miniWindow.handleProps} />}
       {/* The one-line bar's who (index.css): the contact's picture or avatar, which says it otherwise, has no room there. */}
-      {compact && <p dir="auto" className="call-compact-name min-w-0 truncate text-text-primary text-sm font-medium">{peerName}</p>}
+      {compact && <p dir="auto" title={peerName} className="call-compact-name min-w-0 truncate text-text-primary text-sm font-medium">{peerName}</p>}
       {/* Shrink to a floating window, or back to the whole screen */}
       <button
         onClick={() => (pinned ? onReturnToChat?.() : setMini(!mini))}
@@ -335,12 +339,12 @@ export function CallOverlay({
       <p role="status" className="sr-only" data-testid="call-state-spoken">{callState !== "connected" ? "" : reconnecting ? t("calls.reconnecting") : t("calls.connected")}</p>
 
       {/* Remote audio: the only element that plays the peer's sound */}
-      <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" data-testid="remote-audio" />
+      <audio ref={remoteAudio} autoPlay playsInline className="hidden" data-testid="remote-audio" />
 
       {/* Remote video (always rendered, visibility controlled). Muted: it shows the same stream as the <audio>, and
           with both playing it the peer's voice came out twice. */}
       <video
-        ref={remoteVideoRef}
+        ref={remoteVideo}
         autoPlay
         playsInline
         muted
@@ -358,7 +362,8 @@ export function CallOverlay({
                 {initial(peerName)}
               </span>
             </div>
-            <p dir="auto" className="call-name max-w-full truncate text-text-primary text-lg font-medium">{peerName}</p>
+            {/* Cut with "…" when long: its title shows it whole, as the ringing card does. */}
+            <p dir="auto" title={peerName} className="call-name max-w-full truncate text-text-primary text-lg font-medium">{peerName}</p>
           </div>
           {showSelf && (
             <div className="call-peer call-self flex flex-col items-center gap-4">
@@ -379,7 +384,7 @@ export function CallOverlay({
           {!remoteHasVideo && isVideoOff && callState === "connected" && (
             <span className="inline-block text-accent">{t("calls.audio")}</span>
           )}
-          {/* Each part a block of its own: wrapped, the line breaks between "Llamada de audio" and "Reconectando...". */}
+          {/* Each part a block of its own: wrapped, the line breaks between "Llamada de voz" and "Reconectando...". */}
           {statusText && (
             <span className={`inline-block ${callState === "connected" ? "ms-2" : ""}`}>
               {statusText}
@@ -433,7 +438,7 @@ export function CallOverlay({
         >
           {!mini && <Grips handleProps={selfView.handleProps} />}
           <video
-            ref={localVideoRef}
+            ref={localVideo}
             autoPlay
             playsInline
             muted

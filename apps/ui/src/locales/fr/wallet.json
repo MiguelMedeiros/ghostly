@@ -523,7 +523,7 @@
       "fedimint": "L'ecash d'une fédération que vous rejoignez avec son code d'invitation.",
       "intro": "Chaque portefeuille vit sur un réseau. Les pièces de test et l'argent réel ne se mélangent jamais.",
       "lightning": "Votre propre portefeuille ou nœud Lightning : NWC, LND, Core Lightning et plus.",
-      "spark": "Un portefeuille Spark (Breez) sur Bitcoin, avec votre clé d'API Breez.",
+      "spark": "Un portefeuille Spark (Breez) sur Bitcoin.",
       "sparkTestnet": "Un portefeuille Spark (Breez), sur regtest.",
       "usdt": "USDT sur Ethereum.",
       "usdtTestnet": "USDT de test sur Sepolia."

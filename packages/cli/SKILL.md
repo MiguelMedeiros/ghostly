@@ -233,6 +233,8 @@ ghostly group show Support                           # members; the entry link s
   "Write @Ana in the text to mention Ana". `everyone` is a private group's admin's only: from any other member, or
   in a community (which has no @everyone), the command is `refused` and nothing goes. A turn's `member` is the author's key; `untrusted.name` is their name.
 - A group has no delivery receipts: `group send --wait sent` returns once a member's edge took it.
+- `group edit --mention everyone` on a message sent before you became the group's admin is `refused` (exit 1) and
+  nothing changes: an edit mentions everyone only in a message sent as the admin. Send a new message instead.
 
 ### 10. Show your work: task and routine cards
 
@@ -316,7 +318,8 @@ records a run as the last one (the card keeps 10); `--next` takes a date or mill
   outlives the session, and let it start the agent once per turn.
 - **The allowlist is fixed at start.** `--from alice` fails (exit 3) if no chat is called alice yet: create the chat
   first, or pass the contact's key (`peer` in `ghostly chat show alice`), which also matches a chat made later.
-- **`chat.joined` is not a message.** A contact arriving is an event, not a turn: do not answer it as one.
+- **`chat.joined` is not a message.** A contact arriving is an event, not a turn: do not answer it as one. Nor is
+  `chat.notice`: the app's own line (a payment of the contact's it could not receive), never the contact's words.
 - **After an upgrade,** commands warn on stderr until `ghostly daemon restart`.
 
 ## More commands

@@ -770,7 +770,7 @@ A wallet type is in one of three classes in a given release:
 | **On-chain (BDK)**, Testnet only today | Moves | Phrase, public changeset and coin reservations move | Two spends of one coin: the chain takes one. A failed payment, no loss | The stored `scanned` flag is reset so the wallet does a full scan: a frozen copy with `scanned: true` never rescans and would hand out used addresses (`bdk.ts`). Reservations are dropped; a saved signed transaction is parked, not broadcast |
 | **USDT** | **Stays home** in phase 1 | When it moves: seed and journal move exactly; the journal holds the only nonce guard (`persistence.ts`) | Two transactions at one nonce | Saved signed bytes are **never broadcast again**. Without the journal nothing guards the nonce, so sending stays off until the person confirms the account's last transaction on chain |
 
-Since a new profile gets Mainnet Cashu and USDT by itself, the phone in phase 1 has ecash and remote Lightning, and shows USDT as "On <device>".
+A new app profile gets Mainnet Cashu and USDT, plus Spark in builds with Breez access. In phase 1 the phone has ecash and remote Lightning, and shows USDT as "On <device>".
 
 ### Wallets that stay home
 

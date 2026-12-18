@@ -161,6 +161,8 @@
     "forgetBody": "Eliminar el grupo de este dispositivo también te hace salir de él.",
     "forgetTitle": "¿Eliminar {{name}}?",
     "forgetTitleUnnamed": "¿Eliminar este grupo?",
+    "removalsPending": "{{count}} mensajes que eliminaste para todos aún no han llegado a los miembros: si sales ahora, los conservarán.",
+    "removalsPending_one": "Un mensaje que eliminaste para todos aún no ha llegado a los miembros: si sales ahora, lo conservarán.",
     "successor": "Eres el admin: {{name}} pasa a ser el admin cuando salgas.",
     "title": "¿Salir de {{name}}?",
     "titleUnnamed": "¿Salir de este grupo?",

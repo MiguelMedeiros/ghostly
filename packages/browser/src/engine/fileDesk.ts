@@ -293,6 +293,8 @@ export class FileDesk {
       if (transferEnded(file.wire3)) continue;
       this.deps.transfers.set(file.id, this.view(linkId, chat, file.wire3, file.wire3.confirmed, transferStalled(file.wire3, elapsed(), this.restored.has(file.id), elapsed()), blocked));
     }
+    // Held for a blocked contact, what arrives does not run out its week (`holdIncoming`).
+    chat.files.holdIncoming(blocked);
     chat.files.restore(records);
   }
 
@@ -504,6 +506,8 @@ export class FileDesk {
   blockChanged(linkId: string): void {
     const chat = this.chats.get(linkId);
     if (!chat) return;
+    // Held, its files' idle time stops counting, as with no session: a week of the block does not end them.
+    chat.files.holdIncoming(!!this.deps.blocked?.(linkId));
     for (const record of chat.files.records()) this.show(linkId, chat, record, chat.files.transferred(record.direction, record.id));
     void this.rooms();
     if (this.deps.changedIn) this.deps.changedIn(linkId);

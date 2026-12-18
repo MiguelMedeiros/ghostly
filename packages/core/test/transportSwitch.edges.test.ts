@@ -219,6 +219,22 @@ describe("transport switch: timeouts and failure", () => {
     expect(h.state[1]).toHaveBeenLastCalledWith(expect.stringContaining("did not acknowledge"));
   });
 
+  it("a newer follower choice gets its own 30 s, and the unanswered first one does not end it early", () => {
+    vi.useFakeTimers();
+    const h = peers(); h.policies[1].preferred = "iroh/1"; h.switches[1].changed(); h.queue.splice(0);
+    vi.advanceTimersByTime(20_000);
+    h.policies[1].preferred = "hyperdht/1"; h.switches[1].changed(); h.queue.splice(0);
+    expect(h.state[1]).toHaveBeenLastCalledWith(undefined, "hyperdht/1");
+    // The first choice's 30 s: the second one, still waiting for an answer, is not given up on.
+    vi.advanceTimersByTime(10_000);
+    expect(h.state[1]).toHaveBeenLastCalledWith(undefined, "hyperdht/1");
+    vi.advanceTimersByTime(20_000);
+    expect(h.state[1]).toHaveBeenLastCalledWith(expect.stringContaining("did not acknowledge"));
+    // What failed is the second choice: trying the first again plans nothing new to give up on.
+    h.state[1].mockClear(); h.switches[1].handle({ t: "paired-policy", context: "ctx", policy: { ...h.switches[1].peerPolicy! } });
+    expect(h.state[1]).not.toHaveBeenCalled();
+  });
+
   it("reports a local failure to the peer, with no plan id when there is none", () => {
     const h = peers();
     h.switches[0].fail("dial failed");
