@@ -10,6 +10,7 @@ import type { GroupCall } from "../hooks/useGroupCall";
 import { useGroupCallSupport } from "../hooks/useGroupCallSupport";
 import { useGroupCallDevices } from "../hooks/useCallDevices";
 import { useHandler } from "../hooks/useHandler";
+import { turnServerSet } from "../lib/callNoPath";
 import { useCallService } from "../lib/callService";
 import { useCallOnLockScreen } from "../lib/callUnderLock";
 import { focus } from "../lib/connection";
@@ -55,10 +56,11 @@ export type P2PGroupCallOut = "full" | "elsewhere" | "refused";
 export type CreateP2PGroupCall = (active: boolean, options: P2PGroupCallOptions) => GroupCall;
 
 /**
- * What the call reads of its group: who is in it and how each is named (`authorName`), and its call. Not who is
- * typing, nor each member's `missing`, `online` or edge, which change all through a call and draw nothing in it.
+ * What the call reads of its group: who is in it and how each is named (`authorName`), its call, and whether it runs
+ * on hubs (no call there yet). Not who is typing, nor each member's `missing`, `online` or edge, which change all
+ * through a call and draw nothing in it.
  */
-export type P2PGroupCallGroup = Pick<GroupView, "id" | "name" | "picture" | "profile" | "status" | "myKey" | "formerNames" | "p2pCall"> & {
+export type P2PGroupCallGroup = Pick<GroupView, "id" | "name" | "picture" | "profile" | "status" | "myKey" | "formerNames" | "p2pCall" | "hubs"> & {
   members: Pick<GroupMemberView, "key" | "me" | "nick">[];
 };
 
@@ -109,8 +111,14 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
   const [problem, setProblem] = useState<Problem | null>(null);
   const [askEnd, setAskEnd] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
-  const support = useGroupCallSupport();
-  const unsupported: Problem | null = support.reason === null ? null : { tone: "error", title: support.reason };
+  const appSupport = useGroupCallSupport();
+  // A private group on hubs (past 16 members, WISP 902 § Hubs): a member keeps edges with its hubs alone, and the
+  // call's frames go on edges only, so two members that are not hubs would never see each other in it. Off, saying
+  // why, as an app that cannot call; a call joined before the group moved onto hubs goes on.
+  const onHubs: Problem | null = group.hubs && !active && appSupport.supported
+    ? { tone: "warning", title: t("calls.group.p2p.hubs"), next: t("calls.group.p2p.hubsInfo") } : null;
+  const support = onHubs ? { supported: false, reason: null } : appSupport;
+  const unsupported: Problem | null = onHubs ?? (support.reason === null ? null : { tone: "error", title: support.reason });
 
   // "Hide my IP from contacts": the call goes through the profile's TURN servers (Settings, Network) and nothing
   // else. Those servers are this profile's own, so nobody else is told this device's IP and nothing is asked first.
@@ -193,10 +201,11 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only what lets this device in changing ends the call
   }, [active, noTurn, relayOnly, member]);
 
-  // The call ended by itself (left from elsewhere) or could not connect: the window goes, and a failed one says so.
+  // The call ended by itself (left from elsewhere) or could not connect: the window goes, and a failed one says so,
+  // with the next step a 1:1 call's note gives (`CallNoPathNotice`): a TURN server, or a look at the one set.
   useEffect(() => {
     if (!active) return;
-    if (call.status === "failed") ended({ tone: "error", title: t("calls.noPath") });
+    if (call.status === "failed") ended({ tone: "error", title: t("calls.noPath"), next: t(turnServerSet(profileServers) ? "calls.noPathTurnSet" : "calls.noPathNext") });
     if (call.status === "failed" || call.status === "left") setActive(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only the status moving there ends it
   }, [call.status]);

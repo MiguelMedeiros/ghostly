@@ -508,7 +508,7 @@
       "fedimint": "用邀请码加入的联盟的 Ecash。",
       "intro": "每个钱包只在一个网络上。测试币和真实资金绝不混用。",
       "lightning": "你自己的 Lightning 钱包或节点：NWC、LND、Core Lightning 等。",
-      "spark": "Bitcoin 上的 Spark 钱包（Breez），使用你的 Breez API 密钥。",
+      "spark": "Bitcoin 上的 Spark 钱包（Breez）。",
       "sparkTestnet": "Spark 钱包（Breez），在 regtest 上。",
       "usdt": "Ethereum 上的 USDT。",
       "usdtTestnet": "Sepolia 上的测试 USDT。"

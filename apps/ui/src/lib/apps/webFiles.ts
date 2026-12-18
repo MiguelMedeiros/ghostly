@@ -335,13 +335,14 @@ export function sheet(parts: { title: string; note?: string; secondary: string; 
   return new Promise((resolve) => {
     if (parts.signal?.aborted) return resolve(null);
     const back = document.createElement("div");
-    back.className = "fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4";
+    // On the page's body, outside the root's side padding: it clears a phone's notch and home bar itself.
+    back.className = "fixed inset-0 z-[60] flex items-center justify-center bg-black/50 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))]";
     back.setAttribute("data-testid", parts.testId);
     const box = document.createElement("div");
     box.setAttribute("role", "dialog");
     box.setAttribute("aria-modal", "true");
-    // No taller than the window, with its own scroll: its buttons are always within reach.
-    box.className = "max-h-[90dvh] w-full max-w-sm overflow-y-auto rounded-lg border border-border bg-sidebar-bg p-4 text-text-primary shadow-lg";
+    // No taller than the window leaves it, with its own scroll: its buttons are always within reach.
+    box.className = "max-h-[min(90dvh,100%)] w-full max-w-sm overflow-y-auto rounded-lg border border-border bg-sidebar-bg p-4 text-text-primary shadow-lg";
     const title = document.createElement("h2");
     // Ghostly's words, in the page's direction: `dir="auto"` took it from the app's title when the sentence starts with it.
     title.className = "m-0 text-base font-semibold [overflow-wrap:anywhere]";
@@ -359,17 +360,19 @@ export function sheet(parts: { title: string; note?: string; secondary: string; 
       box.append(note);
     }
     const row = document.createElement("div");
-    row.className = "mt-4 flex justify-end gap-2";
+    // Large text: the buttons go on two lines rather than out of the box. On a touch screen each takes a thumb's 44px.
+    row.className = "mt-4 flex flex-wrap justify-end gap-2";
     const secondary = document.createElement("button");
     secondary.type = "button";
-    secondary.className = "rounded px-3 py-1.5 text-sm hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent";
+    secondary.className = "rounded px-3 py-1.5 touch:min-h-11 touch:min-w-[44px] text-sm hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent";
     secondary.textContent = parts.secondary;
     secondary.setAttribute("data-testid", "app-files-cancel");
     const primary = document.createElement("button");
     primary.type = "button";
     // The sheet is on Ghostly's own page, so its classes are the app's: in forced colors the accent fill is gone, and
     // the first button keeps a ButtonText edge (GrayText while it is off) so it doesn't read as bare text beside Cancel.
-    primary.className = "rounded bg-accent px-3 py-1.5 text-sm font-medium text-on-accent hover:opacity-90 forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent";
+    // Dimmed while it is off (the moment after the sheet shows, and while the browser's picker is up).
+    primary.className = "rounded bg-accent px-3 py-1.5 touch:min-h-11 touch:min-w-[44px] text-sm font-medium text-on-accent hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent";
     primary.textContent = parts.primary;
     primary.setAttribute("data-testid", "app-files-choose");
     row.append(secondary, primary);

@@ -1,3 +1,4 @@
+import { buildBreezKey } from "@ghostly/browser/engine/paymentAdapters/breezKey";
 import { Fragment, useState } from "react";
 import { SPARK_PROVIDER, hasVisible, sparkAddressKind, sparkInvoiceDetails, stripHidden, type PaymentReview as Review } from "@ghostly/core";
 import type { WalletPlatform, WalletState } from "../lib/platform";
@@ -113,7 +114,7 @@ export function SparkWalletPanel({ wallet, state, backupNow = false }: { wallet:
 
   {ready && <Section title={t("wallet.panel.settings")}>
    <Row label={t("wallet.panel.network")} hint={mainnet ? t("wallet.spark.networkHintMainnet") : t("wallet.spark.networkHintRegtest")}><span className="text-sm text-text-secondary">{mainnet ? "Mainnet" : "Regtest"}</span></Row>
-   {!mainnet && <Row label="Lightning" hint={breezIsLightning ? t("wallet.spark.lnHintOn") : t("wallet.spark.lnHint")}>
+   {(!mainnet || !!buildBreezKey()) && <Row label="Lightning" hint={breezIsLightning ? t("wallet.spark.lnHintOn") : t("wallet.spark.lnHint")}>
     {breezIsLightning ? <span className="text-sm text-text-secondary" data-testid="spark-lightning-on">{t("wallet.panel.inUse")}</span>
      : <Button data-testid="spark-use-lightning" disabled={busy} loading={running === "lightning"} onClick={() => void run(() => wallet.sparkUseForLightning(), "lightning")}>{t("wallet.spark.useForLightning")}</Button>}
    </Row>}

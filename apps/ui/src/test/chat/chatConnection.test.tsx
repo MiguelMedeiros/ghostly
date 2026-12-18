@@ -33,10 +33,12 @@ function header() {
   const dot = within(trigger).queryByTestId("connection-dot");
   return {
     kind: trigger.dataset.state,
-    name: trigger.getAttribute("aria-label")!.replace("Connection options: ", ""),
+    // "Reconnect: " where a press dials, "Connection options: " where it opens the panel.
+    name: trigger.getAttribute("aria-label")!.replace(/^(Connection options|Reconnect): /, ""),
     popover: screen.getByTestId("connection-state").textContent,
-    // The label (and a failure), without the live connection's detail line.
-    tooltip: screen.getByTestId("connection-tooltip").textContent!.replace(screen.queryByTestId("connection-tooltip-detail")?.textContent ?? "", ""),
+    // The label (and a failure), without the live connection's detail line nor what a press does.
+    tooltip: screen.getByTestId("connection-tooltip").textContent!.replace(screen.queryByTestId("connection-tooltip-detail")?.textContent ?? "", "")
+      .replace(screen.queryByTestId("connection-tooltip-press")?.textContent ?? "", ""),
     dot: dot ? [...dot.classList].find(c => c.startsWith("bg-")) : null,
     pulse: !!dot?.classList.contains("motion-safe:animate-pulse"),
   };
@@ -621,6 +623,19 @@ describe("ChatConnection: what the panel does", () => {
     await waitFor(() => expect(screen.getByRole("switch", { name: "Fallback" })).toBeChecked());
     expect(screen.queryByTestId("connection-failure")).not.toBeInTheDocument();
     expect(header().kind).not.toBe("failure");
+  });
+
+  it.each(["Transport unavailable", "Transport unavailable in this runtime"])("says a Fallback switch the engine refuses in the app's words, and leaves it as it was (%s)", async raw => {
+    // Iroh picked out of DHT only, its listener not up yet: the switch reads enabled, and the engine refuses it.
+    const { user, engine } = banner({ textDelivery: "dht", dataLink: "idle", pairing: { status: "connecting" } as Pairing, availableTransports: ["webrtc/1"],
+      runnableTransports: ["webrtc/1", "iroh/1"], preferredTransport: "iroh/1", transportAutomatic: false, transportFallback: false });
+    engine.on("setTransportPreference", () => { throw new Error(raw); });
+    await user.click(screen.getByTestId("connection-options"));
+    await user.click(screen.getByRole("switch", { name: "Fallback" }));
+    const failure = await screen.findByTestId("connection-failure");
+    expect(failure).toHaveTextContent("This transport isn't available right now");
+    expect(failure).not.toHaveTextContent(raw);
+    expect(screen.getByRole("switch", { name: "Fallback" })).not.toBeChecked();
   });
 
   it("shows what the engine refused, as a connection issue, and stays open", async () => {
@@ -1375,7 +1390,7 @@ describe("a chat that is not live", () => {
     it("says under Details why it is not live, from this side's last attempt", () => {
       panel({ liveDialer: "you", liveAttempt: { at: Date.UTC(2026, 8, 25, 19, 58), side: "dialled", retryAt: Date.now() + 60_000,
         failed: [{ transport: "webrtc/1", error: "The offer was not answered" }, { transport: "iroh/1", error: "The contact has no Iroh relay" }] } });
-      expect(screen.getByTestId("connection-options")).toHaveAttribute("aria-label", "Connection options: On DHT · retrying live");
+      expect(screen.getByTestId("connection-options")).toHaveAttribute("aria-label", "Reconnect: On DHT · retrying live");
       const block = screen.getByTestId("connection-not-live");
       expect(screen.getByTestId("connection-details")).toContainElement(block);
       expect(block).toHaveAttribute("data-side", "dialled");
@@ -1832,6 +1847,27 @@ describe("ChatConnection: 1-click reconnect from the header", () => {
     expect(trigger).not.toHaveAttribute("data-reconnecting");
     expect(trigger).toHaveAccessibleName("Opções de conexão: Conectado · Iroh");
     expect(menu.open).toBe(false);
+  });
+
+  // A press that dials said "Connection options: Waiting for contact" before it, in its name and tooltip: a screen
+  // reader heard a control for the panel, pressed it, and the panel never opened.
+  it.each(LANGUAGES)("names the press it reconnects with before it does, and the panel again once a press opens it (%s)", async language => {
+    const t = translateWith(LOCALES[language], language);
+    const { user, engine } = renderApp(<ChatConnection peerKey="peer" />, { language });
+    act(() => engine.update({ links: [linkView({ availableTransports: all, ...away })] }));
+    engine.on("connect", () => new Promise<void>(() => {}));
+    const trigger = screen.getByTestId("connection-options");
+    const tooltip = screen.getByTestId("connection-tooltip");
+    expect(trigger).toHaveAccessibleName(t("connection.panel.reconnectWith", { label: t("connection.state.waitingContact") }));
+    expect(tooltip).toHaveTextContent(t("connection.panel.pressToReconnect"));
+
+    await user.click(trigger);
+    expect(trigger).toHaveAccessibleName(t("connection.panel.titleWith", { label: t("connection.panel.reconnecting") }));
+    expect(tooltip).not.toHaveTextContent(t("connection.panel.pressToReconnect"));
+
+    act(() => engine.update({ links: [linkView({ availableTransports: all, ...live })] }));
+    expect(trigger.getAttribute("aria-label")).toMatch(new RegExp(`^${t("connection.panel.titleWith", { label: "" }).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    expect(tooltip).not.toHaveTextContent(t("connection.panel.pressToReconnect"));
   });
 
   it("re-clicking while already reconnecting opens the panel without firing duplicate connect calls", async () => {

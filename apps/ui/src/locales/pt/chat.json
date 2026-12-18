@@ -33,7 +33,9 @@
     "blocked": "Você bloqueou este contato",
     "body": "Essa pessoa não poderá mais ligar nem enviar nada para você, e nada avisa a ela. A conversa fica. Desbloqueie por este menu ou em Ajustes → Privacidade e segurança.",
     "confirm": "Bloquear",
-    "title": "Bloquear {{name}}?"
+    "failed": "Contato não bloqueado",
+    "title": "Bloquear {{name}}?",
+    "unblockFailed": "Contato não desbloqueado"
   },
   "compat": {
     "burned": "A conversa foi apagada",
@@ -160,6 +162,8 @@
     "askingMember": "Pedindo a um membro que o tem…",
     "askingThem": "Aguardando {{name}} aceitar · {{size}}",
     "askingYou": "{{size}} · aguardando sua resposta",
+    "blocked": "Você bloqueou este contato. Desbloqueie para recebê-lo · {{progress}}",
+    "blockedNext": "Desbloqueie para recebê-lo",
     "busyDone": "Ocupado, tentando de novo em breve · {{done}} concluído",
     "busySize": "Ocupado, tentando de novo em breve · {{size}}",
     "cancelled": "Cancelado",
@@ -434,6 +438,7 @@
     "count": "{{current}} de {{total}}",
     "found": "{{position}}: {{name}}, {{text}}",
     "info": "Busca nas mensagens e nomes de arquivos guardados neste aparelho. Nada sai dele.",
+    "keys": "Enter: resultado mais antigo. Shift+Enter: mais novo. {{alt}}Enter: vai para a mensagem encontrada.",
     "newer": "Resultado mais novo (Shift+Enter)",
     "none": "Nenhum resultado",
     "older": "Resultado mais antigo (Enter)",
