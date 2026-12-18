@@ -2085,6 +2085,7 @@ dependencies = [
  "jni 0.22.5",
  "libc",
  "mainline",
+ "md-5",
  "ndk-context",
  "objc2",
  "objc2-app-kit",
