@@ -26,6 +26,7 @@ import {
   webCryptoSigner,
   type CompanionDeltaRecord,
   type CompanionEncryptedFrame,
+  type CompanionScope,
   type JsonValue,
 } from "../src/index";
 // covers: devices.companion.protocol
@@ -2064,6 +2065,50 @@ describe("companion-sync/1 multi-device convergence, idempotency, compaction, an
     const restored = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster });
     expect(restored.restoreSnapshot(JSON.parse(JSON.stringify(snap)))).toMatchObject({ ok: true });
   });
+
+  it.each(["sync.ack", "sync.hello"] as const)(
+    "keeps a sibling's %s of more scopes than a snapshot restores, all sent from that sibling, to what still loads",
+    (via) => {
+      const { phone, companion, makeRoster } = createFixture();
+      const roster = makeRoster();
+      const sibling = new CompanionSyncEngine({ deviceKey: phone.publicKey, role: "client", roster });
+      const engine = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster });
+      const max = COMPANION_SYNC_LIMITS.maxTrackedScopesPerPeer;
+
+      // The sibling's deltas give this device max + 1 scopes of its own (a head of 1 each), so clamping to heads keeps them all.
+      const scopes: CompanionScope[] = [];
+      for (let start = 0; start <= max; start += COMPANION_SYNC_LIMITS.maxBatchItems) {
+        const items: CompanionDeltaRecord[] = [];
+        const cursors: Record<string, number> = {};
+        for (let n = start; n <= max && n < start + COMPANION_SYNC_LIMITS.maxBatchItems; n++) {
+          const scope = `chat:s-${n}` as const;
+          const rec = sibling.appendDelta({ scope, itemId: "m", revision: 1, kind: "chat.message", timestamp: 10, payload: {} });
+          if (!rec.ok) throw new Error(rec.error);
+          items.push(rec.value);
+          cursors[scope] = 1;
+          scopes.push(scope);
+        }
+        expect(engine.handleMessage(sibling.deviceId, { type: "sync.delta", batchId: `d-${start}`, hasMore: true, items, cursors }).ok).toBe(true);
+      }
+
+      const chunk = via === "sync.ack" ? COMPANION_SYNC_LIMITS.maxCursorsPerBatch : COMPANION_SYNC_LIMITS.maxScopesPerHello;
+      for (let start = 0; start < scopes.length; start += chunk) {
+        const cursors = Object.fromEntries(scopes.slice(start, start + chunk).map((scope) => [scope, 1]));
+        const reply = via === "sync.ack"
+          ? engine.handleMessage(sibling.deviceId, { type: "sync.ack", batchId: `a-${start}`, cursors })
+          : engine.handleMessage(sibling.deviceId, {
+            type: "sync.hello", version: COMPANION_SYNC_VERSION, deviceId: sibling.deviceId, role: "client", cursors, moreCursors: true,
+          });
+        expect(reply.ok).toBe(true);
+      }
+
+      const snap = engine.exportSnapshot();
+      expect(Object.keys(snap.ackedByPeer[sibling.deviceId])).toHaveLength(max);
+      const restored = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster });
+      expect(restored.restoreSnapshot(JSON.parse(JSON.stringify(snap)))).toMatchObject({ ok: true });
+    },
+    30_000,
+  );
 
   it("drives all remaining catch-up batches when pushUpdates / createPushBatch runs after an unacked dropped hello reply", async () => {
     const { desktop, companion, makeRoster } = createFixture();

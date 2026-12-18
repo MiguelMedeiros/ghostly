@@ -2387,7 +2387,9 @@ export class CompanionSyncEngine {
         const head = this.scopes.get(scope as CompanionScope)?.headSeq ?? 0;
         const clamped = Math.min(seq, head);
         const prev = ackMap.get(scope as CompanionScope) ?? 0;
-        if (clamped > prev) ackMap.set(scope as CompanionScope, clamped);
+        // Heads are not a bound (a sibling's deltas add scopes): past maxTrackedScopesPerPeer a snapshot no longer loads.
+        const fits = ackMap.has(scope as CompanionScope) || ackMap.size < COMPANION_SYNC_LIMITS.maxTrackedScopesPerPeer;
+        if (clamped > prev && fits) ackMap.set(scope as CompanionScope, clamped);
       }
 
       let staged = message.appendCursors ? this.pendingHello.get(peerDeviceId) : undefined;
@@ -2488,7 +2490,9 @@ export class CompanionSyncEngine {
     }
     for (const [scope, seq] of acked) {
       const prev = ackMap.get(scope) ?? 0;
-      if (seq > prev) ackMap.set(scope, seq);
+      // As in a hello: the clamp alone doesn't bound it, since this device's scopes grow with a sibling's deltas.
+      const fits = ackMap.has(scope) || ackMap.size < COMPANION_SYNC_LIMITS.maxTrackedScopesPerPeer;
+      if (seq > prev && fits) ackMap.set(scope, seq);
     }
 
     const catchUp = this.peerCatchUp.get(peerDeviceId);
