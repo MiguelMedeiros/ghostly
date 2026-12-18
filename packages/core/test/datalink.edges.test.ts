@@ -340,6 +340,10 @@ describe("DataLink refuses signals it must not act on", () => {
     await a.dl.handleSignal(JSON.stringify({ ...offerFrom({ t: "a", ts: NOW + 61_000, s: "active" }), o: offer.ts }));
     expect(a.dl.state).toBe("connecting");
     expect(a.pcs).toHaveLength(2);
+    // The offer the clock made while it ran ahead, fed again, is still older than what this link knows.
+    await a.dl.handleSignal(JSON.stringify(offerFrom({ ts: ahead })), seen(Date.now() - 1_000));
+    expect(a.dl.state).toBe("connecting");
+    expect(a.pcs).toHaveLength(2);
   });
 
   it("an answer fed again while the first copy is still being applied is dropped, not applied to a stable connection", async () => {
