@@ -2230,7 +2230,7 @@ export class Groups {
    * My removals not said to the group yet, by id, while I am in it: leaving or forgetting the group now drops them, and
    * the members keep the message. Out of it, nothing of mine goes to it any more, and nothing waits on its going.
    */
-  removalsPending(groupId: string): string[] {
+  removalIdsPending(groupId: string): string[] {
     const pending = this.removals(groupId).filter(r => r.pending).map(r => r.id);
     return pending.length && this.view(groupId)?.status === "active" ? pending : [];
   }

@@ -66,23 +66,23 @@ describe("removals in a group", { timeout: 120_000 }, () => {
   // message for good: the CLI asks for --force while one waits.
   it.each(["mesh", "community"] as const)("in a %s group: a removal of mine not said yet waits on leaving, one said does not", async (kind) => {
     const { world, alice, id } = await groupOf(kind);
-    expect(alice.groups.removalsPending(id)).toEqual([]);
+    expect(alice.groups.removalIdsPending(id)).toEqual([]);
     const removal: Removal = { id: "mine:1", e: 1, at: world.now, pending: true };
     await alice.groups.setRemovals(id, [removal, { ...removal, id: "mine:0", pending: undefined }]);
-    expect(alice.groups.removalsPending(id)).toEqual(["mine:1"]);
+    expect(alice.groups.removalIdsPending(id)).toEqual(["mine:1"]);
     await alice.groups.setRemovals(id, [{ ...removal, pending: undefined }]);
-    expect(alice.groups.removalsPending(id)).toEqual([]);
+    expect(alice.groups.removalIdsPending(id)).toEqual([]);
   });
 
   // Out of the group nothing of mine goes to it any more: forgetting it then waits on nothing.
   it.each(["mesh", "community"] as const)("in a %s group I was removed from: a removal of mine never said waits on nothing", async (kind) => {
     const { world, alice, bob, id } = await groupOf(kind);
     await bob.groups.setRemovals(id, [{ id: "bob:1", e: 1, at: world.now, pending: true }]);
-    expect(bob.groups.removalsPending(id)).toEqual(["bob:1"]);
+    expect(bob.groups.removalIdsPending(id)).toEqual(["bob:1"]);
     await alice.groups.remove(id, world.view(bob, id)!.myKey!);
     await world.until(() => world.view(bob, id)?.status !== "active", 5 * 60_000);
     expect(bob.groups.removals(id)).toHaveLength(1);
-    expect(bob.groups.removalsPending(id)).toEqual([]);
+    expect(bob.groups.removalIdsPending(id)).toEqual([]);
   });
 
   it.each(["mesh", "community"] as const)("in a %s group: one member's many removals push out only their own, not another's", async (kind) => {

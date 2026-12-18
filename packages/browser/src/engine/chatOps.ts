@@ -2030,7 +2030,7 @@ export class ChatOps {
    * group (`group:<id>`, as `removeMessage` takes it), those not said to the group yet while I am in it.
    */
   removalsPending({ linkId }: { linkId: string }): string[] {
-    if (linkId.startsWith("group:")) return this.node.groups.removalsPending(linkId.slice("group:".length));
+    if (linkId.startsWith("group:")) return this.node.groups.removalIdsPending(linkId.slice("group:".length));
     return (this.node.links.get(linkId)?.stored.removals ?? []).map(r => r.id);
   }
 
