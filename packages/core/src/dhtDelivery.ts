@@ -1,10 +1,9 @@
-import { ed25519, x25519 } from "@noble/curves/ed25519.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { fromBase64, fromBase64Url, toBase64, toBase64Url, utf8Decode, utf8Encode } from "./bytes";
 import { encrypt, sealedLength, tryDecrypt } from "./crypto";
 import { RATCHET_OVERHEAD, RatchetBox, type RatchetState } from "./ratchet";
-import { identityFromSeed, identityFromSeedB64, publicKeyFromZ32, sign, verify, type Identity } from "./identity";
+import { identityFromSeed, identityFromSeedB64, publicKeyFromZ32, sharedSecret, sign, verify, type Identity } from "./identity";
 import type { LinkParams } from "./invite";
 import type { PairingCredentials } from "./pairedSession";
 import { measureRecords, MAX_DNS_PACKET_BYTES, PKARR_FUTURE_SKEW_MS, type GhostRecord, type SignedPacket } from "./pkarr";
@@ -15,24 +14,13 @@ import { REACTION_LIMITS, readDhtReactions, validReactionNumber, type WireReacti
 import { readForwarded } from "./forwards";
 import { validEditNumber } from "./pairedEdits";
 import { dhtFileElements, dhtFileId, readDhtFile, type DhtFileAnnouncement, type DhtFileElement, type DhtFileOffer } from "./dhtFiles";
+import { DHT_PACKET_BUDGET } from "./sendRefusals";
 
 export type DeliveryMode = "stream" | "dht";
 export const DHT_TEXT_BYTES = 256;
 export const DHT_MESSAGE_TTL = 5 * 60_000;
 export const DHT_TEXT_TOO_LONG = `DHT text is limited to ${DHT_TEXT_BYTES} UTF-8 bytes. Shorten it or choose a live connection.`;
-export const DHT_PACKET_BUDGET = "Text and authentication exceed the DHT packet budget. Shorten the message.";
-/**
- * About the longest ASCII text, and edit, the DHT packet carries once sealed and signed: within the 256 bytes, the
- * envelope's authentication (and an edit's element) takes the rest. The edge moves by a byte or two with the chat (the
- * envelope's sequence, the edit's number), so the apps and the CLI say "about"; the CLI's `dhtPacketBudget.test.ts`
- * sends both sizes on two paired daemons.
- */
-export const DHT_TEXT_FITS = 248, DHT_EDIT_FITS = 214;
-/**
- * The bytes a text takes in the DHT packet, as `bodyFits` measures it: its UTF-8 once JSON-escaped, so a new line, a
- * quote or a backslash costs two and a control character six. What `DHT_TEXT_FITS` and `DHT_EDIT_FITS` are counted on.
- */
-export const dhtTextBytes = (text: string): number => utf8Encode(JSON.stringify(text.trim())).length - 2;
+export { DHT_PACKET_BUDGET, DHT_TEXT_FITS, DHT_EDIT_FITS, dhtTextBytes } from "./sendRefusals";
 const CONTROL_TTL = 10 * 60_000;
 /**
  * How far apart two devices' clocks may be for an envelope's expiry: a reader takes one until this long after `expires`
@@ -444,7 +432,7 @@ export class DhtDelivery {
     const peerKey = this.options.credentials.peerKey;
     if (!peerKey) return undefined;
     if (this.pinnedBoxes?.peerKey !== peerKey) {
-      const shared = x25519.getSharedSecret(ed25519.utils.toMontgomerySecret(this.participation.seed), ed25519.utils.toMontgomery(publicKeyFromZ32(peerKey)));
+      const shared = this.sharedWith(peerKey);
       const derive = (label: string) => hkdf(sha256, shared, this.key, utf8Encode(`ghostly-dht-pinned-mailbox/1:${label}`), 32);
       this.pinnedBoxes = { peerKey, identity: identityFromSeed(derive(this.from)), peerAddress: identityFromSeed(derive(this.to)).pubKeyZ32 };
     }
@@ -479,12 +467,20 @@ export class DhtDelivery {
     if (json !== this.saved) { await this.options.save(structuredClone(next)); this.saved = json; }
     this.state = next;
   }
+  /**
+   * The X25519 secret this side's participation key shares with `peer`: the pinned mailboxes and the envelope key both
+   * come from it, so it is computed once for the contact (~0.65-0.9 ms by noble, at each chat's first mailbox read).
+   */
+  private shared?: { peer: string; secret: Uint8Array };
+  private sharedWith(peer: string): Uint8Array {
+    if (this.shared?.peer !== peer) this.shared = { peer, secret: sharedSecret(this.participation.seed, publicKeyFromZ32(peer)) };
+    return this.shared.secret;
+  }
   /** The key an envelope between this side and `peer` is sealed with: the same for the same contact, so derived once. */
   private sealedKeys?: { peer: string; key: Uint8Array };
   private sealedKey(peer: string): Uint8Array {
     if (this.sealedKeys?.peer !== peer) {
-      const shared = x25519.getSharedSecret(ed25519.utils.toMontgomerySecret(this.participation.seed), ed25519.utils.toMontgomery(publicKeyFromZ32(peer)));
-      this.sealedKeys = { peer, key: hkdf(sha256, shared, this.key, utf8Encode("ghostly-dht-participation-envelope/1"), 32) };
+      this.sealedKeys = { peer, key: hkdf(sha256, this.sharedWith(peer), this.key, utf8Encode("ghostly-dht-participation-envelope/1"), 32) };
     }
     return this.sealedKeys.key;
   }
@@ -668,11 +664,14 @@ export class DhtDelivery {
    * receipt held every later text of the chat for that hour though the outbox showed the text failed at five minutes,
    * the text was not published again meanwhile and the chat read every 4 s; and a contact away counted as there, its
    * mailbox read every 4 s for most of the hour (bug hunt, 2026-11-08). Kept so in memory; the next save writes them.
+   * The text's own time too: an envelope is dated no later than now (`issued`), and a reader drops one whose text is
+   * dated more than 30 s past it, whole. A text sent while the clock ran ahead, set right since, was never taken, and
+   * every envelope until it failed went with it: the receipts and the mode they carried too.
    */
   private clock(): number {
     const now = Date.now(), { pending, receipt } = this.state;
-    if (pending && (pending.expires > now + DHT_MESSAGE_TTL || pending.next > now + BACKOFF_MAX_MS))
-      this.state = { ...this.state, pending: { ...pending, expires: bounded(pending.expires, now, DHT_MESSAGE_TTL), next: bounded(pending.next, now, BACKOFF_MAX_MS) } };
+    if (pending && (pending.expires > now + DHT_MESSAGE_TTL || pending.next > now + BACKOFF_MAX_MS || pending.message[1] > now))
+      this.state = { ...this.state, pending: { ...pending, message: [pending.message[0], bounded(pending.message[1], now), pending.message[2]], expires: bounded(pending.expires, now, DHT_MESSAGE_TTL), next: bounded(pending.next, now, BACKOFF_MAX_MS) } };
     if (receipt && (receipt.expires > now + DHT_MESSAGE_TTL || (receipt.next ?? 0) > now + BACKOFF_MAX_MS))
       this.state = { ...this.state, receipt: { ...receipt, expires: bounded(receipt.expires, now, DHT_MESSAGE_TTL), ...(receipt.next !== undefined && { next: bounded(receipt.next, now, BACKOFF_MAX_MS) }) } };
     this.peerNewAt = bounded(this.peerNewAt, now); this.lastPublish = bounded(this.lastPublish, now);

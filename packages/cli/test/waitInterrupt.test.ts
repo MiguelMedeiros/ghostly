@@ -65,16 +65,34 @@ describe("a wait on a terminal, and Ctrl-C", { timeout: 120_000 }, () => {
     expect(history.messages.map((m) => m.text)).toContain("kept on Ctrl-C");
   });
 
+  // `timeout 30 ghostly send …`, a service manager's stop, a closed terminal or SSH session: it ended on the spot with
+  // nothing on stdout or stderr, its `daemon.lock` left behind, and a bot that saw no answer sent the text again.
+  it.each([["SIGTERM", 143], ["SIGHUP", 129]] as const)("a one-shot send stopped with %s answers as Ctrl-C does, exit %i, its profile released", async (signal, code) => {
+    const send = start(["send", "solo", `kept on ${signal}`, "--wait", "delivered", "--timeout", "60"]);
+    const until = Date.now() + 20_000;
+    while (!lockFiles().includes("daemon.lock") && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 100));
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    expect(send.child.exitCode).toBeNull();
+    send.child.kill(signal);
+    expect(await send.exited(15_000)).toBe(code);
+    const words = `stopped waiting (${signal}): it is kept here and goes with this profile's next command, or keep it online with \`ghostly daemon --detach\``;
+    expect(send.stderr).toContain(`ghostly: ${words}\n`);
+    expect(send.lines).toEqual([{ error: { code: "interrupted", message: words[0].toUpperCase() + words.slice(1), details: { method: "chat.send" } } }]);
+    expect(lockFiles()).toEqual([]);
+    const history = ok(await ghostly(["--home", dir, "chat", "history", "solo"])) as { messages: { text: string }[] };
+    expect(history.messages.map((m) => m.text)).toContain(`kept on ${signal}`);
+  });
+
   // A one-shot's own default waits are in "knows the waits a one-shot does by default" below: on this chat, which nobody
   // joined, a file send without --wait answers at once.
   it("a one-shot file send that waits says so too; Ctrl-C says the file still goes once it is in the chat", async () => {
     const path = join(dir, "notes.txt");
     writeFileSync(path, "kept on Ctrl-C\n");
     const send = start(["file", "send", "solo", path, "--wait", "sent"], onTty);
-    await said(send, "ghostly: copying notes.txt into the profile, then waiting for it to go out to solo (up to 300 s; Ctrl-C stops the send while it is copied in, then only the waiting)\n");
+    await said(send, "ghostly: copying notes.txt into the profile, then waiting for it to go out to solo (up to 300 s, or 30 s in a group; Ctrl-C stops the send while it is copied in, then only the waiting)\n");
     send.child.kill("SIGINT");
     expect(await send.exited(15_000)).toBe(130);
-    expect(send.stderr).toContain("ghostly: stopped waiting (Ctrl-C): notes.txt was not sent to solo if it was still being copied in; if it was in the chat, it is kept here and goes with this profile's next command, or keep it online with `ghostly daemon --detach` (ghostly file list solo says which)\n");
+    expect(send.stderr).toContain("ghostly: stopped waiting (Ctrl-C): notes.txt was not sent to solo if it was still being copied in; if it was in the chat or group, it is kept here and goes with this profile's next command, or keep it online with `ghostly daemon --detach` (ghostly file list solo says which)\n");
     expect(lockFiles()).toEqual([]);
     // A few bytes are copied in at once: this one was in the chat, as the list says.
     const files = ok(await ghostly(["--home", dir, "file", "list", "solo"])) as { files: { file: { name: string } }[] };
@@ -121,16 +139,28 @@ describe("what a wait says", () => {
     // A one-shot join by a group's link waits to be let in; through a daemon it answers at once.
     expect(waitNotice("group.join", { link: "x" }, "one-shot")).toEqual({ waiting: "waiting for a member's app to let this profile in (up to 60 s; Ctrl-C stops waiting)", stopped: "not let in yet: the knock goes on while this profile is running (ghostly daemon --detach)" });
     expect(waitNotice("group.join", { link: "x" }, "daemon")).toBeNull();
+    // A one-shot invite join waits for the inviter's answer (it waited 60 s with nothing said, and Ctrl-C named no wait).
+    expect(waitNotice("invite.join", { invite: "x", label: "bob" }, "one-shot")).toEqual({ waiting: "waiting for the inviter's app to answer (up to 60 s; Ctrl-C stops waiting)", stopped: "not paired yet: the knock goes on while this profile is running (ghostly daemon --detach), then ghostly chat wait bob --until paired" });
+    expect(waitNotice("invite.join", { invite: "x", label: "O'Brien" }, "one-shot")?.stopped).toMatch(/chat wait <chat> --until paired$/);
+    expect(waitNotice("invite.join", { invite: "x" }, "daemon")).toBeNull();
   });
 
   it("knows the waits a one-shot does by default, with no --wait, and that a daemon answers those at once", () => {
-    expect(waitNotice("file.send", { chat: "bob", path: "/f" }, "one-shot")?.waiting).toBe("copying f into the profile, then waiting for it to go out to bob (up to 300 s; Ctrl-C stops the send while it is copied in, then only the waiting)");
+    expect(waitNotice("file.send", { chat: "bob", path: "/f" }, "one-shot")?.waiting).toBe("copying f into the profile, then waiting for it to go out to bob (up to 300 s, or 30 s in a group; Ctrl-C stops the send while it is copied in, then only the waiting)");
+    // A group named without `group:` is told only by the engine: a group's file waits 30 s for an edge, a chat's 300 s.
+    expect(waitNotice("file.send", { chat: "crew", path: "/f" }, "one-shot")).toEqual({
+      waiting: "copying f into the profile, then waiting for it to go out to crew (up to 300 s, or 30 s in a group; Ctrl-C stops the send while it is copied in, then only the waiting)",
+      stopped: "f was not sent to crew if it was still being copied in; if it was in the chat or group, it is kept here and goes with this profile's next command, or keep it online with `ghostly daemon --detach` (ghostly file list crew says which)",
+    });
     expect(waitNotice("chat.react", { chat: "bob", message: "m", emoji: "👍" }, "one-shot")?.waiting).toBe("waiting for bob's app to confirm it (up to 30 s; Ctrl-C stops waiting, it still goes)");
     expect(waitNotice("chat.pin", { chat: "bob", message: "m", timeout: 5 }, "one-shot")?.waiting).toBe("waiting for bob's app to confirm it (up to 5 s; Ctrl-C stops waiting, it still goes)");
     expect(waitNotice("group.react", { group: "crew", message: "m", emoji: "👍" }, "one-shot")?.waiting).toBe("waiting for a member's edge in group crew to take it (up to 30 s; Ctrl-C stops waiting, it still goes)");
+    expect(waitNotice("group.link", { group: "crew", on: true, reset: true }, "one-shot")?.waiting).toBe("waiting for a member's edge in group crew to take it (up to 30 s; Ctrl-C stops waiting, it still goes)");
+    expect(waitNotice("group.link", { group: "crew", on: false, reset: false }, "one-shot")).not.toBeNull();
+    expect(waitNotice("group.link", { group: "crew", on: true, reset: false }, "one-shot")).toBeNull();
     expect(waitNotice("chat.delete", { chat: "bob", message: "m", everyone: true }, "one-shot")).not.toBeNull();
     expect(waitNotice("chat.pin", { chat: "group:crew", message: "m" }, "one-shot")?.waiting).toBe("waiting for a member's edge in group crew to take it (up to 30 s; Ctrl-C stops waiting, it still goes)");
-    expect(waitNotice("file.send", { chat: "group:crew", path: "/f" }, "one-shot")).toBeNull();
+    expect(waitNotice("file.send", { chat: "group:crew", path: "/f" }, "one-shot")?.waiting).toBe("copying f into the profile, then waiting for a member's edge in group crew to take it (up to 30 s; Ctrl-C stops the send while it is copied in, then only the waiting)");
     expect(waitNotice("task.send", { chat: "bob", title: "t" }, "one-shot")).not.toBeNull();
     expect(waitNotice("chat.send", { chat: "bob", text: "hi" }, "one-shot")?.waiting).toBe("waiting for it to go out to bob (up to 30 s; Ctrl-C stops waiting, it still goes)");
     // Asked not to wait, or through a daemon (it answers at once), or a call that never waits: nothing.
@@ -154,12 +184,12 @@ describe("what a wait says", () => {
     // send (the daemon's `stageWhileAsked`, the one-shot's profile closing under the copy), and the line said "it is
     // kept here and still goes": nothing was in the chat, and the user waited for a file that never came.
     expect(waitNotice("file.send", { chat: "bob", path: "/home/me/big.iso", wait: "sent" }, "daemon")).toEqual({
-      waiting: "copying big.iso into the profile, then waiting for it to go out to bob (up to 300 s; Ctrl-C stops the send while it is copied in, then only the waiting)",
-      stopped: "big.iso was not sent to bob if it was still being copied in; if it was in the chat, it is kept here and still goes by itself while this profile is online (ghostly file list bob says which)",
+      waiting: "copying big.iso into the profile, then waiting for it to go out to bob (up to 300 s, or 30 s in a group; Ctrl-C stops the send while it is copied in, then only the waiting)",
+      stopped: "big.iso was not sent to bob if it was still being copied in; if it was in the chat or group, it is kept here and still goes by itself while this profile is online (ghostly file list bob says which)",
     });
     expect(waitNotice("file.send", { chat: "bob", path: "/f", name: "notes.txt", timeout: 20 }, "one-shot")).toEqual({
       waiting: "copying notes.txt into the profile, then waiting for it to go out to bob (up to 20 s; Ctrl-C stops the send while it is copied in, then only the waiting)",
-      stopped: "notes.txt was not sent to bob if it was still being copied in; if it was in the chat, it is kept here and goes with this profile's next command, or keep it online with `ghostly daemon --detach` (ghostly file list bob says which)",
+      stopped: "notes.txt was not sent to bob if it was still being copied in; if it was in the chat or group, it is kept here and goes with this profile's next command, or keep it online with `ghostly daemon --detach` (ghostly file list bob says which)",
     });
     // A chat named in words a shell would split: the command names it quoted.
     expect(waitNotice("file.send", { chat: "Ann Lee", path: "/f", wait: "sent" }, "daemon")?.stopped).toContain("(ghostly file list 'Ann Lee' says which)");

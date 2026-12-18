@@ -6,10 +6,12 @@ import {
   type PkarrTransport, type PollIntervals, type Signer, type TurnNetwork, type TurnRead,
 } from "@ghostly/core";
 import { isIosBrowserTab, type InstallEnv } from "./install";
+import { distinctDeviceName } from "./rename";
 import { DeviceSetError, deviceIdentity, firstTurn, openTurnKeeper } from "./setup";
 import { createDeviceSigningKey, type DeviceSigningKey } from "./signingKey";
 import { MAX_DEVICES, MAX_UNFINISHED_GRANTS, type DeviceRecord, type DeviceSlot, type UnfinishedGrant } from "./state";
-import { amendDevice, enrollDevice, readDeviceRecord } from "./store";
+import { grantedNetwork } from "./network";
+import { amendDevice, enrollDevice, forgetDevice, readDeviceRecord } from "./store";
 import { adoptedSet, deviceSetOf, type TurnKeeper } from "./turn";
 
 /*
@@ -285,7 +287,8 @@ export class EnrollInviter extends Enrollment {
   private d!: Uint8Array;
   private record: DeviceRecord | null = null;
   private session: { peerKey: Uint8Array; hash: string } | null = null;
-  private joiner: { key: Uint8Array; name: string; kind: DeviceKind } | null = null;
+  /** `name` is the one it joins under (`distinctDeviceName`), `asked` the one its hello said. */
+  private joiner: { key: Uint8Array; name: string; asked: string; kind: DeviceKind } | null = null;
   private granted: { slots: EnrollSlot[]; ownSlot: number; turn: number; rev: number } | null = null;
   /** This enrollment makes the profile's first device set: its record was written, with a set of one, at the grant. */
   private first = false;
@@ -305,10 +308,13 @@ export class EnrollInviter extends Enrollment {
   /** Makes the code and opens the one-time link. Throws when this device cannot add one now; nothing is written. */
   async start(): Promise<EnrollView> {
     const { profile, network } = this.options;
+    // Cancelled while it starts (the person closed the dialog): it opens nothing, and stays as the cancel left it.
     this.record = await readDeviceRecord(profile);
+    if (this.over) return this.view;
     if (this.record && this.record.state !== "active") throw new Error("Only the active device adds a device");
     if (this.record) {
       const identity = await deviceIdentity(profile, { record: this.record });
+      if (this.over) return this.view;
       if (!identity) throw new DeviceSetError("no device set");
       this.key = identity.key;
       this.d = identity.d;
@@ -319,6 +325,7 @@ export class EnrollInviter extends Enrollment {
       // A profile that gets its first device set: nothing may be at its turn address yet. A record there means
       // another copy of this profile (a restored backup) made a device set this one does not hold.
       const read = await readAt(network, this.d, this.key.publicKey, 0);
+      if (this.over) return this.view;
       if (!read.good) throw new EnrollRefusal("unreachable");
       if (read.result !== "none") throw new EnrollRefusal("elsewhere");
     }
@@ -350,6 +357,12 @@ export class EnrollInviter extends Enrollment {
     return this.view;
   }
 
+  /** The names the set has besides the joiner's: this device's own alone while the profile has no set yet. */
+  private takenNames(record: DeviceRecord | null): string[] {
+    if (!record) return [turnName(this.options.name) || "Device"];
+    return record.deviceSet.flatMap((slot) => (slot ? [slot.name] : []));
+  }
+
   private async receive(frame: DeviceFrame): Promise<void> {
     if (this.over) return;
     const cancelled = enrollCancelReason(frame);
@@ -359,7 +372,8 @@ export class EnrollInviter extends Enrollment {
       const hello = readEnrollHello(frame, this.session.hash, this.key.publicKey, this.session.peerKey);
       if (!hello) { await this.fail("proof", "failed"); return; }
       // The first joiner that authenticated: the code is spent.
-      this.joiner = { key: hello.key, name: hello.name || "Device", kind: hello.kind };
+      // Under a name of its own in the set: a second "Linux app" is "Linux app 2" on every screen that names it.
+      this.joiner = { key: hello.key, name: distinctDeviceName(hello.name, this.takenNames(this.record)), asked: hello.name, kind: hello.kind };
       this.send(await enrollProofFrame(this.session.hash, this.key, hello.key));
       this.show({ role: "inviter", step: "confirm", digits: enrollDigits(this.session.hash, this.key.publicKey, hello.key), device: this.joiner.name, kind: hello.kind, ...(this.refused ? { refused: this.refused } : {}) });
       return;
@@ -394,12 +408,16 @@ export class EnrollInviter extends Enrollment {
     } else {
       // The record may have changed since the code was made (a rename, a turn read): read it again.
       this.record = await readDeviceRecord(this.options.profile);
+      if (this.over) return this.view;
       if (!this.record || this.record.state !== "active" || this.record.ownSlot === undefined) { await this.fail("replaced", "failed", joiner.name); return this.view; }
       ownSlot = this.record.ownSlot;
       const set = Array.from({ length: MAX_DEVICES }, (_, i) => this.record!.deviceSet[i] ?? null);
       if (set.some((slot) => slot?.key === toBase64Url(joiner.key))) { await this.fail("failed", "failed", joiner.name); return this.view; }
       const free = set.indexOf(null);
       if (free < 0) { await this.fail("full", "full", joiner.name); return this.view; }
+      // A rename since the hello may have taken its name: the slot gets one none of the set has now.
+      joiner.name = distinctDeviceName(joiner.asked, this.takenNames(this.record));
+      note.name = joiner.name;
       slots = set.map((slot, i) => (i === free ? { key: joiner.key, name: joiner.name } : slot ? { key: fromBase64Url(slot.key), name: slot.name } : null));
       // Where the keeper will write: the next `rev` of this turn above all it saw (the turn moves on only when `rev` runs
       // out); `rev` 0 when this device never put a record (its first set's first grant did not finish).
@@ -409,6 +427,9 @@ export class EnrollInviter extends Enrollment {
       const kept = (this.record.unfinishedGrants ?? []).filter((grant) => grant.key !== note.key);
       this.record = await amendDevice(this.options.profile, { unfinishedGrants: [...kept, note].slice(-MAX_UNFINISHED_GRANTS) });
     }
+    // Ended while the record was read or written (the other device cancelled or went away, the ten minutes ran out): no
+    // grant goes out, and the failure stays on the screen, which would otherwise wait on "Adding" with × and Escape off.
+    if (this.over) return this.view;
     this.crash("inviter:noted");
     this.granted = { slots, ownSlot, turn, rev };
     const settings = this.options.networkSettings?.();
@@ -525,8 +546,12 @@ export class EnrollJoiner extends Enrollment {
     if (!reading.ok) throw new EnrollCodeError(reading.reason);
     this.invite = reading;
     this.readAt = performance.now();
-    if (await readDeviceRecord(this.options.profile)) throw new EnrollCodeError("set");
+    const record = await readDeviceRecord(this.options.profile);
+    // Cancelled while it starts: no key is made and no link opens, and it stays as the cancel left it.
+    if (this.over) return this.view;
+    if (record) throw new EnrollCodeError("set");
     this.key = await createDeviceSigningKey(this.options.profile, { forceSeed: this.options.forceSeed });
+    if (this.over) return this.view;
     this.crash("joiner:key-made");
     const inviterKey = reading.invite.inviterKey;
     this.show({ role: "joiner", step: "connecting" });
@@ -579,8 +604,17 @@ export class EnrollJoiner extends Enrollment {
       // network settings as the active device has them.
       await enrollDevice(this.options.profile, "standby", {
         d: toBase64Url(grant.d), deviceSet: recordSlots(grant.set), ownSlot: grant.ownSlot, activeSlot: grant.inviterSlot,
-        turn: grant.turn, rev: grant.rev, signingKey: this.key.kind, ...(grant.network ? { network: grant.network } : {}),
+        turn: grant.turn, rev: grant.rev, signingKey: this.key.kind, ...(grant.network ? { network: grantedNetwork(grant.network) } : {}),
       });
+      // Ended while the grant was written (either device cancelled, the link dropped, the wait ran out): no done goes out,
+      // so the other device never lists this one and moves its set to a new `D`. The grant just stored holds nothing
+      // usable and goes, as "Not finished" with Remove takes it; the failure stays on the screen, which would otherwise
+      // wait on "Finishing…" with × and Escape off.
+      if (this.over) {
+        const stored = await readDeviceRecord(this.options.profile);
+        if (enrollmentUnfinished(stored) && stored?.d === toBase64Url(grant.d)) await forgetDevice(this.options.profile);
+        return;
+      }
       this.committed = true;
       this.crash("joiner:after-write");
       // A grant from a build that carries no network settings: this app's own go in.

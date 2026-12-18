@@ -17,11 +17,17 @@ export type ToWorker =
   | { type: "share-away" }
   /**
    * This page restarts (a profile switch) with a share still in its picker: hold it again for the page that loads next.
-   * `dropped`: the shares it counted as not kept, which the next page is told of with it.
+   * `dropped`: the shares it counted as not kept, which the next page is told of with it. `profile`: the profile that
+   * page is of (the one switched to, or this page's own): only a page of it gets the share.
    */
-  | { type: "share-keep"; item: SharedItem; dropped?: number }
+  | { type: "share-keep"; item: SharedItem; dropped?: number; profile?: string }
   /** Opens a wake-up notification's chat as a tap would (the push worker; a page of this origin only). */
-  | { type: "open-notification"; tag: string };
+  | { type: "open-notification"; tag: string }
+  /**
+   * The language this page reads in, said once the worker controls it: the worker keeps that language's files, so the
+   * app opens offline in it. One picked while the worker still installed was fetched by a page it did not see.
+   */
+  | { type: "keep-language"; language: string };
 
 /** What the service worker says to a page. */
 export type FromWorker =

@@ -1,8 +1,17 @@
-import { LINK_RUN, uriEnd } from "@ghostly/core";
+import { LINK_RUN, linkEnd, uriEnd } from "@ghostly/core";
 
 /** The message without what was found in it, for the text shown above the card. */
 export function cut(text: string, index: number, length: number): string {
   return (text.slice(0, index) + text.slice(index + length)).trim();
+}
+
+/**
+ * The text above the card for a bare address found in it: among other words the address stays where it was written
+ * ("send to bc1q… please" reads whole), and a message that is only the address shows the card alone. A link or an
+ * invoice is still cut out (`cut`): its card says all it holds, and the text would only repeat it at length.
+ */
+export function aroundAddress(text: string, index: number, length: number): string {
+  return cut(text, index, length) ? text.trim() : "";
 }
 
 /** Characters of a payment link worth reading: longer is no link anyone shares, and is left as text. */
@@ -28,7 +37,12 @@ const WEB_LINK = new RegExp(String.raw`\b${LINK_RUN}`, "gi");
 export function insideUrl(text: string, index: number): boolean {
   if (urlSpans?.text !== text) {
     const spans: [number, number][] = [];
-    for (const url of text.matchAll(WEB_LINK)) spans.push([url.index!, url.index! + url[0].length]);
+    const run = new RegExp(WEB_LINK);
+    for (let url = run.exec(text); url; url = run.exec(text)) {
+      // The link ends as the bubble ends it: a payment link after a closing quote it did not open is outside it.
+      run.lastIndex = url.index + (linkEnd(url[0]).length || url[0].length);
+      spans.push([url.index, run.lastIndex]);
+    }
     urlSpans = { text, spans };
   }
   const { spans } = urlSpans;

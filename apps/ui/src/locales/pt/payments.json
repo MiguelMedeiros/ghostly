@@ -190,6 +190,7 @@
     "maxFee": "Taxa máxima que você aceita ({{unit}})",
     "maxFeeAria": "Taxa máxima em {{unit}}",
     "millisats": "{{amount}} millisats",
+    "millisats_one": "{{amount}} millisat",
     "moneroInfo": "O Ghostly não tem carteira Monero. Pagar abre este link na carteira Monero deste aparelho, onde você confere e envia.",
     "moneroLabel": "Monero",
     "moneroPayTitle": "Abre sua carteira Monero neste aparelho",
@@ -315,7 +316,9 @@
     "redeem": "Resgatar",
     "redeemed": "Resgatado ✓",
     "redeemedFee": "Resgatado ✓ (a mint ficou com {{fee}} de taxa)",
-    "redeeming": "Resgatando…"
+    "redeeming": "Resgatando…",
+    "unnamedUnitRequest": "Pede ecash em outra unidade",
+    "unnamedUnitToken": "Um token em outra unidade"
   },
   "mode": {
     "accept": "Aceitar",

@@ -5,8 +5,8 @@
  * (test networks, missing features) in the line it applies to.
  */
 
-/** Where a wallet runs: Mainnet, test networks only, or Mainnet with a key of your own. */
-type Net = "main" | "test" | "key";
+/** Where a wallet runs: Mainnet or test networks only. */
+type Net = "main" | "test";
 export const home = {
   meta: {
     title: "Ghostly: Find each other. Talk peer to peer.",
@@ -246,7 +246,7 @@ export const home = {
         net: "main" as Net,
         network: "Mainnet",
         body: "Pay and receive Lightning invoices from the chat, and pay Lightning addresses. Keep several cards; one is the default for receiving.",
-        limits: "The source is your Cashu mint, or your own node or wallet: NWC, LND, Core Lightning, a browser wallet (WebLN, web app only), Breez (Mainnet with your own Breez API key) or a Fedimint federation. Any other wallet can pay your invoice from its QR code.",
+        limits: "The source is your Cashu mint, or your own node or wallet: NWC, LND, Core Lightning, a browser wallet (WebLN, web app only), Breez (included in official builds) or a Fedimint federation. Any other wallet can pay your invoice from its QR code.",
       },
       {
         id: "ark",
@@ -270,10 +270,10 @@ export const home = {
         id: "spark",
         name: "Spark",
         kind: "wallet to wallet",
-        net: "key" as Net,
-        network: "Mainnet with your own key",
+        net: "main" as Net,
+        network: "Mainnet",
         body: "Bitcoin on Spark, from one Spark wallet to another in a chat. Each request carries a Spark invoice made for it.",
-        limits: "Experimental. Mainnet needs your own Breez API key (free); a Testnet wallet runs on regtest with none. The same wallet can be your Lightning source too.",
+        limits: "Experimental. Official builds include Breez access and set up Spark for new profiles. Testnet uses regtest. The same wallet can be your Lightning source too.",
       },
       {
         id: "fedimint",

@@ -8,6 +8,9 @@ import { expect, openProfilePage, test, type Peer } from "../support/fixtures";
 const groupChat = (peer: Peer) => peer.page.getByTestId("group-chat");
 const wallpaper = (peer: Peer) => peer.page.locator(".chat-wallpaper");
 const typing = (peer: Peer) => peer.page.getByTestId("group-typing");
+const members = (peer: Peer) => peer.page.getByTestId("group-members");
+// The count drawn inside the members button: hidden (not removed) while the typing line lies over it.
+const count = (peer: Peer) => members(peer).locator("span");
 const box = (peer: Peer) => peer.page.getByPlaceholder("Message…");
 const reachable = (peer: Peer, n: number, of: number) => expect(peer.page.getByTestId("group-members")).toContainText(`${n} of ${of} reachable`, { timeout: 150_000 });
 
@@ -43,8 +46,12 @@ test("a private group shows who is typing, both of two, and a message or a pause
   // Carol writes: Alice and Bob see her named in the header, where the member count was.
   await box(carol).fill("on my");
   for (const p of [alice, bob]) await expect(typing(p)).toHaveText("Carol is typing…", { timeout: 15_000 });
-  await expect(alice.page.getByTestId("group-members")).not.toContainText("reachable");
+  await expect(typing(alice)).toBeVisible();
+  await expect(count(alice)).toBeHidden();
+  // The button is still named by the count, out of sight, so a voice's "click 3 members" finds it.
+  await expect(members(alice)).toHaveAccessibleName(/^3 members · \d of 2 reachable$/);
   await expect(typing(carol)).toHaveCount(0);
+  await expect(count(carol)).toBeVisible();
 
   // Bob writes too: Alice sees both.
   await box(bob).fill("same");
@@ -59,7 +66,8 @@ test("a private group shows who is typing, both of two, and a message or a pause
 
   // Bob stops typing (his text stays in the composer): his line goes by itself.
   await expect(typing(alice)).toHaveCount(0, { timeout: 15_000 });
-  await expect(alice.page.getByTestId("group-members")).toContainText("2 of 2 reachable");
+  await expect(count(alice)).toBeVisible();
+  await expect(count(alice)).toContainText("2 of 2 reachable");
   // Nothing of it was stored: one message in the history.
   await expect(wallpaper(alice).getByText(/typing/)).toHaveCount(0);
 });

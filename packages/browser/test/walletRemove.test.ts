@@ -74,6 +74,7 @@ async function chat(node: InstanceType<typeof GhostlyNode>, stored: Omit<StoredL
   // The page's state is not built here: a bare link has no presence to show.
   clearTimeout(node["stateTimer"] ?? undefined);
   node["emitState"] = () => {};
+  node["scheduleState"] = () => {};
   node["capsChanged"] = () => {};
   node["links"].set("chat", { stored: full, link } as never);
   const now = async () => (await db.getLinks()).find((l) => l.id === "chat")!;

@@ -2,6 +2,7 @@ import { appendFileSync, mkdtempSync, readFileSync, statSync, truncateSync, writ
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { refusedRow } from "@ghostly/browser/shared/refusals";
 import type { EngineState, LinkView, StoredMessage } from "@ghostly/browser/shared/types";
 import { EventHub, JOURNAL_KEEP_BYTES, JOURNAL_MAX_BYTES, SEEN_KEEP_MS, type GhostlyEvent } from "../src/events";
 import { Allowlist, toTurn } from "../src/listen";
@@ -183,6 +184,22 @@ describe("the event stream", () => {
     expect(toTurn(events[1]!)).toMatchObject({ untrusted: { text: "👋 I just joined" } });
   });
 
+  it("the line this app writes when it refused a contact's payment is chat.notice, not their message, and starts no turn", async () => {
+    const { h, events } = await hub("refused.jsonl");
+    h.baseline(state([link("c1")]), new Map([["c1", []]]));
+    const refused = refusedRow({ amount: 21, network: "testnet", reason: "The mint did not answer" });
+    h.sink.post({ kind: "messages", linkId: "c1", messages: [
+      message("c1", "peer_5_refused", refused),
+      message("c1", `peer_spent_${"a".repeat(32)}`, refusedRow({ reason: "This ecash was already spent somewhere else" })),
+      // The contact's own words that read like that line are their message.
+      message("c1", "peer_6", { text: refused.text }),
+    ] });
+    expect(events.map((e) => e.type)).toEqual(["chat.notice", "chat.notice", "message.received"]);
+    expect(events[0]).toMatchObject({ id: "chat.notice:c1:peer_5_refused", chat: "c1", notice: { type: "paymentRefused", amount: 21, network: "testnet", reason: "The mint did not answer" }, message: { id: "peer_5_refused", from: "system", notice: { type: "paymentRefused", amount: 21 } } });
+    expect(events[1]).toMatchObject({ notice: { type: "paymentRefused", reason: "This ecash was already spent somewhere else" } });
+    expect(events.map(toTurn).map(Boolean)).toEqual([false, false, true]);
+  });
+
   it("reports the same events from only what changed as from the whole history, a deletion included", async () => {
     const run = async (journal: string, changesOnly: boolean) => {
       const { h, events } = await hub(journal);
@@ -298,6 +315,201 @@ describe("the event stream", () => {
       { type: "identity.status", id: "p1", status: "withdrawn" },
     ]);
     expect(new Set(events.map((e) => e.id)).size).toBe(events.length);
+  });
+
+  it("a contact's proof shared again after a restart has an id of its own; a replay keeps each event's id", async () => {
+    const proof = (id: string, status: string) => ({ id, provider: "ssh", subject: "SHA256:abc", status, verified: { subject: "SHA256:abc" }, verifiedAt: 1, checkedAt: 1, expiresAt: 0, recheckDue: false });
+    const received = (...proofs: ReturnType<typeof proof>[]) => link("c1", { identities: { support: true, shared: [], received: proofs } } as never);
+    const first = await hub("identity-restart.jsonl");
+    first.h.baseline(state([link("c1")]), new Map());
+    first.h.sink.post({ kind: "state", state: state([received(proof("p1", "verified"))]) });
+    // p2 replaces p1, which leaves the list: told withdrawn.
+    first.h.sink.post({ kind: "state", state: state([received(proof("p2", "verified"))]) });
+    await new Promise((r) => setTimeout(r, 50));
+    first.h.release();
+
+    // The daemon starts again: its first state is quiet, and p1, shared again, is the fourth event.
+    const second = await hub("identity-restart.jsonl");
+    second.h.baseline(state([received(proof("p2", "verified"))]), new Map());
+    second.h.sink.post({ kind: "state", state: state([received(proof("p1", "verified"))]) });
+    const all = [...first.events, ...second.events];
+    expect(all.map((e) => ({ type: e.type, id: (e.identity as { id: string }).id, status: (e.identity as { status: string }).status }))).toEqual([
+      { type: "identity.received", id: "p1", status: "verified" },
+      { type: "identity.received", id: "p2", status: "verified" },
+      { type: "identity.status", id: "p1", status: "withdrawn" },
+      { type: "identity.status", id: "p1", status: "verified" },
+      // p1 now replaces p2.
+      { type: "identity.status", id: "p2", status: "withdrawn" },
+    ]);
+    // A listener that dedupes by id (README) keeps the re-share: its id is not its first event's.
+    expect(all[3]!.id).not.toBe(all[0]!.id);
+    expect(new Set(all.map((e) => e.id)).size).toBe(all.length);
+    // A replay (`listen --since`) gives each event with the id it was told with, so a listener that resumes from a
+    // cursor drops what it handled and keeps nothing twice.
+    expect(second.h.replay(0).map((e) => e.id)).toEqual(all.map((e) => e.id));
+    expect(second.h.replay(all[2]!.seq).map((e) => e.id)).toEqual([all[3]!.id, all[4]!.id]);
+    second.h.release();
+  });
+
+  it("a contact's proof that left the list while the daemon was down, shared again, has an id of its own", async () => {
+    const proof = (id: string, status: string) => ({ id, provider: "ssh", subject: "SHA256:abc", status, verified: { subject: "SHA256:abc" }, verifiedAt: 1, checkedAt: 1, expiresAt: 0, recheckDue: false });
+    const received = (...proofs: ReturnType<typeof proof>[]) => link("c1", { identities: { support: true, shared: [], received: proofs } } as never);
+    const first = await hub("identity-down.jsonl");
+    first.h.baseline(state([link("c1")]), new Map());
+    first.h.sink.post({ kind: "state", state: state([received(proof("p1", "verified"))]) });
+    await new Promise((r) => setTimeout(r, 50));
+    first.h.release();
+    // p2 replaced p1 while nothing derived events; a start finds p2, and p1 comes back.
+    const second = await hub("identity-down.jsonl");
+    second.h.baseline(state([received(proof("p2", "verified"))]), new Map());
+    await new Promise((r) => setTimeout(r, 50));
+    second.h.release();
+    // A start that finds p2 already there (no event told it), then p1 back and p2 gone: p2 is known, p1 a re-share.
+    const third = await hub("identity-down.jsonl");
+    third.h.baseline(state([link("c1")]), new Map());
+    third.h.sink.post({ kind: "state", state: state([received(proof("p1", "verified"), proof("p2", "verified"))]) });
+    const all = [...first.events, ...second.events, ...third.events];
+    expect(all.map((e) => [e.type, (e.identity as { id: string }).id])).toEqual([
+      ["identity.received", "p1"],
+      ["identity.status", "p1"],
+      ["identity.status", "p2"],
+    ]);
+    expect(new Set(all.map((e) => e.id)).size).toBe(all.length);
+    third.h.release();
+  });
+
+  it("notes a contact's proofs in the list and the last 16 to leave it, however many it shares, in one write a state", async () => {
+    const proof = (id: string) => ({ id, provider: "ssh", subject: "SHA256:abc", status: "verified", verified: { subject: "SHA256:abc" }, verifiedAt: 1, checkedAt: 1, expiresAt: 0, recheckDue: false });
+    const received = (...ids: string[]) => link("c1", { identities: { support: true, shared: [], received: ids.map(proof) } } as never);
+    let clock = 1000;
+    const start = async () => {
+      const h = new EventHub(join(dir, "identity-bound.jsonl"), () => clock, "identity-bound");
+      await h.open();
+      const events: GhostlyEvent[] = [];
+      h.onEvent((e) => events.push(e));
+      return { h, events };
+    };
+    const noted = (h: EventHub, from: number, to: number) => Array.from({ length: to - from }, (_, i) => `p${from + i}`).filter((id) => h.said("c1", `identity:${id}`));
+    const first = await start();
+    first.h.baseline(state([link("c1")]), new Map());
+    first.h.markSaid("c1", "join");
+    // 500 proofs, each with an id of its own, each replacing the one before.
+    for (let i = 0; i < 500; i++, clock++) first.h.sink.post({ kind: "state", state: state([received(`p${i}`)]) });
+    const last = Array.from({ length: 17 }, (_, i) => `p${483 + i}`);
+    expect(noted(first.h, 0, 500)).toEqual(last);
+    // A state that changes 16 proofs at once notes them in one write.
+    const writes = vi.spyOn((first.h as unknown as { db: IDBDatabase }).db, "transaction");
+    first.h.sink.post({ kind: "state", state: state([received(...Array.from({ length: 16 }, (_, i) => `q${i}`))]) });
+    expect(writes.mock.calls.filter((call) => call[1] === "readwrite")).toHaveLength(1);
+    writes.mockRestore();
+    first.h.sink.post({ kind: "state", state: state([received("p499")]) });
+    await new Promise((r) => setTimeout(r, 50));
+    first.h.release();
+
+    const second = await start();
+    second.h.baseline(state([received("p499")]), new Map());
+    // What the last run kept: p499 in the list, the 16 that left it last; the chat's other notes stay.
+    expect(noted(second.h, 0, 500)).toEqual(["p499"]);
+    expect(Array.from({ length: 16 }, (_, i) => `q${i}`).every((id) => second.h.said("c1", `identity:${id}`))).toBe(true);
+    expect(second.h.said("c1", "join")).toBe(true);
+    // One of those shared again is a change of status (#9541); one that left long before is told as a first share.
+    clock++;
+    second.h.sink.post({ kind: "state", state: state([received("p499", "q3")]) });
+    second.h.sink.post({ kind: "state", state: state([received("p499", "q3", "p0")]) });
+    expect(second.events.map((e) => [e.type, (e.identity as { id: string }).id])).toEqual([["identity.status", "q3"], ["identity.received", "p0"]]);
+    second.h.release();
+  });
+
+  it("tells a proof shared again the same way with or without a restart when it left the list with another at the 16th place", async () => {
+    const proof = (id: string) => ({ id, provider: "ssh", subject: "SHA256:abc", status: "verified", verified: { subject: "SHA256:abc" }, verifiedAt: 1, checkedAt: 1, expiresAt: 0, recheckDue: false });
+    const received = (...ids: string[]) => link("c1", { identities: { support: true, shared: [], received: ids.map(proof) } } as never);
+    const run = async (name: string, restart: boolean) => {
+      let clock = 1000;
+      const start = async () => {
+        const h = new EventHub(join(dir, `${name}.jsonl`), () => clock, name);
+        await h.open();
+        const events: GhostlyEvent[] = [];
+        h.onEvent((e) => events.push(e));
+        return { h, events };
+      };
+      let hub = await start();
+      hub.h.baseline(state([link("c1")]), new Map());
+      hub.h.sink.post({ kind: "state", state: state([received("A")]) });
+      clock++;
+      // The engine lists B before A, while A was noted first.
+      hub.h.sink.post({ kind: "state", state: state([received("B", "A")]) });
+      clock++;
+      // Both leave in the same moment, then 15 more one at a time: A and B share the 16th place to leave.
+      hub.h.sink.post({ kind: "state", state: state([received("X0")]) });
+      for (let i = 1; i <= 15; i++) {
+        clock++;
+        hub.h.sink.post({ kind: "state", state: state([received(`X${i}`)]) });
+      }
+      if (restart) {
+        await new Promise((r) => setTimeout(r, 50));
+        hub.h.release();
+        hub = await start();
+        hub.h.baseline(state([received("X15")]), new Map());
+      }
+      hub.events.length = 0;
+      clock++;
+      hub.h.sink.post({ kind: "state", state: state([received("X15", "A")]) });
+      clock++;
+      hub.h.sink.post({ kind: "state", state: state([received("X15", "A", "B")]) });
+      hub.h.release();
+      return hub.events.map((e) => [e.type, (e.identity as { id: string }).id]);
+    };
+    const told = [["identity.status", "A"], ["identity.status", "B"]];
+    expect(await run("identity-tie", false)).toEqual(told);
+    expect(await run("identity-tie-restart", true)).toEqual(told);
+  });
+
+  it("drops what it said in a chat with the chat, removed while it runs or while it was down", async () => {
+    const proof = (id: string) => ({ id, provider: "ssh", subject: "SHA256:abc", status: "verified", verified: { subject: "SHA256:abc" }, verifiedAt: 1, checkedAt: 1, expiresAt: 0, recheckDue: false });
+    const received = (chat: string, id: string) => link(chat, { identities: { support: true, shared: [], received: [proof(id)] } } as never);
+    const first = await hub("said-removed.jsonl");
+    first.h.baseline(state([link("c1"), link("c2")]), new Map());
+    first.h.markSaid("c1", "join");
+    first.h.markSaid("c2", "join");
+    first.h.sink.post({ kind: "state", state: state([received("c1", "p1"), received("c2", "p2")]) });
+    // c1 removed while the hub runs.
+    first.h.sink.post({ kind: "state", state: state([received("c2", "p2")]) });
+    expect([first.h.said("c1", "join"), first.h.said("c1", "identity:p1"), first.h.said("c2", "join")]).toEqual([false, false, true]);
+    await new Promise((r) => setTimeout(r, 50));
+    first.h.release();
+    // c2 removed while no hub ran: the next start finds it gone.
+    const second = await hub("said-removed.jsonl");
+    expect([second.h.said("c1", "join"), second.h.said("c2", "join"), second.h.said("c2", "identity:p2")]).toEqual([false, true, true]);
+    second.h.baseline(state([]), new Map());
+    await new Promise((r) => setTimeout(r, 50));
+    second.h.release();
+    const third = await hub("said-removed.jsonl");
+    expect([third.h.said("c1", "join"), third.h.said("c1", "identity:p1"), third.h.said("c2", "join"), third.h.said("c2", "identity:p2")]).toEqual([false, false, false, false]);
+    third.h.release();
+  });
+
+  // The same invite joined again gives the same chat id, and the same proof shared there the same proof id: its first
+  // `identity.received` had the first join's id, and a listener that dedupes on it dropped it.
+  it("gives a proof shared again in a chat removed and joined again an identity.received of its own, also after a restart", async () => {
+    const proof = (id: string) => ({ id, provider: "ssh", subject: "SHA256:abc", status: "verified", verified: { subject: "SHA256:abc" }, verifiedAt: 1, checkedAt: 1, expiresAt: 0, recheckDue: false });
+    const joined = (createdAt: number, ...ids: string[]) => link("c1", { createdAt, identities: { support: true, shared: [], received: ids.map(proof) } } as never);
+    const first = await hub("identity-rejoin.jsonl");
+    first.h.baseline(state([]), new Map());
+    first.h.sink.post({ kind: "state", state: state([joined(1, "p1")]) });
+    first.h.sink.post({ kind: "state", state: state([]) });
+    first.h.sink.post({ kind: "state", state: state([joined(2)]) });
+    first.h.sink.post({ kind: "state", state: state([joined(2, "p1")]) });
+    // Removed again, and joined again while no hub runs.
+    first.h.sink.post({ kind: "state", state: state([]) });
+    await new Promise((r) => setTimeout(r, 50));
+    first.h.release();
+    const second = await hub("identity-rejoin.jsonl");
+    second.h.baseline(state([joined(3)]), new Map());
+    second.h.sink.post({ kind: "state", state: state([joined(3, "p1")]) });
+    const told = [...first.events, ...second.events].filter((e) => e.type.startsWith("identity."));
+    expect(told.map((e) => [e.type, (e.identity as { id: string }).id])).toEqual([["identity.received", "p1"], ["identity.received", "p1"], ["identity.received", "p1"]]);
+    expect(new Set(told.map((e) => e.id)).size).toBe(3);
+    second.h.release();
   });
 
   it("says when a member of a group starts and stops typing, with what it does, once per change", async () => {
@@ -453,6 +665,18 @@ describe("the event stream", () => {
     const again = await hub("late-mention.jsonl");
     again.h.baseline(state([], [g1]), new Map([["group:g1", [{ ...whole, edit: { seq: 2, at: 3, history: [] } }, message("group:g1", "y", { member: "k1", mentioned: true })]]]));
     expect(again.events).toEqual([]);
+  });
+
+  it("an edit that names me in a group message that was no turn yet is its one agent turn, and later edits none", async () => {
+    const g1 = { id: "g1", name: "G", members: [], isAdmin: false, canSend: true, lastMessageAt: 0, profile: "mesh", invited: [], memberLinks: {}, createdAt: 1 };
+    const { h, events } = await hub("edit-mention.jsonl");
+    h.baseline(state([], [g1]), new Map([["group:g1", []]]));
+    const plain = message("group:g1", "x", { member: "k1", text: "look" });
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [plain] });
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [{ ...plain, text: "@me look", mentioned: true, mentions: [{ k: "me", o: 0, l: 3 }], edit: { seq: 1, at: 2, history: [] } }] });
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [{ ...plain, text: "@me look here", mentioned: true, mentions: [{ k: "me", o: 0, l: 3 }], edit: { seq: 2, at: 3, history: [] } }] });
+    expect(events.map((e) => e.id)).toEqual(["group.message:g1:x", "group.mentioned:g1:x", "group.message.edited:g1:x:1", "group.message.edited:g1:x:2"]);
+    expect(events.map((e) => toTurn(e)?.source ?? null)).toEqual([null, "group.mentioned", null, null]);
   });
 
   it("a seen set from before mentions were noted reports none of its old mentions again", async () => {
@@ -1122,6 +1346,27 @@ describe("the event stream", () => {
         again.h.baseline(state([link("c1")]), history());
         await again.h.ended(async () => ({ direction: "in", transfer: { state: "done", transferred: 900, size: 900 } }) as never);
         expect(again.events).toEqual([]);
+      });
+
+      /**
+       * A 1:1 file that ended failed, declined or cancelled before this start has no transfer in the engine's state (its
+       * record alone says how): its end is told from the record as the view built at start told it, with whether it can
+       * be sent again.
+       */
+      it("a sent file that failed while it stopped, with no transfer at the next start, is told as its view told it", async () => {
+        const view = { transferred: 4, size: 9, direction: "out", state: "failed", error: "Connection lost", retry: true } as const;
+        const told = (e: Record<string, unknown>) => [e.type, e.chat, e.file, e.direction, e.size, e.transferred, e.error, e.messageId, e.retry];
+        await underWay("ended-view.jsonl");
+        const viewed = await hub("ended-view.jsonl");
+        viewed.h.baseline(transfers({ "c1-out-w": view }), history());
+        await underWay("ended-record.jsonl");
+        const { h, events } = await hub("ended-record.jsonl");
+        h.baseline(state([link("c1")]), history());
+        const wire3 = { id: "w", direction: "out", state: "failed", confirmed: 4, since: 1, error: "Connection lost", file: { id: "w", name: "a", size: 9, mime: "text/plain", timestamp: 1 } };
+        const record = { direction: "out", transfer: { state: "failed", transferred: 4, size: 9, error: "Connection lost" }, wire3 };
+        await h.ended(async (id) => (id === "c1-out-w" ? record : undefined) as never);
+        expect(events.map(told)).toEqual([["file.failed", "c1", "c1-out-w", "out", 9, 4, "Connection lost", "me_8", true]]);
+        expect(events.map(told)).toEqual(viewed.events.map(told));
       });
 
       /**

@@ -1,8 +1,12 @@
+import { MAX_GROUP_CALL_SFU } from "@ghostly/core";
+import { callNodeProblem } from "../callNode";
 import { CliError, shownValue } from "../errors";
-import { type Command, groupWait, here, picture, refs, showSecret, secret, cursor, pageLimit, reaction, timeout, typingFor, typingKind, typingWords } from "./shared";
+import { type Command, groupWait, here, picture, refs, showSecret, secret, cursor, pageLimit, reaction, shownWord, timeout, typingFor, typingKind, typingWords } from "./shared";
 
+const GROUP_PICTURE = "group picture <group> <jpeg> | --clear";
 const nameForce = { type: "boolean", description: "Use the name even if it looks like a seed, a key or ecash" } as const;
 const forced = (options: Record<string, unknown>) => (options.force === true ? { force: true } : {});
+const GROUP_CALL = "group call <group> --sfu <https origin> [--e2ee | --no-e2ee] | --e2ee | --no-e2ee | --clear [--show-secret]";
 
 /** Groups: one entry per command, in alphabetical order (test/commands.test.ts checks). */
 export const commands: Record<string, Command> = {
@@ -25,7 +29,7 @@ export const commands: Record<string, Command> = {
     },
   },
   "group call": {
-    method: "group.call", usage: "group call <group> --sfu <https origin> [--e2ee | --no-e2ee] | --e2ee | --no-e2ee | --clear [--show-secret]",
+    method: "group.call", usage: GROUP_CALL,
     summary: "Name the node a community group's calls go through, turn sealed call media on or off, or --clear (admin)", args: ["group"],
     options: {
       ...showSecret, sfu: { type: "string", description: "The node's https origin, e.g. https://call.example.com" },
@@ -34,16 +38,23 @@ export const commands: Record<string, Command> = {
     },
     params: ({ options }, a) => {
       // Every form the usage line takes: before, only --sfu and --clear, though `--e2ee` alone seals the node set already.
-      if (options.sfu === undefined && options.clear !== true && options.e2ee === undefined) throw new CliError("usage", "Missing --sfu, --e2ee, --no-e2ee or --clear: ghostly group call <group> --sfu <https origin> [--e2ee | --no-e2ee] | --e2ee | --no-e2ee | --clear");
+      if (options.sfu === undefined && options.clear !== true && options.e2ee === undefined) throw new CliError("usage", `Missing --sfu, --e2ee, --no-e2ee or --clear: ghostly ${GROUP_CALL}`);
       if (options.sfu !== undefined && options.clear === true) throw new CliError("usage", "--clear removes the call node: not with --sfu");
       if (options.e2ee !== undefined && options.clear === true) throw new CliError("usage", "--clear removes the call node: not with --e2ee or --no-e2ee");
+      // A value that is no https origin, or one past the limit, is wrong whatever the profile holds: said here, before
+      // the profile opens. Before: bad_request (exit 1) once the group was found, after not_found (exit 3) for a group
+      // not there. An origin in another spelling is told by the API, whose answer names the group. The value is not
+      // repeated here.
+      const wrong = typeof options.sfu === "string" ? callNodeProblem(options.sfu) : undefined;
+      if (wrong?.problem === "origin") throw new CliError("usage", "--sfu takes the call node's https origin, like https://call.example.com");
+      if (wrong?.problem === "long") throw new CliError("usage", `--sfu is too long: a call node is an https origin of at most ${MAX_GROUP_CALL_SFU} characters`);
       return { group: a.group, ...(options.clear === true ? { clear: true } : options.sfu !== undefined ? { sfu: options.sfu } : {}), ...(options.e2ee !== undefined && { e2ee: options.e2ee === true }), ...secret(options) };
     },
   },
   "group create": {
     method: "group.create", usage: "group create <name...> [--mesh] [--force]", summary: "A community (anyone who has its link can join) or, with --mesh, a private group of up to 32",
     args: ["name..."], options: { mesh: { type: "boolean", description: "A private mesh of contacts instead of a community" }, force: nameForce },
-    params: ({ options }, { name }) => ({ name, profile: options.mesh ? "mesh" : "community", ...forced(options) }),
+    params: ({ options }, { name }) => ({ name: shownWord(name!, "<name>"), profile: options.mesh ? "mesh" : "community", ...forced(options) }),
   },
   "group decline": { method: "group.decline", usage: "group decline <group>", summary: "Decline an invitation to a group", args: ["group"], params: (_, { group }) => ({ group }) },
   "group forget": {
@@ -75,19 +86,20 @@ export const commands: Record<string, Command> = {
     options: { yes: { type: "boolean", description: "Confirm" } }, params: ({ options }, { group }) => ({ group, yes: options.yes === true }),
   },
   "group link": {
-    method: "group.link", usage: "group link <group> [--off] [--reset]", summary: "Print the group's link (anyone who has it can join); --reset: a new one, the old one stops working; --off", args: ["group"],
-    options: { off: { type: "boolean", description: "Turn the link off" }, reset: { type: "boolean", description: "Replace it: the old link stops working" } },
+    method: "group.link", usage: "group link <group> [--off] [--reset] [--wait none|sent] [--timeout s]", summary: "Print the group's link (anyone who has it can join); --reset: a new one, the old one stops working; --off", args: ["group"],
+    options: { off: { type: "boolean", description: "Turn the link off" }, reset: { type: "boolean", description: "Replace it: the old link stops working" },
+      wait: { ...groupWait.wait, description: "With --reset or --off in a community, none or sent: until an edge took the change, as the members still let people in with the old link until then (default: none with a daemon, sent without)" }, timeout: groupWait.timeout },
     params: ({ options }, a) => {
       if (options.off === true && options.reset === true) throw new CliError("usage", "--off turns the link off: not with --reset");
-      return { group: a.group, on: options.off !== true, reset: options.reset === true };
+      return { group: a.group, on: options.off !== true, reset: options.reset === true, wait: options.wait, timeout: timeout(options) };
     },
   },
   "group list": { method: "group.list", usage: "group list [--show-secret]", summary: "Groups, invitations and auto-join", options: showSecret, params: ({ options }) => secret(options) },
   "group picture": {
-    method: "group.picture", usage: "group picture <group> <jpeg> | --clear", summary: "Set or clear the group's picture (admin; a square JPEG)", args: ["group", "path...?"],
+    method: "group.picture", usage: GROUP_PICTURE, summary: "Set or clear the group's picture (admin; a square JPEG)", args: ["group", "path...?"],
     options: { clear: { type: "boolean", description: "Remove the picture" } },
     params: ({ options }, a) => {
-      if (!a.path && options.clear !== true) throw new CliError("usage", "Missing <jpeg>: ghostly group picture <group> <jpeg> | --clear");
+      if (!a.path && options.clear !== true) throw new CliError("usage", `Missing <jpeg>: ghostly ${GROUP_PICTURE}`);
       if (a.path && options.clear === true) throw new CliError("usage", "--clear removes the picture: not with a <jpeg>");
       return { group: a.group, path: picture(here(a.path || undefined)), clear: options.clear === true };
     },
@@ -106,8 +118,12 @@ export const commands: Record<string, Command> = {
     options: showSecret, params: ({ options }, a) => ({ group: a.group, member: a.member, ...secret(options) }),
   },
   "group rename": {
-    method: "group.rename", usage: "group rename <group> <name...> [--force] [--show-secret]", summary: "Rename the group (admin; the picture stays)", args: ["group", "name..."],
-    options: { ...showSecret, force: nameForce }, params: ({ options }, a) => ({ group: a.group, name: a.name, ...forced(options), ...secret(options) }),
+    method: "group.rename", usage: "group rename <group> <name...> [--force] [--wait none|sent] [--timeout s] [--show-secret]", summary: "Rename the group (admin; the picture stays)", args: ["group", "name..."],
+    options: {
+      ...showSecret, force: nameForce,
+      wait: { ...groupWait.wait, description: "none or sent: until a member's edge took it, in a private group (default: none with a daemon, sent without)" }, timeout: groupWait.timeout,
+    },
+    params: ({ options }, a) => ({ group: a.group, name: shownWord(a.name!, "<name>"), ...forced(options), ...secret(options), wait: options.wait, timeout: timeout(options) }),
   },
   "group rotate": {
     method: "group.rotate", usage: "group rotate <group> [--show-secret]", summary: "A fresh group secret, members unchanged (admin)", args: ["group"],

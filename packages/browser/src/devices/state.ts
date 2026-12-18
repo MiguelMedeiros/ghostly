@@ -6,8 +6,10 @@
  * A profile that never enrolled a device has no record: it is `single` and runs exactly as before this WISP.
  */
 
-import { turnName } from "@ghostly/core";
+import { MAX_IROH_RELAYS, turnName } from "@ghostly/core";
 
+// The copy of the network settings holds what Settings takes (`isNetwork`), as an enrollment's grant does.
+import { MAX_ICE_SERVERS, MAX_PUSH_RELAY_LENGTH } from "@ghostly/core";
 /** WISP 06 § States of a device. */
 export const DEVICE_STATES = ["single", "active", "standby", "releasing", "taking", "superseded", "moving", "removed"] as const;
 export type DeviceState = (typeof DEVICE_STATES)[number];
@@ -132,6 +134,8 @@ export interface DeviceHandoff {
   h?: string;
   /** The taker was replaced (`superseded`): its old namespace is the fork, kept after the install, not deleted. */
   fork?: true;
+  /** A forced takeover: the record this device held before it wrote its own, put back when it loses. */
+  back?: { turn: number; rev: number; turnPacket?: string; activeSlot?: number };
 }
 
 /** A file this device holds in its frozen copy, by digest: what a later pull says it has, and copies instead of fetching. */
@@ -496,12 +500,13 @@ function isNetwork(value: unknown): value is DeviceNetwork {
   if (n.off !== undefined && typeof n.off !== "boolean") return false;
   if (n.readRelays !== undefined && typeof n.readRelays !== "boolean") return false;
   if (n.relayOnly !== undefined && typeof n.relayOnly !== "boolean") return false;
-  if (n.pushRelay !== undefined && (typeof n.pushRelay !== "string" || n.pushRelay.length > 2048)) return false;
+  if (n.pushRelay !== undefined && (typeof n.pushRelay !== "string" || n.pushRelay.length > MAX_PUSH_RELAY_LENGTH)) return false;
   if (n.hyperdhtRelay !== undefined && (typeof n.hyperdhtRelay !== "string" || n.hyperdhtRelay.length > 2048)) return false;
   if (n.relays !== undefined && !texts(n.relays, 16)) return false;
-  if (n.irohRelays !== undefined && !texts(n.irohRelays, 4)) return false;
+  // As many as Settings takes: one fewer, and a person's own list of five was never copied here.
+  if (n.irohRelays !== undefined && !texts(n.irohRelays, MAX_IROH_RELAYS)) return false;
   if (n.iceServers !== undefined) {
-    if (!Array.isArray(n.iceServers) || n.iceServers.length > 8) return false;
+    if (!Array.isArray(n.iceServers) || n.iceServers.length > MAX_ICE_SERVERS) return false;
     for (const server of n.iceServers as Record<string, unknown>[]) {
       if (!server || typeof server !== "object" || typeof server.urls !== "string" || !optional(server.username, text) || !optional(server.credential, text)) return false;
     }
@@ -598,6 +603,10 @@ export function parseDeviceRecord(value: unknown): DeviceRecord {
     if (!optional(h.id, bytes) || !optional(h.peer, bytes) || !optional(h.secret, bytes) || !optional(h.old, text) || !optional(h.h, bytes)) return bad("the handoff");
     if (!optional(h.from, (v): v is number => count(v, 2 ** 32 - 1)) || !optional(h.at, (v): v is number => count(v, Number.MAX_SAFE_INTEGER))) return bad("the handoff");
     if ((h.newer !== undefined && h.newer !== true) || (h.fork !== undefined && h.fork !== true)) return bad("the handoff");
+    if (h.back !== undefined) {
+      const back = h.back as Partial<NonNullable<DeviceHandoff["back"]>> | null;
+      if (!back || typeof back !== "object" || !count(back.turn, 2 ** 32 - 1) || !count(back.rev, 2 ** 18 - 1) || !optional(back.turnPacket, bytes) || !optional(back.activeSlot, slotIndex)) return bad("the handoff");
+    }
     if (h.release !== undefined) {
       const release = h.release as Partial<DeviceRelease> | null;
       if (!release || typeof release !== "object" || !count(release.turn, 2 ** 32 - 1) || !bytes(release.to) || !bytes(release.h) || !bytes(release.s)) return bad("the release");

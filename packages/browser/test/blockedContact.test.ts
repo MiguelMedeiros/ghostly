@@ -1,10 +1,10 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createIdentity, type GhostLinkOptions } from "@ghostly/core";
+import { cashuRequestPayload, createIdentity, ENDPOINT, type GhostLinkOptions } from "@ghostly/core";
 import { GhostlyNode } from "../src/engine/node";
 import { db } from "../src/engine/db";
 import { STORES, fileStore, transact } from "../src/shared/idb";
-import type { StoredLink } from "../src/shared/types";
+import type { StoredLink, StoredPayment } from "../src/shared/types";
 // covers: chat.paired.block
 
 /**
@@ -53,17 +53,20 @@ vi.mock("@ghostly/core", async (importOriginal) => {
     sendFile = vi.fn(async () => {});
     sendMessage = vi.fn(async () => null);
     sendWake = vi.fn();
+    sendGroupFrame = vi.fn();
     validateText = vi.fn(() => null);
     setCallSignal = vi.fn(async () => {});
     setTyping = vi.fn();
     setStatus = vi.fn();
     refreshServices = vi.fn(async () => {});
+    request = vi.fn(async () => ({ status: 200, headers: [], body: (async function* () {})(), bytes: async () => new Uint8Array() }));
     confirmPair = vi.fn(async () => {});
     peerAllowsPayment = vi.fn(() => true);
     peerChoosesPayment = vi.fn(() => true);
     allowsPayment = vi.fn(() => true);
     dhtHolds = vi.fn(() => false);
     withdrawDht = vi.fn(async () => {});
+    failAppRange = vi.fn();
     constructor(readonly options: GhostLinkOptions) { links.push(this as never); }
   }
   return { ...actual, GhostLink: RecordedLink };
@@ -95,6 +98,31 @@ beforeEach(async () => {
 afterEach(async () => { for (const node of nodes.splice(0)) await node.shutdown(); vi.restoreAllMocks(); });
 
 describe("a blocked contact", () => {
+  it("is neither served nor told the services shared with it, nor asked by an open view; unblocked, it has them again", async () => {
+    const chat = row(), other = row();
+    const { node, linkOf } = await started(chat, other);
+    const { serviceId } = node.addService({ name: "Notes", target: "http://127.0.0.1:8080" });
+    for (const key of [chat.peerPubKeyZ32!, other.peerPubKeyZ32!]) node.setServiceShared({ serviceId, peerPubKeyZ32: key, shared: true });
+    const served = node.hostedService(serviceId, chat.peerPubKeyZ32!)!;
+    expect(served.revoked.aborted).toBe(false);
+    linkOf(chat.id).refreshServices.mockClear();
+
+    await node.setContactBlocked({ peerPubKeyZ32: chat.peerPubKeyZ32!, blocked: true });
+    expect(served.revoked.aborted).toBe(true);
+    expect(linkOf(chat.id).refreshServices).toHaveBeenCalled();
+    expect(node.advertisedServices(chat.peerPubKeyZ32!).map((s) => s.id)).not.toContain(serviceId);
+    expect(node.hostedService(serviceId, chat.peerPubKeyZ32!)).toBeUndefined();
+    await expect(node.request(chat.peerPubKeyZ32!, "their-app", { method: "GET", path: "/", headers: [] } as never)).rejects.toMatchObject({ code: "blocked" });
+    expect((linkOf(chat.id) as unknown as { request: ReturnType<typeof vi.fn> }).request).not.toHaveBeenCalled();
+    // Someone else's grant is untouched.
+    expect(node.hostedService(serviceId, other.peerPubKeyZ32!)).toBeDefined();
+
+    await node.setContactBlocked({ peerPubKeyZ32: chat.peerPubKeyZ32!, blocked: false });
+    expect(node.advertisedServices(chat.peerPubKeyZ32!).map((s) => s.id)).toContain(serviceId);
+    expect(node.hostedService(serviceId, chat.peerPubKeyZ32!)?.revoked.aborted).toBe(false);
+    await node.request(chat.peerPubKeyZ32!, "their-app", { method: "GET", path: "/", headers: [] } as never);
+  });
+
   it("sends nothing that is kept, notified or rung, in every chat with its key; the chat keeps what it had", async () => {
     const chat = row(), again = row({ peerPubKeyZ32: undefined }), other = row();
     again.peerPubKeyZ32 = chat.peerPubKeyZ32;
@@ -161,6 +189,8 @@ describe("a blocked contact", () => {
     // files/3: the offer reaches no file desk, so it is neither taken nor declined (a decline would tell the contact).
     const desk = vi.spyOn(node["fileDesk"], "handle");
     await peer.onFilesFrame({ t: "pf-offer", id: "wBlockedFile1", name: "a.pdf", mime: "application/pdf", size: 2048, ts: Date.now() });
+    // An answer that names no file I send there is no answer to mine: unanswered too (it would hear a pf-abort).
+    for (const t of ["pf-accept", "pf-wait", "pf-got", "pf-done", "pf-refuse"]) await peer.onFilesFrame({ t, id: "wNotMine00001", offset: 0 });
     expect(desk).not.toHaveBeenCalled();
     // files/2: refused before anything is stored.
     expect(peer.onFileIncoming({ id: "f2", name: "b.txt", size: 4, mime: "text/plain", timestamp: Date.now() })).toBe("refused");
@@ -196,6 +226,8 @@ describe("a blocked contact", () => {
     await peer.onAppRangeTask?.({} as never);
     expect(events.onAppFrame).not.toHaveBeenCalled();
     expect(asked).not.toHaveBeenCalled();
+    // Refused, so the place the ask took among its app's frees.
+    expect((linkOf(chat.id) as unknown as { failAppRange: ReturnType<typeof vi.fn> }).failAppRange).toHaveBeenCalledWith({}, "gone");
   });
 
   it("joins no group of mine by accepting an invitation made before the block; unblocked, its accept comes in", async () => {
@@ -213,6 +245,33 @@ describe("a blocked contact", () => {
     await node.setContactBlocked({ peerPubKeyZ32: chat.peerPubKeyZ32, blocked: false });
     await peer.onGroupFrame(accept);
     expect(contactFrame).toHaveBeenLastCalledWith(chat.id, accept);
+  });
+
+  it("lets me into none of its groups by an invitation I accepted before the block: its welcome is dropped, and my accept goes no more", async () => {
+    const chat = row();
+    const { node, linkOf } = await started(chat);
+    const link = linkOf(chat.id) as unknown as { options: Recorded["options"]; sendGroupFrame: ReturnType<typeof vi.fn> };
+    const peer = link.options.events;
+    const contactFrame = vi.spyOn(node["groups"], "handleContactFrame").mockResolvedValue();
+    const g = "g".repeat(22);
+    const accept = { t: "group-accept", g, key: createIdentity().pubKeyZ32 };
+    const host = node["groups"]["host"] as { sendOnLink(linkId: string, frame: Record<string, unknown>): void };
+    await node.setContactBlocked({ peerPubKeyZ32: chat.peerPubKeyZ32, blocked: true });
+    await peer.onGroupFrame({ t: "group-chain", g, commits: [] });
+    await peer.onGroupFrame({ t: "group-welcome", g });
+    expect(contactFrame).not.toHaveBeenCalled();
+    // My accept (pressed, or said again while the welcome does not come) does not reach the blocked contact.
+    host.sendOnLink(chat.id, accept);
+    expect(link.sendGroupFrame).not.toHaveBeenCalled();
+    // The signaling of a group both are in still goes both ways.
+    host.sendOnLink(chat.id, { t: "group-signal", g });
+    expect(link.sendGroupFrame).toHaveBeenCalledTimes(1);
+    // Unblocked, the invitation goes on.
+    await node.setContactBlocked({ peerPubKeyZ32: chat.peerPubKeyZ32, blocked: false });
+    host.sendOnLink(chat.id, accept);
+    expect(link.sendGroupFrame).toHaveBeenLastCalledWith(accept);
+    await peer.onGroupFrame({ t: "group-welcome", g });
+    expect(contactFrame).toHaveBeenLastCalledWith(chat.id, { t: "group-welcome", g });
   });
 
   it("cannot be called: its answer would be dropped, so its chat says why and no call rings it for nothing", async () => {
@@ -252,6 +311,40 @@ describe("a blocked contact", () => {
     await db.putLink(other);
     await host.receivePaymentRequest(other.id, { id: "other-request", timestamp: Date.now(), amount: { value: 21, asset: "sat" } }).catch(() => {});
     expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("still closes or settles its own requests taken before the block, in the app's words, not its own", async () => {
+    const chat = row();
+    const { node, linkOf } = await started(chat);
+    const peer = linkOf(chat.id).options.events;
+    for (const [i, id] of ["r1", "r2"].entries()) {
+      await peer.onPaymentRequest({ id, timestamp: Date.now() + i, amount: { value: "21", asset: "sat" }, network: "testnet",
+        endpoints: [[ENDPOINT.cashu, cashuRequestPayload(["https://testnut.cashu.space"])]] } as never);
+    }
+    await node.setContactBlocked({ peerPubKeyZ32: chat.peerPubKeyZ32, blocked: true });
+    await peer.onPaymentResult({ id: "r1", ok: false, closed: true, error: "Pay me at another place" } as never);
+    await peer.onPaymentResult({ id: "r2", ok: true } as never);
+    const requests = node["desk"].records().filter((p) => p.linkId === chat.id && p.kind === "request");
+    // Neither keeps a Pay: one would pay a removed wallet, the other pay twice.
+    expect(requests.map(({ id, state, closed, error, payeeConfirmed }) => ({ id, state, closed, error, payeeConfirmed })).sort((a, b) => a.id.localeCompare(b.id))).toEqual([
+      { id: "r1", state: "failed", closed: true, error: "your contact closed it", payeeConfirmed: undefined },
+      { id: "r2", state: "settled", closed: undefined, error: undefined, payeeConfirmed: true },
+    ]);
+    for (const paymentId of ["r1", "r2"]) {
+      await expect(node["desk"].payRequest({ linkId: chat.id, paymentId, confirmedReal: true })).rejects.toThrow("This request is no longer open");
+    }
+  });
+
+  it("refuses our payment without its words: the ecash comes back, with the app's own reason", async () => {
+    const chat = row();
+    const { node, linkOf } = await started(chat);
+    const sent: StoredPayment = { id: "p", linkId: chat.id, kind: "payment", direction: "out", amount: 10, unit: "sat", state: "pending", createdAt: 1, token: "cashuBtoken", mint: "https://testnut.cashu.space" };
+    node["desk"]["payments"].set(sent.id, sent);
+    const redeem = vi.spyOn(node["wallet"], "receiveToken").mockResolvedValue({ amount: 10, mint: sent.mint!, fee: 0 });
+    await node.setContactBlocked({ peerPubKeyZ32: chat.peerPubKeyZ32, blocked: true });
+    await linkOf(chat.id).options.events.onPaymentResult({ id: "p", ok: false, error: "Blocked me? Call me tonight" } as never);
+    expect(redeem).toHaveBeenCalledWith("cashuBtoken", "reclaimed", undefined, expect.anything());
+    expect(node["desk"].payment("p")).toMatchObject({ state: "reclaimed", error: "The payment was refused" });
   });
 
   it("is not kept when the block lands while its text is being stored", async () => {
@@ -343,6 +436,43 @@ describe("setContactBlocked's input", () => {
     expect(shared).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps both of two blocks asked at once while the subscription is replaced", async () => {
+    const chat = row({ wakeToken: "t" }), other = row();
+    const { node, rotated } = await watched(chat, other);
+    rotated.mockImplementation(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    await Promise.all([chat, other].map(({ peerPubKeyZ32 }) => node.setContactBlocked({ peerPubKeyZ32, blocked: true })));
+    expect((await db.getSettings()).blockedContacts).toEqual([chat.peerPubKeyZ32, other.peerPubKeyZ32]);
+    expect([viewOf(node, chat.id).blocked, viewOf(node, other.id).blocked]).toEqual([true, true]);
+  });
+
+  it("keeps each of blocks and unblocks asked at once while the list is saved", async () => {
+    const chat = row(), other = row(), third = row();
+    const { node } = await watched(chat, other, third);
+    await node.setContactBlocked({ peerPubKeyZ32: chat.peerPubKeyZ32, blocked: true });
+    await node.setContactBlocked({ peerPubKeyZ32: other.peerPubKeyZ32, blocked: true });
+    // A save that takes a while: the next call reads the list the one before keeps.
+    const put = db.putSettings.bind(db);
+    vi.spyOn(db, "putSettings").mockImplementation(async (settings) => { await new Promise((resolve) => setTimeout(resolve, 20)); return put(settings); });
+    await Promise.all([
+      node.setContactBlocked({ peerPubKeyZ32: third.peerPubKeyZ32, blocked: true }),
+      node.setContactBlocked({ peerPubKeyZ32: chat.peerPubKeyZ32, blocked: false }),
+      node.setContactBlocked({ peerPubKeyZ32: other.peerPubKeyZ32, blocked: false }),
+    ]);
+    expect((await db.getSettings()).blockedContacts).toEqual([third.peerPubKeyZ32]);
+    expect([chat, other, third].map(({ id }) => viewOf(node, id).blocked)).toEqual([undefined, undefined, true]);
+  });
+
+  it("a refused call does not hold up the next one", async () => {
+    const chat = row();
+    const { node } = await watched(chat);
+    const [refused, blocked] = await Promise.allSettled([
+      node.setContactBlocked({ peerPubKeyZ32: "zzz", blocked: true }),
+      node.setContactBlocked({ peerPubKeyZ32: chat.peerPubKeyZ32, blocked: true }),
+    ]);
+    expect([refused.status, blocked.status]).toEqual(["rejected", "fulfilled"]);
+    expect((await db.getSettings()).blockedContacts).toEqual([chat.peerPubKeyZ32]);
+  });
+
   it("refuses what is not a contact's key: nothing is kept", async () => {
     const { node } = await watched(row());
     const key = createIdentity().pubKeyZ32;
@@ -382,6 +512,64 @@ describe("setContactBlocked's input", () => {
     expect(shared).toHaveBeenCalledWith(chat.id);
     expect(viewOf(node, chat.id).blocked).toBeUndefined();
     expect((await db.getSettings()).blockedContacts).toEqual([other.peerPubKeyZ32]);
+  });
+
+  it("a block or unblock the device cannot save changes nothing here, and trying again saves it", async () => {
+    const chat = row();
+    const { node } = await watched(chat);
+    const full = () => vi.spyOn(db, "putSettings").mockRejectedValueOnce(new DOMException("full", "QuotaExceededError"));
+    full();
+    await expect(node.setContactBlocked({ peerPubKeyZ32: chat.peerPubKeyZ32, blocked: true })).rejects.toThrow("full");
+    expect(node.getSettings().blockedContacts).toBeUndefined();
+    expect(viewOf(node, chat.id).blocked).toBeUndefined();
+    await node.setContactBlocked({ peerPubKeyZ32: chat.peerPubKeyZ32, blocked: true });
+    expect((await db.getSettings()).blockedContacts).toEqual([chat.peerPubKeyZ32]);
+    expect(viewOf(node, chat.id).blocked).toBe(true);
+    full();
+    await expect(node.setContactBlocked({ peerPubKeyZ32: chat.peerPubKeyZ32, blocked: false })).rejects.toThrow("full");
+    expect(node.getSettings().blockedContacts).toEqual([chat.peerPubKeyZ32]);
+    expect(viewOf(node, chat.id).blocked).toBe(true);
+    await node.setContactBlocked({ peerPubKeyZ32: chat.peerPubKeyZ32, blocked: false });
+    expect((await db.getSettings()).blockedContacts).toBeUndefined();
+  });
+
+  it("a settings write, a block or an unblock made while a block is saved keeps it, here and on the device", async () => {
+    const a = row(), b = row();
+    const { node } = await watched(a, b);
+    await Promise.all([node.setContactBlocked({ peerPubKeyZ32: a.peerPubKeyZ32, blocked: true }), node.setWakeOnline({ on: false })]);
+    expect(node.getSettings().blockedContacts).toEqual([a.peerPubKeyZ32]);
+    expect((await db.getSettings())).toMatchObject({ blockedContacts: [a.peerPubKeyZ32], wakeOnline: false });
+    await Promise.all([node.setContactBlocked({ peerPubKeyZ32: b.peerPubKeyZ32, blocked: true }), node.setContactBlocked({ peerPubKeyZ32: a.peerPubKeyZ32, blocked: false })]);
+    expect(node.getSettings().blockedContacts).toEqual([b.peerPubKeyZ32]);
+    expect((await db.getSettings()).blockedContacts).toEqual([b.peerPubKeyZ32]);
+    await Promise.all([node.setContactBlocked({ peerPubKeyZ32: a.peerPubKeyZ32, blocked: true }), node.setContactBlocked({ peerPubKeyZ32: a.peerPubKeyZ32, blocked: false })]);
+    expect(node.getSettings().blockedContacts).toEqual([b.peerPubKeyZ32]);
+    expect((await db.getSettings()).blockedContacts).toEqual([b.peerPubKeyZ32]);
+  });
+
+  it("a block that cannot be saved leaves one saved at the same time, and one made while the wake rotates is kept", async () => {
+    const a = row(), b = row(), c = row({ wakeToken: "t" }), d = row();
+    const { node, rotated } = await watched(a, b, c, d);
+    // A's write fails while B's goes through: B stays, and A is blocked here only if the device kept it (B's write saves
+    // A too when the two overlap; when they run one at a time, A is undone before B's runs).
+    vi.spyOn(db, "putSettings").mockRejectedValueOnce(new DOMException("full", "QuotaExceededError"));
+    const [failed, saved] = await Promise.allSettled([node.setContactBlocked({ peerPubKeyZ32: a.peerPubKeyZ32, blocked: true }), node.setContactBlocked({ peerPubKeyZ32: b.peerPubKeyZ32, blocked: true })]);
+    expect([failed.status, saved.status]).toEqual(["rejected", "fulfilled"]);
+    const kept = (await db.getSettings()).blockedContacts;
+    expect(kept).toContain(b.peerPubKeyZ32);
+    expect(node.getSettings().blockedContacts).toEqual(kept);
+    // C waits for the wake to rotate while D is asked: whether D lands during the wait (C reads the list again after it)
+    // or runs after C (one at a time), both stay.
+    let release: (() => void) | undefined;
+    rotated.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+    const first = node.setContactBlocked({ peerPubKeyZ32: c.peerPubKeyZ32, blocked: true });
+    const second = node.setContactBlocked({ peerPubKeyZ32: d.peerPubKeyZ32, blocked: true });
+    await vi.waitFor(() => expect(release).toBeDefined());
+    release!();
+    await Promise.all([first, second]);
+    const all = [...(kept ?? []), c.peerPubKeyZ32, d.peerPubKeyZ32].sort();
+    expect([...(node.getSettings().blockedContacts ?? [])].sort()).toEqual(all);
+    expect([...((await db.getSettings()).blockedContacts ?? [])].sort()).toEqual(all);
   });
 
   it("a stored list with no key left in it is no list", async () => {

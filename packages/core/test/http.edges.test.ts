@@ -151,6 +151,22 @@ describe("relativizeLocation", () => {
     }
   });
 
+  it("takes the target's other loopback names on the same scheme and port as the target", () => {
+    for (const host of ["127.0.0.1", "[::1]", "LOCALHOST"]) {
+      expect(relativizeLocation(`http://${host}:3400/login?next=1`, root, "http://localhost:3400/"), host).toBe("/login?next=1");
+      expect(relativizeLocation(`http://${host}:3400/app/x`, app), host).toBe("/x");
+      expect(relativizeLocation(`http://${host}:3400/other`, app), host).toBeNull();
+    }
+    const v4 = parseLocalTarget("http://127.0.0.1:3400");
+    expect(relativizeLocation("http://localhost:3400/login", v4)).toBe("/login");
+    for (const location of ["https://127.0.0.1:3400/", "http://127.0.0.1:3401/", "http://127.0.0.2:3400/", "http://u:p@127.0.0.1:3400/"]) {
+      expect(relativizeLocation(location, root), location).toBeNull();
+    }
+    const tls = parseLocalTarget("https://localhost");
+    expect(relativizeLocation("https://127.0.0.1/x", tls)).toBe("/x");
+    expect(relativizeLocation("https://127.0.0.1:80/x", tls)).toBeNull();
+  });
+
   it("maps the base path itself to the root and refuses siblings of it", () => {
     expect(relativizeLocation("http://localhost:3400/app", app)).toBe("/");
     expect(relativizeLocation("/app/x?y=1#z", app)).toBe("/x?y=1#z");
@@ -268,6 +284,34 @@ describe("HttpHost", () => {
     await flush();
     expect(seen).toHaveLength(1);
     expect(utf8Decode(seen[0].body!)).toBe("hello");
+  });
+
+  it("takes a body of many 1-byte chunks up to exactly the request limit, and refuses one byte more", async () => {
+    const seen: LocalRequest[] = [];
+    const t = host(async (request) => (seen.push(request), ok()));
+    const tiny = 200_000;
+    const piece = 12_345;
+    const send = (id: number, end: boolean) => {
+      t.host.handleRequest(req({ id, m: "POST", b: true }));
+      for (let i = 0; i < tiny; i++) t.host.handleChunk({ kind: CHUNK_KIND.requestBody, id, end: false, payload: Uint8Array.of(i % 251) });
+      for (let sent = tiny; sent < LIMITS.maxRequestBodyBytes; sent += piece) {
+        const payload = new Uint8Array(Math.min(piece, LIMITS.maxRequestBodyBytes - sent)).map((_, j) => (sent + j) % 251);
+        t.host.handleChunk({ kind: CHUNK_KIND.requestBody, id, end: false, payload });
+      }
+      t.host.handleChunk({ kind: CHUNK_KIND.requestBody, id, end, payload: end ? new Uint8Array(0) : Uint8Array.of(0) });
+    };
+
+    send(1, true);
+    await flush();
+    expect(seen).toHaveLength(1);
+    const body = seen[0].body!;
+    expect(body).toHaveLength(LIMITS.maxRequestBodyBytes);
+    expect(body.every((b, i) => b === i % 251)).toBe(true);
+    expect(errorOf(t.controls(), 1)).toEqual([200, undefined]);
+
+    send(2, false);
+    expect(errorOf(t.controls(), 2)).toEqual([413, "request-too-large"]);
+    expect(seen).toHaveLength(1);
   });
 
   it("does not wait for a body on GET or HEAD even when one is announced", async () => {
@@ -652,6 +696,116 @@ describe("HttpClient", () => {
     expect(await body).toBe("timeout");
   });
 
+  it("lets go of bodies read whole that trickle in, and frees their slots", async () => {
+    vi.useFakeTimers();
+    const c = client();
+    const pending = Array.from({ length: LIMITS.maxClientInFlight }, () => c.client.request("atlas", { method: "GET", path: "/" }));
+    const queued = c.client.request("atlas", { method: "GET", path: "/queued" });
+    const bodies: Promise<string>[] = [];
+    for (let id = 1; id <= LIMITS.maxClientInFlight; id++) {
+      c.client.handleResponse({ t: "res", id, st: 200, h: [], b: true });
+      bodies.push((await pending[id - 1]).bytes().then(() => "whole", (e: GhostlyHttpError) => e.code));
+    }
+    // One byte every 29 s keeps each body under the idle reset: only the pace lets them go.
+    await vi.advanceTimersByTimeAsync(LIMITS.bodyIdleTimeoutMs - 1_000);
+    for (let id = 1; id <= LIMITS.maxClientInFlight; id++) {
+      c.client.handleChunk({ kind: CHUNK_KIND.responseBody, id, end: false, payload: Uint8Array.of(1) });
+    }
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await Promise.all(bodies)).toEqual(Array(LIMITS.maxClientInFlight).fill("timeout"));
+    expect(c.controls().filter((f) => f.t === "rst")).toHaveLength(LIMITS.maxClientInFlight);
+    expect(lastReq(c.controls())).toMatchObject({ p: "/queued", id: LIMITS.maxClientInFlight + 1 });
+    c.client.close();
+    await expect(queued).rejects.toMatchObject({ code: "closed" });
+  });
+
+  it("keeps a body read whole that brings enough in each window, and a body read as it arrives at any pace", async () => {
+    vi.useFakeTimers();
+    const c = client();
+    const whole = c.client.request("atlas", { method: "GET", path: "/" });
+    const streamed = c.client.request("atlas", { method: "GET", path: "/" });
+    c.client.handleResponse({ t: "res", id: 1, st: 200, h: [], b: true });
+    c.client.handleResponse({ t: "res", id: 2, st: 200, h: [], b: true });
+    const bytes = (await whole).bytes();
+    const iterator = (await streamed).body[Symbol.asyncIterator]();
+    for (let tick = 0; tick < 4; tick++) {
+      await vi.advanceTimersByTimeAsync(LIMITS.bodyIdleTimeoutMs - 1_000);
+      c.client.handleChunk({ kind: CHUNK_KIND.responseBody, id: 1, end: false, payload: new Uint8Array(LIMITS.minResponseBodyBytesPerIdle) });
+      const next = iterator.next();
+      c.client.handleChunk({ kind: CHUNK_KIND.responseBody, id: 2, end: false, payload: Uint8Array.of(tick) });
+      expect((await next).value).toEqual(Uint8Array.of(tick));
+    }
+    c.client.handleChunk({ kind: CHUNK_KIND.responseBody, id: 1, end: true, payload: new Uint8Array(0) });
+    expect(await bytes).toHaveLength(4 * LIMITS.minResponseBodyBytesPerIdle);
+    c.client.handleChunk({ kind: CHUNK_KIND.responseBody, id: 2, end: true, payload: new Uint8Array(0) });
+    expect((await iterator.next()).done).toBe(true);
+  });
+
+  it("keeps an event stream open through a quiet spell while its reader waits, and times out one nobody reads", async () => {
+    vi.useFakeTimers();
+    const c = client();
+    const events = [["Content-Type", "text/event-stream; charset=utf-8"]] as [string, string][];
+    const pending = c.client.request("atlas", { method: "GET", path: "/events", stream: true });
+    c.client.handleResponse({ t: "res", id: 1, st: 200, h: events, b: true });
+    const iterator = (await pending).body[Symbol.asyncIterator]();
+    c.client.handleChunk({ kind: CHUNK_KIND.responseBody, id: 1, end: false, payload: utf8Encode("data: 1\n\n") });
+    expect(utf8Decode((await iterator.next()).value!)).toBe("data: 1\n\n");
+    const next = iterator.next();
+    await vi.advanceTimersByTimeAsync(LIMITS.bodyIdleTimeoutMs * 3);
+    c.client.handleChunk({ kind: CHUNK_KIND.responseBody, id: 1, end: false, payload: utf8Encode("data: 2\n\n") });
+    expect(utf8Decode((await next).value!)).toBe("data: 2\n\n");
+    expect(c.controls().filter((f) => f.t === "rst")).toEqual([]);
+
+    // Its reader gone, the stream is let go after a quiet spell like any other body.
+    const unread = c.client.request("atlas", { method: "GET", path: "/events", stream: true });
+    c.client.handleResponse({ t: "res", id: 2, st: 200, h: events, b: true });
+    await unread;
+    await vi.advanceTimersByTimeAsync(LIMITS.bodyIdleTimeoutMs);
+    expect(c.controls().at(-1)).toEqual({ t: "rst", id: 2, d: "q", e: "Response body timed out" });
+  });
+
+  it("resets a quiet event stream after 30 s when it is not asked for as a stream, read whole or as it comes", async () => {
+    vi.useFakeTimers();
+    const c = client();
+    const events = [["content-type", "text/event-stream"]] as [string, string][];
+    // The Desktop service window and the extension collect the answer whole: a quiet stream there would hold its slot.
+    const collected = c.client.request("atlas", { method: "GET", path: "/events" });
+    c.client.handleResponse({ t: "res", id: 1, st: 200, h: events, b: true });
+    const whole = (await collected).bytes().catch((error: GhostlyHttpError) => error.code);
+    const plain = c.client.request("atlas", { method: "GET", path: "/events" });
+    c.client.handleResponse({ t: "res", id: 2, st: 200, h: events, b: true });
+    const read = (await plain).body[Symbol.asyncIterator]().next().catch((error: GhostlyHttpError) => error.code);
+    await vi.advanceTimersByTimeAsync(LIMITS.bodyIdleTimeoutMs);
+    expect(await whole).toBe("timeout");
+    expect(await read).toBe("timeout");
+    expect(c.controls().filter((f) => f.t === "rst").map((f) => f.id)).toEqual([1, 2]);
+  });
+
+  it("lets go of an event stream that brings nothing for 10 minutes, its reader waiting or not", async () => {
+    vi.useFakeTimers();
+    const c = client();
+    const pending = c.client.request("atlas", { method: "GET", path: "/events", stream: true });
+    c.client.handleResponse({ t: "res", id: 1, st: 200, h: [["Content-Type", "TEXT/Event-Stream"]], b: true });
+    const next = (await pending).body[Symbol.asyncIterator]().next().catch((error: GhostlyHttpError) => error.code);
+    await vi.advanceTimersByTimeAsync(LIMITS.eventStreamIdleTimeoutMs - 1);
+    expect(c.controls().filter((f) => f.t === "rst")).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await next).toBe("timeout");
+  });
+
+  it.each(["text/event-stream-x", "text/event-stream.v2", "application/x-text/event-stream", "text/event-streamx"])(
+    "takes %s for an ordinary body",
+    async (type) => {
+      vi.useFakeTimers();
+      const c = client();
+      const pending = c.client.request("atlas", { method: "GET", path: "/events", stream: true });
+      c.client.handleResponse({ t: "res", id: 1, st: 200, h: [["content-type", type]], b: true });
+      const next = (await pending).body[Symbol.asyncIterator]().next().catch((error: GhostlyHttpError) => error.code);
+      await vi.advanceTimersByTimeAsync(LIMITS.bodyIdleTimeoutMs);
+      expect(await next).toBe("timeout");
+    },
+  );
+
   it("aborts on the caller's signal and tells the peer", async () => {
     const c = client();
     const controller = new AbortController();
@@ -828,6 +982,28 @@ describe("HttpClient", () => {
     await expect(responses[2]!.bytes()).rejects.toMatchObject({ code: "unread" });
     expect((await responses[0]!.bytes()).length).toBe(each * chunk.length);
     expect((await responses[1]!.bytes()).length).toBe(each * chunk.length);
+  });
+
+  it("resets answers that arrive whole and unread, each under the unread bound, once the client's answers hold more than their bound", async () => {
+    vi.useFakeTimers();
+    const c = client();
+    const chunk = new Uint8Array(LIMITS.maxChunkMessageBytes);
+    // Each answer just under what one reader may leave unread, so none is looked at for its own size.
+    const each = Math.floor(LIMITS.maxUnreadResponseBytes / chunk.length) - 1;
+    const count = Math.ceil(LIMITS.maxClientUnreadResponseBytes / (each * chunk.length)) + 8;
+    const fit = Math.floor(LIMITS.maxClientUnreadResponseBytes / (each * chunk.length));
+    const responses = [];
+    for (let id = 1; id <= count; id++) {
+      const pending = c.client.request("atlas", { method: "GET", path: `/${id}` });
+      c.client.handleResponse({ t: "res", id, st: 200, h: [], b: true });
+      responses.push(await pending);
+      for (let i = 0; i < each; i++) c.client.handleChunk({ kind: CHUNK_KIND.responseBody, id, end: i === each - 1, payload: chunk });
+    }
+    await vi.advanceTimersByTimeAsync(LIMITS.unreadStallMs + 1);
+    for (const [i, response] of responses.entries()) {
+      if (i < fit) expect((await response.bytes()).length).toBe(each * chunk.length);
+      else await expect(response.bytes()).rejects.toMatchObject({ code: "unread" });
+    }
   });
 });
 

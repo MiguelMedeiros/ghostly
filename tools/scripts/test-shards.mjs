@@ -11,7 +11,7 @@
 // two-peer story (twoPeers.test.ts, about 2 minutes of designed waits in one sequence of tests) must not share its
 // runner. Other units run after it on that shard, so its runner does not idle while the others work.
 // Heaviest first to the least loaded shard, by the seconds CI took per file (tools/scripts/test-durations.json; a file not
-// in it counts as a typical one). A stale durations file only unbalances the shards, it never drops a test: every
+// in it counts as a typical one) and a suite's setup per file (SETUP). A stale durations file only unbalances the shards, it never drops a test: every
 // file Vitest lists for a package goes to exactly one shard, and a shard that runs part of a package checks that
 // Vitest selects exactly that part.
 //
@@ -47,6 +47,20 @@ export const ALONE = ["packages/cli/test/twoPeers.test.ts"];
  * of a package took 0.3-0.5 s of the job per second of its files, twoPeers 1 s per second.
  */
 export const WORKERS = 3;
+
+/**
+ * Seconds a suite's file costs beyond its recorded time, by unit id. A Vitest report times a file from its first test's
+ * start to its last test's end. That leaves out its environment, setup files and imports, and for a UI file those are
+ * most of its cost. Measured on 4 green CI runs (2026-12-10), a UI file took about 1.4 s of worker time beyond its
+ * record. Weighed by their records alone, the shard with test:scripts got 351 of the lightest UI files against 283
+ * each on the others, and ran 40-80 s longer than they did.
+ * A package's file (`test:packages`, every packages shard's unit) costs about 0.6 s: a least squares fit of the job
+ * time of 72 package units over 6 green batch runs (2026-12-17) gave 0.308 s per recorded second and 0.184 s per file.
+ * Weighed by their records alone, the shard with core got 800 of the lightest files, the others 221-250 each, and it
+ * took 546-563 s in 5 of 8 batch runs, the next job 100-130 s less. The integration run's units (`integration`) weigh
+ * none: few long files, a split pinned by test time.
+ */
+export const SETUP = { "test:ui": 1.4, "test:packages": 0.6 };
 
 /** The workspaces `npm run test:packages` tests, in its order, with their folders. */
 export function packages() {
@@ -122,16 +136,17 @@ function listed(suite, filters = []) {
 /**
  * Units (a package's files, or one ALONE file) to shards. ALONE units first, one per shard, each as its shard's first
  * unit; then heaviest first to the least loaded shard, which runs them after. A package heavier than the fair share
- * cannot fit in one: its files go one by one, heaviest first, and the files of it that land on the same shard run as
- * one part of it (@ghostly/browser was over a third of all the time, and its shard alone set CI's length). Ties go by
+ * cannot fit in one, nor one that would take the least loaded shard over it: its files go one by one, heaviest first,
+ * and the files of it that land on the same shard run as one part of it (@ghostly/browser was over a third of all the
+ * time, and its shard alone set CI's length). Ties go by
  * name, by file and by shard number, so every shard computes the same split.
- * @param {{ id: string, dir: string, files: string[], alone: boolean, whole?: boolean }[]} units
+ * @param {{ id: string, dir: string, files: string[], alone: boolean, whole?: boolean, setup?: string }[]} units  `setup`: the SETUP key its files weigh (its id when none)
  * @param {Record<string, number>} seconds
  */
 export function split(units, seconds, of) {
   const known = Object.values(seconds).sort((a, b) => a - b);
   const typical = known.length ? known[Math.floor(known.length / 2)] : 1;
-  const weight = (u) => u.files.reduce((sum, f) => sum + (seconds[f] ?? typical), 0) * (u.alone ? WORKERS : 1);
+  const weight = (u) => u.files.reduce((sum, f) => sum + (seconds[f] ?? typical) + (SETUP[u.setup ?? u.id] ?? 0), 0) * (u.alone ? WORKERS : 1);
   const alone = units.filter((u) => u.alone);
   if (alone.length > of) throw new Error(`${alone.length} files run alone: that needs at least ${alone.length} shards`);
   const shards = Array.from({ length: of }, () => ({ load: 0, units: [] }));
@@ -139,9 +154,18 @@ export function split(units, seconds, of) {
   for (const [i, unit] of [...alone].sort(order).entries()) Object.assign(shards[i], { load: weight(unit), units: [unit] });
   const rest = units.filter((u) => !u.alone && u.files.length);
   const share = units.reduce((sum, u) => sum + weight(u), 0) / of;
-  const pieces = rest.flatMap((u) => (weight(u) > share ? u.files.map((f) => ({ ...u, files: [f], of: u })) : [u]));
-  for (const piece of pieces.sort(order)) {
+  const cut = (u) => u.files.map((f) => ({ ...u, files: [f], of: u }));
+  const pieces = rest.flatMap((u) => (weight(u) > share ? cut(u) : [u])).sort(order);
+  while (pieces.length) {
+    const piece = pieces.shift();
     const lightest = shards.reduce((best, s) => (s.load < best.load ? s : best));
+    // A whole package that would take even the least loaded shard over the share is cut too: whole, the browser's
+    // integration files took twoPeers' runner to 896 s while the CLI's took the other to 666.
+    if (!piece.of && piece.files.length > 1 && lightest.load + weight(piece) > share) {
+      pieces.push(...cut(piece));
+      pieces.sort(order);
+      continue;
+    }
     lightest.load += weight(piece);
     const part = piece.of && lightest.units.find((u) => u.of === piece.of);
     if (part) part.files.push(...piece.files);
@@ -171,12 +195,14 @@ export function unlistedAlone(units, quarantined) {
 function units(app, integration = false) {
   const list = integrationFiles();
   const out = [];
+  // The SETUP each file of a unit weighs: an app suite's own, every package's alike, none in the integration run.
+  const setup = (name) => (app ? name : integration ? "integration" : "test:packages");
   for (const { name, dir, config } of app ? appSuites() : packages()) {
     if (integration && !list.some((f) => f.startsWith(`${dir}/`))) continue;
     const files = listed({ dir, config, integration }).filter((f) => !integration || list.includes(f));
     const alone = files.filter((f) => ALONE.includes(f));
-    out.push({ id: name, dir, config, integration, files: files.filter((f) => !alone.includes(f)), alone: false, whole: !integration && !alone.length });
-    for (const file of alone) out.push({ id: file, dir, config, integration, files: [file], alone: true, whole: false });
+    out.push({ id: name, dir, config, integration, setup: setup(name), files: files.filter((f) => !alone.includes(f)), alone: false, whole: !integration && !alone.length });
+    for (const file of alone) out.push({ id: file, dir, config, integration, setup: setup(name), files: [file], alone: true, whole: false });
   }
   if (app) return out;
   const quarantined = JSON.parse(readFileSync(join(root, "tools/scripts/quarantine.json"), "utf8")).map((entry) => entry.file);
@@ -198,20 +224,34 @@ export function staleWarning(units, seconds, suite = "packages", of) {
   const missing = files.filter((f) => !(f in seconds)).sort();
   if (missing.length * 10 <= files.length) return null;
   const named = missing.slice(0, 10).join(", ") + (missing.length > 10 ? ` and ${missing.length - 10} more` : "");
-  const { effect, artifacts, them } = timesFor(suite, of);
-  return `::warning::${missing.length} of the ${files.length} test files have no time in tools/scripts/test-durations.json (${named}), so ${effect}: download the ${artifacts} of a green run and node tools/scripts/test-shards.mjs --record ${them}.`;
+  const { effect, download } = timesFor(suite, of);
+  return `::warning::${missing.length} of the ${files.length} test files have no time in tools/scripts/test-durations.json (${named}), so ${effect}: ${download}.`;
 }
 
 /**
- * What a run's recorded times are for, and the CI artifacts its reports upload as. Shards split by them; the
- * integration tests on one runner (--integration 1 1) only order their packages by them, and upload one artifact,
- * "integration-test-reports" (its shards, "integration-test-reports-<shard>").
+ * What a run's recorded times are for, and where to --record them from: after a missing time (download) or a slow
+ * file (slow). Shards split by them and upload their reports as "<suite>-test-reports-<shard>". The integration
+ * tests on one runner (--integration 1 1, the nightly) only order their packages by them and upload no reports:
+ * their times come from ci.yml's two Integration runners, "integration-test-reports-1" and "-2", each with half the
+ * files (`gh run download <id> -p 'integration-test-reports-*'` puts each in a folder of its name).
  * @param {"packages" | "app" | "integration"} suite
  * @param {number} [of] the run's shards
  */
 function timesFor(suite, of) {
-  if (suite === "integration" && of === 1) return { effect: "the integration run orders its packages by out-of-date times", artifacts: "integration-test-reports artifact", them: "its reports" };
-  return { effect: `the ${suite} shards are uneven`, artifacts: `${suite}-test-reports-* artifacts`, them: "them" };
+  if (suite === "integration" && of === 1) {
+    return {
+      effect: "the integration run orders its packages by out-of-date times",
+      download:
+        "download the integration-test-reports-1 and integration-test-reports-2 artifacts of a green CI run (both: each holds half the files; the nightly uploads none) and node tools/scripts/test-shards.mjs --record integration-test-reports-1/*.json integration-test-reports-2/*.json",
+      slow: "--record this run's reports (node tools/scripts/test-shards.mjs --record <report-dir>/*.json)",
+    };
+  }
+  const artifacts = `${suite}-test-reports-* artifacts`;
+  return {
+    effect: `the ${suite} shards are uneven`,
+    download: `download the ${artifacts} of a green run and node tools/scripts/test-shards.mjs --record them`,
+    slow: `--record this run's ${artifacts} (node tools/scripts/test-shards.mjs --record)`,
+  };
 }
 
 /**
@@ -251,14 +291,21 @@ export const SLOW = 30;
  * @param {number} [of] the run's shards
  */
 export function slowWarnings(reportFiles, seconds, suite = "packages", of) {
-  const { effect, artifacts } = timesFor(suite, of);
+  const { effect, slow } = timesFor(suite, of);
   return Object.entries(reportTimes(reportFiles))
     .filter(([file, took]) => (file in seconds ? took > 2 * seconds[file] && took > seconds[file] + SLOW : took > SLOW))
     .sort(([a], [b]) => (a < b ? -1 : 1))
-    .map(([file, took]) => `::warning file=${file}::${file} took ${took} s, but tools/scripts/test-durations.json ${file in seconds ? `has ${seconds[file]} s for it` : "has no time for it (it counts as a typical file)"}, so ${effect}: --record this run's ${artifacts} (node tools/scripts/test-shards.mjs --record).`);
+    .map(([file, took]) => `::warning file=${file}::${file} took ${took} s, but tools/scripts/test-durations.json ${file in seconds ? `has ${seconds[file]} s for it` : "has no time for it (it counts as a typical file)"}, so ${effect}: ${slow}.`);
 }
 
-const describe = (shards) => shards.map((s, i) => `  ${i + 1}: about ${Math.round(s.load)} s of test time: ${s.units.map((u) => (u.alone ? u.id : `${u.id} (${u.files.length} file${u.files.length === 1 ? "" : "s"})`)).join(", ") || "nothing"}`).join("\n");
+/**
+ * The file a unit's Vitest report gets in --report-dir: right in it, as `--record <dir>/*.json` reads them, so without
+ * the package's scope, whichever it is (`@ghostlytools/cli` wrote `@ghostlytools/cli.json`, one folder down, and its
+ * times were left out of every record made that way). An artifact's paths take no ":", so test:ui's report is ui.json.
+ */
+export const reportName = (unit) => `${unit.alone ? unit.id.split("/").pop().replace(/\.test\.tsx?$/, "") : unit.id.replace(/^@[^/]+\//, "").replace(/^test:/, "")}.json`;
+
+const describe = (shards) => shards.map((s, i) => `  ${i + 1}: about ${Math.round(s.load)} s of test and setup time: ${s.units.map((u) => (u.alone ? u.id : `${u.id} (${u.files.length} file${u.files.length === 1 ? "" : "s"})`)).join(", ") || "nothing"}`).join("\n");
 
 function main(args) {
   const app = args.includes("--app");
@@ -324,9 +371,7 @@ function main(args) {
         continue;
       }
     }
-    // An artifact's paths take no ":", so test:ui's report is ui.json.
-    const tag = unit.alone ? unit.id.split("/").pop().replace(/\.test\.tsx?$/, "") : unit.id.replace(/^@ghostly\//, "").replace(/^test:/, "");
-    const report = reportDir && join(reportDir, `${tag}.json`);
+    const report = reportDir && join(reportDir, reportName(unit));
     const reports = report ? ["--reporter=default", "--reporter=json", `--outputFile.json=${report}`] : [];
     console.log(`\n=== ${unit.id} in ${unit.config ?? unit.dir}${unit.whole ? "" : ` (${unit.files.length} files)`}`);
     const started = Date.now();

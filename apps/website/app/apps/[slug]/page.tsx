@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { AppPage } from "@/components/apps/AppPage";
+import { apps } from "@/content/apps";
 import { appsReleased } from "@/lib/appsGate";
 import { pageMetadata } from "@/lib/pageMeta";
 import { storeApp, storeView } from "@/lib/store";
@@ -14,7 +15,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const app = (await appsReleased()) ? storeApp((await params).slug) : undefined;
   // Not `{}`: a browser gets the metadata streamed, and an empty one left the home page's title in the tab of a 404.
   if (!app) notFound();
-  return pageMetadata({ title: `${app.title}: Ghostly app`, description: app.tagline, path: `/apps/${app.slug}` });
+  return pageMetadata({ title: apps.app.title(app.title), description: app.tagline, path: `/apps/${app.slug}` });
 }
 
 export default async function Page({ params }: Props) {

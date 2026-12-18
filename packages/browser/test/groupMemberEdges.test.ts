@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { GhostLink, GroupSession, PIN_LIMITS, createIdentity, identityFromSeedB64, type GroupCommit, type GroupEdgeFrame } from "@ghostly/core";
+import { GhostLink, GroupSession, PIN_LIMITS, commitHash, createIdentity, identityFromSeedB64, type GroupCommit, type GroupEdgeFrame } from "@ghostly/core";
 import { GhostlyNode } from "../src/engine/node";
 import { FAREWELL_OPEN_MS, type Groups, type GroupsHost } from "../src/engine/groups";
 import { MeshHubs, removalEpoch } from "../src/engine/meshHubs";
@@ -445,7 +445,11 @@ describe("a hub and an edge to someone out of the roster", () => {
 
 describe("a member's pins in a private group are paced, and one that changes nothing costs nothing", () => {
   it("copies of an older signed pin check no signature and read no history; newer ones are taken at the window's pace", async () => {
-    const { node, groupId, session, members: [bob, carol] } = await adminOf(["bob", "carol"]);
+    const { node, inner, groupId, session, members: [bob, carol] } = await adminOf(["bob", "carol"]);
+    // The clock the windows count by, moved on below past bob's.
+    const real = Date.now.bind(Date);
+    let ahead = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => real() + ahead);
     const chat = `group:${groupId}`, absent = `${bob.key}:1:999999999`;
     const said = await node.sendGroupMessage({ groupId, text: "the one pinned" });
     const messageId = (said as { messageId: string }).messageId;
@@ -473,10 +477,27 @@ describe("a member's pins in a private group are paced, and one that changes not
     expect(read()).toBe(0);
     expect(shown()).toMatchObject({ id: absent, by: "me" });
     expect(shown()?.messageId).toBeUndefined();
-    // And bob's window is still full of the copies: a newer pin over his edge waits for the next one.
+    // And bob's window is still full of the copies: a newer pin over his edge waits for the next one, then is taken
+    // once it has room, read at the next tick: the newest held from each edge (carol's n + 14, bob's n + 100), not each
+    // one dropped.
+    await bob.events.onGroupFrame(session.pinFrame({ id: absent, n: n + 99 }));
     await bob.events.onGroupFrame(session.pinFrame({ id: "", n: n + 100 }));
+    await bob.events.onGroupFrame(session.pinFrame({ id: absent, n: n + 98 }));
+    await settle();
     expect(checks).toHaveBeenCalledTimes(PIN_LIMITS.receive);
     expect(shown()?.id).toBe(absent);
+    await inner.groups.tick();
+    expect(checks).toHaveBeenCalledTimes(PIN_LIMITS.receive);
+    ahead = PIN_LIMITS.windowMs + 1;
+    await inner.groups.tick();
+    await settle();
+    expect(checks).toHaveBeenCalledTimes(PIN_LIMITS.receive + 2);
+    expect(shown()?.id).toBe("");
+    expect(inner.groups.pinOf(groupId)?.n).toBe(n + 100);
+    await inner.groups.tick();
+    expect(checks).toHaveBeenCalledTimes(PIN_LIMITS.receive + 2);
+    expect(read()).toBe(0);
+    clock.mockRestore();
   });
 });
 
@@ -576,3 +597,27 @@ describe("my pin in a private group counts once an edge took it", () => {
     expect(frames(bob).filter(f => f.t === "group-pin")).toHaveLength(pins);
   }, 30_000);
 });
+/**
+ * A one-shot `group rename` waits for an edge to take the new name (`groupChangeTaken`), as `group react` does for a
+ * reaction. Nothing counted it, so the CLI answered at once and left before any edge was open: the members kept the old name.
+ */
+describe("my rename of a private group counts once an edge took it", () => {
+  it("each open edge that takes it counts; one that was down counts when it opens and hears it", async () => {
+    const { node, groupId, session, members: [bob, away] } = await adminOf(["bob", "away"]);
+    const taken = () => node.groupChangeTaken({ groupId, change: "meta" });
+    expect(taken()).toBe(0);
+    await node.renameGroup({ groupId, name: "Ghosts, renamed" });
+    expect(frames(bob).filter(f => f.t === "group-meta")).toHaveLength(1);
+    expect(taken()).toBe(1);
+    // A new rename is a new statement: the old one taken says nothing of it, and it is not taken while nobody is there.
+    bob.wire.open = false;
+    bob.events.onDataLinkState("closed");
+    await node.renameGroup({ groupId, name: "Ghosts, again" });
+    expect(taken()).toBe(0);
+    // The member that was away comes up, its sync holding no statement, and is handed the newest: that edge took it.
+    await away.comeUp();
+    await away.events.onGroupFrame({ t: "group-sync", g: groupId, e: session.epoch, h: commitHash(session.top), have: {}, secrets: [], mt: "" });
+    await vi.waitFor(() => expect(taken()).toBe(1));
+  }, 30_000);
+});
+

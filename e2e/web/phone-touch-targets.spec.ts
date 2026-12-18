@@ -3,7 +3,8 @@ import { fileURLToPath } from "node:url";
 import type { Locator, Page } from "@playwright/test";
 import { APP_URL, STORE_URL, serveStore, testStore } from "../support/appStore";
 import { copiedBy } from "../support/clipboard";
-import { chat, connect, expect, link, say, test, type Peer } from "../support/fixtures";
+import { composerRow } from "../support/composer";
+import { chat, connect, expect, link, openProfilePage, say, test, type Peer } from "../support/fixtures";
 import { pair } from "../support/paired";
 import { smallTargets } from "../support/touchTargets";
 
@@ -117,6 +118,88 @@ const speak = async ({ page }: Peer, language: string, dir: "ltr" | "rtl") => {
 };
 
 /**
+ * Controls inside a group member's messages and over the composer, which none of the screens above shows: the member's
+ * name over their run took taps on 22 px of height and their picture beside it on 24 × 24, a contact's picture link's
+ * Show picture on 20 px, a place's Show map and Open on 19 px. Bob writes a run of three (a line, a picture link, a
+ * place), read by Alice on a 375 px phone. The picture has 40 px across
+ * on a phone (10 px to the screen's side, 6 px to the bubble, whose long press it must not take): measured to that.
+ */
+test("on a phone a group member's name and picture, Show picture and a place's links are 44 px targets", { tag: ["@feature:app.mobile-layout", "@feature:groups.member-colors", "@feature:chat.link-preview.render"] }, async ({ peer }, testInfo) => {
+  test.setTimeout(6 * 60_000);
+  const [alice, bob] = await Promise.all([peer("bubble-targets-alice", { mobile: true, viewport: { width: 375, height: 667 } }), peer("bubble-targets-bob")]);
+  await openProfilePage(bob.page);
+  await bob.page.getByTestId("account-nickname").fill("Bob");
+  await expect(bob.page.getByTestId("account-nickname")).toHaveValue("Bob");
+  await bob.page.goBack();
+  const { page } = alice;
+  await page.getByTestId("sidebar-new-more").click();
+  await page.getByTestId("new-group").click();
+  await page.getByTestId("new-group-name").fill("Bubble targets");
+  await page.getByTestId("new-group-kind-mesh").click();
+  await page.getByTestId("new-group-create").click();
+  const share = page.getByTestId("group-share-dialog");
+  await expect(share.getByTestId("group-link-url")).toHaveValue(/#\/join\/group1\//);
+  const url = await share.getByTestId("group-link-url").inputValue();
+  await share.getByTestId("group-share-done").click();
+  await bob.page.goto(url);
+  await expect(bob.page.getByTestId("group-chat")).toHaveAttribute("data-status", "active", { timeout: 120_000 });
+  await expect(page.getByTestId("group-members")).toContainText("1 of 1 reachable", { timeout: 150_000 });
+
+  // One run of Bob's: his name over the first, his picture beside the last (the place).
+  const list = page.locator("[data-message-list]");
+  for (const text of ["Lunch here?", "https://cdn.example.com/photos/table.png", "geo:38.6936,-9.2057"]) {
+    await say(bob, text);
+    await expect(list.locator("[data-message-row][data-sender=peer]").filter({ hasText: text.startsWith("geo:") ? "38.69" : text.startsWith("https:") ? "cdn.example.com" : text })).toBeVisible({ timeout: 60_000 });
+  }
+  await expect(list.getByTestId("image-reveal")).toBeVisible();
+  await expect(list.getByTestId("location-show-map")).toBeVisible();
+  await expect(list.getByTestId("sender-avatar")).toHaveCount(1);
+  await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running" || a.effect?.getComputedTiming().endTime === Infinity));
+
+  const small: string[] = [];
+  const measure = async (place: string, control: Locator, min = 44) => {
+    await control.evaluate((el) => { el.scrollIntoView({ block: "center" }); el.setAttribute("data-measured", ""); });
+    for (const target of await smallTargets(page, min, "[data-measured]")) small.push(`${place}: ${target.name} ${target.width}×${target.height} (${target.stops})`);
+    await control.evaluate((el) => el.removeAttribute("data-measured"));
+  };
+  await measure("the member's name", list.getByTestId("message-nick-open"));
+  await measure("the member's picture", list.getByTestId("sender-avatar"), 40);
+  await measure("Show picture", list.getByTestId("image-reveal"));
+  await measure("Show map", list.getByTestId("location-show-map"));
+  await measure("Open in maps", list.getByTestId("location-open"));
+  // The picture's area stops at the bubble: a tap 1 px inside the bubble's edge, level with the picture, is the bubble's.
+  const edge = await list.getByTestId("sender-avatar").evaluate((avatar) => {
+    const row = avatar.closest("[data-message-row]")!, bubble = row.querySelector("[data-message-bubble]")!.getBoundingClientRect(), box = avatar.getBoundingClientRect();
+    const hit = document.elementFromPoint(bubble.left + 1, box.top + box.height / 2);
+    return !!hit && !avatar.contains(hit) && hit !== avatar;
+  });
+  expect(edge, "the bubble's edge beside the picture is the bubble's").toBe(true);
+  await page.screenshot({ path: testInfo.outputPath("group-bubble-targets.png") });
+
+  expect(small, "controls inside a member's bubbles under 44 × 44 px on a phone (the picture 40)").toEqual([]);
+});
+
+/**
+ * A phone on its side (874 × 402) is 768 px wide or more, as a tablet is: two panes, and the chat list's header is the
+ * desktop's. Its logo, New, New's arrow, Join and the fold toggle took taps on 40 px there (the arrow 24 px wide), the
+ * phone's 44 px rules being for a screen under 768 px only. In English and in Arabic (New's arrow then on the left).
+ */
+test("on a phone on its side the chat list's logo, New, its arrow, Join and fold toggle are 44 px targets", { tag: ["@feature:app.mobile-layout", "@feature:app.i18n"] }, async ({ peer }, testInfo) => {
+  const alice = await peer("side-list-header", { mobile: true, viewport: { width: 874, height: 402 } });
+  const { page } = alice;
+  const small: string[] = [];
+  for (const [language, dir] of [["en", "ltr"], ["ar", "rtl"]] as const) {
+    if (language !== "en") await speak(alice, language, dir);
+    await expect(page.getByTestId("chat-list-toggle")).toBeVisible();
+    const header = page.locator(".sidebar-header");
+    for (const target of await smallTargets(page, 44, ".sidebar-header a[href], .sidebar-header button")) small.push(`${language}: ${target.name} ${target.width}×${target.height} (${target.stops})`);
+    expect(await header.evaluate((el) => el.scrollWidth - el.clientWidth), `${language}: the header's controls fit in it`).toBeLessThanOrEqual(0);
+    await page.screenshot({ path: testInfo.outputPath(`list-header-874-${language}.png`) });
+  }
+  expect(small, "the chat list header's controls under 44 × 44 px on a phone on its side").toEqual([]);
+});
+
+/**
  * The narrowest phone (320 × 568): the composer's + and smiley were 36 px wide, to leave the message more room, and the
  * chat's Back 36 px, to leave the name more. They are 44 px targets as everywhere else, and the message field is still
  * wide enough to write in, in English and in Arabic.
@@ -141,6 +224,38 @@ test("on a 320 px phone the chat's Back and the composer's + and smiley are 44 p
     expect(width, `${language}: the message field keeps room to write in`).toBeGreaterThanOrEqual(150);
   }
   expect(small, "controls under 44 × 44 px on a 320 px phone").toEqual([]);
+});
+
+/**
+ * A group's link turned off, on a phone: the admin's Turn on the link, in the Share dialog and in the members panel, was
+ * 36 px tall, while Share, Copy, New link and Turn off beside it are 44 px targets.
+ */
+test("on a phone a group link's Turn on is a 44 px target", { tag: ["@feature:app.mobile-layout", "@feature:groups.link.share"] }, async ({ peer }, testInfo) => {
+  test.setTimeout(3 * 60_000);
+  const { page } = await peer("link-off-targets", { mobile: true, viewport: { width: 375, height: 667 } });
+  const small: string[] = [];
+  const measure = async (screen: string) => {
+    for (const target of await smallTargets(page)) small.push(`${screen}: ${target.name} ${target.width}×${target.height} (${target.stops})`);
+  };
+  await page.getByTestId("sidebar-new-more").click();
+  await page.getByTestId("new-group").click();
+  await page.getByTestId("new-group-name").fill("Link off");
+  await page.getByTestId("new-group-create").click();
+  const share = page.getByTestId("group-share-dialog");
+  await measure("Share dialog, link on");
+  await share.getByTestId("group-link-disable").click();
+  await page.getByTestId("group-link-ask-confirm").click();
+  await expect(share.getByTestId("group-link")).toHaveAttribute("data-state", "off");
+  await expect(share.getByTestId("group-link-enable")).toBeVisible();
+  await measure("Share dialog, link off");
+  await page.screenshot({ path: testInfo.outputPath("share-link-off.png") });
+  await share.getByTestId("group-share-done").click();
+  await page.getByTestId("group-members").click();
+  const members = page.getByTestId("group-members-dialog");
+  await expect(members.getByTestId("group-link-enable")).toBeVisible();
+  await measure("members panel, link off");
+  await page.screenshot({ path: testInfo.outputPath("members-link-off.png") });
+  expect(small, "controls under 44 × 44 px on a phone").toEqual([]);
 });
 
 /**
@@ -207,7 +322,7 @@ test.describe("on a phone a system line that wraps", () => {
  * JSON are measured there. In the bubble itself, a long key's Show all and Copy and a code block's Copy were 20 px tall
  * (Copy 26 px wide); a spoiler and a written time sit inside a sentence, as a link in text does, and are left out.
  */
-test("on a phone a message's Delete question, reply and edit bars, pin, details, select bar and Forward are 44 px targets", { tag: ["@feature:app.mobile-layout", "@feature:chat.paired.delete-message", "@feature:chat.replies", "@feature:chat.edit", "@feature:chat.pins", "@feature:chat.paired.message-details", "@feature:chat.forward"] }, async ({ peer }, testInfo) => {
+test("on a phone a message's Delete question, reply and edit bars, pin, details, select bar and Forward are 44 px targets", { tag: ["@feature:app.mobile-layout", "@feature:chat.paired.delete-message", "@feature:chat.replies", "@feature:chat.edit", "@feature:chat.pins", "@feature:chat.paired.message-details", "@feature:chat.forward", "@feature:chat.link-preview.compose"] }, async ({ peer }, testInfo) => {
   test.setTimeout(4 * 60_000);
   const alice = await peer("alice", { mobile: true, viewport: { width: 375, height: 667 } });
   const bob = await peer("bob");
@@ -270,6 +385,12 @@ test("on a phone a message's Delete question, reply and edit bars, pin, details,
   await say(bob, "```js\nconst a = 1;\n```");
   await expect(chat(alice).getByTestId("rich-codeblock")).toBeVisible();
   await measure("long key and code block", "[data-testid=rich-blob-toggle], [data-testid=rich-blob-copy], [data-testid=rich-codeblock-copy]");
+
+  // A link typed in the composer: its preview's × was 36 px across. The page is answered here (no public network).
+  await page.route("https://news.example.org/**", (route) => route.fulfill({ contentType: "text/html; charset=utf-8", headers: { "access-control-allow-origin": "*" }, body: "<!doctype html><html><head><meta property=\"og:title\" content=\"A story\"></head><body></body></html>" }));
+  await page.locator("textarea").fill("look https://news.example.org/story");
+  await expect(page.getByTestId("composer-link-preview")).toBeVisible();
+  await measure("composer link preview", "[data-testid=link-preview-remove]");
 
   expect(small, "a message's controls under 44 × 44 px on a phone").toEqual([]);
 });
@@ -472,7 +593,8 @@ test.describe("a voice message on a phone", () => {
     await received.getByTestId("voice-play").click();
     await expect(received).toHaveAttribute("data-state", "paused");
     await expect(received.getByTestId("voice-speed")).toBeVisible();
-    await received.scrollIntoViewIfNeeded();
+    // In the middle of the list (or at its bottom, if it is short), as the audio file's below.
+    await received.evaluate((el) => el.scrollIntoView({ block: "center" }));
     await measure("a received note paused mid-way (Play, speed)");
     await page.screenshot({ path: testInfo.outputPath("voice-note-paused.png") });
 
@@ -494,9 +616,10 @@ test.describe("a voice message on a phone", () => {
 
 /**
  * An audio file (not a voice note) in the chat, which none of the screens above shows: its Play took taps on 36 × 36 px
- * and its Save on 32 × 32, beside a voice note's Play on 44. Bob's file is played and paused, so the speed pill shows too.
+ * and its Save on 32 × 32, beside a voice note's Play on 44; its seek bar, a range input no button selector finds, on
+ * 12 px tall. Bob's file is played and paused, so the speed pill shows too.
  */
-test("on a phone a received audio file's Play, speed pill and Save are 44 px targets", { tag: ["@feature:app.mobile-layout", "@feature:files.audio.play"] }, async ({ peer }, testInfo) => {
+test("on a phone a received audio file's Play, seek bar, speed pill and Save are 44 px targets", { tag: ["@feature:app.mobile-layout", "@feature:files.audio.play"] }, async ({ peer }, testInfo) => {
   test.setTimeout(3 * 60_000);
   const [alice, bob] = await Promise.all([peer("audio-phone-alice", { mobile: true, viewport: { width: 375, height: 667 } }), peer("audio-phone-bob")]);
   await pair(alice, bob);
@@ -511,11 +634,64 @@ test("on a phone a received audio file's Play, speed pill and Save are 44 px tar
   await expect(received).toHaveAttribute("data-state", "paused");
   await expect(received.getByTestId("voice-speed")).toBeVisible();
   await expect(received.getByTestId("audio-save")).toBeVisible();
-  await received.scrollIntoViewIfNeeded();
+  // In the middle of the list (or at its bottom, if it is short). A click on a bubble still sliding in is retried with
+  // the button scrolled to the list's bottom edge: the bubble is in view then, so scrollIntoViewIfNeeded left it there,
+  // and the pill's touch area reaching below it was measured cut by the composer.
+  await received.evaluate((el) => el.scrollIntoView({ block: "center" }));
   await page.screenshot({ path: testInfo.outputPath("audio-file-paused.png") });
 
-  const small = (await smallTargets(page)).filter((target) => /audio-|voice-speed/.test(target.name)).map((target) => `${target.name} ${target.width}×${target.height} (${target.stops})`);
+  const small = (await smallTargets(page, 44, "button, a[href], [role=button], input[type=range]")).filter((target) => /audio-|voice-speed/.test(target.name)).map((target) => `${target.name} ${target.width}×${target.height} (${target.stops})`);
   expect(small, "an audio file's controls under 44 × 44 px on a phone").toEqual([]);
+});
+
+/** A video in the chat, which no screen above shows either: its round Save in the corner took taps on 32 × 32 px. */
+test("on a phone a received video's Play and Save are 44 px targets", { tag: ["@feature:app.mobile-layout", "@feature:files.video.play"] }, async ({ peer }, testInfo) => {
+  test.setTimeout(3 * 60_000);
+  const [alice, bob] = await Promise.all([peer("video-phone-alice", { mobile: true, viewport: { width: 375, height: 667 } }), peer("video-phone-bob")]);
+  await pair(alice, bob);
+  const { page } = alice;
+
+  await bob.page.getByTestId("file-input").setInputFiles(fileURLToPath(new URL("../support/video-fixtures/ghosts-h264.mp4", import.meta.url)));
+  const received = chat(alice).getByTestId("video-bubble").last();
+  await expect(received.getByTestId("video-save")).toBeVisible({ timeout: 30_000 });
+  await received.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("video-received.png") });
+
+  const small = (await smallTargets(page)).filter((target) => /video-/.test(target.name)).map((target) => `${target.name} ${target.width}×${target.height} (${target.stops})`);
+  expect(small, "a video's controls under 44 × 44 px on a phone").toEqual([]);
+});
+
+/**
+ * An audio file and a video this device can't play: the Download at the end of the red line took taps on one line of
+ * text, about 16 px, and only as wide as the word (下载 about 24 px, تنزيل 30). Alice's browser says it plays neither
+ * (canPlayType), in English, Arabic and Chinese.
+ */
+test("on a phone the Download after \"can't play\" under an audio file and a video is a 44 px target", { tag: ["@feature:app.mobile-layout", "@feature:files.audio.play", "@feature:files.video.play", "@feature:app.i18n"] }, async ({ peer }, testInfo) => {
+  test.setTimeout(4 * 60_000);
+  const [alice, bob] = await Promise.all([peer("cant-play-phone-alice", { mobile: true, viewport: { width: 375, height: 667 } }), peer("cant-play-phone-bob")]);
+  await alice.page.addInitScript(() => { HTMLMediaElement.prototype.canPlayType = () => ""; });
+  await alice.page.reload();
+  await pair(alice, bob);
+  const { page } = alice;
+
+  await bob.page.getByTestId("file-input").setInputFiles(fileURLToPath(new URL("../support/audio-fixtures/ghost-tune.mp3", import.meta.url)));
+  await expect(chat(alice).getByTestId("audio-download")).toBeVisible({ timeout: 30_000 });
+  await bob.page.getByTestId("file-input").setInputFiles(fileURLToPath(new URL("../support/video-fixtures/ghosts-h264.mp4", import.meta.url)));
+  await expect(chat(alice).getByTestId("video-download")).toBeVisible({ timeout: 30_000 });
+
+  const small: string[] = [];
+  for (const [language, dir] of [["en", "ltr"], ["ar", "rtl"], ["zh", "ltr"]] as const) {
+    if (language !== "en") await speak(alice, language, dir);
+    for (const id of ["audio-download", "video-download"]) {
+      const download = chat(alice).getByTestId(id).last();
+      await expect(download).toBeVisible({ timeout: 30_000 });
+      await download.evaluate((el) => { el.scrollIntoView({ block: "center" }); el.setAttribute("data-measured", ""); });
+      for (const target of await smallTargets(page, 44, "[data-measured]")) small.push(`${language}: ${target.name} ${target.width}×${target.height} (${target.stops})`);
+      await download.evaluate((el) => el.removeAttribute("data-measured"));
+      await page.screenshot({ path: testInfo.outputPath(`${id}-${language}.png`) });
+    }
+  }
+  expect(small, "Download after \"can't play\" under 44 × 44 px on a phone").toEqual([]);
 });
 
 /**
@@ -909,6 +1085,66 @@ test("on a phone Show all under an app's or a store's description is a 44 px tar
 });
 
 /**
+ * A phone on its side (874 × 402) or a tablet is 768 px wide or more: the buttons the Apps page, Add, a chat's Apps and
+ * an app's card are made of were 44 px tall under 768 px only, so there their Open, Check, Cancel, Close and Join took
+ * taps on 40-41 px. Each screen in English and in Arabic, the contact's card in English.
+ */
+test("on a phone on its side the Apps page's, Add's, a chat's Apps and an app card's buttons are 44 px targets", { tag: ["@feature:app.mobile-layout", "@feature:apps.page", "@feature:apps.chat.card", "@feature:app.i18n"] }, async ({ peer }, testInfo) => {
+  test.setTimeout(4 * 60_000);
+  const side = { width: 874, height: 402 };
+  const store = await testStore({});
+  const [alice, bob] = await Promise.all([peer("side-apps", { mobile: true, viewport: side }), peer("side-apps-bob", { mobile: true, viewport: side })]);
+  await serveStore(alice.context, store);
+  await serveStore(bob.context, store);
+  const { page } = alice;
+  const small: string[] = [];
+  const measure = async (where: string, target: Page, ...buttons: Locator[]) => {
+    for (const button of buttons) {
+      await expect(button).toBeVisible();
+      await button.evaluate((el) => { el.scrollIntoView({ block: "center" }); el.setAttribute("data-measured", ""); });
+    }
+    for (const found of await smallTargets(target, 44, "[data-measured]")) small.push(`${where}: ${found.name} ${found.width}×${found.height} (${found.stops})`);
+    await target.screenshot({ path: testInfo.outputPath(`${where.replace(/\W+/g, "-")}.png`) });
+  };
+
+  await page.goto("/#/apps");
+  await page.getByTestId("apps-add").click();
+  await page.getByTestId("apps-add-url").fill(STORE_URL);
+  await page.getByTestId("apps-add-check").click();
+  await page.getByTestId("apps-add-store-confirm").click();
+  await page.getByTestId("app-store").filter({ hasText: store.storeName }).getByTestId("app-listing-install").click();
+  await page.getByTestId("app-install").getByTestId("app-install-confirm").click();
+  await expect(page.getByTestId("installed-app")).toBeVisible();
+  await page.goto("/#/");
+  await pair(alice, bob);
+
+  for (const [language, dir] of [["en", "ltr"], ["ar", "rtl"]] as const) {
+    await page.goto("/#/apps");
+    if (language !== "en") await speak(alice, language, dir);
+    await measure(`${language} Apps page`, page, page.getByTestId("installed-app-open"), page.getByTestId("studio-app-pls-escrow-open"));
+    await page.getByTestId("apps-add").click();
+    await page.getByTestId("apps-add-url").fill(STORE_URL);
+    const check = page.getByTestId("apps-add-check");
+    // Cancel is the button before Check.
+    await measure(`${language} Add`, page, check, check.locator("xpath=preceding-sibling::button[1]"));
+    await page.keyboard.press("Escape");
+    await page.goto("/#/");
+    await page.getByTestId("chat-row").first().click();
+    await (await composerRow(page, "composer-apps")).click();
+    const sheet = page.getByTestId("chat-apps");
+    await measure(`${language} chat's Apps`, page, sheet.getByTestId("chat-app-open"), sheet.getByTestId("chat-studio-pls-escrow-open"), sheet.locator("button").last());
+    if (language === "en") {
+      await sheet.getByTestId("chat-app-open").click();
+      await expect(page.getByTestId("mini-app")).toBeVisible();
+    } else await page.keyboard.press("Escape");
+  }
+
+  await bob.page.getByTestId("chat-row").first().click();
+  await measure("en contact's app card", bob.page, chat(bob).getByTestId("app-card").getByTestId("app-card-install"));
+  expect(small, "the Apps screens' buttons under 44 × 44 px on a phone on its side").toEqual([]);
+});
+
+/**
  * A chat's Connection options on a phone: its own buttons kept the desktop's 36 px (Details 53 × 36, Verify 44 × 36
  * and 40 × 36 in Arabic, Connection history 127 × 36) and the keys were 40 px tall, under the transport rows' 44 px.
  * Each one scrolled into view in the panel, Details and Connection history open, in English and in Arabic.
@@ -923,7 +1159,9 @@ test("on a phone the chat's Connection options, Details, keys and Connection his
   const small: string[] = [];
   for (const [language, dir] of [["en", "ltr"], ["ar", "rtl"]] as const) {
     if (language !== "en") await speak(alice, language, dir);
+    await expect(page.getByTestId("connection-options")).toHaveAttribute("data-state", "connected", { timeout: 90_000 });
     await page.getByTestId("connection-options").click();
+    if ((await page.getByTestId("connection-menu").getAttribute("open")) === null) await page.getByTestId("connection-options").click();
     const panel = page.getByTestId("connection-menu").getByRole("dialog");
     await expect(panel).toBeVisible();
     await panel.getByTestId("connection-details-summary").click();
@@ -939,4 +1177,98 @@ test("on a phone the chat's Connection options, Details, keys and Connection his
     await page.keyboard.press("Escape");
   }
   expect(small, "Connection options' controls under 44 × 44 px on a phone").toEqual([]);
+});
+
+/**
+ * A message's reactions on a phone: its chips took a tap on about 30 × 24 px, 4 px apart and starting 6 px inside the
+ * bubble, and the long press's Copy, Details and Select rows were 37 px tall where a menu's rows are 48. A message with
+ * two chips (Alice's 👍, Bob's ❤️) and one with a chip of two (👍 2), at 375 and 320 px, in English and in Arabic: each
+ * chip is a 44 px target, no point of a chip's box takes a tap for its neighbour, no point along the bubble's lower
+ * edge for a chip, and the long press's rows are 48 px tall.
+ */
+test("on a phone a message's reaction chips and the long press's Copy, Details and Select are 44 px targets", { tag: ["@feature:app.mobile-layout", "@feature:chat.reactions", "@feature:app.i18n"] }, async ({ peer }, testInfo) => {
+  test.setTimeout(5 * 60_000);
+  const alice = await peer("chips-alice", { mobile: true, viewport: { width: 375, height: 667 } });
+  const bob = await peer("chips-bob");
+  await link(alice, bob);
+  await connect(alice, bob);
+  const { page } = alice;
+  const rowOf = (p: Peer, text: string) => chat(p).locator("[data-message-row]").filter({ hasText: text }).last();
+  await say(bob, "two chips under me");
+  await say(bob, "a chip of two under me");
+  await expect(rowOf(alice, "a chip of two under me")).toBeVisible();
+  /** A finger held on the message: the pointer events a touch screen sends (message-details.spec.ts). */
+  const hold = async (text: string) => {
+    const row = rowOf(alice, text);
+    await row.scrollIntoViewIfNeeded();
+    const box = (await row.boundingBox())!;
+    const at = { pointerType: "touch", button: 0, clientX: box.x + box.width / 2, clientY: box.y + box.height / 2, bubbles: true };
+    await row.dispatchEvent("pointerdown", at);
+    await page.waitForTimeout(700);
+    await row.dispatchEvent("pointerup", at);
+    await expect(page.getByTestId("reaction-bar").getByTestId("reaction-quick")).toHaveCount(6);
+  };
+  const bobReacts = async (text: string, emoji: string) => {
+    const row = rowOf(bob, text);
+    await row.hover();
+    await row.getByTestId("message-react-action").click();
+    await bob.page.locator(`[data-testid="reaction-bar"] [data-testid="reaction-quick"][data-emoji="${emoji}"]`).click();
+  };
+  for (const text of ["two chips under me", "a chip of two under me"]) {
+    await hold(text);
+    await page.locator('[data-testid="reaction-bar"] [data-testid="reaction-quick"][data-emoji="👍"]').click();
+    await expect(page.getByTestId("reaction-bar")).toHaveCount(0);
+  }
+  await bobReacts("two chips under me", "❤️");
+  await bobReacts("a chip of two under me", "👍");
+  await expect(rowOf(alice, "two chips under me").getByTestId("reaction-chip")).toHaveCount(2);
+  await expect(rowOf(alice, "a chip of two under me").getByTestId("reaction-count")).toHaveText("2");
+
+  /** The points of each chip's box (2 px grid) where a tap lands on another chip, and of the bubble's lower 8 px on a chip. */
+  const stolen = (text: string) => rowOf(alice, text).evaluate((row) => {
+    const out: string[] = [];
+    const owner = (x: number, y: number) => document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-testid=reaction-chip]") ?? null;
+    for (const chip of row.querySelectorAll<HTMLElement>("[data-testid=reaction-chip]")) {
+      const box = chip.getBoundingClientRect();
+      for (let y = box.top + 0.5; y < box.bottom; y += 2) for (let x = box.left + 0.5; x < box.right; x += 2) {
+        const at = owner(x, y);
+        if (at && at !== chip) out.push(`${chip.dataset.emoji} at ${Math.floor(x - box.left)},${Math.floor(y - box.top)} → ${at.dataset.emoji}`);
+      }
+    }
+    const bubble = row.querySelector("[data-message-bubble]")!.getBoundingClientRect();
+    for (let y = bubble.bottom - 8 + 0.5; y < bubble.bottom; y += 1) for (let x = bubble.left + 0.5; x < bubble.right; x += 2) {
+      const at = owner(x, y);
+      if (at) out.push(`the bubble's ${Math.floor(bubble.bottom - y)} px from its bottom → ${at.dataset.emoji}`);
+    }
+    return out;
+  });
+
+  const small: string[] = [];
+  for (const [language, dir] of [["en", "ltr"], ["ar", "rtl"]] as const) {
+    if (language !== "en") await speak(alice, language, dir);
+    for (const width of [375, 320]) {
+      await page.setViewportSize({ width, height: width === 320 ? 568 : 667 });
+      const where = `${language} at ${width} px`;
+      await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running" || a.effect?.getComputedTiming().endTime === Infinity));
+      for (const text of ["two chips under me", "a chip of two under me"]) {
+        await rowOf(alice, text).scrollIntoViewIfNeeded();
+        for (const target of await smallTargets(page, 44, "[data-testid=reaction-chip]")) small.push(`${where}: ${target.name} ${target.width}×${target.height} (${target.stops})`);
+        for (const point of await stolen(text)) small.push(`${where}, "${text}": ${point}`);
+      }
+      await page.screenshot({ path: testInfo.outputPath(`reaction-chips-${language}-${width}.png`) });
+
+      await hold("two chips under me");
+      const bar = page.getByTestId("reaction-bar");
+      for (const target of await smallTargets(page, 44, '[data-testid="reaction-bar"] [data-testid^="reaction-bar-"]')) small.push(`${where}, the long press's bar: ${target.name} ${target.width}×${target.height} (${target.stops})`);
+      for (const row of await bar.locator('[data-testid^="reaction-bar-"]').all()) {
+        const height = (await row.boundingBox())!.height;
+        if (height < 47.5) small.push(`${where}, the long press's bar: ${await row.getAttribute("data-testid")} ${height} px tall, not 48`);
+      }
+      await expect(bar.getByTestId("reaction-bar-copy")).toBeVisible();
+      await page.screenshot({ path: testInfo.outputPath(`long-press-bar-${language}-${width}.png`) });
+      await page.keyboard.press("Escape");
+      await expect(bar).toHaveCount(0);
+    }
+  }
+  expect(small, "a message's reaction chips and long press rows on a phone").toEqual([]);
 });

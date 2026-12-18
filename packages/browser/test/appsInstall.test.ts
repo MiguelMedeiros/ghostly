@@ -1,7 +1,8 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { APP_BUNDLE_MAGIC, canonicalJsonBytes, toBase64Url, utf8Encode, type AppPermission, type SignedAppRevocation } from "@ghostly/core";
+import { APP_BUNDLE_MAGIC, canonicalJsonBytes, signAppRevocation, toBase64Url, utf8Encode, type AppPermission, type SignedAppRevocation } from "@ghostly/core";
+import { APP_REVOCATIONS_KEY } from "../src/engine/apps";
 import { boundedAppFetch } from "../src/engine/appFetch";
 import { fileBytes, resetFileBytes } from "../src/shared/fileBytes";
 import { STORES, openDb, wrap } from "../src/shared/idb";
@@ -103,10 +104,60 @@ describe("install", () => {
     await expect(store.preview({ card: { ref: v2.ref, url: "https://cdn.jsdelivr.net/gh/ana/chess@main/app.ghostlyapp" } })).rejects.toThrow(/^host/);
     expect(net.requests).toEqual([]);
     await expect(store.preview({ card: { ref: v2.ref, url: PINNED_URL, sequence: 3 } })).rejects.toThrow(/^rollback/);
-    await expect(store.preview({ card: { ref: v2.ref, url: PINNED_URL, sequence: 2, digest: "A".repeat(43) } })).rejects.toThrow(/^equivocation/);
+    await expect(store.preview({ card: { ref: v2.ref, url: PINNED_URL, sequence: 2, digest: "A".repeat(43) } })).rejects.toThrow(/^other-copy: /);
     await expect(store.preview({ card: { ref: `${keyOf(signer("other"))}/chess`, url: PINNED_URL } })).rejects.toThrow(/^other-app/);
     // An older card is fine: the bundle there is newer.
     expect(await store.preview({ card: { ref: v2.ref, url: PINNED_URL, sequence: 1 } })).toMatchObject({ digest: v2.digest, install: "new" });
+  });
+
+  it("a card's link holding another app, an older version or another build is refused from a peek, or at a commit from what it held: not read whole at each open", async () => {
+    const v1 = await bundle({ data: new Uint8Array(256 * 1024) });
+    net.put(BUNDLE_URL, v1.bytes);
+    net.put(PINNED_URL, v1.bytes);
+    const fetcher = boundedAppFetch({ fetcher: (input, init) => net.fetch(input, init) });
+    const reads: { url: string; peek: boolean }[] = [];
+    const store = apps(net, { fetch: (url, options) => { reads.push({ url, peek: !!options.peek }); return fetcher(url, options); } });
+    const refused = [
+      [{ ref: v1.ref, sequence: 2 }, /^rollback/],
+      [{ ref: v1.ref, sequence: 1, digest: "A".repeat(43) }, /^other-copy: /],
+      [{ ref: `${keyOf(signer("other"))}/chess` }, /^other-app/],
+    ] as const;
+    // Each card's install screen opened three times.
+    for (const url of [BUNDLE_URL, PINNED_URL]) {
+      for (const [card, code] of refused) for (let i = 0; i < 3; i++) await expect(store.preview({ card: { ...card, url } })).rejects.toThrow(code);
+    }
+    expect(reads.filter((r) => r.url === BUNDLE_URL), "a raw link only peeked").toEqual(Array(9).fill({ url: BUNDLE_URL, peek: true }));
+    expect(reads.filter((r) => r.url === PINNED_URL), "a link at a commit read whole once").toEqual([{ url: PINNED_URL, peek: false }]);
+    // The version it holds, named: taken from either.
+    for (const url of [BUNDLE_URL, PINNED_URL]) expect(await store.preview({ card: { ref: v1.ref, url, sequence: 1, digest: v1.digest } })).toMatchObject({ digest: v1.digest, from: url });
+  });
+
+  it("a raw link whose peek shows the version named but whose whole read holds another app or another build is refused by the whole read", async () => {
+    const v1 = await bundle();
+    const v1b = await bundle({ entry: "<!doctype html><title>rebuilt</title>" });
+    const other = await bundle({ name: "other" });
+    for (const [served, code] of [[other.bytes, /^other-app/], [v1b.bytes, /^other-copy/]] as const) {
+      const fetcher = boundedAppFetch({ fetcher: (input, init) => net.fetch(input, init) });
+      // The link moves on between the peek and the whole read.
+      const store = apps(net, { fetch: (url, options) => { net.put(url, options.peek ? v1.bytes : served); return fetcher(url, options); } });
+      await expect(store.preview({ card: { ref: v1.ref, url: BUNDLE_URL, sequence: 1, digest: v1.digest } })).rejects.toThrow(code);
+    }
+  });
+
+  it("remembers what at most 256 links at a commit held when refused, the oldest forgotten first", async () => {
+    const v1 = await bundle();
+    const pinned = (i: number) => `https://cdn.jsdelivr.net/gh/ana/chess@${i.toString(16).padStart(40, "0")}/app.ghostlyapp`;
+    const fetcher = boundedAppFetch({ fetcher: (input, init) => net.fetch(input, init) });
+    const reads: string[] = [];
+    const store = apps(net, { fetch: (url, options) => { reads.push(url); return fetcher(url, options); } });
+    for (let i = 0; i <= 256; i++) {
+      net.put(pinned(i), v1.bytes);
+      await expect(store.preview({ card: { ref: v1.ref, url: pinned(i), sequence: 2 } })).rejects.toThrow(/^rollback/);
+    }
+    reads.length = 0;
+    // The newest 256 refused again with no read; the first, forgotten, read whole again.
+    for (let i = 256; i >= 0; i--) await expect(store.preview({ card: { ref: v1.ref, url: pinned(i), sequence: 2 } })).rejects.toThrow(/^rollback/);
+    expect(reads).toEqual([pinned(0)]);
   });
 
   it("from a store's listing: its URLs in order, its digest held, and a curated store clears Unknown publisher", async () => {
@@ -1175,6 +1226,27 @@ describe("an app installed from a store updates only to the version that store l
     expect(await appRows()).toEqual([]);
   });
 
+  it("a link holding the named version rebuilt (same number, other bytes): a listing's is `unlisted`, a card's `other-copy`, never `equivocation`", async () => {
+    const v1 = await bundle({ sources: [HEAD] });
+    const rebuilt = await bundle({ entry: "<p>version 1 built again", sources: [HEAD] });
+    net.put(PINNED_URL, rebuilt.bytes);
+    net.put(HEAD, rebuilt.bytes);
+    // From the commit-pinned copy (read whole), and from a URL that may have moved on (peeked first).
+    for (const urls of [[PINNED_URL], [HEAD]]) {
+      await emptyProfile();
+      await net.putStore(await storeFiles({ apps: [listing(v1, urls)] }));
+      const store = apps(net);
+      await store.addStore({ url: STORE_URL });
+      await expect(store.preview({ store: keyOf(STORE_KEY), ref: v1.ref })).rejects.toThrow(/^unlisted: /);
+    }
+    const store = apps(net);
+    await expect(store.preview({ card: { ref: v1.ref, url: PINNED_URL, sequence: 1, digest: v1.digest } })).rejects.toThrow(/^other-copy: /);
+    // A card that names no digest, or the one the link holds, takes it.
+    expect(await store.preview({ card: { ref: v1.ref, url: PINNED_URL, sequence: 1 } })).toMatchObject({ digest: rebuilt.digest, install: "new" });
+    expect(await store.preview({ card: { ref: v1.ref, url: PINNED_URL, sequence: 1, digest: rebuilt.digest } })).toMatchObject({ digest: rebuilt.digest });
+    expect(await appRows()).toEqual([]);
+  });
+
   it("installing from a store peeks a URL that may have moved on: one holding another version is not downloaded whole", async () => {
     const v1 = await bundle({ sources: [HEAD] });
     const v2 = await bundle({ sequence: 2, sources: [HEAD], data: new Uint8Array(256 * 1024) });
@@ -1351,7 +1423,7 @@ describe("before a run", () => {
     await expect(store.file({ ref: v1.ref, path: "index.html" })).rejects.toThrow(/^stopped/);
   });
 
-  it("the app's record keeps only revocations that can still apply, so a publisher's changing file does not pile up", async () => {
+  it("the app's record keeps only revocations of its versions, so a publisher's changing file does not pile up", async () => {
     const v1 = await bundle({ sources: [BUNDLE_URL] });
     const v2 = await bundle({ sequence: 2, sources: [BUNDLE_URL] });
     const v3 = await bundle({ sequence: 3, sources: [BUNDLE_URL] });
@@ -1361,18 +1433,23 @@ describe("before a run", () => {
     await store.install({ digest: v1.digest, grant: ["chat"] });
     const REVOKE = `${REPO}/ghostly-revoke.json`;
     const kept = async () => ((await appRows()) as { revocations?: SignedAppRevocation[] }[])[0]!.revocations?.map((r) => r.statement) ?? [];
+    // One that names a version not installed here is kept beside the record (`APP_REVOCATIONS_KEY`), not on it.
+    const beside = async () => (((await wrap((await openDb()).transaction(STORES.settings, "readonly").objectStore(STORES.settings).get(APP_REVOCATIONS_KEY))) ?? []) as [string, SignedAppRevocation[]][])
+      .find(([ref]) => ref === v1.ref)?.[1].map((r) => r.statement) ?? [];
     net.put(REVOKE, canonicalJsonBytes([await revocation(v1.ref, [v2.digest])]));
     await store.checkUpdates();
-    expect(await kept()).toEqual([expect.objectContaining({ digests: [v2.digest] })]);
-    // The file changes: what it no longer serves and names no version here goes.
+    expect(await kept()).toEqual([]);
+    expect(await beside()).toContainEqual(expect.objectContaining({ digests: [v2.digest] }));
+    // The file changes: the record still holds none.
     net.put(REVOKE, canonicalJsonBytes([await revocation(v1.ref, [v3.digest])]));
     await store.checkUpdates();
-    expect(await kept()).toEqual([expect.objectContaining({ digests: [v3.digest] })]);
-    // No file answers: what is kept stays, and still stops the version it names.
+    expect(await kept()).toEqual([]);
+    expect(await beside()).toContainEqual(expect.objectContaining({ digests: [v3.digest] }));
+    // No file answers: the one kept beside still stops the version it names.
     net.files.delete(REVOKE);
     net.put(BUNDLE_URL, v3.bytes);
     expect((await store.checkUpdates())[0]!.outcome).toBe("none");
-    expect(await kept()).toEqual([expect.objectContaining({ digests: [v3.digest] })]);
+    expect(await kept()).toEqual([]);
     // The installed version's stays when the file drops it.
     net.put(BUNDLE_URL, v1.bytes);
     net.put(REVOKE, canonicalJsonBytes([await revocation(v1.ref, [v1.digest])]));
@@ -1526,6 +1603,30 @@ describe("a restored profile (installed list, no bundle)", () => {
     await (await fileBytes()).append(`app-${v1.digest}`, 0, v1.bytes);
     await (await fileBytes()).close(`app-${v1.digest}`);
     await expect(apps(net).entry({ ref: v1.ref })).rejects.toThrow(/^damaged/);
+  });
+
+  it("a restored record claiming another sequence or manifest than its bundle's never runs, past a revocation of that version or not", async () => {
+    for (const forge of [
+      (row: { sequence: number }) => { row.sequence = 999_999; },
+      // As long as its own, so the bundle's length still matches the record's manifest.
+      (row: { manifest: { title: string } }) => { row.manifest.title = "Chase"; },
+    ] as ((row: never) => void)[]) {
+      await emptyProfile();
+      net = new FakeNet();
+      const { v1, store } = await restored();
+      const [row] = await appRows();
+      forge(row as never);
+      await wrap((await openDb()).transaction(STORES.apps, "readwrite").objectStore(STORES.apps).put(row));
+      // Its publisher revoked every version up to the one it is: the record's number must not lift it past that.
+      net.put(`${REPO}/ghostly-revoke.json`, canonicalJsonBytes([await signAppRevocation({ ghostlyRevoke: 1, app: v1.ref, upTo: 1 }, PUBLISHER)]));
+      // Its files missing: the bundle fetched by digest is not taken for it.
+      await expect(store.entry({ ref: v1.ref })).rejects.toThrow(/^needs-files/);
+      expect(await bundleIds()).toEqual([]);
+      // Its files here: the bundle read back refuses the record.
+      await (await fileBytes()).append(`app-${v1.digest}`, 0, v1.bytes);
+      await (await fileBytes()).close(`app-${v1.digest}`);
+      await expect(apps(net).entry({ ref: v1.ref })).rejects.toThrow(/^damaged/);
+    }
   });
 
   it("a restored record naming one app with another publisher's bundle never runs that bundle under its ref", async () => {
@@ -1822,6 +1923,20 @@ describe("files only partly written back (the page went away while they were wri
     expect(checked, "the pages read the list again: its files are here now").toHaveBeenCalledTimes(1);
     expect(await store.fetchFiles({ ref: v1.ref })).toEqual({ status: "ok" });
     expect(checked, "already here: nothing new").toHaveBeenCalledTimes(1);
+  });
+
+  it("files fetched back by the update check tell the pages once, with the check: not once more per app", async () => {
+    const v1 = await bundle();
+    net.put(BUNDLE_URL, v1.bytes);
+    const first = apps(net);
+    await first.preview({ url: BUNDLE_URL });
+    await first.install({ digest: v1.digest, grant: ["chat"] });
+    await (await fileBytes()).remove(`app-${v1.digest}`);
+    const checked = vi.fn();
+    const store = apps(net, { checked });
+    await store.checkUpdates();
+    expect(await bundleIds(), "its files are back").toEqual([`app-${v1.digest}`]);
+    expect(checked, "the check's own tell reads the list again, files and all").toHaveBeenCalledTimes(1);
   });
 
   it("a whole file costs the list and the check before a run its size, no read and no hash", async () => {

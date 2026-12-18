@@ -113,6 +113,7 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEY_ALIAS || '' }}
           ANDROID_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEY_PASSWORD || '' }}
           THROWAWAY_KEY: ${{ github.event_name == 'pull_request' }}
+          VITE_BREEZ_API_KEY: ${{ github.event_name != 'pull_request' && inputs.release_tag && secrets.VITE_BREEZ_API_KEY || '' }}
           VITE_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           version="$(node -p "require('./apps/desktop/tauri.conf.json').version")"

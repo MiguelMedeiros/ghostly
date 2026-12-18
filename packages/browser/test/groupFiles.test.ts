@@ -623,6 +623,32 @@ describe("a file in a private group", { timeout: 120_000 }, () => {
     expect(sha(t.got(bob, id, auto.messageId).bytes!)).toBe(auto.meta.d);
   });
 
+  it("resuming a paused file checks room against the bytes still to come, not its whole size", async () => {
+    const t = new FilesWorld();
+    const { peers: [alice, bob], id } = await t.mesh(["alice", "bob"]);
+    const store = t.files.get(bob)!.store;
+    const total = 400_000, cut = 256 * 1024;
+    let holding = true;
+    t.hold = (from, to, frame) => holding && from === alice && to === bob && frame.t === "pf-data" && (frame.offset as number) >= cut;
+    const sent = await t.send(alice, id, pattern(total, 11));
+    await t.world.until(() => (t.got(bob, id, sent.messageId).transfer?.transferred ?? 0) >= cut, 60_000);
+    const fileId = t.got(bob, id, sent.messageId).message!.file!.id;
+    await bob.groups.haltFile(fileId, true);
+    await t.world.run(1_000);
+    holding = false;
+    const left = total - (t.got(bob, id, sent.messageId).transfer?.transferred ?? 0);
+    expect(left).toBeGreaterThan(0);
+    // Less than the bytes still to come: refused.
+    store.roomLeft = left - 1;
+    await expect(bob.groups.downloadFile(fileId)).rejects.toThrow("Not enough space on this device for this file");
+    // More than the bytes still to come, though less than the whole file: resumes and finishes.
+    store.roomLeft = left + 10_000;
+    expect(store.roomLeft).toBeLessThan(total);
+    await bob.groups.downloadFile(fileId);
+    await t.world.until(() => t.done(bob, id, sent.messageId), 60_000);
+    expect(sha(t.got(bob, id, sent.messageId).bytes!)).toBe(sent.meta.d);
+  });
+
   /**
    * Each file fetched by itself was checked against the room alone, not beside the files already coming: six 8 MiB files
    * with 38.9 MiB free were all asked for, and the two past the room ended "Not enough space". Each counts the ones
@@ -1825,6 +1851,21 @@ describe("a file in a private group", { timeout: 120_000 }, () => {
     await t.world.run(1_000);
     const after = t.seen.slice(mark).filter(s => s.from === "alice" && s.to === "erin");
     expect(after.filter(s => s.frame.t === "group-want-no" || s.frame.t === "pf-offer").map(s => s.frame.why ?? s.frame.t)).toEqual(["pf-offer"]);
+  });
+
+  it.each([["no step", 0], ["set back an hour", -60 * 60_000]])("a full holder cuts no place for a member it turned away busy longer than `wantWaitMs` ago, its device's clock %s", async (_, step) => {
+    const t = new FilesWorld();
+    // Each asker's file comes in 400 seconds, at a good pace: Erin, asking after 260 of them, hears busy.
+    const { alice, erin, id, messageId, trickle } = await fullHolder(t, 260_000, 2_000, 3200 * 1024);
+    t.say(erin, alice, id, { t: "group-want", g: id, id: messageId });
+    await t.world.run(1_000);
+    expect(t.seen.filter(s => s.from === "alice" && s.to === "erin" && s.frame.t === "group-want-no").map(s => s.frame.why)).toEqual(["busy"]);
+    alice.clock = step;
+    // A minute on, the places are held past `servePlaceMs`, and Erin has long moved on: none of them is given up for her.
+    const mark = t.seen.length;
+    await trickle(60_000);
+    expect(t.seen.slice(mark).filter(s => s.from === "alice" && (s.frame.t === "pf-abort" || s.frame.t === "pf-cancel"))).toEqual([]);
+    expect(serving(alice)).toHaveLength(3);
   });
 
   /**

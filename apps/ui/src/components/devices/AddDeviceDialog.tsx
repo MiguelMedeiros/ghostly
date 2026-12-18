@@ -20,6 +20,7 @@ import { said } from "../../lib/notices";
 import { fillNames } from "../../lib/fillNodes";
 import { problemLine } from "../../lib/problemText";
 import { FocusSafeButton } from "../ui/FocusSafeButton";
+import { closedByArrival } from "../../lib/layerHistory";
 
 /**
  * Add a device, on the active device (WISP 06 § Adding a device). First the lock password, in the same dialog: a device
@@ -117,6 +118,7 @@ export function AddDeviceDialog({ onClose }: { onClose(): void }) {
   };
 
   const submitPassword = async () => {
+    if (busy) return;
     clear();
     if (step === "type") {
       // Paced with the lock screen's own count: being at the unlocked device gives no more guesses than its lock does.
@@ -127,13 +129,13 @@ export function AddDeviceDialog({ onClose }: { onClose(): void }) {
       if (!tried?.ok) { fail(t("devices.password.wrong"), "password"); return; }
       // The hash keeps no length: only the password typed now says whether it is long enough.
       if (password.length < DEVICE_SET_PASSWORD_MIN) { previous.current = password; setPassword(""); setStep("longer"); return; }
-      // A password that is stored with the lock off still leaves the profile open: a device set needs the lock on.
-      if (!settings.lockScreen.enabled) updateLockScreen({ enabled: true });
       // The verifier a pull is checked against is made now: the app has the password in hand only here (WISP 06 § Adding a device).
       setBusy(true);
       const made = await engine.call("deviceHandoffVerifier", { password, current: password }).then(() => true, () => false);
       setBusy(false);
       if (!made) { fail(t("devices.handoff.verifierFailed")); return; }
+      // A password that is stored with the lock off still leaves the profile open: a device set needs the lock on.
+      if (!settings.lockScreen.enabled) updateLockScreen({ enabled: true });
       // Closed while the password was checked: no code for a dialog that is gone.
       if (closed.current) return;
       await start();
@@ -142,10 +144,11 @@ export function AddDeviceDialog({ onClose }: { onClose(): void }) {
     const problem = lockPasswordProblem(password, again, true);
     if (problem) { fail(t(problem === "short" ? "devices.password.tooShort" : "devices.password.mismatch"), problem === "short" ? "password" : "again"); return; }
     setBusy(true);
-    updateLockScreen({ enabled: true, passwordHash: await hashPassword(password) });
     const made = await engine.call("deviceHandoffVerifier", { password, current: previous.current }).then(() => true, () => false);
+    if (!made) { setBusy(false); fail(t("devices.handoff.verifierFailed")); return; }
+    const passwordHash = await hashPassword(password);
     setBusy(false);
-    if (!made) { fail(t("devices.handoff.verifierFailed")); return; }
+    updateLockScreen({ enabled: true, passwordHash });
     if (closed.current) return;
     await start();
   };
@@ -205,7 +208,9 @@ export function AddDeviceDialog({ onClose }: { onClose(): void }) {
   // From They match until the device is added or the enrollment failed, × and Escape do nothing: the grant may have gone
   // out, and closing would cancel it, leaving "Not finished" on both devices. The engine ends the step on its own.
   const granting = view?.role === "inviter" && (view.step === "adding" || (view.step === "confirm" && busy));
-  const close = () => { if (!granting) onClose(); };
+  // Nor does another page opened from outside (a notification's chat on the extension, a link put in the address): that
+  // is no answer, and the code stays with the dialog over that page.
+  const close = () => { if (!granting && !closedByArrival()) onClose(); };
 
   return (
     <DeviceDialog title={t("devices.add.title")} onClose={close} testId="device-add">
