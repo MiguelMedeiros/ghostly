@@ -58,6 +58,15 @@ class Pipe {
   readonly frames: { from: "inviter" | "joiner"; frame: DeviceFrame }[] = [];
   /** A frame the joiner sends is changed before the inviter reads it (an impostor's), or dropped (null). */
   tamper?: (frame: DeviceFrame, from: "inviter" | "joiner") => DeviceFrame | null;
+  /** Frames sent while held, delivered by `release` in one task: they reach the other side back to back. */
+  private held: (() => void)[] | null = null;
+
+  hold(): void { this.held ??= []; }
+  release(): void {
+    const held = this.held ?? [];
+    this.held = null;
+    setTimeout(() => { for (const deliver of held) deliver(); }, 0);
+  }
 
   readonly openInviter: OpenEnrollChannel = (setup, events) => {
     const end: End = { setup, events, peer: null, stopped: false };
@@ -81,7 +90,9 @@ class Pipe {
         const sent = this.tamper ? this.tamper(frame, side) : frame;
         if (!sent) return;
         this.frames.push({ from: side, frame: sent });
-        setTimeout(() => { if (!peer.stopped) peer.events.onFrame(sent); }, 0);
+        const deliver = () => { if (!peer.stopped) peer.events.onFrame(sent); };
+        if (this.held) this.held.push(deliver);
+        else setTimeout(deliver, 0);
       },
       stop: async () => { end.stopped = true; },
     };
@@ -539,8 +550,13 @@ describe("refusals", () => {
   it("the active device cancelling just after They match, as the new device stores the grant, ends the new device failed: no Finishing, nothing kept", async () => {
     const a = inviter(), b = joiner();
     await toDigits(a, b);
+    // The grant and the cancel reach the new device back to back, so the cancel lands while the grant is stored. On a
+    // timer each, a millisecond turning between the two sends lets the store finish first: the cancel one step later
+    // (Not finished, the case below).
+    pipe.hold();
     expect(await a.confirm(true)).toMatchObject({ step: "adding" });
     await a.cancel();
+    pipe.release();
     await cancelledWhileStored(a, b);
   });
 
