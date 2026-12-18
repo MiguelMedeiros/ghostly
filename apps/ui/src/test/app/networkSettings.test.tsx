@@ -198,6 +198,29 @@ describe("Settings, Network: Pkarr relays", () => {
     expect(screen.getByTestId("network-error").textContent).toBe(`Use at most ${MAX_PKARR_RELAYS} Pkarr relays`);
     expect(engine.callsTo("updateSettings")).toHaveLength(calls);
   });
+
+  // The engine keeps a relay as `normalizeRelayUrl` spells it, without its user and password: they were dropped unsaid.
+  it("refuses a relay with a user and password in it, as the push relay does, and saves nothing", async () => {
+    const { engine, user } = renderApp(<NetworkSettings />, { language: "pt" });
+    act(() => engine.update({ transport: { protocol: "Pkarr relays (HTTP) → Mainline DHT (BEP44)", relays: RELAYS }, settings: { relays: RELAYS } }));
+    engine.on("updateSettings", () => undefined);
+    const field = screen.getByTestId("network-relays");
+    for (const login of ["https://me:secret@relay.example.org", "https://me@relay.example.org"]) {
+      await user.clear(field);
+      await user.type(field, `${RELAYS[0]}\n${login}`);
+      await user.click(screen.getByTestId("network-save"));
+      expect(screen.getByTestId("network-error").textContent).toBe(lookup("pt", "errors.relays.noLogin"));
+      expect(field).toHaveAttribute("aria-invalid", "true");
+      expect(field).toHaveFocus();
+    }
+    // Every relay with one, too: the engine would have taken them all, each without its login.
+    await user.clear(field);
+    await user.type(field, "https://me:secret@relay.example.org");
+    await user.click(screen.getByTestId("network-save"));
+    expect(screen.getByTestId("network-error").textContent).toBe(lookup("pt", "errors.relays.noLogin"));
+    expect(screen.queryByTestId("network-saved")).toBeNull();
+    expect(engine.callsTo("updateSettings")).toEqual([]);
+  });
 });
 
 describe("Settings, Network: the transport line", () => {
