@@ -6,7 +6,7 @@
  * own into `/ghostly-services-sw.js` (apps/web/svcBuild.ts). It keeps nothing: no cache, no storage, only a navigation
  * it could not place for the few seconds its own page takes to go on with it (`goOn`).
  */
-import { BRIDGE_DIR, BRIDGE_PAGE, WORKER_SCRIPT, HEAD_TIMEOUT_MS, MAX_REQUEST_BYTES, NULL_BODY, ORIGIN_AGENT_CLUSTER, answerStatus, fromView, isServiceHostname, parseServicesHost, workerRelayOnly, type ServiceRead, type ServiceReply, type ServiceRequestMessage } from "./protocol";
+import { BRIDGE_DIR, BRIDGE_PAGE, WORKER_SCRIPT, HEAD_TIMEOUT_MS, MAX_REQUEST_BYTES, NULL_BODY, ORIGIN_AGENT_CLUSTER, answerStatus, fromView, isServiceHostname, parseServicesHost, workerRelayOnly, type ServiceCancel, type ServiceRead, type ServiceReply, type ServiceRequestMessage } from "./protocol";
 import { WEBRTC_GUARD, guardViewerAnswer, type PageGuard } from "../../../../packages/core/src/viewerGuard";
 import { CLIPBOARD_GUARD_HASH, CLIPBOARD_GUARD_SCRIPT } from "../../../../packages/core/src/clipboardGuard";
 import { viewerResponseHeaders, viewerServicePolicy } from "../../../../packages/core/src/http";
@@ -295,21 +295,21 @@ async function forward(event: FetchEvent): Promise<Response> {
         if (one.done) c.close();
         else c.enqueue(one.value);
       },
-      cancel() { waiting.length = 0; port.postMessage({ type: "cancel" }); port.close(); },
+      cancel() { waiting.length = 0; port.postMessage({ type: "cancel" } satisfies ServiceCancel); port.close(); },
     }, { highWaterMark: 0 });
   };
   return new Promise<Response>((resolve) => {
     let answered = false;
     const timer = setTimeout(() => { if (!answered) { answered = true; port.close(); resolve(plain(504, "The app did not answer in time.")); } }, HEAD_TIMEOUT_MS);
     // The app's page gave up on it before any answer (its own abort): the page lets go of it too, body and all.
-    request.signal.addEventListener("abort", () => { if (!answered) port.postMessage({ type: "cancel" }); }, { once: true });
+    request.signal.addEventListener("abort", () => { if (!answered) port.postMessage({ type: "cancel" } satisfies ServiceCancel); }, { once: true });
     /** The page's answer, once: a Response refused by the browser (a status it takes no body with) ends it as a 502. */
     const settle = (make: () => Response): boolean => {
       answered = true;
       clearTimeout(timer);
       try { resolve(make()); return true; } catch { resolve(plain(502, "The request failed.")); return false; }
     };
-    const drop = () => { port.postMessage({ type: "cancel" }); port.close(); };
+    const drop = () => { port.postMessage({ type: "cancel" } satisfies ServiceCancel); port.close(); };
     port.onmessage = (event: MessageEvent<ServiceReply>) => {
       const reply = event.data;
       if (reply?.type === "head" && !answered) {

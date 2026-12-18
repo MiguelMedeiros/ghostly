@@ -54,8 +54,13 @@ export const WORKERS = 3;
  * most of its cost. Measured on 4 green CI runs (2026-12-10), a UI file took about 1.4 s of worker time beyond its
  * record. Weighed by their records alone, the shard with test:scripts got 351 of the lightest UI files against 283
  * each on the others, and ran 40-80 s longer than they did.
+ * A package's file (`test:packages`, every packages shard's unit) costs about 0.6 s: a least squares fit of the job
+ * time of 72 package units over 6 green batch runs (2026-12-17) gave 0.308 s per recorded second and 0.184 s per file.
+ * Weighed by their records alone, the shard with core got 800 of the lightest files, the others 221-250 each, and it
+ * took 546-563 s in 5 of 8 batch runs, the next job 100-130 s less. The integration run's units (`integration`) weigh
+ * none: few long files, a split pinned by test time.
  */
-export const SETUP = { "test:ui": 1.4 };
+export const SETUP = { "test:ui": 1.4, "test:packages": 0.6 };
 
 /** The workspaces `npm run test:packages` tests, in its order, with their folders. */
 export function packages() {
@@ -135,13 +140,13 @@ function listed(suite, filters = []) {
  * and the files of it that land on the same shard run as one part of it (@ghostly/browser was over a third of all the
  * time, and its shard alone set CI's length). Ties go by
  * name, by file and by shard number, so every shard computes the same split.
- * @param {{ id: string, dir: string, files: string[], alone: boolean, whole?: boolean }[]} units
+ * @param {{ id: string, dir: string, files: string[], alone: boolean, whole?: boolean, setup?: string }[]} units  `setup`: the SETUP key its files weigh (its id when none)
  * @param {Record<string, number>} seconds
  */
 export function split(units, seconds, of) {
   const known = Object.values(seconds).sort((a, b) => a - b);
   const typical = known.length ? known[Math.floor(known.length / 2)] : 1;
-  const weight = (u) => u.files.reduce((sum, f) => sum + (seconds[f] ?? typical) + (SETUP[u.id] ?? 0), 0) * (u.alone ? WORKERS : 1);
+  const weight = (u) => u.files.reduce((sum, f) => sum + (seconds[f] ?? typical) + (SETUP[u.setup ?? u.id] ?? 0), 0) * (u.alone ? WORKERS : 1);
   const alone = units.filter((u) => u.alone);
   if (alone.length > of) throw new Error(`${alone.length} files run alone: that needs at least ${alone.length} shards`);
   const shards = Array.from({ length: of }, () => ({ load: 0, units: [] }));
@@ -190,12 +195,14 @@ export function unlistedAlone(units, quarantined) {
 function units(app, integration = false) {
   const list = integrationFiles();
   const out = [];
+  // The SETUP each file of a unit weighs: an app suite's own, every package's alike, none in the integration run.
+  const setup = (name) => (app ? name : integration ? "integration" : "test:packages");
   for (const { name, dir, config } of app ? appSuites() : packages()) {
     if (integration && !list.some((f) => f.startsWith(`${dir}/`))) continue;
     const files = listed({ dir, config, integration }).filter((f) => !integration || list.includes(f));
     const alone = files.filter((f) => ALONE.includes(f));
-    out.push({ id: name, dir, config, integration, files: files.filter((f) => !alone.includes(f)), alone: false, whole: !integration && !alone.length });
-    for (const file of alone) out.push({ id: file, dir, config, integration, files: [file], alone: true, whole: false });
+    out.push({ id: name, dir, config, integration, setup: setup(name), files: files.filter((f) => !alone.includes(f)), alone: false, whole: !integration && !alone.length });
+    for (const file of alone) out.push({ id: file, dir, config, integration, setup: setup(name), files: [file], alone: true, whole: false });
   }
   if (app) return out;
   const quarantined = JSON.parse(readFileSync(join(root, "tools/scripts/quarantine.json"), "utf8")).map((entry) => entry.file);

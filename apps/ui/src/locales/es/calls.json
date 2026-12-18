@@ -1,7 +1,7 @@
 {
   "acceptAudio": "Aceptar llamada de voz",
   "acceptVideo": "Aceptar videollamada",
-  "audio": "Llamada de audio",
+  "audio": "Llamada de voz",
   "cameraDenied": "Sin acceso a la cámara, así que el vídeo está apagado",
   "cameraUnavailable": "No hay cámara, así que el vídeo está apagado",
   "connected": "Conectado",
@@ -57,8 +57,12 @@
     "offByAdmin": "Desactivado por el admin",
     "p2p": {
       "cantReach": "Inalcanzable",
+      "cantReachNames": "No se puede contactar con {{names}}",
+      "connectingTo": "Conectando con {{names}}...",
       "full": "Llamada llena ({{n}}/{{max}})",
       "fullInfo": "Esta llamada conecta directamente los dispositivos de todos, así que no cabe nadie más. Vuelve a intentarlo cuando alguien salga.",
+      "hubs": "Las llamadas aún no están disponibles en este grupo",
+      "hubsInfo": "Con más de 16 miembros, tu app solo se conecta con los hubs del grupo, pero una llamada conecta cada dispositivo con todos los demás. Los hubs aún no llevan llamadas.",
       "inCallNames": "En la llamada: {{names}}",
       "info": "Los dispositivos de todos se conectan directamente, así que los demás en la llamada ven tu IP, salvo con Ocultar mi IP activado. Hasta {{max}} personas.",
       "joinCount": "Unirse a la llamada ({{n}})",

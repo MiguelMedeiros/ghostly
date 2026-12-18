@@ -113,6 +113,7 @@ export function seededRandom(seed: number): () => number {
  */
 export function sameRun(world: CommunityWorld, seed: number, start = Date.UTC(2026, 9, 1)): () => void {
   const next = seededRandom(seed ^ 0x5bd1e995), byte = () => Math.floor(next() * 256);
+  const nextCurve = seededRandom(seed ^ 0x2545f491), curveByte = () => Math.floor(nextCurve() * 256);
   const cr = globalThis.crypto, now = Date.now;
   const own = (["getRandomValues", "randomUUID"] as const).map(key => [key, Object.getOwnPropertyDescriptor(cr, key)] as const);
   const random = cr.getRandomValues.bind(cr);
@@ -122,11 +123,15 @@ export function sameRun(world: CommunityWorld, seed: number, start = Date.UTC(20
     // next keys and nonces in other bytes, and a test run twice in one process went two ways.
     const limit = Error.stackTraceLimit;
     Error.stackTraceLimit = 6;
-    const blinding = new Error().stack?.includes("@noble/");
+    const stack = new Error().stack ?? "";
     Error.stackTraceLimit = limit;
-    if (blinding) return random(array);
+    if (stack.includes("mulCTBlinded")) return random(array);
+    // A key the curves draw themselves (`sealSecret`'s one-time X25519 key) went by with the blinding, from the machine:
+    // every sealed secret, and so every run, went its own way (one in a hundred not a hub again in time). From a seed of
+    // its own, so the keys and nonces the other tests' seeds were picked for stay where they were.
+    const draw = stack.includes("@noble/") ? curveByte : byte;
     const bytes = new Uint8Array(array!.buffer, array!.byteOffset, array!.byteLength);
-    for (let i = 0; i < bytes.length; i++) bytes[i] = byte();
+    for (let i = 0; i < bytes.length; i++) bytes[i] = draw();
     return array;
   }) as typeof cr.getRandomValues;
   cr.randomUUID = (() => {
@@ -135,8 +140,14 @@ export function sameRun(world: CommunityWorld, seed: number, start = Date.UTC(20
   }) as typeof cr.randomUUID;
   world.now = start;
   Date.now = () => world.now;
+  // The sessions' long loops (sealing a secret for each member, checking a chain) let the thread go after a few ms of
+  // work (`pacer`): on the real clock, a slower machine let it go in other places, the frames and turns waiting meanwhile
+  // went on in another order, and a run went another way. On the world's clock, a step's work is done within the step.
+  const mono = Object.getOwnPropertyDescriptor(performance, "now");
+  performance.now =() => world.now - start;
   return () => {
     for (const [key, descriptor] of own) if (descriptor) Object.defineProperty(cr, key, descriptor); else delete (cr as unknown as Record<string, unknown>)[key];
+    if (mono) Object.defineProperty(performance, "now", mono); else delete (performance as unknown as Record<string, unknown>).now;
     Date.now = now;
   };
 }

@@ -39,7 +39,7 @@ vi.mock("../../hooks/useP2PGroupCall", async (load) => {
         return () => { mesh.ends++; };
       }, [joined]);
       return {
-        participants: [], activeSpeaker: null, status: !joined ? "idle" : mesh.failed ? "failed" : left ? "left" : "connected", error: null, removedByAdmin: false, joinedElsewhere: false, joinAsking: false, micTrack: null,
+        participants: [], activeSpeaker: null, status: !joined ? "idle" : mesh.failed ? "failed" : left ? "left" : "connected", reconnecting: false, error: null, removedByAdmin: false, joinedElsewhere: false, joinAsking: false, micTrack: null,
         local: { identity: ME, name: "Me", mic: true, camera: false, screen: false, speaking: false, tracks: {} },
         toggleMic: async () => {}, toggleCamera: async () => {}, toggleScreen: async () => {}, switchMicrophone: async () => {}, switchCamera: async () => {}, leave: async () => { mesh.leaves++; setLeft(true); },
       };
@@ -104,6 +104,17 @@ describe("a private group's call in its page", () => {
     // One that names a node calls through it (WISP 602): no P2P button.
     act(() => fakeEngine.update({ groups: [group({ profile: "community", call: { sfu: "https://sfu.example" }, p2pCall: call() } as Partial<GroupView>)] }));
     await waitFor(() => expect(screen.queryByTestId("p2p-group-call-join")).toBeNull());
+  });
+
+  it("in a private group on hubs, the header's button is off and says why: the app's host passes the hubs on", async () => {
+    fakeEngine.update({ groups: [group({ hubs: { hub: false } })] });
+    const { user } = page();
+    const join = await screen.findByTestId("p2p-group-call-join");
+    expect(join).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByTestId("p2p-group-call-info")).toBeInTheDocument();
+    await user.click(join);
+    expect(await screen.findByText("Calls aren't available in this group yet")).toBeInTheDocument();
+    expect(mesh.starts).toBe(0);
   });
 
   it("runs the call over the engine, and keeps it in its small window while another chat is open", async () => {

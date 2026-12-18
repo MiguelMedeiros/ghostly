@@ -256,6 +256,31 @@ export async function openServiceServer(send: ServiceSend, port = 0, { relayOnly
   return { server, host, url: `http://${host}${OPEN_PATH}${token}` };
 }
 
+/**
+ * Sends the request on with its body joined once, and empties `chunks`. Not async, and called with the pieces rather
+ * than the body: `proxy` waits for the answer and then streams it, maybe for long, and its suspended frame would
+ * otherwise keep the pieces and the joined copy (up to `LIMITS.maxRequestBodyBytes` each) all that time.
+ */
+function start(send: ServiceSend, request: IncomingMessage, headers: [string, string][], chunks: Buffer[], signal: AbortSignal): Promise<ClientResponse> {
+  return send({ method: request.method ?? "GET", path: request.url ?? "/", headers, body: joined(chunks), maxResponseBytes: MAX_RESPONSE_BYTES, signal });
+}
+
+/**
+ * The pieces as one body in memory of its own (never a slice of Node's shared pool, as `Buffer.concat` gives for a
+ * small one: whatever reads its `.buffer` reads only these bytes), and `chunks` emptied. No pieces: no body.
+ */
+function joined(chunks: Buffer[]): Uint8Array | null {
+  if (!chunks.length) return null;
+  const body = new Uint8Array(chunks.reduce((size, chunk) => size + chunk.length, 0));
+  let at = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, at);
+    at += chunk.length;
+  }
+  chunks.length = 0;
+  return body;
+}
+
 async function proxy(request: IncomingMessage, response: ServerResponse, chunks: Buffer[], send: ServiceSend, cookies: Set<string>, policy: string): Promise<void> {
   // A browser that goes away stops the contact's answer too.
   const stop = new AbortController();
@@ -267,7 +292,7 @@ async function proxy(request: IncomingMessage, response: ServerResponse, chunks:
         const own = ownCookies(value, cookies);
         return own ? [[name, own]] : [];
       });
-    const sent = await send({ method: request.method ?? "GET", path: request.url ?? "/", headers, body: chunks.length ? new Uint8Array(Buffer.concat(chunks)) : null, maxResponseBytes: MAX_RESPONSE_BYTES, signal: stop.signal });
+    const sent = await start(send, request, headers, chunks, stop.signal);
     const destination = request.headers["sec-fetch-dest"];
     const answer = { status: sent.status, ...(await guardViewerAnswer(sent.headers, sent.body, typeof destination === "string" ? destination : null, OPENED_SERVICE_GUARDS)) };
     const out: Record<string, string | string[]> = {};
