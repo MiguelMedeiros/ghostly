@@ -2334,6 +2334,10 @@ export const APP_WORDS: Readonly<Record<string, string>> = {
   "chat delete": "chat remove <chat> --yes",
   "group delete": "group forget <group> --yes",
   "group file": "file send <group> <path>",
+  "chat unpin": "pin <chat> --remove",
+  "chat reply": "send <chat> --reply <message>",
+  "group forward": "forward <group> <message> --to <chat|group>",
+  "group reply": "group send <group> --reply <message>",
 };
 
 /** The app's search (in a chat and in the chat list), which the CLI does not have: `chat history` and jq do it. */
