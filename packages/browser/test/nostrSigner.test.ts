@@ -47,6 +47,29 @@ describe('external Nostr signers', () => {
       await failed;
     } finally { vi.useRealTimers(); await fixture.close(); }
   });
+  // A signer that answers `auth_url` (approve on its page) had nostr-tools' own 5 minutes armed: the CLI's longer
+  // --timeout ended there, in nostr-tools' words.
+  it('waits its whole timeout for a signer that sends an approval page, past nostr-tools\' own 5 minutes', async () => {
+    let approve!: () => void;
+    const gate = new Promise<void>(resolve => { approve = resolve; });
+    const fixture = await startTestBunker(0, { hold: () => gate, authUrl: 'https://signer.example/approve' });
+    const onAuth = vi.fn();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const signed = withNostrSigner({ bunker:fixture.bunker,signal:new AbortController().signal,onAuth,timeoutMs:600_000 }, async signer => {
+        const externalKey=await signer.getPublicKey();
+        const c: ProofChallenge={adapter:'nostr',externalKey,subject:createIdentity().pubKeyZ32,audience:createIdentity().pubKeyZ32,
+          context:'a'.repeat(64),session:'b'.repeat(64),nonce:'Z'.repeat(43),issuedAt:1800000000,expiresAt:1800086400};
+        return signer.signEvent(nostrProofTemplate(c));
+      });
+      signed.catch(() => {});
+      while (!onAuth.mock.calls.length) await new Promise(r => setImmediate(r));
+      expect(onAuth).toHaveBeenCalledWith('https://signer.example/approve');
+      await vi.advanceTimersByTimeAsync(400_000);
+      approve();
+      await expect(signed).resolves.toMatchObject({ pubkey: fixture.userPub });
+    } finally { vi.useRealTimers(); await fixture.close(); }
+  });
   // agents#6035: the work after the signature (the engine checking and saving the proof, a NIP-05 lookup up to 30 s)
   // was raced against the two minutes and the cancel too: "Your Ghostly identity is unchanged" while the proof was saved.
   it('lets the work after a signature finish when the cancel or the two minutes come meanwhile, and still ends a signer step that waits', async () => {

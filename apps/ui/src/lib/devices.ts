@@ -317,6 +317,14 @@ export function openJoinAnother(): void {
   openJoinProfile({ start: "scan" });
 }
 
+/** What asks Add a device's host (`AddDeviceHost`) to open it. */
+export const ADD_DEVICE_OPEN_EVENT = "ghostly-open-add-device";
+
+/** Add a device, pressed on the Profile page's Devices: the dialog opens over whatever the app shows from then on. */
+export function openAddDevice(): void {
+  window.dispatchEvent(new Event(ADD_DEVICE_OPEN_EVENT));
+}
+
 /*
  * A device code opened as a link (WISP 06 § Adding a device). The active device's QR code is the code's link on the
  * web app, `https://app.ghostly.tools/#ghostly1z…`, so a phone's own camera opens the installed web app with the code

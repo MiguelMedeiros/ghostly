@@ -439,6 +439,38 @@ describe("a command reading a setting", () => {
     expect(node.getSettings).toHaveBeenCalledTimes(2);
     expect(node.getState).not.toHaveBeenCalled();
   });
+
+  it("status show reads whether the profile is online without building the state", async () => {
+    const { ctx, node } = fake();
+    const own = { status: null, sharePresence: true, presence: "active" };
+    Object.assign(node, { getOwnStatus: vi.fn(() => own) });
+    Object.assign(node.getSettings(), { online: true });
+    expect(await callApi(ctx, "status.get", {})).toMatchObject({ presence: "active" });
+    Object.assign(node.getSettings(), { online: false });
+    expect(await callApi(ctx, "status.get", {})).toMatchObject({ presence: null });
+    expect(node.getState).not.toHaveBeenCalled();
+  });
+});
+
+describe("a one-shot wallet command waiting for a federation to open", () => {
+  /**
+   * The wait looks at the federations every 250 ms, for up to 30 s, from the engine's wallets alone (`walletView`): each
+   * look built every chat's and group's view once per network (8 a second, up to 240 in one wait, ~38 ms each at 2,000
+   * chats), on the thread the federation was opening on.
+   */
+  it("builds no engine state while it waits", async () => {
+    const { ctx, node } = fake();
+    (ctx as { mode: string }).mode = "one-shot";
+    const federation = { id: "fed1", status: "connecting" };
+    const wallet = { wallets: [], offers: [], networks: { testnet: { fedimint: { federations: [federation] } } } };
+    Object.assign(node.getState(), { wallet });
+    Object.assign(node, { walletView: wallet, options: {} });
+    setTimeout(() => { federation.status = "ready"; }, 600);
+    node.getState.mockClear();
+    expect(await callApi(ctx, "wallet.list", {})).toEqual({ wallets: [], offers: [], withdrawals: [] });
+    // The list's answer itself reads the state once, as before; the looks of the wait none.
+    expect(node.getState).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("a chat command on a chat named by its id", () => {

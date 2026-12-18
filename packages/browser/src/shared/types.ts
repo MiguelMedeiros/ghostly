@@ -340,7 +340,7 @@ export interface StoredGroup {
   /** The group's pinned message (WISP 400 § Pinned message): the latest pin; `id` "" once unpinned. */
   pin?: StoredPin;
   /**
-   * My highest reaction number in this group, as a 1:1 chat keeps it (`StoredLink.reactionsLast`; a private group's
+   * My highest reaction number in this group, as a 1:1 chat keeps it (`StoredLink.reactionsLast`; the group's
    * `GroupLight`): the first reaction of a run reads no history for it. Absent on a group from before it was kept: read
    * from the history once, then kept.
    */
@@ -425,7 +425,8 @@ export interface GroupLive {
  * `large`: the members noted in `StoredGroup.large` since the record was written, which the record's are added to.
  * `relayEdits`: the state's (`GroupState.relayEdits`); absent in rows from before it was kept here, whose record holds
  * them. `of`: what the record held of them when the row was written (a hash); a record that holds something else now
- * was written by an app from before since, and counts. Absent in rows from before it.
+ * was written by an app from before since, and counts. Absent in rows from before it. A community's too, for a
+ * reaction, a pin or a quote resolved (its deletions for everyone write its record): always with `of`.
  */
 export interface GroupLight {
   pin?: StoredPin;
@@ -624,6 +625,11 @@ export interface GroupView {
    * member key, so their earlier messages still say who wrote them. Absent when there are none.
    */
   formerNames?: Record<string, string>;
+  /**
+   * While I am in the group: how many messages I deleted for everyone no member (or hub) took yet (nobody online, say).
+   * Leaving or deleting the group drops them, and the members keep those messages. Absent for none.
+   */
+  removalsPending?: number;
 }
 
 /** A member typing in a group: `kind` when it is not plain typing, and a bot's status line, sanitized as in a 1:1 chat. */

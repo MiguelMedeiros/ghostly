@@ -48,8 +48,3 @@ export function isPlsMarketListingVerified(listing: PlsMarketListingFrame): bool
   }
   return true;
 }
-
-/** Test hook: forgets every cached result. */
-export function forgetPlsMarketVerified(): void {
-  verifiedKeys.clear();
-}

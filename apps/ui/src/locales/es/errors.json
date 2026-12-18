@@ -721,6 +721,9 @@
     "offlineFirst": "Estás sin conexión: conéctate primero",
     "offlineRecheck": "Estás sin conexión: conéctate para comprobarla de nuevo",
     "oidcCannotFinish": "Este proveedor no puede completar el inicio de sesión aquí",
+    "oidcClockFast": "El reloj de este dispositivo va adelantado unos {{off}}",
+    "oidcClockNext": "Pon bien su fecha y hora y vuelve a iniciar sesión.",
+    "oidcClockSlow": "El reloj de este dispositivo va atrasado unos {{off}}",
     "oidcKeys": "No se pudieron leer las claves del proveedor de inicio de sesión",
     "oidcNotSetUp": "Este proveedor no está configurado en esta versión de Ghostly",
     "oidcNotSetUpNext": "Elige otro proveedor.",
@@ -923,6 +926,7 @@
     "noneAnswered": "Los relays no respondieron",
     "noneAnsweredNext": "Revisa tu conexión y vuelve a intentarlo.",
     "notAddress": "No es una dirección de relay: {{address}}",
+    "pkarrAtMost": "Usa como máximo {{max}} relays Pkarr",
     "useHttps": "Usa https:// en la dirección del relay: {{address}}",
     "useShorter": "Usa una dirección de relay más corta: {{address}}",
     "useWss": "Usa wss:// en la dirección del relay"

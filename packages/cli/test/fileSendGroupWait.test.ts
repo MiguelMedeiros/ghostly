@@ -94,10 +94,19 @@ describe("a one-shot file send to a group", () => {
     expect(answer.note).toBe("No member's edge took it yet: it goes with this profile's next command, or keep it online with `ghostly daemon --detach`");
   });
 
-  it("a group with nobody else in it: sent false and no note", async () => {
-    const { ctx } = contextFor(0, { ...group, id: "g2", members: [{ key: "pme", me: true }] } as unknown as GroupView);
-    const answer = await callApi(ctx, "file.send", { chat: "group:g2", path: file("alone.bin"), wait: "none" }) as Record<string, unknown>;
-    expect(answer).toMatchObject({ sent: false, edges: 0 });
+  // It answered `sent: false` and nothing more, where `group send` and the group's other writes say nobody gets them.
+  it("a group with nobody else in it: sent false, and a note that nobody gets the file", async () => {
+    const note = "Nobody else is in this group: nobody gets this file, not even someone who joins later";
+    for (const [mode, wait] of [["one-shot", "none"], ["one-shot", "sent"], ["daemon", "none"]] as const) {
+      const { ctx } = contextFor(0, { ...group, id: "g2", members: [{ key: "pme", me: true }] } as unknown as GroupView);
+      const answer = await callApi({ ...ctx, mode }, "file.send", { chat: "group:g2", path: file(`alone-${mode}-${wait}.bin`), wait, timeout: 1 }) as Record<string, unknown>;
+      expect(answer, `${mode} --wait ${wait}`).toMatchObject({ sent: false, edges: 0, note });
+    }
+  });
+
+  it("a group with another member: no note through a daemon", async () => {
+    const { ctx } = contextFor(0);
+    const answer = await callApi({ ...ctx, mode: "daemon" }, "file.send", { chat: "group:g1", path: file("crew.bin"), wait: "none" }) as Record<string, unknown>;
     expect(answer).not.toHaveProperty("note");
   });
 });

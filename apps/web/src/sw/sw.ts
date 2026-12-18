@@ -13,7 +13,7 @@
  *   page and caches nothing, and only shows wake-ups (WISP 401 § Wake-up push). A scope per profile gives each
  *   profile a push subscription of its own, so contacts of two profiles cannot tell they share a browser.
  */
-import { CACHE_PREFIX, SHARED_ROUTE, assetAnswer, carriedOver, classify, installList, precacheMode, pushNotice, pushScopeProfile, quietWakeNotice, quietWakeTag, readShare, readShareBody, TOO_LARGE_SHARE, type SharedItem } from "./policy";
+import { CACHE_PREFIX, SHARED_ROUTE, assetAnswer, carriedOver, classify, installList, languageFiles, precacheMode, pushNotice, pushScopeProfile, quietWakeNotice, quietWakeTag, readShare, readShareBody, TOO_LARGE_SHARE, type SharedItem } from "./policy";
 import { readWakeEntry, readWakeText, type WakeText } from "./wakeStore";
 import { readPushDeviceView } from "./deviceState";
 import { deviceNoticeWords } from "./deviceWords";
@@ -115,6 +115,20 @@ async function carryOver(cache: Cache, paths: readonly string[], held: ReadonlyM
     }
   }));
   return done.filter((path): path is string => path !== null);
+}
+
+/**
+ * Keeps in this build's cache those of `paths` it does not hold yet: the files of the language a page reads in
+ * (`keep-language`). One that cannot be fetched now (offline, gone) is left out; the page says it again at its next start.
+ */
+async function keepLanguage(paths: readonly string[]): Promise<void> {
+  if (!paths.length) return;
+  const cache = await caches.open(CACHE);
+  await Promise.all(paths.map(async (path) => {
+    try {
+      if (!(await cache.match(path))) await cache.add(new Request(path, { cache: precacheMode(path) }));
+    } catch { /* left for the next start */ }
+  }));
 }
 
 async function fromCache(key: string, request: Request): Promise<Response> {
@@ -325,6 +339,11 @@ worker.addEventListener("message", (event) => {
   const message = event.data as ToWorker | null;
   if (!message || typeof message !== "object") return;
   if (message.type === "skip-waiting") { void worker.skipWaiting(); return; }
+  if (message.type === "keep-language") {
+    if (PUSH_PROFILE !== null) return;
+    event.waitUntil(keepLanguage(languageFiles(__SW_LANGUAGES__, message.language)));
+    return;
+  }
   if (message.type === "open-notification") {
     if (PUSH_PROFILE === null || typeof message.tag !== "string") return;
     event.waitUntil(worker.registration.getNotifications({ tag: message.tag }).then(([shown]) => (shown ? openFrom(shown) : undefined)));

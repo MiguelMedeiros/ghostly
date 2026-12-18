@@ -383,7 +383,7 @@ export const DEPARTED_KEY = "departedAtStop";
 /** A group's small row in the settings store (`GroupLive`, `engine/groupRows.ts`): the profile's too. */
 export const groupLiveKey = (groupId: string): string => `groupLive:${groupId}`;
 export const GROUP_LIVE_RANGE = (): IDBKeyRange => IDBKeyRange.bound(groupLiveKey(""), `${groupLiveKey("")}￿`);
-/** A private group's pin and deletions for everyone, while its record is behind on them (`GroupLight`): the profile's too. */
+/** A group's pin, reaction line and (a private group's) deletions for everyone, while its record is behind on them (`GroupLight`): the profile's too. */
 export const groupLightKey = (groupId: string): string => `groupLight:${groupId}`;
 export const GROUP_LIGHT_RANGE = (): IDBKeyRange => IDBKeyRange.bound(groupLightKey(""), `${groupLightKey("")}￿`);
 /** A community's counter, ahead of its record after a fleeting frame (`CommunitySeq`): the profile's too. */
