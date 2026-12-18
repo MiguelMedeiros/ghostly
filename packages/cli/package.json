@@ -57,15 +57,15 @@
     "b4a": "1.9.0",
     "bittorrent-dht": "11.0.12",
     "ethers": "6.17.0",
-    "eventsource": "^5.1.4",
-    "fake-indexeddb": "6.2.8",
+    "eventsource": "^5.1.7",
+    "fake-indexeddb": "6.2.9",
     "hyperdht": "6.36.0",
     "mpg123-decoder": "1.0.3",
-    "node-datachannel": "^0.33.6",
-    "nostr-tools": "2.26.0",
+    "node-datachannel": "^0.33.7",
+    "nostr-tools": "2.26.1",
     "opus-decoder": "0.7.12",
     "opusscript": "0.1.1",
-    "ws": "8.23.0"
+    "ws": "8.23.2"
   },
   "devDependencies": {
     "@ghostly/browser": "*",
@@ -75,6 +75,6 @@
     "openpgp": "6.3.2",
     "typescript": "^5.9.3",
     "vite": "^8.3.7",
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.2"
   }
 }
