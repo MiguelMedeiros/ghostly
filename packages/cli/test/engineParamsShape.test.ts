@@ -28,7 +28,8 @@ describe("engine params that are no object", { timeout: 120_000 }, () => {
 
   it("an object, or none, goes on to the call", async () => {
     const dir = home("engine-params");
-    expect(error(await ghostly(["--home", dir, "engine", "getMessages", "{}"]), "bad_request", 1).message).toContain("getMessages takes { linkId }");
+    // Past the object check, an object the call cannot run with is the command line's to refuse too (usage, exit 2).
+    expect(error(await ghostly(["--home", dir, "engine", "getMessages", "{}"]), "usage", 2).message).toContain("getMessages takes { linkId }");
     expect((await ghostly(["--home", dir, "engine", "getState", " "])).code).toBe(0);
   });
 });
