@@ -593,6 +593,28 @@ function keptOf(all: ReadonlyMap<string, unknown[]>, ref: string, checked: AppRe
 }
 
 /**
+ * A store index's listings of this app, in the index's order. A store lists up to 4096 apps (`APP_STORE_LIMITS.apps`),
+ * almost all of them ones the person did not install, and the Apps list, the update check and an install look up each
+ * installed app in every store: the listings are gone through once per index, not once per app. An index is never
+ * changed in place (a new one is a new list).
+ */
+function listingsOf(index: AppStoreIndex | undefined, ref: string): readonly AppListing[] {
+  if (!index) return [];
+  let byRef = listingsByRef.get(index.apps);
+  if (!byRef) {
+    listingsByRef.set(index.apps, byRef = new Map());
+    for (const listing of index.apps) {
+      const same = byRef.get(listing.ref);
+      if (same) same.push(listing);
+      else byRef.set(listing.ref, [listing]);
+    }
+  }
+  return byRef.get(ref) ?? [];
+}
+
+const listingsByRef = new WeakMap<readonly AppListing[], Map<string, AppListing[]>>();
+
+/**
  * Queues, on the settings store of an open transaction, these revocations of each app (by reference) kept with the others
  * (each once): one read and one write for them all, as two calls in one transaction would each read the value before
  * either wrote, and the second would drop the first's. The ones added go last, kept already or not: past
@@ -1431,7 +1453,7 @@ export class Apps {
    * listing may have moved on to a newer version the app has not taken yet; it took that store's listed digest.
    */
   private listedBy(version: { ref: string; digest: string }, stores: AddedAppStore[], pin?: string): AppListedBy[] {
-    return stores.filter((s) => s.index?.apps.some((a) => a.ref === version.ref && (a.digest === version.digest || s.key === pin)))
+    return stores.filter((s) => listingsOf(s.index, version.ref).some((a) => a.digest === version.digest || s.key === pin))
       .map((s) => ({ key: s.key, name: s.index!.name, kind: s.index!.kind }));
   }
 
@@ -2156,7 +2178,7 @@ export class Apps {
       refusePrivateLink(source.url);
     } else if ("store" in source) {
       const s = await this.storeRecord(source.store);
-      const listing = s && !s.removed ? s.index?.apps.find((a) => a.ref === source.ref) : undefined;
+      const listing = s && !s.removed ? listingsOf(s.index, source.ref)[0] : undefined;
       if (!listing) fail("not-listed", "This store does not list this app");
       urls = listingUrls(listing.urls);
       expect ={ ref: listing.ref, sequence: listing.sequence, digest: listing.digest, exact: true };
@@ -2502,7 +2524,7 @@ export class Apps {
 
   /** An app's listing in the store its updates come from (`InstalledApp.store`), while that store is the person's. */
   private pinnedListing(app: InstalledApp, stores: AddedAppStore[]): AppListing | undefined {
-    return app.store === undefined ? undefined : stores.find((s) => s.key === app.store)?.index?.apps.find((a) => a.ref === app.ref);
+    return app.store === undefined ? undefined : listingsOf(stores.find((s) => s.key === app.store)?.index, app.ref)[0];
   }
 
   /**
@@ -2637,7 +2659,7 @@ export class Apps {
     const views = this.storeViews(stores);
     for (const s of stores) {
       if (pinned !== undefined && s.key !== pinned) continue;
-      const listing = s.index?.apps.find((a) => a.ref === app.ref);
+      const listing = listingsOf(s.index, app.ref)[0];
       if (!listing || !newer(listing)) continue;
       const numberHeld = listing.sequence === app.sequence || listing.sequence === app.pending?.sequence;
       if (pinned !== undefined && !numberHeld && this.runStatus(listing, views).status !== "ok") continue;
@@ -2869,7 +2891,7 @@ export class Apps {
     const urls = [app.from];
     for (const s of stores) {
       if (app.store !== undefined && s.key !== app.store) continue;
-      for (const listing of s.index?.apps ?? []) if (listing.ref === app.ref && listing.digest === app.digest) urls.push(...listingUrls(listing.urls));
+      for (const listing of listingsOf(s.index, app.ref)) if (listing.digest === app.digest) urls.push(...listingUrls(listing.urls));
     }
     if (app.store === undefined) urls.push(...(app.manifest.sources ?? []));
     for (const url of new Set(urls.filter(isAppFetchUrl))) {
