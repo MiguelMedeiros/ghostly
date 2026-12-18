@@ -168,7 +168,8 @@ export class BdkOnchain implements OnchainProvider {
   private reserved: Reservation[];
   private changeset?: ChangeSet;
   private syncing?: Promise<void>;
-  private syncedAt = 0;
+  /** On the monotonic clock: a device clock set back or forward never skips a sync nor repeats one. */
+  private syncedAt = -Infinity;
   private writes: Promise<void> = Promise.resolve();
   private closed = false;
 
@@ -237,7 +238,7 @@ export class BdkOnchain implements OnchainProvider {
   /** Reads the chain: a full scan the first time (a restored phrase may have history), then what it revealed. */
   sync(force = false): Promise<void> {
     if (this.closed) return Promise.reject(new Error("This wallet is closed"));
-    if (!force && Date.now() - this.syncedAt < 3_000) return Promise.resolve();
+    if (!force && performance.now() - this.syncedAt < 3_000) return Promise.resolve();
     return this.syncing ??= (async () => {
       const read = () => {
         const work = this.scanned
@@ -259,7 +260,7 @@ export class BdkOnchain implements OnchainProvider {
       if (this.closed || !update) return;
       this.wallet.apply_update(update);
       this.scanned = true;
-      this.syncedAt = Date.now();
+      this.syncedAt = performance.now();
       this.persist();
     })().catch((error) => { throw Object.assign(new Error(`Could not sync from Esplora: ${message(error)}`), { cause: error }); }).finally(() => { this.syncing = undefined; });
   }
