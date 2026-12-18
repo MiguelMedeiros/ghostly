@@ -502,7 +502,7 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
   // with a white ring inside to stay apart from it (in the small window the two are the same size).
   const overPicture = !!presenter;
   const plainLook = overPicture ? "bg-black/70 text-white hover:bg-black/80" : `${CALL_BUTTON} hover:bg-border-bright`;
-  const turnedOff = overPicture ? "bg-danger-fill text-white ring-2 ring-inset ring-white" : "bg-danger/30 text-danger";
+  const turnedOff = overPicture ? "bg-danger-fill text-white ring-2 ring-inset ring-white forced-colors:border forced-colors:border-[color:ButtonText]" : "bg-danger/30 text-danger";
   const screenLabel = held?.screen ? t("calls.group.offByAdmin") : local.screen ? t("calls.stopSharing") : t("calls.shareScreen");
   return createPortal(
     <div
