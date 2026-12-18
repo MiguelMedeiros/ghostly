@@ -25,6 +25,7 @@ import { LimitedStartGate, useLimited } from "./components/devices/LimitedStart"
 import { useDeviceGate } from "./hooks/useDeviceGate";
 import { useViewportHeight } from "./hooks/useViewportHeight";
 import { JoinHost } from "./components/devices/JoinHost";
+import { AddDeviceHost } from "./components/devices/AddDeviceHost";
 import { isDeviceCode, offerDeviceLink, readDeviceLink, takeDeviceLinkFromAddress } from "./lib/devices";
 import { INVITE_REFUSAL_MESSAGE, chatPath, chatRouteSession, classifyInvite, decodePart, inviteRouteCode, protocolLinkCode, readInvite, undoubledRoute } from "./lib/url";
 import { onJoinNotice, showJoinNotice, type JoinNoticeDetail } from "./lib/joinNotice";
@@ -254,7 +255,7 @@ function ClosableTopNotice({ problem, testId, onClose }: { problem: Problem; tes
       className="top-notice flex cursor-pointer items-start gap-2 rounded-lg border border-border bg-panel-header py-2 ps-4 pe-2 shadow-xl">
       <Notice problem={problem} testId={testId} className="min-w-0 text-sm" />
       <button type="button" data-testid={`${testId}-close`} onClick={() => close.current()} aria-label={t("common.close")}
-        className="-my-1 h-8 w-8 shrink-0 cursor-pointer rounded-md text-lg leading-none text-text-secondary hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">×</button>
+        className="tap-target -my-1 h-8 w-8 shrink-0 cursor-pointer rounded-md text-lg leading-none text-text-secondary hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">×</button>
     </div>
   );
 }
@@ -514,6 +515,9 @@ export function Root() {
                   <LimitedStartGate>
                   <AttentionFeedback />
                   <NameStep />
+                  {/* Add a device, opened on Profile: outside the routes, so a move to another page while it runs (a
+                      notification's chat, a call answered) does not end the pairing. */}
+                  <AddDeviceHost />
                   {/* A new route says in ROUTE_RETURNS (lib/profiles.ts) whether a profile left on it reopens there. */}
                   <Routes>
                     <Route path="*" element={<NoPage />} />

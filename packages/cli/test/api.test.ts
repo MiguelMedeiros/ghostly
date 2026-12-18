@@ -696,6 +696,39 @@ describe("chats", () => {
     expect(await callApi(ctx, "group.send", { group: "Crew", text: "hi" })).not.toHaveProperty("note");
   });
 
+  // The same group's other writes answered `sent: false, edges: 0` at once and said nothing more.
+  it("a reaction, edit, pin, removal or forward in a private group with nobody else in it says nobody gets it too", async () => {
+    const alone = { ...group, profile: "mesh", members: [group.members[0]] } as GroupView;
+    let seq = 0;
+    const node = {
+      chatView: chatViewOf, groupView: groupViewOf, getState: () => ({ links: [], groups: [alone] }), groupTaken: () => 0, setGroupTyping: vi.fn(),
+      getMessage: async (linkId: string, id: string) => ({ ...msg(id, 5, { sender: "me" }), linkId, ...(seq ? { edit: { seq, at: 1, history: [] } } : {}) }),
+      react: vi.fn(async () => ({ error: null, n: 1 })),
+      editMessage: vi.fn(async () => { seq++; return { error: null, messageId: "mekey:0:0" }; }),
+      pinMessage: vi.fn(async () => ({ error: null, n: 1 })),
+      removeMessage: vi.fn(async () => ({ error: null, e: 1 })),
+      forwardMessages: vi.fn(async () => ({ results: [{ messageIds: ["mekey:0:1"], sent: [], error: null }] })),
+    };
+    const ctx = { runtime: { server: { node } }, mode: "one-shot" } as unknown as ApiContext;
+    const nobody = (what: string) => `Nobody else is in this group: nobody gets ${what}, not even someone who joins later`;
+    const calls: [string, Record<string, unknown>, string][] = [
+      ["group.react", { group: "Crew", message: "mekey:0:0", emoji: "👍" }, "this reaction"],
+      ["group.edit", { group: "Crew", message: "mekey:0:0", text: "new", wait: "sent" }, "this edit"],
+      ["chat.pin", { chat: "Crew", message: "mekey:0:0" }, "this pin"],
+      ["chat.pin", { chat: "Crew", remove: true }, "this unpin"],
+      ["chat.delete", { chat: "Crew", message: "mekey:0:0", everyone: true }, "this removal"],
+    ];
+    for (const [method, params, what] of calls) {
+      await expect(callApi(ctx, method, { ...params, timeout: 1 })).resolves.toMatchObject({ sent: false, edges: 0, note: nobody(what) });
+    }
+    expect(await callApi(ctx, "chat.forward", { chat: "Crew", messages: ["mekey:0:0"], to: ["Crew"], wait: "sent", timeout: 1 }))
+      .toMatchObject({ results: [{ kind: "group", edges: 0, note: nobody("this message") }] });
+    // Another member: no note.
+    Object.assign(node, { getState: () => ({ links: [], groups: [{ ...alone, members: group.members }] }) });
+    for (const [method, params] of calls) expect(await callApi(ctx, method, { ...params, wait: "none" })).not.toHaveProperty("note");
+    expect((await callApi(ctx, "chat.forward", { chat: "Crew", messages: ["mekey:0:0"], to: ["Crew"], wait: "none" }) as { results: object[] }).results[0]).not.toHaveProperty("note");
+  });
+
   it("typing tells the engine this side writes, or stopped, and says whether the chat is live", async () => {
     const { ctx, node } = fake();
     expect(await callApi(ctx, "chat.typing", { chat: "Alice" })).toEqual({ chat: "chat-one", typing: true, kind: "typing", live: false, sendTyping: true });
@@ -1794,6 +1827,10 @@ describe("settings", () => {
     // A usable one next to a bad one: the engine kept the usable one and dropped the rest unsaid (exit 0), while
     // irohRelays and the app's Settings refuse the list. A blank entry is no relay, as a blank line in the app.
     await expect(callApi(ctx, "settings.set", { relays: ["https://relay.example.org", "garbage"] })).rejects.toMatchObject({ code: "bad_request", message: "relays: not a relay address: garbage" });
+    expect(node.updateSettings).not.toHaveBeenCalled();
+    // One with a user and password in it: the engine kept it without them, unsaid (exit 0), so a relay that needs them
+    // was asked without them. Refused as the app's Settings refuses it, and named without them.
+    await expect(callApi(ctx, "settings.set", { relays: ["https://relay.example.org", "https://alice:s3cret@relay.lan"] })).rejects.toMatchObject({ code: "bad_request", message: "relays: leave the user and password out of the address: https://relay.lan" });
     expect(node.updateSettings).not.toHaveBeenCalled();
     await callApi(ctx, "settings.set", { relays: ["https://relay.example.org", " "] });
     expect(node.updateSettings).toHaveBeenLastCalledWith({ settings: { relays: ["https://relay.example.org", " "] } });

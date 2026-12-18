@@ -3,7 +3,7 @@ import { englishSay, type IdentityProofProvider, type IdentityPlatform, type Red
 import { getBrowserHost, type OidcHost } from "../../host";
 import { audiences, isConfigured, oidcProviders, providerForIssuer, type OidcProvider, type OidcReveal } from "../oidc/providers";
 import { signInForProof } from "../oidc/flow";
-import { MAX_ID_TOKEN_LENGTH, verifyIdToken } from "../oidc/verify";
+import { MAX_ID_TOKEN_LENGTH, OidcTimeError, verifyIdToken } from "../oidc/verify";
 import { JwksCache, sharedJwksCache } from "../oidc/jwks";
 import { oidcDisplaySource } from "../displaySource";
 
@@ -29,6 +29,17 @@ function currentHost(): OidcHost | undefined {
 }
 
 const hostOf = (issuer: string) => { try { return new URL(issuer).host; } catch { return issuer; } };
+
+/**
+ * How far this device's clock is from the provider's, in words, when it is further than a proof's clocks may be apart:
+ * `seconds` is this device's time minus the provider's (ahead when positive). Undefined within that.
+ */
+function clockOff(seconds: number): string | undefined {
+  if (!(Math.abs(seconds) > IDENTITY_CLOCK_SKEW)) return undefined;
+  const minutes = Math.round(Math.abs(seconds) / 60);
+  const amount = minutes < 120 ? `${minutes} minutes` : minutes < 48 * 60 ? `${Math.round(minutes / 60)} hours` : `${Math.round(minutes / 1440)} days`;
+  return `This device's clock is about ${amount} ${seconds > 0 ? "fast" : "slow"}. Set its date and time right, then sign in again.`;
+}
 
 export interface OidcIdentityOptions {
   /** The OIDC providers this build knows (tests pass configured ones). */
@@ -109,6 +120,12 @@ export function createOidcIdentityProvider(options: OidcIdentityOptions = {}): I
         provider, nonce: statement.id, now: ctx.now, jwks: options.jwks ?? sharedJwksCache,
         fetch: async (url, { maxBytes }) => { const r = await ctx.fetch(url, { maxBytes, signal: ctx.signal }); return { status: r.status, text: r.text }; },
         issuedWithin: [statement.binding.issuedAt - IDENTITY_CLOCK_SKEW, statement.binding.issuedAt + SIGN_IN_WINDOW],
+      }).catch((e: unknown) => {
+        // The person's own check runs right after they signed in, and the provider dated that sign-in on its own clock:
+        // one refused for its time and that far from this device's clock says the clock is off, not the sign-in. The
+        // windows stay as they are; only the words change. A contact's check compares two other clocks: words as before.
+        const off = ctx.own && e instanceof OidcTimeError ? clockOff(ctx.now - e.issuedAt) : undefined;
+        throw off ? new Error(off) : e;
       });
       if (!SUB.test(id.subject)) throw new Error("The provider’s account identifier cannot be shown");
       const attester = hostOf(provider.issuer);
