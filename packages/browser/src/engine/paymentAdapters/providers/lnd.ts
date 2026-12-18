@@ -208,11 +208,13 @@ export class LndLightning implements LightningProvider {
 
   async invoiceStatus(invoice: LightningInvoice): Promise<InvoiceStatus> {
     if (!/^[0-9a-f]{64}$/.test(invoice.paymentHash)) throw new Error("Not a payment hash");
-    const found = await this.call<{ state?: string; amt_paid_sat?: string; creation_date?: string; expiry?: string }>("GET", `/v1/invoice/${invoice.paymentHash}`);
+    const found = await this.call<{ state?: string; amt_paid_sat?: string }>("GET", `/v1/invoice/${invoice.paymentHash}`);
     if (found.state === "SETTLED") return { state: "paid", amount: sats(found.amt_paid_sat) };
+    // LND cancels an invoice itself once its expiry passes on the node's own clock: CANCELED is the node's word that
+    // it is over, and OPEN (or ACCEPTED) that it is not, whatever this device's clock reads. Read against a device
+    // clock that ran ahead, an open invoice was called expired, and a payment inside its real hour was never seen.
     if (found.state === "CANCELED") return { state: "expired" };
-    const expiresAt = found.creation_date && found.expiry ? (Number(found.creation_date) + Number(found.expiry)) * 1000 : invoice.expiresAt;
-    return { state: expiresAt < Date.now() ? "expired" : "open" };
+    return { state: "open" };
   }
 
   /**

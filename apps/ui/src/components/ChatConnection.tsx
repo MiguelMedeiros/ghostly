@@ -319,6 +319,9 @@ export function ChatConnection({ peerKey, contact: shownName, paired = true, myK
     try { await engine.call("connect", { linkId }); } catch (e) { if (dial.current === round) setError(said(e)); }
     finally { if (dial.current === round) { dialingRef.current = false; setDialing(false); } }
   }
+  // A press on the header dials instead of opening the panel: its name and tooltip say so before the press. They said
+  // "Connection options: Waiting for contact", and a screen reader's press opened nothing.
+  const pressReconnects = !menuOpen && canReconnect && !activeDial && !dialedFromHeader && !error;
   const tryHeaderReconnect = () => {
     if (root.current?.open || !canReconnect || activeDial || dialingRef.current || dialedFromHeader || error || !link) return false;
     setDialedFromHeader(true);
@@ -377,7 +380,7 @@ export function ChatConnection({ peerKey, contact: shownName, paired = true, myK
     }} onKeyUp={e => {
       if (e.target === e.currentTarget && e.key === " ") e.preventDefault();
     }} data-testid={`${testIdPrefix}connection-options`} data-state={kind} data-transport={liveOn ?? (holding ? "hold" : undefined)} data-relayed={liveOn && link?.transportRelayed ? "" : undefined}
-      data-pairing={stage} data-status={status} data-reconnecting={dialing || undefined} data-busy={glyph || connecting || retrying || dialing || undefined} aria-label={t("connection.panel.titleWith", { label: shownLabel })} aria-describedby={`${id}-tip`}
+      data-pairing={stage} data-status={status} data-reconnecting={dialing || undefined} data-busy={glyph || connecting || retrying || dialing || undefined} aria-label={t(pressReconnects ? "connection.panel.reconnectWith" : "connection.panel.titleWith", { label: shownLabel })} aria-describedby={`${id}-tip`}
       onPointerEnter={e => { if (e.pointerType !== "touch") setTip(true); }} onPointerLeave={() => setTip(false)}
       onFocus={e => { if (e.currentTarget.matches(":focus-visible")) setTip(true); }} onBlur={() => setTip(false)}
       className={`relative flex cursor-pointer list-none items-center justify-center rounded-full transition-colors ${phone ? "h-[44px] w-[44px]" : "p-2 touch:h-[44px] touch:w-[44px] touch:p-0"} hover:bg-surface-hover [&::-webkit-details-marker]:hidden ${focus} ${kind === "failure" ? "text-danger" : kind === "offline" ? "text-text-muted hover:text-accent" : "text-text-secondary hover:text-accent"}`}>
@@ -508,6 +511,7 @@ export function ChatConnection({ peerKey, contact: shownName, paired = true, myK
     {onDhtWhy && <span className="mt-0.5 block text-text-secondary">{onDhtWhy}</span>}
     {problem && problem.title !== shownLabel && <span className={`mt-0.5 block break-words ${failing ? "text-danger" : "text-text-secondary"}`}>{problem.title}</span>}
     {pairingReason && !failure && <span className="mt-0.5 block break-words text-danger">{pairingReason}</span>}
+    {pressReconnects && <span data-testid="connection-tooltip-press" className="mt-0.5 block text-text-secondary">{t("connection.panel.pressToReconnect")}</span>}
   </span>
   {/* Off, not emptied, while the scene speaks: the scene going away then says nothing new. A failure the scene does not
       tell (the relays, the connection, offline) is still said here. */}

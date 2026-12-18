@@ -29,6 +29,8 @@ function fakeMint() {
   const pending = new Set<string>();
   const quotes = new Map<string, { amount: number; state: string }>();
   const melts = new Map<string, { request: string; amount: number; fee_reserve: number; state: string; expiry: number }>();
+  /** The invoice of every melt the mint took (paid or left pending): one per payment made. */
+  const paidTo: string[] = [];
   /** `melt`: what the mint does with a melt. `down`: paths whose fetch fails, as a mint that is not there. */
   const cfg = { melt: "pay" as "pay" | "pending" | "fail", down: [] as string[] };
   const Y = (secret: string) => hashToCurve(new TextEncoder().encode(secret)).toHex(true);
@@ -75,6 +77,7 @@ function fakeMint() {
       if (cfg.melt === "fail") return refuse(20000, "Lightning payment failed");
       for (const p of inputs) (cfg.melt === "pending" ? pending : spent).add(Y(p.secret));
       m.state = cfg.melt === "pending" ? "PENDING" : "PAID";
+      paidTo.push(m.request);
       return meltAnswer(String(body.quote));
     }
     if (path === "/v1/swap") {
@@ -104,7 +107,7 @@ function fakeMint() {
     if (cfg.down.some((p) => url.pathname.startsWith(p))) throw new TypeError("Failed to fetch");
     return respond(url.pathname, init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {});
   }));
-  return { cfg, token };
+  return { cfg, token, paidTo };
 }
 
 const invoice = (sats: number, fill: number) => fakeInvoice(sats, new Uint8Array(32).fill(fill), "", 3600);
@@ -212,8 +215,15 @@ describe("pay and wallet redeem refusals, at a fake test mint", { timeout: 60_00
     mint.cfg.melt = "pending";
     const target = invoice(10, 10);
     try {
-      expect(await callApi(ctx, "pay", { target })).toMatchObject({ amount: 10, paid: false });
-      expect(await refusal("pay", { target })).toEqual({ code: "refused", message: "This invoice is already being paid" });
+      const first = await callApi(ctx, "pay", { target }) as { setAside?: number };
+      expect(first).toMatchObject({ amount: 10, paid: false, pending: true, paymentHash: "0a".repeat(32) });
+      // The 10 sats and the 2 of fee reserve, at least, held out of the balance while the mint has not settled it.
+      expect(first.setAside).toBeGreaterThanOrEqual(12);
+      expect(await refusal("pay", { target })).toEqual({
+        code: "refused", message: "This invoice is already being paid: it is not settled yet, and is never paid twice (ghostly wallet history)",
+        details: { reason: "pending", paymentHash: "0a".repeat(32) },
+      });
+      expect(mint.paidTo.filter((request) => request === target)).toHaveLength(1);
     } finally { mint.cfg.melt = "pay"; }
   });
 

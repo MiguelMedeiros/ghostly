@@ -414,8 +414,8 @@ describe("an audio file not here yet", () => {
       },
     });
     renderApp(<>{[offered, moving, paused].map((file) => <AudioBubble key={file.id} file={file} sender="peer" peerName="Ana" />)}</>);
-    for (const id of ["audio-accept", "audio-decline", "audio-pause-transfer", "audio-resume-transfer"]) expect(screen.getByTestId(id), id).toHaveClass("max-md:min-h-11", "max-md:px-4");
-    for (const cancel of screen.getAllByTestId("audio-cancel")) expect(cancel).toHaveClass("max-md:min-h-11", "max-md:px-4");
+    for (const id of ["audio-accept", "audio-decline", "audio-pause-transfer", "audio-resume-transfer"]) expect(screen.getByTestId(id), id).toHaveClass("touch:min-h-11", "touch:px-4");
+    for (const cancel of screen.getAllByTestId("audio-cancel")) expect(cancel).toHaveClass("touch:min-h-11", "touch:px-4");
   });
 
   it("one sent from here that arrived whole, the contact checking it, has no Cancel: too late", () => {

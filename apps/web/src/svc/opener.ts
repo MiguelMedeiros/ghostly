@@ -4,7 +4,7 @@
  * from this page, where the peer runs. Closing it ends the app, its requests and its cookies.
  */
 import { GhostlyHttpError, viewerResponseHeaders, type ClientRequest, type ClientResponse } from "@ghostly/core";
-import { ANSWER_AHEAD_BYTES, ANSWER_CHUNK_BYTES, BRIDGE_OPEN_LINK, BRIDGE_PAGE, BRIDGE_PORT, BRIDGE_READY, BRIDGE_REFUSED, BRIDGE_SHOWN, HEAD_TIMEOUT_MS, MAX_RESPONSE_BYTES, SERVICE_FRAME_ALLOW, SERVICE_VIEW_CLOSE, SERVICE_VIEW_ID, closeServiceView, readRequest, serviceOrigin, type ServiceReply, type ServiceRequestMessage, type ServicesHost } from "./protocol";
+import { ANSWER_AHEAD_BYTES, ANSWER_CHUNK_BYTES, BRIDGE_OPEN_LINK, BRIDGE_PAGE, BRIDGE_PORT, BRIDGE_READY, BRIDGE_REFUSED, BRIDGE_SHOWN, HEAD_TIMEOUT_MS, MAX_RESPONSE_BYTES, SERVICE_FRAME_ALLOW, SERVICE_VIEW_CLOSE, SERVICE_VIEW_ID, closeServiceView, readRequest, serviceOrigin, type ServiceCancel, type ServiceRead, type ServiceReply, type ServiceRequestMessage, type ServicesHost } from "./protocol";
 import { SERVICE_LOCKED, callWindowOn, serviceWindowsClosedSince } from "../../../ui/src/lib/serviceWindows";
 import { appInput } from "../../../ui/src/lib/apps/open";
 import { isLocalHost } from "../../../ui/src/lib/parse/linkPreview";
@@ -198,14 +198,16 @@ function heldBytes(request: ServiceRequestMessage): number {
  * too, rather than running on their machine and holding one of the link's places. Ghostly's viewer policy and the
  * guards each page of the app runs first are the services worker's to add (`guarded` in worker.ts), as the bridge
  * registered it for Hide my IP from contacts (`workerScript`): the port this answer goes back on passes the bridge, on
- * the app's own origin, so the app's pages could answer in this page's place.
+ * the app's own origin, so the app's pages could answer in this page's place. `page`: told, for a page the app's frame
+ * asked for, what this page said in its place (null: the contact's page went).
  */
-export async function serve(port: MessagePort, data: unknown, send: ServiceSend, jar: CookieJar, words: OpenerWords, view?: AbortSignal): Promise<void> {
+export async function serve(port: MessagePort, data: unknown, send: ServiceSend, jar: CookieJar, words: OpenerWords, view?: AbortSignal, page?: (said: string | null) => void): Promise<void> {
   const request = readRequest(data);
   // Once an error went, nothing more does: the port is the worker's, and it took that as the whole answer.
   let ended = false;
   const post = (reply: ServiceReply, transfer: Transferable[] = []) => {
     if (ended) return;
+    if (request?.destination === "iframe" && (reply.type === "head" || reply.type === "error")) page?.(reply.type === "error" ? reply.text : null);
     if (reply.type === "error") {
       ended = true;
       // Said in the profile's language and direction, as the app's page reads them.
@@ -229,7 +231,7 @@ export async function serve(port: MessagePort, data: unknown, send: ServiceSend,
   const wake = () => { readOn?.(); readOn = null; };
   stop.signal.addEventListener("abort", wake);
   port.onmessage = (event) => {
-    const said = event.data as { type?: unknown; bytes?: unknown } | null;
+    const said = event.data as Partial<ServiceCancel | ServiceRead> | null;
     if (said?.type === "cancel") stop.abort();
     else if (said?.type === "read" && typeof said.bytes === "number" && said.bytes > read) { read = said.bytes; wake(); }
   };
@@ -507,6 +509,8 @@ export async function openServiceView(options: { host: ServicesHost; tag: string
   const src = `${origin}${BRIDGE_PAGE}`;
   /** Why the bridge shows no app (`BRIDGE_REFUSED`), in the profile's words: said until Try again. */
   let refused: string | null = null;
+  /** What this page said in place of the last page the bridge's frame asked for (`serve`), null once one came. */
+  let pageSaid: string | null = null;
   /** What the notice says now: null while the app is on screen. */
   let shown: string | null = null;
   /** Try again is asking the engine to reach the contact; `tried`: it did, and they were still offline after. */
@@ -652,7 +656,9 @@ export async function openServiceView(options: { host: ServicesHost; tag: string
       return;
     }
     if (message?.type === BRIDGE_REFUSED) {
-      refused = message.reason === "blocked" ? options.words.blocked : options.words.unguarded;
+      // The worker says this page's words for the frame's page in a page of its own origin (`said` in worker.ts), which
+      // the bridge cannot read and so takes for an unguarded one: they are said here instead.
+      refused = message.reason === "blocked" ? options.words.blocked : pageSaid ?? options.words.unguarded;
       present();
       return;
     }
@@ -662,10 +668,12 @@ export async function openServiceView(options: { host: ServicesHost; tag: string
     ports.clear();
     bridge.abort();
     bridge = new AbortController();
+    pageSaid = null;
     const { signal } = bridge;
     const channel = new MessageChannel();
     ports.add(channel.port1);
-    channel.port1.onmessage = (request) => { if (request.ports[0]) void serve(request.ports[0], request.data, options.send, jar, options.words, signal); };
+    const page = (said: string | null) => { if (!signal.aborted) pageSaid = said; };
+    channel.port1.onmessage = (request) => { if (request.ports[0]) void serve(request.ports[0], request.data, options.send, jar, options.words, signal, page); };
     // With Hide my IP on, the bridge runs the WebRTC guard too (the app's frame, on its origin, reaches its window), and
     // registers the services worker that guards the app's pages for it (`workerScript`). Its frame of the app is named
     // in the profile's language too, as a screen reader reaches both, but never by `label`: the app reads that name.
