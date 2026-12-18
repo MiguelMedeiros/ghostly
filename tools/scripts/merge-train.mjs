@@ -89,7 +89,10 @@
 //   token may update its branch: `queue` again once that head is green (the train takes the label off), or a squash
 //   merge by hand. Up to date with its own full CI still running, it waits in line for that run. With none that can
 //   count (its newest cancelled, or a green one not its own or planned for other files), its position comment says
-//   what starts one that does (the train never starts that run itself).
+//   what starts one that does (the train never starts that run itself). So does one into `dev` whose own files change
+//   no workflow but whose branch lacks `dev`'s last workflow change: GitHub refuses the queue app's merge of it (its
+//   diff against `dev` holds that workflow), so it leaves the line with `queue:hand-merge` before it boards, for a
+//   coordinator to update its branch.
 // - Signatures: GitHub writes and signs the commit of a squash merge, so what the train lands on `dev`, alone or in a
 //   batch, shows as Verified, with one message format ("<title> (#n)", then one "* <subject>" line per commit). The
 //   train reads each new commit back and warns when it is not verified. GitHub never signs a rebase merge, and a
@@ -167,7 +170,8 @@ export function reviewHold(comments, sha, now, priority = false) {
   let asked = NaN;
   let approved = NaN;
   for (const c of comments ?? []) {
-    if (!REVIEWERS.has(c.author_association)) continue;
+    // A GitHub review a maintainer dismissed no longer stands, whatever its body says.
+    if (!REVIEWERS.has(c.author_association) || c.state === "DISMISSED") continue;
     const first = (c.body ?? "").trimStart().split("\n", 1)[0];
     const what = REVIEW_LINE.exec(first)?.[1].toLowerCase() ?? REVIEW_STATES[c.state];
     // A GitHub review not submitted yet has no time.
@@ -788,6 +792,9 @@ const workflowText = (base, workflows) =>
       ? `A coordinator updates its branch (\`gh pr update-branch\`) and, once CI Success is green on that head, merges it (\`gh pr merge --squash\`) or adds \`queue\` again: up to date and green, it lands alone with no push`
       : `A coordinator lands it into \`${base}\` by hand, or adds \`queue\` again once the app is given that permission`
   } (the train takes \`${LABEL.handMerge}\` off).`;
+// Behind a workflow change on dev: its own files change none, but its diff against dev holds dev's newer workflow.
+const workflowBehindText = (base, commit) =>
+  `Merge train: the workflows (\`.github/workflows/\`) changed on \`${base}\` since its branch left it (last in ${commit.slice(0, 12)}), so GitHub refuses its merge by the queue app (its token has no \`workflows\` permission), and the train may not push an update of its branch either. It left the line for a coordinator (\`${LABEL.handMerge}\`): the rest of the line goes on without it. A coordinator updates its branch (\`gh pr update-branch\`) and adds \`queue\` again once CI Success is green on that head (the train takes \`${LABEL.handMerge}\` off).`;
 const pushRefusedText = (base, message) =>
   `Merge train: GitHub refused the push of its rebase onto \`${base}\` twice (${escapeMark(message)}), so it left the line: the rest of the line goes on without it. A rule on its branch or the queue app's permissions keep the app from pushing it: once that is fixed, add \`queue\` again (the train takes \`queue:failed\` off); or land it by hand into \`${base}\`.`;
 const mergeRefusedText = (base, message) =>
@@ -1820,6 +1827,18 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
       done.dropped.push(p.number);
       await leave(p, LABEL.handMerge, workflowText(base, p.workflows));
     }
+    // One whose branch lacks dev's last workflow change: its diff against dev holds that workflow, so GitHub refuses its
+    // squash merge by the queue app (403 "Resource not accessible by integration"), in a batch that went green. Every
+    // one behind such a change boarded, was refused and left as `queue:failed`, run after run. dev is linear (squash and
+    // rebase merges only): a branch that holds dev's last workflow change holds every earlier one.
+    const behindWorkflow = ready.filter((p) => !p.workflows.length && !gone.has(p.number));
+    const changed = base === "dev" && behindWorkflow.length ? await gh.lastChange(await gh.branchSha(base), ".github/workflows") : null;
+    for (const p of changed ? behindWorkflow : []) {
+      if ((await gh.behindBy(changed, p.sha)) === 0) continue;
+      say(`HAND-MERGE #${p.number} (behind a workflow change on \`${base}\`, which this token may not merge)`);
+      done.dropped.push(p.number);
+      await leave(p, LABEL.handMerge, workflowBehindText(base, changed));
+    }
   }
   /** The next batch waiting for company (`holdBatch`), or null. */
   let holding = null;
@@ -2226,6 +2245,8 @@ export function restLayer(token, repo, { budget = 100, wait = (ms) => new Promis
     },
     /** How many commits of `baseSha` the commit `headSha` lacks: 0 when it already holds them. */
     behindBy: async (baseSha, headSha) => (await must("GET", `/compare/${baseSha}...${headSha}?per_page=1`)).behind_by,
+    /** The newest commit in the history of `sha` that changed something under `path`, or null when none did. */
+    lastChange: async (sha, path) => (await must("GET", `/commits?sha=${sha}&path=${encodeURIComponent(path)}&per_page=1`))[0]?.sha ?? null,
   };
 }
 

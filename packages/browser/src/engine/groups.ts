@@ -1,5 +1,5 @@
 import {
-  GroupSession, GROUP_EDIT_FRAME, GROUP_PIN_FRAME, GROUP_REACTION_FRAME, GROUP_REACTED_FRAME, GROUP_TYPING_FRAME, readReaction, MAX_GROUP_CHAIN, parseGroupCommit, GROUP_MEMBER_CAP, LEGACY_GROUP_MEMBERS, GROUP_VERSION_LARGE, GROUP_VERSION_HUBS, GROUP_VERSION_SIGNALS, GROUP_SIGNAL_FRAME, GROUP_READ_NOTE, KNOCK_TTL_MS, MEMBER_KEY, PIN_LIMITS, ReactionWindow, createIdentity, decodeGroupEntryLink, encodeGroupEntryLink, identityFromSeedB64,
+  sinceRepeat, GroupSession, GROUP_EDIT_FRAME, GROUP_PIN_FRAME, GROUP_REACTION_FRAME, GROUP_REACTED_FRAME, GROUP_TYPING_FRAME, readReaction, MAX_GROUP_CHAIN, parseGroupCommit, GROUP_MEMBER_CAP, LEGACY_GROUP_MEMBERS, GROUP_VERSION_LARGE, GROUP_VERSION_HUBS, GROUP_VERSION_SIGNALS, GROUP_SIGNAL_FRAME, GROUP_READ_NOTE, KNOCK_TTL_MS, MEMBER_KEY, PIN_LIMITS, ReactionWindow, createIdentity, decodeGroupEntryLink, encodeGroupEntryLink, identityFromSeedB64,
   EXPECT_PEER_MS, presenceSeenAt, groupName, knockIdentity, knockRecords, mentionsMember, pinIsNewer, readPin, receivedTimestamp, mergeKnocks, readKnocks, rosterAdmin, rosterHas, verifyCommitSignature, decodeCommunityLink, commitHash,
   CatchUpAnswers, GROUP_ADMIN_OFF_ERROR, GROUP_CALL_P2P_FRAME, GROUP_LIMITS, frameBytes, meshMessageRef, type GroupMessageFrame,
   GROUP_HAVE_FRAME, GROUP_VERSION_FILES, GROUP_WANT_FRAME, GROUP_WANT_NO_FRAME, type GroupFileMeta,
@@ -227,18 +227,24 @@ export const editKey = (id: string, e: number) => `${id}#e${e}`;
 export const reactionKey = (n: number) => `#r${n}`;
 /** The key my pin (or unpin) numbered `n` goes by in `FramesTaken`: one pin per group, its number newer each time. */
 export const pinKey = (n: number) => `#p${n}`;
+/** The key my statement of a private group's metadata (its name, picture, hubs) under commit `e`, revision `r`, goes by in `FramesTaken`. */
+export const metaKey = (e: number, r: number) => `#m${e}.${r}`;
 
 /**
  * Which of my frames an edge took (handed to an open session), per group: what `ghostly group send --wait sent` waits
- * for. A message by its id, an edit by `editKey`, a reaction by `reactionKey`, a pin by `pinKey`. A group has no
+ * for. A message by its id, an edit by `editKey`, a reaction by `reactionKey`, a pin by `pinKey`, a rename (or any
+ * statement of the group's metadata) by `metaKey`: what a one-shot `group rename` waits for. A group has no
  * receipts: this is as far as the author can see.
  */
 export class FramesTaken {
   private readonly counts = new Map<string, number>();
+  /** `taken`: told of each frame taken (a removal of mine reached the group: `Groups.frameTaken`). */
+  constructor(private readonly taken?: (groupId: string, key: string) => void) {}
   add(groupId: string, key: string): void {
     const at = `${groupId}\n${key}`;
     this.counts.set(at, (this.counts.get(at) ?? 0) + 1);
     if (this.counts.size > 2048) this.counts.delete(this.counts.keys().next().value!);
+    this.taken?.(groupId, key);
   }
   count(groupId: string, key: string): number { return this.counts.get(`${groupId}\n${key}`) ?? 0; }
 }
@@ -246,7 +252,7 @@ export class FramesTaken {
 /** Where groups and their history are kept: the engine's database, or a test's memory. */
 export interface GroupStore {
   getGroups(): Promise<StoredGroup[]>;
-  /** `live`: a private group's small row too, in the same write (`null` deletes it); only with `putGroupLive`. */
+  /** `live`: a group's small row too, private or community, in the same write (`null` deletes it); only with `putGroupLive`. */
   putGroup(group: StoredGroup, live?: GroupLive | null): Promise<void>;
   deleteGroup(groupId: string): Promise<void>;
   getMessages(linkId: string): Promise<StoredMessage[]>;
@@ -262,13 +268,13 @@ export interface GroupStore {
   /** Bounded newest-back summary read (`lastMessage`, `lastPeerMessage`, `lastMentionMessage`) for boot and `unmark`. */
   getMessageSummary?(linkId: string, options?: MessageSummaryOptions): Promise<ChatMessageSummary>;
   /**
-   * The private groups' small rows (`engine/groupRows.ts`): what a message changes is written there alone. A store
+   * The groups' small rows, private and community (`engine/groupRows.ts`): what a message changes is written there alone. A store
    * without them writes the whole record at every save, as before.
    */
   getGroupLive?(): Promise<Map<string, GroupLive>>;
   putGroupLive?(groupId: string, live: GroupLive): Promise<void>;
   /**
-   * A private group's pin and deletions for everyone, while its record is behind on them (`GroupLight`); `putGroup` with
+   * A group's pin and deletions for everyone (a community's pin and reactions), while its record is behind on them (`GroupLight`); `putGroup` with
    * a small row deletes it. A store without them writes the whole record for each, as before.
    */
   getGroupLight?(): Promise<Map<string, GroupLight>>;
@@ -1165,7 +1171,7 @@ export class Groups {
   /** Community groups (`group-community/1`) live in their own engine; this class routes to it. */
   readonly communities: Communities;
   /** My messages and edits an edge of a private group took. */
-  private readonly frames = new FramesTaken();
+  private readonly frames = new FramesTaken((groupId, key) => this.frameTaken(groupId, key));
   /** Each member's messages in the order that member wrote them, though catch-up answers race (WISP 400, requirement 10). */
   private readonly authorOrder: GroupAuthorOrder;
   /** The lines of each history among the messages of their moment (`GroupLineOrder`). */
@@ -1194,18 +1200,20 @@ export class Groups {
   /** Files and voice messages in every group, private or community (WISP 503 · Group Files). */
   readonly files?: GroupFileDesk;
 
-  /** Where private groups are written: a message writes the group's small row, a commit its record too (`GroupRows`). */
+  /** Where groups are written, private or community: a message writes the group's small row, a commit its record too (`GroupRows`). */
   private readonly rows: GroupRows;
   private readonly store: GroupStore;
 
   constructor(private readonly host: GroupsHost, store: GroupStore = db, private readonly timings: EntryTimings = ENTRY_TIMINGS, communityTimings: CommunityTimings = COMMUNITY_TIMINGS, random?: () => number, hubTimings: MeshHubTimings = MESH_HUB_TIMINGS) {
     this.rows = new GroupRows(store);
     this.store = this.rows.store;
-    this.communities = new Communities(host, store, communityTimings, random);
+    this.communities = new Communities(host, this.store, communityTimings, random);
     this.hubs = new MeshHubs(host, { stored: id => this.stored.get(id), save: group => { if (this.stored.get(group.id) === group) void this.store.putGroup(group).catch(() => {}); } }, hubTimings);
     this.typings = new GroupTypings(host);
     this.meshCalls = new GroupMeshCalls(host, () => this.now());
     this.communities.calls = this.meshCalls;
+    this.communities.frameTaken = (groupId, key) => this.frameTaken(groupId, key);
+    this.communities.editCarried = (groupId, frame, key) => this.editCarried(groupId, frame, key);
     // Rows placed again: the "@"s `MentionsBack` keeps may no longer go newest first.
     const placedAgain = host.placeAgain && (async (linkId: string, ids: readonly string[]) => {
       try { await host.placeAgain!(linkId, ids); } finally { forgetMentions(this.marks, linkId.slice(MESSAGE_LINK("").length)); }
@@ -1427,7 +1435,7 @@ export class Groups {
   }
 
   views(): GroupView[] {
-    return [...this.meshViews(), ...this.communities.views()].map(view => this.pinned(view))
+    return [...this.meshViews(), ...this.communities.views()].map(view => this.withRemovals(this.pinned(view)))
       .sort((a, b) => Math.max(b.lastMessageAt, b.createdAt) - Math.max(a.lastMessageAt, a.createdAt));
   }
 
@@ -1437,7 +1445,7 @@ export class Groups {
    */
   view(groupId: string): GroupView | undefined {
     const view = this.isCommunity(groupId) ? this.communities.view(groupId) : this.meshView(this.stored.get(groupId));
-    return view && this.pinned(view);
+    return view && this.withRemovals(this.pinned(view));
   }
 
   /** Whether this profile holds the group: listed here (`view`), as it is until it is left or deleted (`historyGone`). */
@@ -1448,6 +1456,41 @@ export class Groups {
     // as it came, so the same pin said again (a catch-up) is no newer, and shown as unpinned.
     const pin = pinView(this.pinShown(view.id));
     return pin ? { ...view, pin } : view;
+  }
+
+  /** My removals no member took yet, while I am in the group: leaving or deleting the group drops them with its record. */
+  private withRemovals(view: GroupView): GroupView {
+    const pending = view.status === "active" ? this.removalsPending(view.id) : 0;
+    return pending ? { ...view, removalsPending: pending } : view;
+  }
+
+  /**
+   * How many of my removals in a group no member (or hub) took yet: not handed to the group (`Removal.pending`), or
+   * handed while no edge was open (`Removal.reached`). A removal kept before that flag counts as reached.
+   */
+  removalsPending(groupId: string): number {
+    return this.removals(groupId).filter(r => r.pending || r.reached === false).length;
+  }
+
+  /**
+   * My frame `key` was taken by an edge: a removal of mine it carries reached the group, and is no longer counted. `key`
+   * is its `editKey`, or (a community's, after a restart forgot what the frame carried) the frame's id (`Removal.frame`).
+   */
+  private frameTaken(groupId: string, key: string): void {
+    const group = this.record(groupId), removal = group?.removals?.find(r => r.reached === false && (editKey(r.id, r.e) === key || r.frame === key));
+    if (!group || !removal) return;
+    const { reached: _reached, frame: _frame, ...reached } = removal;
+    group.removals = group.removals!.map(r => r === removal ? reached : r);
+    this.saveSoon(group);
+    this.host.emit(undefined, groupId);
+  }
+
+  /** A community's edit of mine went in my frame `frame`: a removal not reached yet keeps that id, across restarts. */
+  private editCarried(groupId: string, frame: string, key: string): void {
+    const group = this.record(groupId), removal = group?.removals?.find(r => r.reached === false && editKey(r.id, r.e) === key);
+    if (!group || !removal || removal.frame === frame) return;
+    group.removals = group.removals!.map(r => r === removal ? { ...removal, frame } : r);
+    this.saveSoon(group);
   }
 
   /** Whether the group's pin names a message its author deleted for everyone (shown as unpinned: `pinned`). */
@@ -1553,6 +1596,15 @@ export class Groups {
     return this.isCommunity(groupId) ? this.communities.taken(groupId, key) : this.frames.count(groupId, key);
   }
   /**
+   * How many edges of a private group took my newest statement of its metadata (`change: "meta"`: a rename, a picture,
+   * hubs) so far. 0 while none did, when the newest is not mine, and in a community.
+   */
+  changeTaken(groupId: string, change: "meta"): number {
+    const session = this.sessions.get(groupId), meta = change === "meta" ? session?.state.meta : undefined;
+    if (!session || !meta || meta.by !== session.myKey || this.isCommunity(groupId)) return 0;
+    return this.frames.count(groupId, metaKey(meta.e, meta.r));
+  }
+  /**
    * How many edges took the new link (or the link turned off) I made for a community in this run, or null when I made
    * none. A private group's needs no edge: only the admin's app answers its link.
    */
@@ -1572,6 +1624,13 @@ export class Groups {
     if (!session) return "You are not in this group";
     const result = await session.sendEdit(edit.id, { v: edit.e, ts: edit.ts, text: edit.m, mentions: edit.k, ...(edit.sc && { card: edit.sc }), ...(edit.rm && { remove: true }) }, to);
     return "error" in result ? result.error : null;
+  }
+  /**
+   * Whether my edit of `messageId` may mention everyone: a private group's admin who was its admin when the message
+   * was sent too (`GroupSession.editMentionsEveryone`); never in a community, which has no everyone.
+   */
+  editMentionsEveryone(groupId: string, messageId: string): boolean {
+    return !this.isCommunity(groupId) && !!this.sessions.get(groupId)?.editMentionsEveryone(messageId);
   }
   /** Resolves once the community frames received so far were handed to the engine (tests). */
   communityIdle(): Promise<void> { return this.communities.idle(); }
@@ -2625,7 +2684,8 @@ export class Groups {
         // With every entry session taken, a knock read now could open nothing: its requests go to the edges. A group with
         // no room reads them all the same, to tell a knocking joiner so (`group-full`).
         const busy = (pending?.size ?? 0) >= MAX_PENDING_ENTRIES;
-        const since = now - (this.lastPoll.get(group.id) ?? 0);
+        // A read dated after now was taken before the clock went back: long ago (`sinceRepeat`), not a wait of the step.
+        const since = sinceRepeat(this.lastPoll.get(group.id) ?? 0, now);
         if (busy) continue;
         // A read the relays' budget held back is no reading: none while the hold lasts, and one as soon as it ends.
         const held = this.knocksHeldUntil.get(group.id);
@@ -2633,8 +2693,9 @@ export class Groups {
         if (now >= (this.warmUntil.get(group.id) ?? 0)) { if (since >= this.timings.pollMs || held !== undefined) quiet.push(group.id); }
         else if (since >= this.timings.warmPollMs || held !== undefined) await this.pollKnocks(group, session, now);
       }
-      if (quiet.length && now - this.lastQuietPoll >= this.timings.pollMs) {
-        const groupId = quiet.reduce((a, b) => (this.lastPoll.get(b) ?? 0) < (this.lastPoll.get(a) ?? 0) ? b : a);
+      if (quiet.length && sinceRepeat(this.lastQuietPoll, now) >= this.timings.pollMs) {
+        const ago = (id: string) => sinceRepeat(this.lastPoll.get(id) ?? 0, now);
+        const groupId = quiet.reduce((a, b) => ago(b) > ago(a) ? b : a);
         const group = this.stored.get(groupId), session = this.sessions.get(groupId);
         if (group?.entry && !group.left && session?.isAdmin) {
           this.lastQuietPoll = now;
@@ -3674,7 +3735,7 @@ export class Groups {
     const now = this.now(), down = this.downSince.get(groupId);
     const since = down?.get(key);
     down?.set(key, 0);
-    if (!since || now - since < HERE_AFTER_MS || now - (this.hereHeard.get(groupId)?.get(key) ?? -Infinity) < HERE_AFTER_MS) return;
+    if (!since || now - since < HERE_AFTER_MS || sinceRepeat(this.hereHeard.get(groupId)?.get(key) ?? -Infinity, now) < HERE_AFTER_MS) return;
     const edges = this.host.edges(groupId);
     for (const other of session.others) {
       const edge = edges.get(other);
@@ -3690,11 +3751,11 @@ export class Groups {
     let heard = this.hereHeard.get(groupId);
     if (!heard) this.hereHeard.set(groupId, (heard = new Map()));
     const now = this.now();
-    if (now - (heard.get(key) ?? -Infinity) < EXPECT_AGAIN_MS) return;
+    if (sinceRepeat(heard.get(key) ?? -Infinity, now) < EXPECT_AGAIN_MS) return;
     heard.set(key, now);
     const edge = this.host.edges(groupId).get(key);
     if (!edge || this.host.linkReady(edge)) return;
-    const acted = (this.hereActed.get(groupId) ?? []).filter(at => now - at < 60_000);
+    const acted = (this.hereActed.get(groupId) ?? []).filter(at => sinceRepeat(at, now) < 60_000);
     if (acted.length >= HERE_PER_MINUTE) return;
     this.hereActed.set(groupId, [...acted, now]);
     this.host.expectPeer?.(edge);
@@ -3723,7 +3784,7 @@ export class Groups {
       if (key === via) continue;
       // Asked lately of a member still connected (this one included): its answer is on the way.
       const prior = asked.get(key);
-      if (prior && up(prior.via) && now - prior.at < MESH_GOSSIP_MS) continue;
+      if (prior && up(prior.via) && sinceRepeat(prior.at, now) < MESH_GOSSIP_MS) continue;
       asked.set(key, { via, at: now });
       out.push(key);
     }
@@ -3753,7 +3814,7 @@ export class Groups {
     const edge = this.host.edges(groupId).get(via);
     if (!edge || !this.host.linkReady(edge)) return false;
     if ((this.host.linkWaiting?.(edge) ?? 0) > 0) return true;
-    return now - at < MESH_SYNC_HOLD_MAX_MS && now - Math.max(at, this.lastHanded.get(groupId)?.get(via) ?? 0) < MESH_SYNC_HOLD_MS;
+    return now - at < MESH_SYNC_HOLD_MAX_MS && sinceRepeat(Math.max(at, this.lastHanded.get(groupId)?.get(via) ?? 0), now) < MESH_SYNC_HOLD_MS;
   }
 
   /**
@@ -3821,7 +3882,7 @@ export class Groups {
     for (const [key, mark] of lacking) {
       if (key === via || !up(key) || !session.mayHold(via, key)) continue;
       const prior = asked.get(key);
-      if (prior && prior.via !== via && up(prior.via) && now - prior.at < MESH_GOSSIP_MS && session.mayHold(prior.via, key)) continue;
+      if (prior && prior.via !== via && up(prior.via) && sinceRepeat(prior.at, now) < MESH_GOSSIP_MS && session.mayHold(prior.via, key)) continue;
       let entry = tried.get(key);
       if (!entry || entry.mark !== mark) tried.set(key, (entry = { mark, of: new Set(), noticed: entry?.noticed, last: entry?.last }));
       if (entry.of.has(via)) continue;
@@ -3874,7 +3935,7 @@ export class Groups {
     let changed = false;
     for (const [key, mark] of lacking) {
       const entry = tried.get(key);
-      if (!entry || entry.mark !== mark || entry.at === undefined || now - entry.at < MESH_GAP_AGAIN_MS) continue;
+      if (!entry || entry.mark !== mark || entry.at === undefined || sinceRepeat(entry.at, now) < MESH_GAP_AGAIN_MS) continue;
       // A member let in since those epochs is not asked (`gapsOf`): it holds none of them.
       if (!connected.includes(key) || !connected.every(member => entry.of.has(member) || !session.mayHold(member, key))) continue;
       let gone = this.gapsGone.get(groupId);
@@ -3897,7 +3958,7 @@ export class Groups {
    * nothing on waits for the gossip turn, as before.
    */
   private gapsAgain(groupId: string, session: GroupSession, now: number, connected: readonly string[]): void {
-    if (now - (this.gapsLooked.get(groupId) ?? -Infinity) < MESH_GAP_AGAIN_MS / 2) return;
+    if (sinceRepeat(this.gapsLooked.get(groupId) ?? -Infinity, now) < MESH_GAP_AGAIN_MS / 2) return;
     this.gapsLooked.set(groupId, now);
     const lacking = session.lacking();
     let tried = this.gapsAsked.get(groupId);
@@ -3914,15 +3975,20 @@ export class Groups {
       if (!up(key)) continue;
       // The author handed on some of what I asked it for (one of a burst past its pace, kept, `GroupState.owed`): it
       // holds the rest, and is asked again, a pace's worth at a time.
-      if (own && now - own.at >= MESH_GAP_AGAIN_MS && session.filledSince(key, own.asked)) {
+      if (own && sinceRepeat(own.at, now) >= MESH_GAP_AGAIN_MS && session.filledSince(key, own.asked)) {
         entry.of.add(key);
         entry.at = now;
         entry.own = { at: now, asked: session.missOf(key) };
         try { this.host.sendOnLink(edges.get(key)!, session.syncFrame([], key)); } catch { /* it closed: the gossip turn asks it */ }
         continue;
       }
-      if (!last) { if (now - (entry.noticed ?? now) >= MESH_GAP_AGAIN_MS) fresh.set(key, mark); continue; }
-      if (now - last.at < MESH_GAP_AGAIN_MS || !up(last.via)) continue;
+      if (!last) {
+        // Noticed before the clock went back (dated after now): noticed now, so it waits `MESH_GAP_AGAIN_MS`, not the step.
+        if ((entry.noticed ?? now) > now) entry.noticed = now;
+        if (now - (entry.noticed ?? now) >= MESH_GAP_AGAIN_MS) fresh.set(key, mark);
+        continue;
+      }
+      if (sinceRepeat(last.at, now) < MESH_GAP_AGAIN_MS || !up(last.via)) continue;
       if (!session.filledSince(key, last.asked)) continue;
       // What is left is of epochs it was not in (it was let in since): another member is asked now.
       if (session.mayHold(last.via, key)) again.set(last.via, [...(again.get(last.via) ?? []), key]); else fresh.set(key, mark);
@@ -3959,7 +4025,7 @@ export class Groups {
    */
   private meshTick(now: number): void {
     this.tickNow = now;
-    const reconcile = now - this.lastReconcile >= RECONCILE_MS;
+    const reconcile = sinceRepeat(this.lastReconcile, now) >= RECONCILE_MS;
     if (reconcile) this.lastReconcile = now;
     for (const [groupId, session] of this.sessions) {
       if (session.status !== "active" || this.stored.get(groupId)?.left) continue;
@@ -3986,7 +4052,7 @@ export class Groups {
       const connected = session.others.filter(key => !down.includes(key) && told?.has(key));
       const away = session.others.filter(key => !connected.includes(key));
       this.gapsAgain(groupId, session, now, connected);
-      if (now - (this.lastGossip.get(groupId) ?? -Infinity) < MESH_GOSSIP_MS) continue;
+      if (sinceRepeat(this.lastGossip.get(groupId) ?? -Infinity, now) < MESH_GOSSIP_MS) continue;
       const edges = this.host.edges(groupId);
       if (!connected.length) continue;
       const lacking = session.lacking();
@@ -4119,6 +4185,9 @@ export class Groups {
           const id = session.messageIdOf(frame);
           this.frames.add(state.id, frame.t === GROUP_EDIT_FRAME ? editKey(id, frame.v) : id);
         }
+        // My statement of the group's name (or picture, or hubs), said when it was made or handed again to an edge whose
+        // sync holds an older one: what a one-shot `group rename` waits for, or it ends before any edge was open.
+        if (frame.t === "group-meta" && frame.by === session.myKey) this.frames.add(state.id, metaKey(frame.e, frame.r));
         return true;
       },
       message: async m => {

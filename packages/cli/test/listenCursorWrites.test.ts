@@ -41,8 +41,20 @@ describe("listen --cursor writes", () => {
     const at = ++seq;
     for (let i = 0; i < 200; i++) handle(event("app.message", { chat: "c1" }, at));
     await handle.idle();
-    expect(readFileSync(cursor, "utf8")).toBe(`${at}\n`);
+    expect(readFileSync(cursor, "utf8")).toBe(`${String(at).padStart(19, "0")}\n`);
     expect(fs.renames.length).toBe(1);
+  });
+
+  // Each handled event wrote a new file and renamed it over the cursor: on ext4 a rename over a file flushes the new
+  // file's data first, so on a busy disk each event could hold the listener for seconds. (Windows: still the rename.)
+  it.skipIf(process.platform === "win32")("renames only to make the cursor: every event handled after it is written in place", async () => {
+    const cursor = join(mkdtempSync(join(tmpdir(), "ghostly-cursor-")), "cursor");
+    const handle = eventHandler({ types: [], print: false, cursor, write: () => {} });
+    const events = Array.from({ length: 50 }, () => event("message.received", { chat: "c1" }));
+    for (const one of events) handle(one);
+    await handle.idle();
+    expect(fs.renames).toEqual([cursor]);
+    expect(readFileSync(cursor, "utf8")).toBe(`${String(events.at(-1)!.seq).padStart(19, "0")}\n`);
   });
 
   it("a stop writes the cursor past the events dropped since the last write, not one wait later", async () => {
@@ -52,6 +64,6 @@ describe("listen --cursor writes", () => {
     handle(first);
     handle(last);
     await handle.stop();
-    expect(readFileSync(cursor, "utf8")).toBe(`${last.seq}\n`);
+    expect(readFileSync(cursor, "utf8")).toBe(`${String(last.seq).padStart(19, "0")}\n`);
   });
 });

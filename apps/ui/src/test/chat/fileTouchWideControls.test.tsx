@@ -42,6 +42,30 @@ describe("a file's and a voice message's controls on a wide touch screen", () =>
     }
   });
 
+  it("an audio file's Download, Decline, Pause, Resume and Cancel are 44 px tall on any touch screen", () => {
+    const [pill] = classesWith("components/audio/AudioBubble.tsx", "text-xs px-2.5 py-0.5");
+    const [download] = classesWith("components/audio/AudioBubble.tsx", "text-xs px-3 py-1");
+    for (const button of [pill, download]) {
+      expect(button).toContain("touch:min-h-11");
+      expect(button).toContain("touch:px-4");
+      expect(button).not.toContain("max-md:");
+    }
+  });
+
+  it("a video's Download and Decline are 44 px tall on any touch screen, with no gap between them", () => {
+    const [link] = classesWith("components/video/VideoBubble.tsx", "text-xs px-2.5 py-0.5");
+    const [download] = classesWith("components/video/VideoBubble.tsx", "px-3 py-2");
+    const [decline] = classesWith("components/video/VideoBubble.tsx", "text-[12px] text-white/90 underline");
+    const [column] = classesWith("components/video/VideoBubble.tsx", "flex flex-col items-center justify-center gap-2");
+    for (const button of [link, download, decline]) {
+      expect(button).toContain("touch:min-h-11");
+      expect(button).not.toContain("max-md:");
+    }
+    // Both 44 px fit the shortest frame (96 px, less the bubble's edge) only with no gap.
+    expect(column).toContain("touch:gap-0");
+    expect(column).not.toContain("max-md:");
+  });
+
   it("the ⓘ beside a file's status takes a 44 px tap on any touch screen", () => {
     const [why] = classesWith("components/chat/RoundRetry.tsx", "inline-grid place-items-center w-4 h-4");
     // 16 px and 14 px each way: 44.

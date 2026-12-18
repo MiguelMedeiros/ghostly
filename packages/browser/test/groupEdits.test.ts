@@ -91,7 +91,29 @@ describe("GroupEdits on its own", () => {
     expect(await edits.receive("g1", bob, { id, e: 2, ts: 2, m: "🔄 Build 50%", sc: card(50) })).toBe("applied");
     await vi.advanceTimersByTimeAsync(1_000);
     expect(messages[0]).toMatchObject({ card: { progress: 50 }, edit: { seq: 2 } });
-    edits.stop();
+    await edits.stop();
+  });
+
+  it("a member's card update still waiting for its second is shown when the app stops, not lost", async () => {
+    vi.useFakeTimers();
+    const card = (status: "running" | "done") => ({ kind: "task" as const, id: "deploy", title: "Deploy", status });
+    const { edits, messages } = setup([{ ...bobs(0, "🔄 Deploy"), card: card("running") }]);
+    const id = bobs(0).id;
+    expect(await edits.receive("g1", bob, { id, e: 1, ts: 1, m: "🔄 Deploy", sc: card("running") })).toBe("applied");
+    // Taken (its session keeps it and hands no copy again), but paced: it waits for the card's second.
+    expect(await edits.receive("g1", bob, { id, e: 2, ts: 2, m: "✅ Deploy", sc: card("done") })).toBe("applied");
+    expect(messages[0]).toMatchObject({ edit: { seq: 1 } });
+    // A slow write: `stop()` resolves only once it landed, which the app's stop waits for before the database goes.
+    const host = (edits as unknown as { host: GroupEditsHost }).host, patch = host.patch;
+    host.patch = async (...args) => { await new Promise(resolve => setTimeout(resolve, 300)); return patch(...args); };
+    let stopped = false;
+    const stopping = edits.stop().then(() => { stopped = true; });
+    await vi.advanceTimersByTimeAsync(299);
+    expect(stopped).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await stopping;
+    expect(messages[0]).toMatchObject({ text: "✅ Deploy", card: { status: "done" }, edit: { seq: 2 } });
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("shows mine at once, says it to the group, and keeps what it replaces", async () => {
@@ -140,6 +162,30 @@ describe("GroupEdits on its own", () => {
     expect(await edits.edit("g1", bobs(0).id, "mine now")).toMatchObject({ missing: false });
     expect(await edits.edit("g1", mine(0).id, "   ")).toMatchObject({ missing: false });
     expect(await edits.edit("g1", "nobody:9:9", "x")).toEqual({ error: "Only your own text messages can be edited", refused: true, missing: true });
+  });
+
+  it("refuses an edit adding @everyone to a message sent before I was the admin, keeping and saying nothing; one sent as the admin keeps it", async () => {
+    const messages = [mine(0, "lunch"), mine(1, "dinner"), { ...mine(2, "@everyone go"), mentions: [{ k: "*", o: 0, l: 9 }] }];
+    const sent: GroupEdit[] = [];
+    // As the group answers it (`GroupSession.editMentionsEveryone`): message 1 was sent while I was the admin, 0 and 2 before.
+    const edits = new GroupEdits({ ...rows(messages), changed: () => {}, send: async (_g, edit) => { sent.push(edit); return null; }, edge: () => ({}), now: () => 1_000_000,
+      membership: () => ({ me, members: new Set([me, bob, carol]), community: false, admin: true }), mentionsEveryone: (_g, id) => id === mine(1).id });
+    expect(await edits.edit("g1", mine(0).id, "lunch @everyone", [{ k: "*", o: 6, l: 9 }])).toEqual({
+      error: "This message was sent before you were the group's admin: an edit of it cannot mention everyone. Send a new message to mention everyone.", refused: true, missing: false,
+    });
+    await edits.flush("g1");
+    expect(messages[0]).toEqual(mine(0, "lunch"));
+    expect(sent).toEqual([]);
+    // Without everyone the same message is edited as before.
+    expect(await edits.edit("g1", mine(0).id, "lunch at 1")).toEqual({ error: null, messageId: mine(0).id });
+    expect(await edits.edit("g1", mine(1).id, "dinner @everyone", [{ k: "*", o: 7, l: 9 }])).toEqual({ error: null, messageId: mine(1).id });
+    // A row that shows everyone the group would not seal again loses it here too, as the members' copy does.
+    expect(await edits.edit("g1", mine(2).id, "@everyone go now")).toEqual({ error: null, messageId: mine(2).id });
+    await edits.flush("g1");
+    expect(messages[1].mentions).toEqual([{ k: "*", o: 7, l: 9 }]);
+    expect(messages[2].mentions).toBeUndefined();
+    expect(sent.map(e => [e.id, e.k])).toEqual([[mine(0).id, undefined], [mine(1).id, [{ k: "*", o: 7, l: 9 }]], [mine(2).id, undefined]]);
+    edits.stop();
   });
 
   it("numbers two updates of one card made at the same time one after the other, and says both", async () => {

@@ -35,7 +35,7 @@ ENV VITE_SERVICES_HOST=$VITE_SERVICES_HOST VITE_SERVICES_APP_ORIGIN=$VITE_SERVIC
 ENV VITE_APPS_TEST=
 # Nor translation's switch while it is being built (apps/web/translateFlag.ts), with or without GHOSTLY_BUILD.
 ENV VITE_TRANSLATE=
-RUN npm run build -w @ghostly/web
+RUN --mount=type=secret,id=breez_key VITE_BREEZ_API_KEY="$(cat /run/secrets/breez_key 2>/dev/null || true)" npm run build -w @ghostly/web
 
 FROM nginx:1.30-alpine
 COPY apps/web/nginx-headers.conf /etc/nginx/ghostly-headers.conf

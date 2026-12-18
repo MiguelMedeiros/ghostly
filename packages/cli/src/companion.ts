@@ -49,7 +49,7 @@ import {
   type Signer,
 } from "@ghostly/core";
 import type { EngineState, GroupView, LinkView, PinView, Settings, StoredMessage, StoredPin } from "@ghostly/browser/shared/types";
-import { bool, callGone, given, list, num, onlyKeys, str, type Method } from "./apiKit";
+import { bool, callGone, given, list, num, onlyKeys, optStr, type Method } from "./apiKit";
 import { CliError, shownValue } from "./errors";
 import type { EventHub, GhostlyEvent } from "./events";
 import type { Runtime } from "./runtime/engine";
@@ -2653,7 +2653,8 @@ export class CompanionManager {
 
     if (!this.enabled) return;
 
-    if (event.type === "message.received" || event.type === "message.sent") {
+    // A refused payment's line (`chat.notice`) is a row of the chat as any other, kept as the contact's.
+    if (event.type === "message.received" || event.type === "message.sent" || event.type === "chat.notice") {
       const chat = typeof event.chat === "string" ? event.chat : "";
       const scope = `chat:${chat}`;
       if (!isCompanionScope(scope)) return;
@@ -2730,13 +2731,13 @@ export const COMPANION_METHODS: Record<string, Method> = {
 
   async "companion.on"(ctx, params) {
     onlyKeys(params, "companion.on", ["role", "deviceSetSecret", "devices", "revoke", "showSecret"]);
-    const roleRaw = str(params, "role");
+    const roleRaw = optStr(params, "role");
     if (roleRaw !== undefined && roleRaw !== "companion" && roleRaw !== "client") {
       throw new CliError("bad_request", `role must be companion or client, not ${shownValue(roleRaw)}`);
     }
     return ctx.companion.enable({
       role: roleRaw as CompanionRole | undefined,
-      deviceSetSecret: str(params, "deviceSetSecret"),
+      deviceSetSecret: optStr(params, "deviceSetSecret"),
       devices: list(params, "devices"),
       revoke: list(params, "revoke"),
       showSecret: bool(params, "showSecret"),
@@ -2752,7 +2753,7 @@ export const COMPANION_METHODS: Record<string, Method> = {
     onlyKeys(params, "companion.sync", ["device", "scopes", "timeout"]);
     const timeout = !given(params, "timeout") ? undefined : num(params, "timeout", DEFAULT_SYNC_TIMEOUT_S, { min: 1, max: 3600 });
     return ctx.companion.sync({
-      device: str(params, "device"),
+      device: optStr(params, "device"),
       scopes: list(params, "scopes"),
       timeoutSeconds: timeout,
     });

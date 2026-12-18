@@ -118,6 +118,7 @@ export * from "./groupFiles";
 export * from "./pairingProgress";
 export * from "./directPath";
 export * from "./clockWatch";
+export * from "./clockStep";
 export { setLinkTraceSink, traceLink } from "./linkTrace";
 export * from "./canonicalJson";
 export * from "./appStatements";

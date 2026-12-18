@@ -150,6 +150,11 @@ test("installs Chess from a store and opens it in an app window of its own, whic
     await app.click('[data-testid="apps-add-check"]');
     await expect.poll(() => app.text('[data-testid="apps-add-store"]')).toContain(store.storeName);
     await app.click('[data-testid="apps-add-store-confirm"]');
+    // The page says the store was added in a card over the bottom of the page, for its 5 s: in a 900x700 window it lies
+    // over the new store's Install. A person waits for it or closes it; a WebDriver click lands on it.
+    await expect.poll(() => app.text('[data-testid="toast"]')).toContain(store.storeName);
+    // One round trip: app.text's find + text read can answer "stale element reference" when the card goes between them.
+    await expect.poll(() => app.execute<boolean>('return document.querySelector(\'[data-testid="toast"]\') === null'), { timeout: 15_000 }).toBe(true);
     await expect.poll(() => app.text('[data-testid="app-listing-install"]')).not.toBeNull();
     await app.click('[data-testid="app-listing-install"]');
     await expect.poll(() => app.text('[data-testid="app-install"]')).toContain("Talk to the same app on your contact's side");
