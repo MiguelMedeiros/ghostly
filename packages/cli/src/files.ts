@@ -20,7 +20,7 @@ import { guardText } from "./secretGuard";
 import { endTyping } from "./typing";
 import { measureVoice } from "./voicePeaks";
 import { fileWaitsNote } from "./waitNotice";
-import { goesOn, nobodyElseIn, waitForGroupFrame } from "./waits";
+import { goesOn, reachesNobody, waitForGroupFrame } from "./waits";
 
 /**
  * Files and voice notes in a chat (WISP 1100, phase 3), as the app's composer sends them (packages/browser
@@ -194,9 +194,14 @@ function fileChat(ctx: ApiContext, params: Params, fileId: string): { linkId: st
     if (named && !(named.group && named.id === groupId)) throw noFile(fileId, { group: named.group, ref: str(params, "chat", true) });
     return { linkId: `group:${groupId}`, where: { group: groupId } };
   }
-  const link = params.chat === undefined
-    ? ids.map((id) => node(ctx).chatView(id)).find((view) => view !== undefined)
-    : chatOf(ctx, params);
+  // A group named here is one the file is not of: it may name a group's file (`help file`), so the file is what is
+  // wrong, not the group (it read "is a group, not a chat", the 1:1 commands' refusal).
+  let link: LinkView | undefined;
+  if (params.chat === undefined) link = ids.map((id) => node(ctx).chatView(id)).find((view) => view !== undefined);
+  else try { link = chatOf(ctx, params); } catch (error) {
+    if (error instanceof CliError && error.code === "not_found" && typeof error.details?.group === "string") throw noFile(fileId, { group: true, ref: str(params, "chat", true) });
+    throw error;
+  }
   if (!link) throw noFile(fileId);
   if (!fileId.startsWith(`${link.id}-`)) throw noFile(fileId, { group: false, ref: str(params, "chat", true) });
   return { linkId: link.id, where: { chat: link.id } };
@@ -352,9 +357,11 @@ async function sendToGroup(ctx: ApiContext, params: Params, group: GroupView, pa
   }) : node(ctx).groupTaken({ groupId: group.id, messageId });
   // A one-shot leaves now. What no edge took leaves with it: the members hear of the file once this profile is online
   // again. What an edge took, they fetch from here, its only holder: a file larger than the moment before the one-shot
-  // closed waits for this profile to be online too (a 4 MB file stayed at 0 bytes on the member's side).
+  // closed waits for this profile to be online too (a 4 MB file stayed at 0 bytes on the member's side). With nobody
+  // else in the group, nobody gets it, as `group send` says of a message: it answered `sent: false` and nothing more.
   const fetched = "Members fetch the file from this device: they get it while this profile is online (`ghostly daemon --detach`)";
-  const note = !messageId || ctx.mode !== "one-shot" || nobodyElseIn(ctx, group.id) ? undefined : edges ? fetched : `No member's edge took it yet: it ${goesOn(ctx)}`;
+  const note = !messageId ? undefined : reachesNobody(ctx, group.id, "this file").note
+    ?? (ctx.mode !== "one-shot" ? undefined : edges ? fetched : `No member's edge took it yet: it ${goesOn(ctx)}`);
   return {
     group: group.id, messageId, sent: edges > 0, edges, file: { id: fileId, name: file.name, size, mime, ...(voice ? { voice: true } : {}), ...(image ? { image } : {}) }, ...(warning ? { warning } : {}),
     ...(note ? { note } : {}),

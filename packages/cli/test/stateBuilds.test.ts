@@ -452,6 +452,27 @@ describe("a command reading a setting", () => {
   });
 });
 
+describe("a one-shot wallet command waiting for a federation to open", () => {
+  /**
+   * The wait looks at the federations every 250 ms, for up to 30 s, from the engine's wallets alone (`walletView`): each
+   * look built every chat's and group's view once per network (8 a second, up to 240 in one wait, ~38 ms each at 2,000
+   * chats), on the thread the federation was opening on.
+   */
+  it("builds no engine state while it waits", async () => {
+    const { ctx, node } = fake();
+    (ctx as { mode: string }).mode = "one-shot";
+    const federation = { id: "fed1", status: "connecting" };
+    const wallet = { wallets: [], offers: [], networks: { testnet: { fedimint: { federations: [federation] } } } };
+    Object.assign(node.getState(), { wallet });
+    Object.assign(node, { walletView: wallet, options: {} });
+    setTimeout(() => { federation.status = "ready"; }, 600);
+    node.getState.mockClear();
+    expect(await callApi(ctx, "wallet.list", {})).toEqual({ wallets: [], offers: [], withdrawals: [] });
+    // The list's answer itself reads the state once, as before; the looks of the wait none.
+    expect(node.getState).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("a chat command on a chat named by its id", () => {
   /**
    * What they answer (the chat as it is now) or wait on is that chat's view alone, and `payment list --chat` and `chat

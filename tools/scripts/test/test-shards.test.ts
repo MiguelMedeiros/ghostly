@@ -114,6 +114,24 @@ describe("the packages shards", () => {
     expect(slowWarnings([report], seconds)).toEqual([]);
   });
 
+  it("weigh a package file by its setup too, so one shard is not filled up with the lightest files", () => {
+    // 2026-12-17: by their records alone, shard 1 got core whole and the lightest CLI and browser files, 800 files
+    // against 221-250 on the others at the same 856 s, and took 546-563 s in 5 of 8 batch runs, the others 256-450.
+    // Here: by records alone (60 each), b's 40 light files would go beside c and a's heavy one alone.
+    const light = Array.from({ length: 40 }, (_, i) => `l${String(i).padStart(2, "0")}`);
+    const seconds = { a1: 60, c1: 20, ...Object.fromEntries(light.map((f) => [f, 1])) };
+    const packageUnit = (id: string, files: string[]) => ({ ...unit(id, files), whole: true, setup: "test:packages" });
+    const shards = split([packageUnit("a", ["a1"]), packageUnit("b", light), packageUnit("c", ["c1"])], seconds, 2);
+    const setup = SETUP["test:packages"];
+    expect(setup).toBeGreaterThan(0);
+    expect(shards.map((s) => s.units.map((u) => u.id))).toEqual([["b"], ["a", "c"]]);
+    expect(shards[0].load).toBeCloseTo(40 + 40 * setup);
+    expect(shards[1].load).toBeCloseTo(80 + 2 * setup);
+    // The integration run's units weigh no setup: its files are few and long, and its split is pinned below.
+    const integration = split([{ ...packageUnit("a", ["a1"]), setup: "integration" }, { ...packageUnit("b", light), setup: "integration" }], seconds, 1);
+    expect(integration[0].load).toBe(100);
+  });
+
   it("need a shard for each file that runs alone", () => {
     expect(() => split([unit("long", ["long"], true), unit("other", ["other"], true)], {}, 1)).toThrow(/at least 2 shards/);
     expect(split([unit("long", ["long"], true), unit("a", ["a1"])], {}, 1)[0].units.map((u) => u.id)).toEqual(["long", "a"]);

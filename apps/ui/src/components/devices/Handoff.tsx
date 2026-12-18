@@ -38,8 +38,9 @@ const FORCED_TRACK = "forced-colors:forced-color-adjust-none forced-colors:borde
  * Where a move stands (WISP 06 § Handoff progress): the steps, the one running now in words (with the bytes and a bar
  * while files are copied), Cancel while nothing has changed yet, and what went wrong when it failed. The settle wait
  * says why it waits behind its ⓘ; on a phone, "Keep Ghostly open". What the engine refused of Cancel is said under it.
+ * `afterWait` names the control that comes after that wait where the move is shown (a standby's Try again).
  */
-export function HandoffProgress({ view, onCancel }: { view: HandoffView; onCancel?: () => unknown }) {
+export function HandoffProgress({ view, onCancel, afterWait }: { view: HandoffView; onCancel?: () => unknown; afterWait?: () => HTMLElement | null | undefined }) {
   const { t, language } = useI18n();
   const phone = useIsMobile();
   const [why, setWhy] = useState(false);
@@ -83,6 +84,16 @@ export function HandoffProgress({ view, onCancel }: { view: HandoffView; onCance
     if (!document.activeElement || document.activeElement === document.body) root.current?.focus();
   }, [cancellable]);
   const current = STEP_OF[view.step];
+  // The settle wait's ⓘ goes with its step (the wait failed, or the move is done): the keyboard focus that was on it goes
+  // to what comes next (Try again), else to the move's words, not to the page. Focus elsewhere is left where it is.
+  const waiting = current === "settling";
+  const focusOnWhy = useRef(false);
+  useLayoutEffect(() => {
+    if (waiting || !focusOnWhy.current) return;
+    focusOnWhy.current = false;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    (afterWait?.() ?? root.current)?.focus();
+  }, [waiting]); // eslint-disable-line react-hooks/exhaustive-deps -- `afterWait` is read when the wait ends, not watched
   const at = current ? STEPS.indexOf(current) : done ? STEPS.length : -1;
   const short: Record<Step, ReactNode> = {
     connecting: fillNames(t("devices.handoff.step.connecting"), { device }), copying: t("devices.handoff.step.copy"), ready: t("devices.handoff.step.ready"),
@@ -109,7 +120,14 @@ export function HandoffProgress({ view, onCancel }: { view: HandoffView; onCance
                 </span>
                 {state === "now" ? (
                   <span className="min-w-0 flex-1 space-y-1.5">
-                    <span className="flex items-start gap-1.5">
+                    {/* A blur to another control, or to the page while the ⓘ stays (a click beside it), leaves the focus
+                        there. Asked after the blur: a browser that blurs the ⓘ as it is removed does so in the same commit. */}
+                    <span className="flex items-start gap-1.5" onFocus={() => { focusOnWhy.current = step === "settling"; }}
+                      onBlur={(event) => {
+                        const left = event.target;
+                        if (event.relatedTarget) focusOnWhy.current = false;
+                        else queueMicrotask(() => { if (left.isConnected && document.activeElement !== left) focusOnWhy.current = false; });
+                      }}>
                       <span className="min-w-0 break-words text-text-primary">
                         <span data-testid="handoff-line">{line}</span>
                         {amount && <span data-testid="handoff-amount"> · {amount}</span>}

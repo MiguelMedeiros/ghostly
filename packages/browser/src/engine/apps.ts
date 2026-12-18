@@ -538,21 +538,24 @@ const REVOCATIONS_KEPT = { each: 64, all: 1024, reserve: 4 } as const;
  * the page's thread 160 ms at every install screen).
  */
 function keptRevocations(kept: unknown, ref: string, checked: AppRevocationsChecked): { mine: SignedAppRevocation[]; all: ReadonlyMap<string, unknown[]> } {
-  const all = keptListsRead(kept);
-  return { mine: keptOf(all, ref, checked), all };
+  if (typeof kept !== "object" || kept === null) {
+    const all = keptLists(kept);
+    return { mine: keptOf(all, ref, checked), all };
+  }
+  let held = keptChecked.get(kept);
+  if (!held) keptChecked.set(kept, held = { all: keptLists(kept), mine: new Map() });
+  let mine = held.mine.get(ref);
+  if (!mine) held.mine.set(ref, mine = keptOf(held.all, ref, checked));
+  return { mine, all: held.all };
 }
 
 /**
- * Each value read's lists (`keptLists`), gone through once: the installed list and an update check judge every app with
- * the same value (up to 1024 references, each decoded again for each app before). A value written is read anew.
+ * Each value read's lists (`keptLists`), gone through once, and each app's among them once checked (`keptOf`): the
+ * installed list, an update check and a running app's calls judge every app with the same value (up to 1024 references,
+ * each decoded again for each app before, and an app's own checked again for its view and for its run, at every list). A
+ * value written is read anew.
  */
-const keptListsHeld = new WeakMap<object, ReadonlyMap<string, unknown[]>>();
-function keptListsRead(kept: unknown): ReadonlyMap<string, unknown[]> {
-  if (typeof kept !== "object" || kept === null) return keptLists(kept);
-  let all = keptListsHeld.get(kept);
-  if (!all) keptListsHeld.set(kept, all = keptLists(kept));
-  return all;
-}
+const keptChecked = new WeakMap<object, { all: ReadonlyMap<string, unknown[]>; mine: Map<string, SignedAppRevocation[]> }>();
 
 /** The revocations as kept, by reference, each app's list left unread (`keptRevocations`). */
 function keptLists(kept: unknown): Map<string, unknown[]> {
@@ -877,12 +880,12 @@ export class Apps {
   private readonly held = new Map<string, Promise<InstalledApp | undefined>>();
   private heldStores: Promise<Map<string, AddedAppStore>> | null = null;
   /**
-   * The revocations this profile keeps (`APP_REVOCATIONS_KEY`) as read, and each app's among them once checked: every
-   * call of a running app (storage, files, frames) judges with them, and read and checked again at each, 64 of its own
-   * made a call take about 3 ms where it took 0.3. Only this engine writes them (one peer per profile): each write here
-   * drops them (`keptWritten`), as a stop does, and the next call reads them again.
+   * The revocations this profile keeps (`APP_REVOCATIONS_KEY`) as read, each app's among them checked once for that
+   * value (`keptChecked`): every call of a running app (storage, files, frames) judges with them, and read and checked
+   * again at each, 64 of its own made a call take about 3 ms where it took 0.3. Only this engine writes them (one peer
+   * per profile): each write here drops them (`keptWritten`), as a stop does, and the next call reads them again.
    */
-  private keptHeld: { value: Promise<unknown>; mine: Map<string, SignedAppRevocation[]> } | null = null;
+  private keptHeld: Promise<unknown> | null = null;
   private readonly keptWritten = (): void => { this.keptHeld = null; };
   /**
    * Listing URLs whose peek showed nothing to take (`<store> <ref> <url>` → `seen`: `<index digest> <listed digest>
@@ -1133,13 +1136,10 @@ export class Apps {
   }
   /** The revocations this profile verified and keeps (`APP_REVOCATIONS_KEY`), as stored: up to 1024 of every app. */
   private keptValue(): Promise<unknown> {
-    return this.keptRead().value;
-  }
-  private keptRead(): NonNullable<Apps["keptHeld"]> {
     if (this.keptHeld) return this.keptHeld;
-    const read = { value: store(STORES.settings, "readonly").then(async (s) => (await wrap(s.get(APP_REVOCATIONS_KEY))) ?? null), mine: new Map<string, SignedAppRevocation[]>() };
+    const read = store(STORES.settings, "readonly").then(async (s) => (await wrap(s.get(APP_REVOCATIONS_KEY))) ?? null);
     this.keptHeld = read;
-    read.value.catch(() => { if (this.keptHeld === read) this.keptHeld = null; });
+    read.catch(() => { if (this.keptHeld === read) this.keptHeld = null; });
     return read;
   }
   /**
@@ -1147,12 +1147,7 @@ export class Apps {
    * value read already (the installed list reads it once for every app, not once per app).
    */
   private async keptRevocationsOf(ref: string, kept?: unknown): Promise<SignedAppRevocation[]> {
-    if (kept !== undefined) return keptRevocations(kept, ref, this.checkedRevocations).mine;
-    const read = this.keptRead();
-    const value = await read.value;
-    let mine = read.mine.get(ref);
-    if (!mine) read.mine.set(ref, mine = keptRevocations(value, ref, this.checkedRevocations).mine);
-    return mine;
+    return keptRevocations(kept === undefined ? await this.keptValue() : kept, ref, this.checkedRevocations).mine;
   }
   /**
    * Keeps on an installed app's record those of these revocations that stop one of its versions (as `keepStoreRevocations`
