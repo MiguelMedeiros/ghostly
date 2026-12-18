@@ -1308,14 +1308,28 @@ export class RelayTransport implements PkarrTransport {
     }
     const timestamp = this.nextTimestamp(key);
     let redated: Promise<boolean> | undefined;
-    // What a relay that refused this packet holds, when this client's dates under the key are out by a clock that ran
-    // ahead (`publishDated`'s catch): the date the next try goes just past, or by this clock if that is later.
+    // A packet dated past the skew, but within `PKARR_RECOVER_AHEAD_MS`, that a relay which refused this one holds: the
+    // date the next try goes just past, if every relay refuses this one (`publishDated`'s catch).
     let restartAt: bigint | undefined;
     const conflict = (relay: string, read?: () => Promise<bigint | null>) => {
       if (again || redated) return;
       redated = (async () => {
         const held = read ? await read().catch(() => null) : await this.heldAt(relay, key, asker(options, true));
-        if (held !== null && (held >= timestamp ? recoverable(held) : withinSkew(held) && !withinSkew(timestamp))) restartAt = held;
+        if (held !== null && held >= timestamp && recoverable(held)) restartAt = held;
+        // This client's dates under the key still follow a packet it put while its clock ran ahead past the skew, and
+        // this relay, one that lets a packet dated now replace one dated past the skew (the self-hosted Pkarr relay),
+        // holds one dated now and refuses them. The relays that keep the packet dated latest (Pkarr's) may have taken
+        // this one: that relay still gets the records, at once, dated by this clock, and so do this client's next packets
+        // under the key. Without this, on the default relays, that relay kept a packet dated now from before for as long
+        // as the clock had been ahead, and a reader that read it there went back to it.
+        if (held !== null && held < timestamp && withinSkew(held) && !withinSkew(timestamp)) {
+          // A later publication of this key went out meanwhile: it is dated past this one, and redates the same way.
+          if (this.lastTimestamp.get(key) !== timestamp) return true;
+          traceLink(key, "publish-redated", { aheadMs: Number((held - timestamp) / 1000n), relay, clockRanAhead: true });
+          this.lastTimestamp.set(key, held);
+          await this.publishDated(identity, records, put, options, true, elsewhere);
+          return true;
+        }
         // Not dated later than this one: the relay was still putting another packet. The caller tries again, as before.
         // Dated too far ahead to follow (`seenTimestamp`): that relay keeps it, the others take this one.
         if (held === null || held < timestamp || !withinSkew(held)) return false;
@@ -1332,14 +1346,14 @@ export class RelayTransport implements PkarrTransport {
       // Refused everywhere, and somewhere for a later-dated packet: what the publication dated past it did is the answer.
       const pending = redated as Promise<boolean> | undefined;
       if (pending && await pending.catch((later: unknown) => { throw laterRound(error, later); })) return;
-      // Refused everywhere while a clock ran ahead, here or where another writer of the key is, past the skew (within
-      // `PKARR_RECOVER_AHEAD_MS`) for a moment (a wrong time zone, a manual change set right). Either a relay holds a
-      // packet dated that far ahead and refuses every one dated before it (409), so no packet dated now is taken until
-      // this clock passes it, an hour or more; or this client's own dates under the key still follow the packet it put
-      // then, and a relay that lets a packet dated now replace one dated past the skew (the self-hosted Pkarr relay)
-      // holds one now and refuses them. Once, the records go again dated just past what that relay holds, or by this
-      // clock if later; this client's next packets under the key follow (`nextTimestamp`), and readers take a packet
-      // dated ahead the first time they see it (`newer`). Not when a later publication of the key went out meanwhile.
+      // Refused everywhere while a relay holds a packet dated past the skew (within `PKARR_RECOVER_AHEAD_MS`): a clock,
+      // here or where another writer of the key is, ran that far ahead for a moment (a wrong time zone, a manual change
+      // set right), and every relay that keeps the packet dated latest took it, so none takes a packet dated now until
+      // this clock passes it, an hour or more. Only when refused everywhere: when a relay took this packet dated now,
+      // readers find it there, and dating past a packet dated ahead whenever some relay holds one would have two writers
+      // date past each other's packets in turn. Once, the records go again dated just past it; this client's next packets
+      // under the key follow (`nextTimestamp`), and readers take a packet dated ahead the first time they see it
+      // (`newer`). Not when a later publication of the key went out meanwhile.
       const held = restartAt as bigint | undefined;
       if (held === undefined || again || this.lastTimestamp.get(key) !== timestamp) throw error;
       traceLink(key, "publish-redated", { aheadMs: Number((held - timestamp) / 1000n), clockRanAhead: true });
