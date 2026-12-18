@@ -57,22 +57,59 @@ describe("Public DID", () => {
   });
 
   it("keeps a published document Published when only its refresh failed, and says offline while the device has no network", () => {
-    const { engine } = renderApp(<IdentityProofsSection />);
     const at = Date.UTC(2026, 8, 25, 12, 0);
-    const time = formatAt(at, { dateStyle: "medium", timeStyle: "short" }, "en").replace(/\s+/g, " ");
-    // The hourly refresh of an unchanged document failed: it is still out there, so it stays Published, with a muted note.
-    act(() => engine.update({ did: didView({ published: { at, versionId: "1790000000" }, upToDate: true, error: "Publish failed on every relay" }) }));
-    expect(screen.getByTestId("did-published")).toHaveTextContent(/^Published$/);
-    expect(screen.getByTestId("did-status")).toHaveTextContent(`Published ${time}. The last refresh did not go out; trying again in a few minutes.`);
-    expect(screen.getByTestId("did-status")).not.toHaveTextContent("Could not publish");
-
-    // Never published, and the device has no network: offline, not a relay error.
-    const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(at + 30 * 60_000);
     try {
-      act(() => { engine.update({ did: didView({ error: "Publish failed on every relay" }) }); window.dispatchEvent(new Event("offline")); });
+      const { engine } = renderApp(<IdentityProofsSection />);
+      const time = formatAt(at, { dateStyle: "medium", timeStyle: "short" }, "en").replace(/\s+/g, " ");
+      // The hourly refresh of an unchanged document failed: it is still out there, so it stays Published, with a muted note.
+      act(() => engine.update({ did: didView({ published: { at, versionId: "1790000000" }, upToDate: true, error: "Publish failed on every relay" }) }));
+      expect(screen.getByTestId("did-published")).toHaveTextContent(/^Published$/);
+      expect(screen.getByTestId("did-status")).toHaveTextContent(`Published ${time}. The last refresh did not go out; trying again in a few minutes.`);
+      expect(screen.getByTestId("did-status")).not.toHaveTextContent("Could not publish");
+      expect(screen.getByTestId("did-status")).toHaveAttribute("data-tone", "muted");
+
+      // Never published, and the device has no network: offline, not a relay error.
+      const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+      try {
+        act(() => { engine.update({ did: didView({ error: "Publish failed on every relay" }) }); window.dispatchEvent(new Event("offline")); });
+        expect(screen.getByTestId("did-published")).toHaveTextContent("Not published");
+        expect(screen.getByTestId("did-status")).toHaveTextContent("Not published while the network is off.");
+      } finally { onLine.mockRestore(); act(() => { window.dispatchEvent(new Event("online")); }); }
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("turns Not published with the red line once the last good put is older than Mainline keeps it", () => {
+    const at = Date.UTC(2026, 8, 25, 12, 0);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(at + 3 * 60 * 60_000);
+    try {
+      const { engine } = renderApp(<IdentityProofsSection />);
+      // Three hours of failed refreshes with the relays out of reach: resolvers no longer find the document.
+      act(() => engine.update({ did: didView({ published: { at, versionId: "1790000000" }, upToDate: true, error: "Publish failed on every relay" }) }));
+      expect(screen.getByTestId("did-published")).toHaveTextContent("Not published");
+      expect(screen.getByTestId("did-status")).toHaveTextContent("Could not publish: Can't reach the relays. Trying again in a few minutes.");
+      expect(screen.getByTestId("did-status")).toHaveAttribute("data-tone", "error");
+      // The same with the network off in Settings: nothing is tried, so it says so instead of the relay error.
+      act(() => engine.update({ settings: { online: false } }));
       expect(screen.getByTestId("did-published")).toHaveTextContent("Not published");
       expect(screen.getByTestId("did-status")).toHaveTextContent("Not published while the network is off.");
-    } finally { onLine.mockRestore(); }
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("with the network off in Settings, a published document whose last refresh failed does not promise another try", () => {
+    const at = Date.UTC(2026, 8, 25, 12, 0);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(at + 30 * 60_000);
+    try {
+      const { engine } = renderApp(<IdentityProofsSection />);
+      const time = formatAt(at, { dateStyle: "medium", timeStyle: "short" }, "en").replace(/\s+/g, " ");
+      act(() => engine.update({ did: didView({ published: { at, versionId: "1790000000" }, upToDate: true, error: "Publish failed on every relay" }), settings: { online: false } }));
+      expect(screen.getByTestId("did-published")).toHaveTextContent(/^Published$/);
+      expect(screen.getByTestId("did-status")).toHaveTextContent(`Published ${time}.`);
+      expect(screen.getByTestId("did-status")).not.toHaveTextContent("trying again");
+    } finally { vi.useRealTimers(); }
   });
 
   it("warns that listed identities are public for good, and has nothing to list without identities that have an address", async () => {

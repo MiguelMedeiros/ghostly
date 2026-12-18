@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { engine } from "@ghostly/browser/platform/engine";
-import type { EngineState } from "@ghostly/browser/shared/types";
+import { DID_KEPT_MS, type EngineState } from "@ghostly/browser/shared/types";
 import { Block, Button, Notice, Row, Switch } from "../wallet/ui";
 import { useI18n } from "../../contexts/I18nContext";
 import { formatAt } from "../../lib/time";
@@ -30,12 +30,14 @@ export function PublicDid({ state }: { state: Pick<EngineState, "did" | "identit
 
   const now = Date.now() / 1000;
   const listable = state.identityProofs.filter(p => p.publicUri);
-  // Published and unchanged: still out there when only its refresh failed (offline, a relay hiccup), so it stays Published.
-  // The red line is for a document never published, or changed and not out yet, while there is a network.
-  const live = !!did.published && did.upToDate;
+  // Published and unchanged: still out there when only its refresh failed (offline, a relay hiccup), so it stays Published
+  // while Mainline can still keep the last good put. After that, or for a document never published or changed and not out
+  // yet, a failure is the red line while there is a network.
+  const live = !!did.published && did.upToDate && (!did.error || Date.now() - did.published.at < DID_KEPT_MS);
   const offline = !state.settings.online || !deviceOnline;
   const publishFailed = !!did.error && !live && !offline;
-  const status = did.published && did.upToDate ? t(did.error ? "identities.did.refreshFailed" : "identities.did.published", { time: formatAt(did.published.at, { dateStyle: "medium", timeStyle: "short" }, t.language) })
+  // With the network turned off in Settings the engine does not try again, so no "trying again" there.
+  const status = live ? t(did.error && state.settings.online ? "identities.did.refreshFailed" : "identities.did.published", { time: formatAt(did.published!.at, { dateStyle: "medium", timeStyle: "short" }, t.language) })
     : offline ? t("identities.did.offline")
     : publishFailed ? t("identities.did.failed", { error: problemText(did.error!, t).title.replace(/\.$/, "") })
     : did.published ? t("identities.did.updating") : t("identities.did.publishing");
