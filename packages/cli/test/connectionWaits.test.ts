@@ -25,7 +25,7 @@ async function served(name: string) {
     onEvent: () => () => {},
     onState: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
   };
-  const host = { ctx: { mode: "daemon", runtime: { paths: { dir, socket: join(dir, "daemon.sock") }, server: { node: { getState: () => state, chatView: (id: string) => state.links.find((l) => l.id === id) } } }, hub } } as unknown as Host;
+  const host = { ctx: { mode: "daemon", runtime: { paths: { dir, socket: join(dir, "daemon.sock") }, server: { node: { getState: () => state, chatView: (id: string) => state.links.find((l) => l.id === id), resumeTurns: { now: () => {} } } } }, hub } } as unknown as Host;
   const s = await serve(host);
   return { ...s, listeners, path: join(dir, "daemon.sock") };
 }

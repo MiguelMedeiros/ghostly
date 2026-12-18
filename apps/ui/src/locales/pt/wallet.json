@@ -525,7 +525,7 @@
       "fedimint": "Ecash de uma federação em que você entra com o código de convite dela.",
       "intro": "Cada carteira vive em uma rede. Moedas de teste e dinheiro real nunca se misturam.",
       "lightning": "Sua própria carteira ou nó Lightning: NWC, LND, Core Lightning e mais.",
-      "spark": "Uma carteira Spark (Breez) no Bitcoin, com sua chave de API da Breez.",
+      "spark": "Uma carteira Spark (Breez) no Bitcoin.",
       "sparkTestnet": "Uma carteira Spark (Breez), na regtest.",
       "usdt": "USDT no Ethereum.",
       "usdtTestnet": "USDT de teste na Sepolia."

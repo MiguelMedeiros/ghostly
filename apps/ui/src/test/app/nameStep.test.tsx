@@ -136,6 +136,27 @@ describe("What should people call you?", () => {
     }
   });
 
+  // A name shaped like a key asks first (SecretGuardDialog, portalled out of the step). Its Escape answers that question
+  // alone: React bubbled the keydown up to the step's dialog, which closed as Skip does, and never asked again.
+  it("Escape on the secret question over it cancels the question, not the step", async () => {
+    askNameIn("");
+    const { user } = renderApp(<NameStep />);
+    await settle();
+    const input = await screen.findByTestId("name-step-input");
+    await user.type(input, `nsec1${"q".repeat(58)}{Enter}`);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("secret-guard-cancel")));
+    await user.keyboard("{Escape}");
+    expect(screen.getByTestId("name-step"), "the step stays").toBeTruthy();
+    expect(nameStepPending(), "still asked").toBe(true);
+    expect(nickname()).toBe("");
+    // The browser's close request of that Escape, which happy-dom does not make, goes to the question.
+    act(() => { screen.getByTestId("secret-guard").dispatchEvent(new Event("cancel", { cancelable: true })); });
+    await waitFor(() => expect(screen.queryByTestId("secret-guard")).toBeNull());
+    expect(screen.getByTestId("name-step")).toBeTruthy();
+    expect((screen.getByTestId("name-step-input") as HTMLInputElement).value).toBe(`nsec1${"q".repeat(58)}`);
+    expect(document.activeElement).toBe(screen.getByTestId("name-step-input"));
+  });
+
   // A narrow window that opened an invite link: the chat fills the screen, the list (and New in it) is mounted but hidden.
   it("over a chat, the focus goes to its message field, or to its back button on a touch screen; never to a hidden New", async () => {
     const coarse = (touch: boolean) => vi.spyOn(window, "matchMedia").mockImplementation((query: string) =>

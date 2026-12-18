@@ -26,6 +26,10 @@ Then, once:
 
 Keep the private key. Losing it means no app already out there can ever be updated again: every future release would be signed by a key they do not trust, and everyone would have to download the app by hand. Rotating it has the same cost, so back it up where you keep your other keys.
 
+## Breez access
+
+Set the Actions repository secret `VITE_BREEZ_API_KEY` to a Breez **client** key intended for distribution. People can read it in the compiled app. Never use a server credential here. Desktop, Android, extension, web and CLI release builds use this key. A local build without it asks for a personal key on Mainnet.
+
 ## 1. Version
 
 On a branch off `dev`:
@@ -84,12 +88,17 @@ A release is not finished while it is a draft: GitHub keeps showing the previous
 
 1. The Release workflow is green and the draft has all its assets (twelve from 1.0; v0.4.0 had sixteen, with the Rust CLI binaries), `latest.json` among them.
 2. Download a few and check them: `shasum -a 256 -c SHA256SUMS.txt --ignore-missing` and `gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt`.
-3. **Apps on macOS, by hand** (releases with Apps on, from 1.2). No e2e covers apps on the macOS Desktop app: `e2e/desktop/apps.spec.ts` runs on Linux only, and `e2e/desktop-macos/` has no apps spec. Install the draft's `.dmg` on a Mac, then:
-   - install Chess from the default store on the Apps page;
-   - open it in a 1:1 chat with a contact on another device: it opens in a window of its own, titled "Chess with" the contact. That is what shows the window was hardened: on macOS, a window that cannot get its content rule list or WebKit configuration never opens. The app shows the reason instead, and `~/Library/Logs/app.ghostly.chat/ghostly.log` has an `app window app-... closed` line with no window before it;
-   - play a few moves each way, close the window and open it again: the game is back.
+3. **Apps on macOS** (releases with Apps on, from 1.2). `e2e/desktop-macos/apps-chess.spec.ts` checks them with no one at the Mac, on the tag, on any Mac:
 
-   If one of these fails, do not publish: fix it and move the tag. A `WebKit has no feature <key>` line in that log (this macOS dropped a switch the window turns off; the window opens anyway) does not block the release by itself. Write the key and the macOS version in the release notes or an issue, and check that the required layers of [WISP 1200](wisps/1200-marketplace.md#per-client), Desktop (the CSP header, the navigation lock, the content rule list), still cover what that switch did.
+   ```bash
+   git worktree add --detach /tmp/ghostly-release-check v1.0.0 && cd /tmp/ghostly-release-check
+   npm ci && npm run desktop:macos:build
+   E2E_RELEASE_CHECK=1 npx playwright test -c e2e/playwright.desktop-macos.config.ts apps-chess
+   ```
+
+   Two Desktop apps pair and go live; one opens the Chess that comes with the build from the chat's Apps and the other from its card, each in a window of its own (on macOS a window that cannot get its content rule list or WebKit configuration never opens); they play two moves each way; one closes its window and opens Chess again from the card, and the game is back. It is the build with the test driver (`tools.ghostly.e2e`), not the draft's `.dmg`: same app code, and never under the real app's bundle id, whose WebKit storage is the person's own.
+
+   If it fails, do not publish: fix it and move the tag. A `WebKit has no feature <key>` line in the app's log (attached to the report; this macOS dropped a switch the window turns off; the window opens anyway) does not block the release by itself. Write the key and the macOS version in the release notes or an issue, and check that the required layers of [WISP 1200](wisps/1200-marketplace.md#per-client), Desktop (the CSP header, the navigation lock, the content rule list), still cover what that switch did.
 4. Publish it as the latest release, with the changelog section as notes:
 
    ```bash

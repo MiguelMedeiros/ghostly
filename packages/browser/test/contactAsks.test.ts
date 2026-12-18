@@ -41,14 +41,17 @@ function world() {
   /** The requester's own links: another profile than the owner's. */
   const ownLinks = new Set<string>();
   const reads: string[] = [];
+  /** Every key written, in order. */
+  const writes: string[] = [];
   const common = {
     online: () => true,
     emit: () => {},
-    publish: async (identity: { pubKeyZ32: string }, records: GhostRecord[]) => { pkarr.set(identity.pubKeyZ32, records); },
+    publish: async (identity: { pubKeyZ32: string }, records: GhostRecord[]) => { writes.push(identity.pubKeyZ32); pkarr.set(identity.pubKeyZ32, records); },
     resolve: async (key: string) => { reads.push(key); return pkarr.get(key) ?? null; },
   };
   const owner = new ContactLinks({ ...common, ownInvite: () => false, accept: async () => "accepted" });
-  const requester = new ContactAsks({
+  /** The requester's app; a second one over the same database and Pkarr is that app started again. */
+  const asker = () => new ContactAsks({
     ...common,
     createChat: async ({ label, text }) => {
       // A real invite, so the request holds: the core checks it reads as one.
@@ -58,7 +61,8 @@ function world() {
     },
     ownLink: key => ownLinks.has(key),
   });
-  return { pkarr, chats, owner, requester, ownLinks, reads };
+  const requester = asker();
+  return { pkarr, chats, owner, requester, asker, ownLinks, reads, writes };
 }
 
 /** Runs an engine call that waits on its own timers (the knock is read back a second later). */
@@ -281,5 +285,74 @@ describe("asking through a contact link (WISP 8xx)", () => {
       expect(looks()).toBe(first + i);
     }
     w.requester.stop();
+  });
+});
+
+describe("a request waiting to be seen across a device clock step", () => {
+  const HOUR = 60 * 60_000;
+  const DAY = 24 * HOUR;
+
+  /** A request sent two hours ago, looked after and published again just now (its hourly republish). */
+  async function waiting() {
+    const w = world();
+    await w.owner.load();
+    await w.requester.load();
+    const { code } = await w.owner.create();
+    await settled(w.requester.ask({ code, name: "Kevin", text: "hi" }));
+    await settled(w.requester.tick());
+    for (const at of [NOW + HOUR, NOW + 2 * HOUR]) {
+      vi.setSystemTime(at);
+      await settled(w.requester.tick());
+    }
+    const [ask] = await wrap<{ key: string; state: string; lookedAt: number; publishedAt: number }[]>((await store(STORES.settings, "readonly")).get(CONTACT_ASKS_KEY));
+    expect(ask).toEqual(expect.objectContaining({ state: "knocking", publishedAt: ask.lookedAt }));
+    // From here only the clock is faked: the knock is in place, so a look waits on no timer.
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    return { w, link: keyOf(code), key: ask.key, lookedAt: ask.lookedAt };
+  }
+
+  /**
+   * The engine's 30 s timer for three hours from `from`: how many looks (reads of the link's record), how many times the
+   * request went out again, and how many minutes after `from` the first look came.
+   */
+  async function threeHours(asks: ContactAsks, w: ReturnType<typeof world>, link: string, key: string, from: number) {
+    const reads = w.reads.length, writes = w.writes.length;
+    let first: number | undefined;
+    for (let at = from + ASK_FAST_MS; at <= from + 3 * HOUR; at += ASK_FAST_MS) {
+      vi.setSystemTime(at);
+      const before = w.reads.length;
+      await asks.tick();
+      if (first === undefined && w.reads.slice(before).includes(link)) first = (at - from) / 60_000;
+    }
+    const looks = w.reads.slice(reads).filter(k => k === link).length;
+    return { looks, republishes: w.writes.slice(writes).filter(k => k === key).length, first };
+  }
+
+  // A minute after the last look the clock is stepped; with no step the next look is due 9 minutes later.
+  it.each([
+    ["not stepped", 0, 9],
+    ["set back an hour", -HOUR, 0.5],
+    ["set back a day", -DAY, 0.5],
+    ["set forward an hour", HOUR, 0.5],
+  ])("clock %s: a look every 10 minutes and the request out again every hour", async (_label, step, first) => {
+    const { w, link, key, lookedAt } = await waiting();
+    expect(await threeHours(w.requester, w, link, key, lookedAt + 60_000 + step)).toEqual({ looks: 18, republishes: 3, first });
+  });
+
+  it("an app started again after the clock went back a day looks at once and keeps the pace", async () => {
+    const { w, link, key, lookedAt } = await waiting();
+    const again = w.asker();
+    vi.setSystemTime(lookedAt + 60_000 - DAY);
+    await again.load();
+    expect(await threeHours(again, w, link, key, lookedAt + 60_000 - DAY)).toEqual({ looks: 18, republishes: 3, first: 0.5 });
+  });
+
+  it("notices at once that the link was turned off after the clock went back a day", async () => {
+    const { w, lookedAt } = await waiting();
+    await w.owner.turnOff();
+    vi.setSystemTime(lookedAt + 90_000 - DAY);
+    await w.requester.tick();
+    expect(w.requester.views()[0].state).toBe("off");
   });
 });

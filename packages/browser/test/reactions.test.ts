@@ -502,7 +502,7 @@ describe.each(["mesh", "community"] as const)("reacting in a %s group", (profile
     expect(await node.react({ linkId: chat, messageId: hi.messageId!, emoji: "👍" })).toMatchObject({ error: null });
     const first = await mine(hi);
     await stop(node);
-    // As the next run reads it: a private group keeps it in its record's small row (`GroupLight`), a community in its record.
+    // As the next run reads it: a group keeps it in its record's small row (`GroupLight`), a private group's or a community's.
     const kept = async () => { const next = await started(); const n = next.groups.record(groupId)?.reactionsLast; await stop(next); return n; };
     expect(await kept()).toBe(first);
 
@@ -529,7 +529,7 @@ describe.each(["mesh", "community"] as const)("reacting in a %s group", (profile
     const chat = `group:${groupId}`;
     const [hi, there] = [await node.sendGroupMessage({ groupId, text: "hi" }), await node.sendGroupMessage({ groupId, text: "there" })];
     await stop(node);
-    // As the next run reads it: a private group keeps it in its record's small row (`GroupLight`), a community in its record.
+    // As the next run reads it: a group keeps it in its record's small row (`GroupLight`), a private group's or a community's.
     const kept = async () => { const next = await started(); const n = next.groups.record(groupId)?.reactionsLast; await stop(next); return n; };
     expect(await kept()).toBeUndefined();
 
@@ -1243,6 +1243,29 @@ describe("the reactions store", () => {
     expect(await mine("a:4:0", "👍")).toBe(refusal);
     expect(whole).toHaveBeenCalledOnce();
   });
+
+  it("in a community I was let back into by a replaced link, refuses to change or take back a reaction of mine from before my new key", async () => {
+    // Let back in under a fresh member key, the members keep my reaction from before under the old one: changed here,
+    // they showed both, and taken back here it stayed for them. Let back in under the same key, it is still mine to change.
+    const rows = [
+      row({ id: "event:1:joined:100", event: "joined", text: "You joined.", timestamp: 100 }),
+      row({ id: "a:1:0", member: "a", text: "before", reactions: { me: { e: "👍", n: 200, at: 200 } } }),
+      row({ id: "event:4:joined:300", event: "joined", text: "You joined again", timestamp: 300 }),
+      row({ id: "a:4:0", member: "a", text: "between", reactions: { me: { e: "👀", n: 350, at: 350 } } }),
+      row({ id: "event:6:joined:400", event: "joined", text: "You joined again", timestamp: 400 }),
+      row({ id: "a:6:0", member: "a", text: "after", reactions: { me: { e: "🎉", n: 500, at: 500 } } }),
+    ];
+    const { reactions, host } = memory(rows);
+    Object.assign(host, { message: async (chat: string, id: string) => rows.find(r => r.linkId === chat && r.id === id), keySince: () => 300 });
+    const mine = async (id: string, emoji: string) => { const out = await reactions.mine("group:g", id, emoji); return "error" in out ? out.error : out.reaction.e; };
+    const refusal = "Your reaction to this message is from before you were removed and invited back, and stays as it is";
+    expect(await mine("a:1:0", "❤️")).toBe(refusal);
+    expect(await mine("a:1:0", "")).toBe(refusal);
+    expect(rows[1].reactions?.me).toEqual({ e: "👍", n: 200, at: 200 });
+    // The last "joined again" kept the key (the link it knocked at was the one it knew): not a cut.
+    expect(await mine("a:4:0", "❤️")).toBe("❤️");
+    expect(await mine("a:6:0", "")).toBe("");
+  });
 });
 
 describe("a private group's edge that opens", () => {
@@ -1321,8 +1344,234 @@ describe("a private group's edge that opens", () => {
     expect(reads.mock.calls.filter(([id]) => id === chat)).toHaveLength(1);
     // Each edge still hears my reaction.
     expect([...sent.values()]).toEqual(Array(7).fill(["admin:1:0"]));
-    // The next burst reads again: what changed meanwhile is said.
+    // The next one reads nothing: no row of the group changed here meanwhile.
     await inner.resendGroupReactions(g, "edge-0");
+    expect(reads.mock.calls.filter(([id]) => id === chat)).toHaveLength(1);
+  });
+
+  it("edges that open one after another read the group's history once, and hear what changed here since", async () => {
+    // Members coming online over the day, a phone back from the background: each edge read the whole history again,
+    // ~1 s of the web app's page at 20,000 rows.
+    const g = `apart-${crypto.randomUUID()}`, chat = `group:${g}`;
+    const row = (fields: Partial<StoredMessage>): StoredMessage => ({ linkId: chat, id: "x", text: "", sender: "peer", timestamp: 1, via: "datalink", ...fields });
+    await db.addMessage(row({ id: "event:1:joined:1000", event: "joined", text: "You joined.", timestamp: 1_000 }));
+    await db.addMessage(row({ id: "admin:1:0", member: "admin", text: "hello group", timestamp: 1_500, reactions: { me: { e: "👍", n: 2_000, at: 2_000 } } }));
+    await db.addMessage(row({ id: "admin:1:1", member: "admin", text: "and again", timestamp: 1_600 }));
+    cleanup.push(async () => { for (const m of await db.getMessages(chat)) await db.deleteMessage(chat, m.id); });
+    const transport = { publish: vi.fn(async () => {}), resolve: vi.fn(async () => null), describe: () => ({ protocol: "in-process", relays: [] }) };
+    const node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() }, { transport, automaticWallets: false });
+    const inner = node as unknown as { links: Map<string, unknown>; groups: { signReaction(): object }; resendGroupReactions(groupId: string, linkId: string): Promise<void> };
+    const sent = new Map<string, unknown[]>();
+    for (const edge of ["a", "b", "c", "d"]) inner.links.set(edge, { stored: {}, link: { sendGroupFrame: (frame: Record<string, unknown>) => { sent.set(edge, [...sent.get(edge) ?? [], [frame.id, frame.e]]); } } });
+    vi.spyOn(inner.groups, "signReaction").mockReturnValue({});
+    const reads = vi.spyOn(db, "getMessages");
+    cleanup.push(() => { reads.mockRestore(); });
+    const whole = () => reads.mock.calls.filter(([id]) => id === chat).length;
+    await inner.resendGroupReactions(g, "a");
+    await inner.resendGroupReactions(g, "b");
+    expect(whole()).toBe(1);
+    expect(sent.get("b")).toEqual([["admin:1:0", "👍"]]);
+    // A reaction of mine and a take back written here since: the next edge hears them, still with no read.
+    await node.storage.patchMessage(chat, "admin:1:1", () => ({ reactions: { me: { e: "🎉", n: 3_000, at: 3_000 } } }));
+    await node.storage.patchMessage(chat, "admin:1:0", () => ({ reactions: { me: { e: "", n: 3_001, at: 3_001 } } }));
+    await inner.resendGroupReactions(g, "c");
+    expect(sent.get("c")).toEqual([["admin:1:0", ""], ["admin:1:1", "🎉"]]);
+    // A message deleted here is not said again.
+    await node.storage.deleteMessage(chat, "admin:1:1");
+    await inner.resendGroupReactions(g, "d");
+    expect(sent.get("d")).toEqual([["admin:1:0", ""]]);
+    expect(whole()).toBe(1);
+  });
+
+  it("a long group: three edges one after another say my reactions and my edits again on one read of its history", async () => {
+    const me = createIdentity().pubKeyZ32, g = `long-${crypto.randomUUID()}`, chat = `group:${g}`, edges = ["a", "b", "c"];
+    const row = (fields: Partial<StoredMessage>): StoredMessage => ({ linkId: chat, id: "x", text: "", sender: "peer", timestamp: 1, via: "datalink", ...fields });
+    cleanup.push(async () => { await db.deleteGroup(g); });
+    await db.addMessage(row({ id: "event:1:joined:1000", event: "joined", text: "You joined.", timestamp: 1_000 }));
+    for (let n = 0; n < 1_000; n++) await db.addMessage(row({ id: `admin:1:${n}`, member: "admin", text: `line ${n}`, timestamp: 2_000 + n }));
+    await db.patchMessage(chat, "admin:1:7", () => ({ reactions: { me: { e: "👍", n: 5_000, at: 5_000 } } }));
+    await db.addMessage(row({ id: `${me}:1:0`, sender: "me", member: me, text: "v2", timestamp: 4_000, edit: { seq: 2, at: 4_500, history: [] } }));
+    await db.addMessage(row({ id: `${me}:1:1`, sender: "me", member: me, text: "as typed", timestamp: 4_100 }));
+    const transport = { publish: vi.fn(async () => {}), resolve: vi.fn(async () => null), describe: () => ({ protocol: "in-process", relays: [] }) };
+    const node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() }, { transport, automaticWallets: false });
+    const inner = node as unknown as {
+      links: Map<string, unknown>; groups: { signReaction(): object }; resendGroupReactions(groupId: string, linkId: string): Promise<void>;
+      groupEdits: { resend(groupId: string, to: string): Promise<void>; stop(): void; host: { membership(groupId: string): unknown; edge?(groupId: string, member: string): unknown; send(groupId: string, edit: { id: string; m: string }, to?: string): Promise<string | null> } };
+    };
+    const reacted = new Map<string, unknown[]>(), edited = new Map<string, unknown[]>();
+    for (const edge of edges) inner.links.set(edge, { stored: {}, link: { sendGroupFrame: (frame: Record<string, unknown>) => { reacted.set(edge, [...reacted.get(edge) ?? [], [frame.id, frame.e]]); } } });
+    vi.spyOn(inner.groups, "signReaction").mockReturnValue({});
+    const host = inner.groupEdits.host, open = new Map(edges.map(edge => [edge, {}]));
+    vi.spyOn(host, "membership").mockReturnValue({ me, members: new Set([me, ...edges]), community: false, admin: false });
+    vi.spyOn(host, "edge").mockImplementation((_group, member) => open.get(member));
+    vi.spyOn(host, "send").mockImplementation(async (_group, edit, to) => { edited.set(to!, [...edited.get(to!) ?? [], [edit.id, edit.m]]); return null; });
+    const reads = vi.spyOn(db, "getMessages");
+    cleanup.push(async () => { inner.groupEdits.stop(); reads.mockRestore(); });
+    const whole = () => reads.mock.calls.filter(([id]) => id === chat).length;
+    const opens = async (edge: string) => { await inner.resendGroupReactions(g, edge); await inner.groupEdits.resend(g, edge); };
+    await opens("a");
+    await opens("b");
+    expect(reacted.get("b")).toEqual([["admin:1:7", "👍"]]);
+    expect(edited.get("b")).toEqual([[`${me}:1:0`, "v2"]]);
+    // An edit of mine written here since: the next edge hears it with the one before, still with no read.
+    await node.storage.patchMessage(chat, `${me}:1:1`, () => ({ text: "fixed", edit: { seq: 1, at: 6_000, history: [{ text: "as typed", at: 4_100 }] } }));
+    await opens("c");
+    expect(reacted.get("c")).toEqual([["admin:1:7", "👍"]]);
+    expect(edited.get("c")).toEqual([[`${me}:1:0`, "v2"], [`${me}:1:1`, "fixed"]]);
+    // Each edge read the 1,002 rows again before: 6 reads for 3 edges.
+    expect(whole()).toBe(1);
+  }, 20_000);
+
+  it("the whole history an edge that opens reads stays whole, and the resend's first read joins it", async () => {
+    // Another reader of the edge's opening (a group's payment notes) takes every row from `edgeOpenHistory`, not only
+    // those kept for the resends.
+    const g = `whole-${crypto.randomUUID()}`, chat = `group:${g}`;
+    const row = (fields: Partial<StoredMessage>): StoredMessage => ({ linkId: chat, id: "x", text: "", sender: "peer", timestamp: 1, via: "datalink", ...fields });
+    await db.addMessage(row({ id: "admin:1:0", member: "admin", text: "hello group", timestamp: 1_500, reactions: { me: { e: "👍", n: 2_000, at: 2_000 } } }));
+    await db.addMessage(row({ id: "admin:1:1", member: "admin", text: "and again", timestamp: 1_600 }));
+    cleanup.push(async () => { await db.deleteGroup(g); });
+    const transport = { publish: vi.fn(async () => {}), resolve: vi.fn(async () => null), describe: () => ({ protocol: "in-process", relays: [] }) };
+    const node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() }, { transport, automaticWallets: false });
+    const reads = vi.spyOn(db, "getMessages");
+    cleanup.push(async () => { reads.mockRestore(); });
+    const whole = () => reads.mock.calls.filter(([id]) => id === chat).length;
+    const [all, mine] = await Promise.all([node.groupOps.edgeOpenHistory(chat), node.groupOps.edgeOpenRows(chat)]);
+    expect(all.map(m => m.id)).toEqual(["admin:1:0", "admin:1:1"]);
+    expect(mine.map(m => m.id)).toEqual(["admin:1:0"]);
+    expect(whole()).toBe(1);
+    // Asked again with the rows kept: the whole history is read again, the resend's rows are not.
+    expect((await node.groupOps.edgeOpenHistory(chat)).map(m => m.id)).toEqual(["admin:1:0", "admin:1:1"]);
+    expect((await node.groupOps.edgeOpenRows(chat)).map(m => m.id)).toEqual(["admin:1:0"]);
+    expect(whole()).toBe(2);
+  });
+
+  it("a row written while the history is read for an edge is heard by the next edge", async () => {
+    const g = `racing-${crypto.randomUUID()}`, chat = `group:${g}`;
+    const row = (fields: Partial<StoredMessage>): StoredMessage => ({ linkId: chat, id: "x", text: "", sender: "peer", timestamp: 1, via: "datalink", ...fields });
+    await db.addMessage(row({ id: "admin:1:0", member: "admin", text: "hello group", timestamp: 1_500, reactions: { me: { e: "👍", n: 2_000, at: 2_000 } } }));
+    await db.addMessage(row({ id: "admin:1:1", member: "admin", text: "and again", timestamp: 1_600 }));
+    cleanup.push(async () => { for (const m of await db.getMessages(chat)) await db.deleteMessage(chat, m.id); });
+    const transport = { publish: vi.fn(async () => {}), resolve: vi.fn(async () => null), describe: () => ({ protocol: "in-process", relays: [] }) };
+    const node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() }, { transport, automaticWallets: false });
+    const inner = node as unknown as { links: Map<string, unknown>; groups: { signReaction(): object }; resendGroupReactions(groupId: string, linkId: string): Promise<void> };
+    const sent = new Map<string, unknown[]>();
+    for (const edge of ["a", "b"]) inner.links.set(edge, { stored: {}, link: { sendGroupFrame: (frame: Record<string, unknown>) => { sent.set(edge, [...sent.get(edge) ?? [], [frame.id, frame.e]]); } } });
+    vi.spyOn(inner.groups, "signReaction").mockReturnValue({});
+    // The history as it was, handed back once the write is done.
+    const read = db.getMessages.bind(db);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const reads = vi.spyOn(db, "getMessages").mockImplementationOnce(async id => { const rows = await read(id); await gate; return rows; });
+    cleanup.push(() => { reads.mockRestore(); });
+    const first = inner.resendGroupReactions(g, "a");
+    await node.storage.patchMessage(chat, "admin:1:1", () => ({ reactions: { me: { e: "🎉", n: 3_000, at: 3_000 } } }));
+    release();
+    await first;
+    await inner.resendGroupReactions(g, "b");
+    expect(sent.get("b")).toEqual([["admin:1:1", "🎉"], ["admin:1:0", "👍"]]);
+  });
+
+  it("a group's history deleted here (Leave, a removal, a forgotten group) takes what was kept of it", async () => {
+    const g = `gone-${crypto.randomUUID()}`, chat = `group:${g}`;
+    const row = (fields: Partial<StoredMessage>): StoredMessage => ({ linkId: chat, id: "x", text: "", sender: "peer", timestamp: 1, via: "datalink", ...fields });
+    await db.addMessage(row({ id: "event:1:joined:1000", event: "joined", text: "You joined.", timestamp: 1_000 }));
+    await db.addMessage(row({ id: "admin:1:0", member: "admin", text: "hello group", timestamp: 1_500, reactions: { me: { e: "👍", n: 2_000, at: 2_000 } } }));
+    cleanup.push(async () => { for (const m of await db.getMessages(chat)) await db.deleteMessage(chat, m.id); });
+    const transport = { publish: vi.fn(async () => {}), resolve: vi.fn(async () => null), describe: () => ({ protocol: "in-process", relays: [] }) };
+    const node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() }, { transport, automaticWallets: false });
+    expect(await node.edgeOpenRows.rows(chat)).toHaveLength(2);
+    await node.storage.deleteGroup(g);
+    expect(await node.edgeOpenRows.rows(chat)).toEqual([]);
+    // Joined again under the same id: only the new history is kept.
+    await node.storage.addMessage(row({ id: "event:2:joined:5000", event: "joined", text: "You joined.", timestamp: 5_000 }));
+    expect((await node.edgeOpenRows.rows(chat)).map(m => m.id)).toEqual(["event:2:joined:5000"]);
+  });
+
+  it("keeps a copy of a row written here, without its frame", async () => {
+    const g = `copy-${crypto.randomUUID()}`, chat = `group:${g}`;
+    cleanup.push(async () => { for (const m of await db.getMessages(chat)) await db.deleteMessage(chat, m.id); });
+    const transport = { publish: vi.fn(async () => {}), resolve: vi.fn(async () => null), describe: () => ({ protocol: "in-process", relays: [] }) };
+    const node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() }, { transport, automaticWallets: false });
+    expect(await node.edgeOpenRows.rows(chat)).toEqual([]);
+    const written: StoredMessage = { linkId: chat, id: "admin:1:0", member: "admin", text: "hello group", sender: "peer", timestamp: 1_500, via: "datalink",
+      reactions: { me: { e: "👍", n: 2_000, at: 2_000 } }, frame: { t: "group-message" } as unknown as StoredMessage["frame"] };
+    await node.storage.putMessage(written);
+    written.text = "changed after the write";
+    const [kept] = await node.edgeOpenRows.rows(chat);
+    expect(kept.text).toBe("hello group");
+    expect(kept).not.toHaveProperty("frame");
+  });
+
+  /** A group with my "You joined" line, a message I reacted to and one I did not, and a node with edges `a` to `c`. */
+  async function keptGroup(prefix: string) {
+    const g = `${prefix}-${crypto.randomUUID()}`, chat = `group:${g}`;
+    const row = (fields: Partial<StoredMessage>): StoredMessage => ({ linkId: chat, id: "x", text: "", sender: "peer", timestamp: 1, via: "datalink", ...fields });
+    await db.addMessage(row({ id: "event:1:joined:1000", event: "joined", text: "You joined.", timestamp: 1_000 }));
+    await db.addMessage(row({ id: "admin:1:0", member: "admin", text: "hello group", timestamp: 1_500, reactions: { me: { e: "👍", n: 2_000, at: 2_000 } } }));
+    await db.addMessage(row({ id: "admin:1:1", member: "admin", text: "and again", timestamp: 1_600 }));
+    cleanup.push(async () => { await db.deleteGroup(g); });
+    const transport = { publish: vi.fn(async () => {}), resolve: vi.fn(async () => null), describe: () => ({ protocol: "in-process", relays: [] }) };
+    const node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() }, { transport, automaticWallets: false });
+    const inner = node as unknown as { links: Map<string, unknown>; groups: { signReaction(): object }; resendGroupReactions(groupId: string, linkId: string): Promise<void> };
+    const sent = new Map<string, unknown[]>();
+    for (const edge of ["a", "b", "c"]) inner.links.set(edge, { stored: {}, link: { sendGroupFrame: (frame: Record<string, unknown>) => { sent.set(edge, [...sent.get(edge) ?? [], [frame.id, frame.e]]); } } });
+    vi.spyOn(inner.groups, "signReaction").mockReturnValue({});
+    return { g, chat, row, node, sent, resend: (edge: string) => inner.resendGroupReactions(g, edge) };
+  }
+
+  it("an edge that opens after a write here does not join a read of the history from before it", async () => {
+    // An edge opens while the read for an earlier one is still under way, I react, and the next edge opens: sharing
+    // the read from before the reaction, it would not hear it.
+    const { chat, sent, node, resend } = await keptGroup("joined-read");
+    const before = await db.getMessages(chat);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const reads = vi.spyOn(db, "getMessages").mockImplementationOnce(async () => { await gate; return before; });
+    cleanup.push(async () => { reads.mockRestore(); });
+    const first = resend("a");
+    await node.storage.patchMessage(chat, "admin:1:1", () => ({ reactions: { me: { e: "🎉", n: 3_000, at: 3_000 } } }));
+    const next = resend("b");
+    release();
+    await Promise.all([first, next]);
+    expect(sent.get("a")).toEqual([["admin:1:0", "👍"]]);
+    expect(sent.get("b")).toEqual([["admin:1:1", "🎉"], ["admin:1:0", "👍"]]);
+  });
+
+  it("a message that comes again (from a second edge) keeps my reaction on what is kept of its row", async () => {
+    // The store writes nothing over a row it has (`addMessage` says false): the copy that came, with none of my
+    // reactions, does not take the place of the kept row either.
+    const { chat, row, node, sent, resend } = await keptGroup("again");
+    const reads = vi.spyOn(db, "getMessages");
+    cleanup.push(async () => { reads.mockRestore(); });
+    await resend("a");
+    expect(await node.storage.addMessage(row({ id: "admin:1:0", member: "admin", text: "hello group", timestamp: 1_500 }))).toBe(false);
+    await resend("b");
+    expect(sent.get("b")).toEqual([["admin:1:0", "👍"]]);
+    expect(reads.mock.calls.filter(([id]) => id === chat)).toHaveLength(1);
+  });
+
+  it("rows changed here several at a time (`patchMessages`) are heard as changed by the next edge, with no new read", async () => {
+    const { chat, node, sent, resend } = await keptGroup("patched");
+    const reads = vi.spyOn(db, "getMessages");
+    cleanup.push(async () => { reads.mockRestore(); });
+    await resend("a");
+    await node.storage.patchMessages(chat, ["admin:1:0"], () => ({ reactions: { me: { e: "", n: 3_001, at: 3_001 } } }));
+    await resend("b");
+    expect(sent.get("b")).toEqual([["admin:1:0", ""]]);
+    expect(reads.mock.calls.filter(([id]) => id === chat)).toHaveLength(1);
+  });
+
+  it("a write here that fails drops what was kept of the group: the next edge reads the history again", async () => {
+    // What a failed write left in the store is not known: what is kept may differ from it.
+    const { chat, node, sent, resend } = await keptGroup("failed");
+    const reads = vi.spyOn(db, "getMessages");
+    cleanup.push(async () => { reads.mockRestore(); });
+    await resend("a");
+    const patch = vi.spyOn(db, "patchMessage").mockRejectedValueOnce(new Error("disk full"));
+    cleanup.push(async () => { patch.mockRestore(); });
+    await expect(node.storage.patchMessage(chat, "admin:1:1", () => ({ reactions: { me: { e: "🎉", n: 3_000, at: 3_000 } } }))).rejects.toThrow("disk full");
+    await resend("b");
+    expect(sent.get("b")).toEqual([["admin:1:0", "👍"]]);
     expect(reads.mock.calls.filter(([id]) => id === chat)).toHaveLength(2);
   });
 

@@ -208,6 +208,19 @@ describe("an audio file in the chat", () => {
     await waitFor(() => expect(saveFile).toHaveBeenCalledWith(file.id, "live.flac"));
   });
 
+  it("on a phone its seek bar and the Download after \"can't play\" take taps on 44 px, not 12 and 16, and the bubble keeps its height", () => {
+    // happy-dom lays nothing out: these pin the classes; e2e/web/phone-touch-targets.spec.ts measures them in Chromium.
+    canPlay = (type) => (type === "audio/flac" ? "" : "maybe");
+    show(song({ name: "live.flac", mime: "audio/flac" }));
+    // 44 px tall under a thumb (a phone, or a touch screen of any width, as `tap-target`), 16 of them in the column as
+    // before (12 + 2 × 2).
+    expect(screen.getByTestId("audio-seek")).toHaveClass("h-3", "my-0.5", "touch:h-[44px]", "touch:-my-3.5");
+    expect(screen.getByTestId("audio-seek").className).not.toMatch(/max-md:/);
+    // 44 × 44 around the word, whatever the language's word for it, and the sentence's line as it was.
+    expect(screen.getByTestId("audio-download")).toHaveClass("tap-target");
+    expect(screen.getByTestId("audio-download").className).not.toMatch(/min-h/);
+  });
+
   it("a Download the system refuses (Desktop) says so behind the ⓘ in the language, not in the system's English", async () => {
     canPlay = (type) => (type === "audio/flac" ? "" : "maybe");
     vi.spyOn(servicesPlatform!, "saveFile").mockRejectedValue(new Error("No space left on device (os error 28)"));
@@ -401,8 +414,8 @@ describe("an audio file not here yet", () => {
       },
     });
     renderApp(<>{[offered, moving, paused].map((file) => <AudioBubble key={file.id} file={file} sender="peer" peerName="Ana" />)}</>);
-    for (const id of ["audio-accept", "audio-decline", "audio-pause-transfer", "audio-resume-transfer"]) expect(screen.getByTestId(id), id).toHaveClass("max-md:min-h-11", "max-md:px-4");
-    for (const cancel of screen.getAllByTestId("audio-cancel")) expect(cancel).toHaveClass("max-md:min-h-11", "max-md:px-4");
+    for (const id of ["audio-accept", "audio-decline", "audio-pause-transfer", "audio-resume-transfer"]) expect(screen.getByTestId(id), id).toHaveClass("touch:min-h-11", "touch:px-4");
+    for (const cancel of screen.getAllByTestId("audio-cancel")) expect(cancel).toHaveClass("touch:min-h-11", "touch:px-4");
   });
 
   it("one sent from here that arrived whole, the contact checking it, has no Cancel: too late", () => {
