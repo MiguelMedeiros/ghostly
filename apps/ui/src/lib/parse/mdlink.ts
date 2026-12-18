@@ -330,12 +330,13 @@ export function labelMisleads(label: string, url: string): boolean {
   // A ring reads as an "o" in some fonts and as a ring or a dot in others: read it both ways, only when there is one.
   const ringed = texts.map((text) => text.replace(RINGS, "o"));
   if (ringed[0] !== label) texts.push(...ringed);
-  const read = (text: string, spaces: RegExp) => readDots(readDots(text).replace(spaces, "").normalize("NFKC"));
   // Two kinds of those spaces in one text can be one gap the eye sees and one it does not: read it at each width too.
-  // Only then, so a text with one kind costs two readings.
+  // Only then, so a text with one kind costs two readings. The dots are read once per text, and NFKC (which can make a
+  // text many times longer) runs once for each distinct text the spaces leave.
   const kinds = new Set(label.match(TYPO_SPACE));
   const spaces = [SPACE_BY_DOT, NARROW_SPACE, ...(kinds.size > 1 ? BY_WIDTH : [])];
-  const readings = new Set(texts.flatMap((text) => spaces.map((s) => read(text, s))));
+  const spaced = new Set(texts.map(readDots).flatMap((text) => spaces.map((s) => text.replace(s, ""))));
+  const readings = new Set([...spaced].map((text) => readDots(text.normalize("NFKC"))));
   // A bar reads as an "l" in some fonts and as a bar in others: either reading naming another host counts.
   for (const text of readings) for (const t of new Set([text, text.replace(BARS, "l")])) if (namesAnotherHost(t, target)) return true;
   return false;
@@ -437,7 +438,9 @@ export const mdLink: Detector<"md-link", MdLinkData> = {
     if (!text.trim() || !hostOf(url)) return null;
     const label = tokenizeInline(text, []);
     // The written text, and the words the bubble draws: markers can split a host ("paypal.**com**") it shows whole.
-    const showUrl = labelMisleads(text, url) || labelMisleads(labelText(label, true), url);
+    // Without markers they are the same text, read once.
+    const shown = labelText(label, true);
+    const showUrl = labelMisleads(text, url) || (shown !== text && labelMisleads(shown, url));
     return { data: { url, label, showUrl } };
   },
   plain(atom: Atom<"md-link", MdLinkData>) {
