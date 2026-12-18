@@ -261,7 +261,11 @@ export class DataLink {
    */
   async handleSignal(json: string, sight?: SignalSight): Promise<void> {
     const signal = parseRtcSignal(json);
-    if (!signal || signal.ts <= this.lastSignalTs) return;
+    // The first answer to the offer this side waits on is that offer's, whatever its time: the peer's clock set back
+    // since its last signal here (one that ran minutes ahead, set right) dated every answer before it, and no offer of
+    // this side's connected until that clock caught up again.
+    const answersOffer = signal?.t === "a" && this.state === "offering" && !!this.myOfferTs && signal.o === this.myOfferTs;
+    if (!signal || (signal.ts <= this.lastSignalTs && !answersOffer)) return;
     if (signal.ts > Date.now() + RTC_SIGNAL_FUTURE_MS) {
       traceLink(this.options.myPubKeyZ32, "signal-ahead", { aheadMs: signal.ts - Date.now() });
       return;
@@ -298,7 +302,7 @@ export class DataLink {
       this.reset();
       this.options.onAnswerReplaced?.();
     } else if (this.state === "offering" && signal.o === this.myOfferTs && this.pc) {
-      this.lastSignalTs = signal.ts;
+      this.lastSignalTs = Math.max(this.lastSignalTs, signal.ts);
       const pc = this.pc;
       const sinceOffer = Date.now() - this.myOfferOutAt;
       this.answerCameLate = sinceOffer >= LATE_ANSWER_MS;
