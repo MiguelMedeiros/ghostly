@@ -263,8 +263,9 @@ export class DataLink {
     const signal = parseRtcSignal(json);
     // The first answer to the offer this side waits on is that offer's, whatever its time: the peer's clock set back
     // since its last signal here (one that ran minutes ahead, set right) dated every answer before it, and no offer of
-    // this side's connected until that clock caught up again.
-    const answersOffer = signal?.t === "a" && this.state === "offering" && !!this.myOfferTs && signal.o === this.myOfferTs;
+    // this side's connected until that clock caught up again. A copy fed while the first is still being applied
+    // (`remoteSdp` is set) is not the first: a connection in `stable` refuses a second answer.
+    const answersOffer = signal?.t === "a" && this.state === "offering" && !!this.myOfferTs && signal.o === this.myOfferTs && !this.remoteSdp;
     if (!signal || (signal.ts <= this.lastSignalTs && !answersOffer)) return;
     if (signal.ts > Date.now() + RTC_SIGNAL_FUTURE_MS) {
       traceLink(this.options.myPubKeyZ32, "signal-ahead", { aheadMs: signal.ts - Date.now() });
