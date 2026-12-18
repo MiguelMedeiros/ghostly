@@ -595,6 +595,10 @@ const METHODS: Record<string, Method> = {
       // Settings does (a blank entry is no relay, as a blank line there); an empty list stays the engine's to refuse.
       const unread = key === "relays" ? (value as string[]).find((relay) => relay.trim() && !normalizeRelayUrl(relay)) : undefined;
       if (unread !== undefined) throw relayRefused(new Error(relayUrlProblem(unread) ?? ""), { relays: value });
+      // Nor one with a user or password in it: the engine keeps it as `normalizeRelayUrl` spells it, without them, unsaid,
+      // so a relay that needs them was asked without them. Refused as the app's Settings refuses it.
+      const login = key === "relays" ? (value as string[]).find((relay) => { try { const url = new URL(relay.trim()); return !!(url.username || url.password); } catch { return false; } }) : undefined;
+      if (login !== undefined) throw new CliError("bad_request", `relays: leave the user and password out of the address: ${shownRelay(login.trim())}`);
       // No more than the device record's copy of the settings holds, counted as the engine keeps them (each once).
       if (key === "relays" && new Set((value as string[]).map(normalizeRelayUrl).filter((relay) => relay !== null)).size > MAX_PKARR_RELAYS) {
         throw relayRefused(new Error(`Use at most ${MAX_PKARR_RELAYS} Pkarr relays`), { relays: value });

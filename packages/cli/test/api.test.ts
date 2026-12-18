@@ -1828,6 +1828,10 @@ describe("settings", () => {
     // irohRelays and the app's Settings refuse the list. A blank entry is no relay, as a blank line in the app.
     await expect(callApi(ctx, "settings.set", { relays: ["https://relay.example.org", "garbage"] })).rejects.toMatchObject({ code: "bad_request", message: "relays: not a relay address: garbage" });
     expect(node.updateSettings).not.toHaveBeenCalled();
+    // One with a user and password in it: the engine kept it without them, unsaid (exit 0), so a relay that needs them
+    // was asked without them. Refused as the app's Settings refuses it, and named without them.
+    await expect(callApi(ctx, "settings.set", { relays: ["https://relay.example.org", "https://alice:s3cret@relay.lan"] })).rejects.toMatchObject({ code: "bad_request", message: "relays: leave the user and password out of the address: https://relay.lan" });
+    expect(node.updateSettings).not.toHaveBeenCalled();
     await callApi(ctx, "settings.set", { relays: ["https://relay.example.org", " "] });
     expect(node.updateSettings).toHaveBeenLastCalledWith({ settings: { relays: ["https://relay.example.org", " "] } });
   });
