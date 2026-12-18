@@ -581,6 +581,8 @@ describe("real money", () => {
     expect(paymentJson({ ...request, mints: ["https://mint.test"], invoice: "lntbs1x" })).toMatchObject({ method: "cashu", methods: ["cashu", "lightning"] });
     expect(paymentJson({ ...request, mints: ["https://mint.test"] })).toMatchObject({ method: "cashu", methods: ["cashu"] });
     expect(paymentJson({ ...request, invoice: "lntbs1x" })).toMatchObject({ method: "lightning", methods: ["lightning"] });
+    // Paid over Lightning, a request carries the card's mint: that is not a way to pay it in ecash.
+    expect(paymentJson({ ...request, invoice: "lntbs1x", mint: "https://mint.test" })).toMatchObject({ method: "lightning", methods: ["lightning"] });
     // A Fedimint request names no mint: a plain `chat pay-request` pays its invoice, its federation's ecash only through a review.
     expect(paymentJson({ ...request, federations: ["f"], invoice: "lntbs1x" })).toMatchObject({ method: "lightning", methods: ["lightning", "fedimint"] });
     // A payment row is paid one way: it has no list.

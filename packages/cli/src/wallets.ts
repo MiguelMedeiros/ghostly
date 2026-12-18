@@ -195,8 +195,10 @@ function tokenUnits(text: string, decimals: number): number {
 
 export function paymentJson(p: PaymentView) {
   // First the way `chat pay-request` pays it: Cashu ecash before the invoice, but a Fedimint request's invoice before its
-  // federation (its ecash goes through a review); a request lists every way.
-  const ecash = p.federation || p.federations ? ["fedimint"] : p.mint || p.mints ? ["cashu"] : [];
+  // federation (its ecash goes through a review); a request lists every way. A request's ecash is the `mints` it offers:
+  // its `mint` is the Lightning card's, written when it is paid over Lightning.
+  const cashu = p.kind === "request" ? p.mints : p.mint || p.mints;
+  const ecash = p.federation || p.federations ? ["fedimint"] : cashu ? ["cashu"] : [];
   const lightning = p.invoice ? ["lightning"] : [];
   const methods = p.target ? [p.target.method] : p.kind === "request" && ecash[0] === "fedimint" ? [...lightning, ...ecash] : [...ecash, ...lightning];
   return {
