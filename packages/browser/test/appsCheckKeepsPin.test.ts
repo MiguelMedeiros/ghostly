@@ -154,6 +154,27 @@ describe("an update waiting that the check found while the app got pinned", () =
     expect(now.store).toBe(keyOf(STORE_KEY));
     expect(now.pending).toMatchObject({ sequence: 2, digest: v2.digest });
   });
+
+  it("waits when the store was removed while the check downloaded it (unpinned meanwhile)", async () => {
+    const { v1, store } = await installed();
+    await pin(store, v1);
+    const v2 = await bundle({ sequence: 2, sources: [BUNDLE_URL], permissions: ["chat", "name"] });
+    const V2_URL = `${PINNED_URL}.v2`;
+    net.put(V2_URL, v2.bytes);
+    await net.putStore(await storeFiles({ sequence: 2, apps: [listing(v2, [V2_URL])] }));
+    await store.refreshStores();
+    const held = hold(V2_URL, true);
+    const check = store.checkUpdates();
+    await held.asked;
+    await store.removeStore({ key: keyOf(STORE_KEY) });
+    expect((await record()).store).toBeUndefined();
+    held.release();
+    expect((await check)[0]?.outcome).toBe("ask");
+    const now = await record();
+    expect(now.store).toBeUndefined();
+    expect(now.pending).toMatchObject({ sequence: 2, digest: v2.digest });
+    expect(await bundleIds()).toHaveLength(2);
+  });
 });
 
 describe("a store pin made while a store's revocations are kept on the record", () => {

@@ -749,7 +749,8 @@ function sameRecord(now: InstalledApp | undefined, was: InstalledApp | undefined
  * write that does not set it (the update check: the app pinned, moved or unpinned meanwhile). A newer version waiting
  * on it was found under the store the record had: pinned or moved since, it was found under another rule and does not
  * wait (as `versionRecord` keeps one only while the store is unchanged; Update would say the store no longer lists it);
- * unpinned since, it waits (a valid newer version is one under that rule too, as `removeStore` keeps it).
+ * unpinned since, it waits (a valid newer version is one under that rule too, as `removeStore` keeps it). Both callers
+ * call it only when the store changed, so `store === found` is a defensive case: the rule unchanged, it would wait.
  */
 function storedUnder(app: InstalledApp, store: string | undefined): InstalledApp {
   const { store: found, pending, ...rest } = app;
