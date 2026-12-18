@@ -35,7 +35,7 @@ function FeeCapInput({ label, value, onChange, decimals }: { label: string; valu
   const { t } = useI18n();
   const field = useAmountText(value, onChange, t.language ?? "en", decimals, t);
   return <>
-    <input aria-label={label} aria-invalid={field.hint ? true : undefined} className="block w-20 bg-input-bg rounded p-1 max-md:min-h-11" inputMode={decimals ? "decimal" : "numeric"} value={field.text} onChange={(e) => field.change(e.target.value)} />
+    <input aria-label={label} aria-invalid={field.hint ? true : undefined} className="block w-20 bg-input-bg rounded p-1 touch:min-h-11" inputMode={decimals ? "decimal" : "numeric"} value={field.text} onChange={(e) => field.change(e.target.value)} />
     {field.hint && <span role="alert" className="block text-danger-ink" data-testid="amount-unclear">{field.hint}</span>}
   </>;
 }
@@ -198,8 +198,8 @@ export function PaymentBubble({ paymentId, peerPubKey, fallbackText, mine = fals
   })();
   // A thumb's height on a phone, as the app's other buttons there.
   const button =
-    "px-3 py-1.5 max-md:min-h-11 bg-accent forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] text-on-accent rounded-lg text-xs font-bold hover:bg-accent-hover transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed data-[loading]:opacity-80 data-[loading]:cursor-progress";
-  const quiet = "px-3 py-1.5 max-md:min-h-11 bg-black/20 hover:bg-black/30 rounded-lg text-xs font-bold transition-colors cursor-pointer data-[loading]:opacity-80 data-[loading]:cursor-progress";
+    "px-3 py-1.5 touch:min-h-11 bg-accent forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] text-on-accent rounded-lg text-xs font-bold hover:bg-accent-hover transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed data-[loading]:opacity-80 data-[loading]:cursor-progress";
+  const quiet = "px-3 py-1.5 touch:min-h-11 bg-black/20 hover:bg-black/30 rounded-lg text-xs font-bold transition-colors cursor-pointer data-[loading]:opacity-80 data-[loading]:cursor-progress";
 
   return (
     <div
