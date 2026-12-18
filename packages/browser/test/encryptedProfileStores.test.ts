@@ -5,7 +5,7 @@ import type { PaymentReview } from "@ghostly/core";
 import { db } from "../src/engine/db";
 import { dropDataKey, setDataKey } from "../src/engine/dataKey";
 import { intentRepository } from "../src/engine/paymentAdapters/persistence";
-import { openRow } from "../src/engine/sealedRows";
+import { openRow, openRows } from "../src/engine/sealedRows";
 import { CashuWallet, SwapUnsettledError } from "../src/engine/wallet";
 import { createProfileKey } from "../src/shared/profileKey";
 import { STORES, clearProfileStores, openDb, transact, wrap } from "../src/shared/idb";
@@ -162,9 +162,10 @@ describe("the Cashu wallet", () => {
     const events = { onChange: vi.fn(), onTestMintNeeded: vi.fn(), onQuotePaid: vi.fn(), onMeltResolved: vi.fn(), onSwapSettled: vi.fn() };
     return { wallet: new CashuWallet(() => [MINT], events), events };
   };
-  /** What the wallet holds, as it reads it: every secret it may spend with. */
+  /** What the wallet holds, as it reads it: every secret it may spend with (the proofs as stored, opened). */
   const held = async (wallet: CashuWallet) => {
-    const { proofs, swaps } = await wallet.readStored();
+    const { proofs: rows, swaps } = await wallet.readStored();
+    const proofs = await openRows(STORES.proofs, rows);
     const saved = swaps.map((s) => s.swap as SerializedSwapPreview);
     const outputSecrets = saved.flatMap((s) => [...(s.keepOutputs ?? []), ...(s.sendOutputs ?? [])].map((o) => o.secret));
     return [...proofs.map((p) => p.secret), ...saved.flatMap((s) => s.inputs.map((p) => p.secret)), ...outputSecrets];
