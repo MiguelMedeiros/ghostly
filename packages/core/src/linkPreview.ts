@@ -54,22 +54,51 @@ const LINK_CLOSERS: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
 export const LINK_STOP_CHARS = "、。〈-】！（），：；？،؛؟۔";
 const LINK_STOP = new RegExp(`[${LINK_STOP_CHARS}]`);
 
-/** What a link leaves out at its end: a sentence's punctuation ("…", "»", "”" too), never a path's "/". */
-export const LINK_TRAILING = /[.,;:!?'"*_>…»’”]/;
+/**
+ * What a link leaves out at its end: a sentence's punctuation ("…", "»", "”" too), never a path's "/". The closing
+ * quotes are each language's: "“", "‘", "«" and "‹" close a quote in German, Czech or Danish ("„…“", "»…«"), "›" a
+ * Swiss or French one ("‹…›"). The full-width full stop too: it is no `LINK_STOP_CHARS` one, as a host can be
+ * written with it ("a．example" opens a.example).
+ */
+export const LINK_TRAILING = /[.,;:!?'"*_>…»’”“‘«‹›．]/;
+
+/** Closing quotes a sentence puts after a link, and the opener that makes one the link's own. */
+const QUOTE_OPENERS: Record<string, string> = { "”": "“", "»": "«", "›": "‹" };
+
+/**
+ * A link up to the first closing quote it did not open: in "打开“https://x.example/a”后" or "«https://x.example/a»و"
+ * the quote ends the link though a word follows it with no space. A raw "”", "»" or "›" typed in an address is lost,
+ * and so is the rest of a payment link after one in its label ("…?label=Joe”s&amount=1" asks no amount): a label
+ * carries it percent-encoded.
+ */
+function quoteEnd(url: string): string {
+  const open: Record<string, number> = { "“": 0, "«": 0, "‹": 0 };
+  for (let at = 0; at < url.length; at++) {
+    const c = url[at];
+    if (c in open) open[c]++;
+    const opener = QUOTE_OPENERS[c];
+    if (opener && open[opener]-- === 0) return url.slice(0, at);
+  }
+  return url;
+}
 
 /**
  * What a chat puts right after a link with no space and no address ends with: an emoji ("https://x.example/a🔥", with
- * its skin tone, presentation selector, joiners and flag tags) and characters that draw as nothing, the direction marks
- * and isolates a right-to-left sentence puts around a link among them. Read one code point at a time from the end, so
- * an emoji inside an address stays in it.
+ * its skin tone, presentation selector, joiners and flag tags) and characters that draw as nothing (zero-width ones,
+ * the direction marks and isolates a right-to-left sentence puts around a link, the soft hyphen). Read one code point
+ * at a time from the end, so an emoji inside an address stays in it.
  */
-const LINK_TAIL = /^(?:\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator}|[\u200b\u200c\u2060\ufeff\u{e0020}-\u{e007f}]|[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]|\u200d|\ufe0e|\ufe0f)$/u;
+const LINK_TAIL = /^(?:\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator}|\p{Cf}|\p{Default_Ignorable_Code_Point})$/u;
+
+/** A keycap emoji ("1\ufe0f\u20e3", "#\u20e3"): its digit, `#` or `*` goes with it, and the link is "\u2026/a", not "\u2026/a1". */
+const KEYCAP = /[0-9#*]\ufe0f?\u20e3$/;
 
 /** The direction marks and isolates alone: a payment link, which keeps an emoji at its end, still ends before these. */
 const DIRECTION_TAIL = /^[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]$/;
 
 /** How many UTF-16 units of `url` before `end` are an emoji's or an invisible character's last code point (0: none). */
 export function linkTail(url: string, end: number): number {
+  if (url[end - 1] === "\u20e3") return KEYCAP.exec(url.slice(Math.max(0, end - 3), end))?.[0].length ?? 1;
   const units = end > 1 && /[\udc00-\udfff]/.test(url[end - 1]) && /[\ud800-\udbff]/.test(url[end - 2]) ? 2 : 1;
   return end > 0 && LINK_TAIL.test(url.slice(end - units, end)) ? units : 0;
 }
@@ -87,7 +116,9 @@ export function linkStop(url: string): string {
 /**
  * A link ends where the sentence around it takes over: trailing punctuation ("see https://x.example/a.", in any of
  * the app's languages), an emoji or invisible character (`linkTail`) and a closing bracket or quote the link did not
- * open ("(https://x.example/a)") are left as text. The same rule as the message bubble's links.
+ * open ("(https://x.example/a)") are left as text, and so is a doubled `~~` or `||` closing the strike or spoiler the
+ * link sits in. The message bubble's links, the composer's preview and the receiver's check of it all end a link here,
+ * so a card opens the link the bubble does.
  */
 export function linkEnd(whole: string): string {
   return trimEnd(whole, true);
@@ -103,7 +134,7 @@ export function uriEnd(whole: string): string {
 }
 
 function trimEnd(whole: string, tails: boolean): string {
-  const url = linkStop(whole);
+  const url = quoteEnd(linkStop(whole));
   // Brackets counted once, then taken off as they go: linear in the link, however many ")" a peer puts at its end.
   const count: Record<string, number> = { "(": 0, ")": 0, "[": 0, "]": 0, "{": 0, "}": 0 };
   for (const c of url) if (c in count) count[c]++;
@@ -113,9 +144,11 @@ function trimEnd(whole: string, tails: boolean): string {
     const opener = LINK_CLOSERS[last];
     const tail = tails ? linkTail(url, end) : directionTail(url, end);
     if (tail) { end -= tail; continue; }
-    if (!LINK_TRAILING.test(last) && !(opener && count[last] > count[opener])) break;
-    if (opener) count[last]--;
-    end--;
+    if (LINK_TRAILING.test(last) || (opener && count[last] > count[opener])) {
+      if (opener) count[last]--;
+      end--;
+    } else if ((last === "~" || last === "|") && url[end - 2] === last) end -= 2;
+    else break;
   }
   return url.slice(0, end);
 }
@@ -125,13 +158,26 @@ export const LINK_MAX_CHARS = 4 * 1024;
 
 /**
  * An http(s) link's run in a text, as a `RegExp` source: up to a space or a `LINK_STOP_CHARS` character, as the bubble
- * reads it. A link written right after another one's "。" or "،", with no space, is a run of its own.
+ * reads it. A link written right after another one's "。" or "،", with no space, is a run of its own. So is one after
+ * a closing quote the link did not open ("“https://a.example/x”和“https://b.example/y”"): the run ends there, so a word
+ * of links each ended by "”" is read once, not again from each link to its end. A quote pair the link opens stays in
+ * it, one level deep: "?q=“a“b”c”d" ends before the last "”d", where `quoteEnd` would keep it. A pair's inside holds
+ * no other kind's closer either ("“»”" ends at "»", as `quoteEnd` cuts it), so no run reads past where its link ends.
  */
-export const LINK_RUN = String.raw`https?:\/\/[^\s${LINK_STOP_CHARS}]+`;
+export const LINK_RUN = String.raw`https?:\/\/(?:“[^\s${LINK_STOP_CHARS}“”»›]*”|«[^\s${LINK_STOP_CHARS}«»”›]*»|‹[^\s${LINK_STOP_CHARS}‹›”»]*›|[^\s${LINK_STOP_CHARS}”»›])+`;
 
 /** The http(s) links of a text, in order, each ending as the bubble ends it. */
 export function linksIn(text: string): string[] {
-  return [...text.matchAll(new RegExp(LINK_RUN, "gi"))].filter(match => match[0].length <= LINK_MAX_CHARS).map(match => linkEnd(match[0])).filter(url => url.length > 8);
+  const links: string[] = [];
+  const run = new RegExp(LINK_RUN, "gi");
+  for (let match = run.exec(text); match; match = run.exec(text)) {
+    if (match[0].length > LINK_MAX_CHARS) continue;
+    const url = linkEnd(match[0]);
+    if (url.length <= 8) continue;
+    links.push(url);
+    run.lastIndex = match.index + url.length;
+  }
+  return links;
 }
 
 /**

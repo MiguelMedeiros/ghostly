@@ -5,6 +5,7 @@ import { copyingSink } from "@ghostly/browser/engine/copyingSink";
 import { createPeerServer } from "@ghostly/browser/devices/peer";
 import type { PeerServer } from "@ghostly/browser/devices/linkOnly";
 import type { ClientMessage } from "@ghostly/browser/shared/rpc";
+import { ATTACH_NEWEST } from "@ghostly/browser/shared/attach";
 import { setDatabaseName } from "@ghostly/browser/shared/idb";
 import { defaultWalletsAllowed } from "@ghostly/browser/platform/walletSetupSwitch";
 import { uiPortMark, VIEWER_PORT, type EngineStatus, type HttpRequest, type HttpRequestReply, type RuntimeMessage, type ViewerAsk, type ViewerReply, type ViewerTaken } from "./messages";
@@ -27,13 +28,9 @@ const STOP_GRACE_MS = 3_000;
  * its database: `CLEAR_WITHDRAW_MS` and a little more), as long as the page gives it (clearData.ts `CLEAR_ENGINE_MS`).
  */
 const CLEAR_GRACE_MS = 15_000;
-/**
- * Each chat's newest rows a page gets when it connects (`EngineServer.attach`'s `newest`), not its whole history: this
- * port carries JSON, and every chat's whole history went across to each tab opened or reloaded (about 20 MiB for 50
- * chats of 2,000 messages). Twice what a page keeps of a chat (`STORED_MESSAGES`, 200): a chat that got fewer than 200
- * while no tab showed it needs nothing more. A page asks for the rest of a chat it shows whole.
- */
-const ATTACH_NEWEST = 400;
+/** A contact's app refused while Hide my IP from contacts is on: the words of background.ts `RELAY_ONLY_REFUSED`. */
+const RELAY_ONLY_CODE = "relay-only";
+const RELAY_ONLY_REFUSED = "A contact's app does not open in the browser extension while Hide my IP from contacts is on";
 
 /**
  * The local profile this document runs as, read once: a switch closes the document and starts another
@@ -74,6 +71,8 @@ const server = new Promise<PeerServer>((resolve, reject) => {
       if (engine) engine.unheardAttention = (event) => void import("./attentionNotices").then(({ noticeUnheard }) => noticeUnheard(event, (linkId) => engine.node.chatView(linkId))).catch(() => {});
       // And a contact's call ringing then, until its ring ends.
       if (engine) engine.unheardCall = (linkId, signal) => void import("./attentionNotices").then(({ noticeUnheardCall }) => noticeUnheardCall(linkId, signal, (id) => engine.node.chatView(id))).catch(() => {});
+      // And the Missed call line of one missed then, which only a tab wrote.
+      if (engine) engine.unheardMissed = (linkId, offer) => void import("./attentionNotices").then(({ keepUnheardMissedCall }) => keepUnheardMissedCall(linkId, offer, (id) => engine.node.chatView(id))).catch(() => {});
       // Only in `vite build --mode e2e` (test/attacks.mjs plays a malicious peer through it); gone from real builds.
       if (import.meta.env.MODE === "e2e") Object.assign(globalThis, { __ghostly: running });
       // Heard before any `ping` waits on it, so a ping that comes once it failed knows.
@@ -110,7 +109,7 @@ chrome.runtime.onConnect.addListener((port) => {
   // Listeners go on at once, so nothing a page sends while the peer waits for its lock is lost.
   withPeer((s) => {
     const engine = engineOf(s);
-    if (engine) engine.attach(client, undefined, { newest: ATTACH_NEWEST, marks: true, since: page.since });
+    if (engine) engine.attach(client, undefined, { newest: ATTACH_NEWEST, marks: true, since: page.since, restored: true });
     else s.attach(client);
   });
   port.onDisconnect.addListener(() => withPeer((s) => s.detach(client)));
@@ -166,6 +165,14 @@ async function handleHttpRequest(message: HttpRequest): Promise<HttpRequestReply
     const peer = engineOf(await server);
     if (!peer) return { ok: false, code: "offline", message: "This profile is not active on this device" };
     await peer.ready;
+    // Hide my IP from contacts, as this peer has it now, decides whether a contact's app is served, not the flag the
+    // page sent with its open (`open-service`'s `relayOnly`): a page whose port dropped keeps its old copy of the setting
+    // while it reconnects, and another tab may have turned it on meanwhile. Nothing is asked of the contact, and the
+    // tab gets only the refusal, so the app never runs there to send it to a server of the contact's.
+    if (hidesIp(peer)) {
+      const shown = await (await import("./viewerWords")).relayOnlyShown();
+      return { ok: false, code: RELAY_ONLY_CODE, message: RELAY_ONLY_REFUSED, status: 403, shown };
+    }
     const response = await peer.node.request(message.peerPubKeyZ32, message.serviceId, {
       method: message.method,
       path: message.path,
@@ -188,6 +195,9 @@ async function handleHttpRequest(message: HttpRequest): Promise<HttpRequestReply
     return { ok: false, code, message: error instanceof Error ? error.message : String(error) };
   }
 }
+
+/** Hide my IP from contacts is on in this peer's settings now: its settings alone, not `getState`'s every chat. */
+const hidesIp = (peer: EngineServer): boolean => peer.node.getSettings().relayOnly === true;
 
 /**
  * The name the contact gave the service they share, as the chat shows it now. None once they took it back: the tab
@@ -230,8 +240,13 @@ let clearing: Promise<void> | null = null;
  * data" stopped is not stopped again: nothing it held is written over the emptied database. One clearing stops once
  * its clear is over: a switch in another tab no longer leaves its database half emptied.
  */
-/** Stopping, cleared, or its start failed a while ago (`FAILED_KEPT_MS`): the worker replaces this document. */
-const stoppedForGood = () => cleared || stopping !== null || (failedAt !== null && Date.now() - failedAt >= FAILED_KEPT_MS);
+/**
+ * Stopping, cleared, or its start failed a while ago (`FAILED_KEPT_MS`): the worker replaces this document. A failure
+ * dated after now (the device clock went back since) is long ago: kept, the failed peer would stay for as long as the
+ * clock went back, and Try again would get it again.
+ */
+const stoppedForGood = () => cleared || stopping !== null || (failedAt !== null && !failedJustNow(Date.now() - failedAt));
+const failedJustNow = (since: number) => since >= 0 && since < FAILED_KEPT_MS;
 
 const stopPeer = () => (stopping ??= cleared ? Promise.resolve() : clearing ?? (running ? running.stop() : server.then((s) => s.stop())).catch(() => {}));
 
@@ -243,7 +258,10 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
     // (`start-failed`). Before, no answer came and the page got "The Ghostly peer did not start" after five seconds.
     // A peer that stopped for good says so, and the worker starts another in its place: one whose start failed too, so
     // the person who freed some space and pressed Try again gets a new start, not this one again until Chrome restarts.
-    void server.then((s) => s.ready.catch(() => {}), () => {}).then(() => {
+    // Answered once the chats are restored, not once every link started too (seconds at hundreds of chats): the page
+    // connects then and is sent them (`attach`'s `restored`); what it sends waits for the start as before, and a start
+    // that fails later still reaches it (`start-failed`). The registry is read then, so a switch made meanwhile counts.
+    void server.then((s) => (engineOf(s)?.node.restored ?? s.ready).catch(() => {}), () => {}).then(() => {
       sendResponse({ profile, active: activeNamespace(), activeId: activeProfileId(), stopped: stoppedForGood() } satisfies EngineStatus);
     });
     return true;

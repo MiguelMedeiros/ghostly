@@ -20,3 +20,15 @@ export function iconSources(app: { slug: string; digest: string }, size: number)
     srcSet: DENSITIES.map((d) => `${iconUrl(app.slug, app.digest, size * d)} ${d}x`).join(", "),
   };
 }
+
+/**
+ * The letter an app without an icon shows on its tile: the first character of its title as a reader sees one (a
+ * grapheme: a flag, an emoji family, a letter and its accents), after any leading space, in capitals. Where the runtime
+ * has no `Intl.Segmenter`, the first code point.
+ */
+export function iconLetter(title: string): string {
+  const text = title.trim();
+  const Segmenter = (Intl as { Segmenter?: typeof Intl.Segmenter }).Segmenter;
+  const first = Segmenter ? new Segmenter(undefined, { granularity: "grapheme" }).segment(text)[Symbol.iterator]().next().value?.segment : [...text][0];
+  return (first ?? "").toUpperCase();
+}

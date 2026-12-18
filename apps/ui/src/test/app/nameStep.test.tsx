@@ -96,6 +96,14 @@ describe("What should people call you?", () => {
     expect(nameStepPending(), "asked once").toBe(false);
   });
 
+  it("Skip is a 44 px target on a phone, as Continue and × are, in px as phoneTargetsPx pins", async () => {
+    askNameIn("");
+    renderApp(<NameStep />);
+    await settle();
+    // happy-dom lays nothing out: at 320 px it measured 40 px tall, and 42-44 px wide in the shorter words (ar, en, zh).
+    expect(await screen.findByTestId("name-step-skip")).toHaveClass("max-md:min-h-[44px]", "max-md:min-w-[44px]");
+  });
+
   it("Skip keeps today's default: no name, and it is not asked again", async () => {
     askNameIn("");
     const { user, unmount } = renderApp(<NameStep />);
@@ -126,6 +134,27 @@ describe("What should people call you?", () => {
       await waitFor(() => expect(document.activeElement, close).toBe(screen.getByTestId("sidebar-new-chat")));
       unmount();
     }
+  });
+
+  // A name shaped like a key asks first (SecretGuardDialog, portalled out of the step). Its Escape answers that question
+  // alone: React bubbled the keydown up to the step's dialog, which closed as Skip does, and never asked again.
+  it("Escape on the secret question over it cancels the question, not the step", async () => {
+    askNameIn("");
+    const { user } = renderApp(<NameStep />);
+    await settle();
+    const input = await screen.findByTestId("name-step-input");
+    await user.type(input, `nsec1${"q".repeat(58)}{Enter}`);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("secret-guard-cancel")));
+    await user.keyboard("{Escape}");
+    expect(screen.getByTestId("name-step"), "the step stays").toBeTruthy();
+    expect(nameStepPending(), "still asked").toBe(true);
+    expect(nickname()).toBe("");
+    // The browser's close request of that Escape, which happy-dom does not make, goes to the question.
+    act(() => { screen.getByTestId("secret-guard").dispatchEvent(new Event("cancel", { cancelable: true })); });
+    await waitFor(() => expect(screen.queryByTestId("secret-guard")).toBeNull());
+    expect(screen.getByTestId("name-step")).toBeTruthy();
+    expect((screen.getByTestId("name-step-input") as HTMLInputElement).value).toBe(`nsec1${"q".repeat(58)}`);
+    expect(document.activeElement).toBe(screen.getByTestId("name-step-input"));
   });
 
   // A narrow window that opened an invite link: the chat fills the screen, the list (and New in it) is mounted but hidden.

@@ -22,11 +22,12 @@ describe("a phone's icon buttons stay 44 px at any text size", () => {
   it.each([[0, true], [3, false]])("the chat's ↓ (%i new, far %s) is 44 × 44 px on a phone, not 2.75rem", (count, far) => {
     renderApp(<JumpToLatest count={count} far={far} onJump={() => {}} />);
     const jump = screen.getByTestId("jump-latest");
-    expect(jump).toHaveClass(...PX);
-    for (const rem of REM) expect(jump).not.toHaveClass(rem);
+    // 44 px tall on any touch screen (a phone on its side, a tablet), round only on a phone.
+    expect(jump).toHaveClass("max-md:w-[44px]", "touch:h-[44px]", "touch:min-w-[44px]");
+    for (const rem of [...REM, "touch:w-11", "touch:h-11"]) expect(jump).not.toHaveClass(rem);
   });
 
-  it("the quick reactions and + are 44 × 44 px on a phone, not 2.75rem", () => {
+  it("the quick reactions and + are 44 × 44 px on a touch screen, not 2.75rem", () => {
     function Bar() {
       const anchor = useRef<HTMLSpanElement>(null);
       return <><span ref={anchor} /><ReactionBar open onClose={() => {}} anchorRef={anchor} current="" onReact={() => {}} align="end" /></>;
@@ -35,8 +36,8 @@ describe("a phone's icon buttons stay 44 px at any text size", () => {
     const buttons = [...screen.getAllByTestId("reaction-quick"), screen.getByTestId("reaction-more")];
     expect(buttons.length).toBeGreaterThan(1);
     for (const button of buttons) {
-      expect(button).toHaveClass(...PX);
-      for (const rem of REM) expect(button).not.toHaveClass(rem);
+      expect(button).toHaveClass("touch:w-[44px]", "touch:h-[44px]");
+      for (const rem of [...REM, "touch:w-11", "touch:h-11"]) expect(button).not.toHaveClass(rem);
     }
   });
 });

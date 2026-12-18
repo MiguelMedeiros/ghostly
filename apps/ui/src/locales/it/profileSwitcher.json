@@ -16,5 +16,6 @@
   "switching": "Apertura di {{name}}…",
   "switchingFromOtherTab": "Un'altra scheda di Ghostly ha aperto {{name}}…",
   "title": "Cambia profilo",
-  "unread": "{{count}} non letti"
+  "unread": "{{count}} non letti",
+  "unread_one": "{{count}} non letto"
 }

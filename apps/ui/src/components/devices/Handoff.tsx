@@ -38,8 +38,9 @@ const FORCED_TRACK = "forced-colors:forced-color-adjust-none forced-colors:borde
  * Where a move stands (WISP 06 § Handoff progress): the steps, the one running now in words (with the bytes and a bar
  * while files are copied), Cancel while nothing has changed yet, and what went wrong when it failed. The settle wait
  * says why it waits behind its ⓘ; on a phone, "Keep Ghostly open". What the engine refused of Cancel is said under it.
+ * `afterWait` names the control that comes after that wait where the move is shown (a standby's Try again).
  */
-export function HandoffProgress({ view, onCancel }: { view: HandoffView; onCancel?: () => unknown }) {
+export function HandoffProgress({ view, onCancel, afterWait }: { view: HandoffView; onCancel?: () => unknown; afterWait?: () => HTMLElement | null | undefined }) {
   const { t, language } = useI18n();
   const phone = useIsMobile();
   const [why, setWhy] = useState(false);
@@ -83,6 +84,16 @@ export function HandoffProgress({ view, onCancel }: { view: HandoffView; onCance
     if (!document.activeElement || document.activeElement === document.body) root.current?.focus();
   }, [cancellable]);
   const current = STEP_OF[view.step];
+  // The settle wait's ⓘ goes with its step (the wait failed, or the move is done): the keyboard focus that was on it goes
+  // to what comes next (Try again), else to the move's words, not to the page. Focus elsewhere is left where it is.
+  const waiting = current === "settling";
+  const focusOnWhy = useRef(false);
+  useLayoutEffect(() => {
+    if (waiting || !focusOnWhy.current) return;
+    focusOnWhy.current = false;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    (afterWait?.() ?? root.current)?.focus();
+  }, [waiting]); // eslint-disable-line react-hooks/exhaustive-deps -- `afterWait` is read when the wait ends, not watched
   const at = current ? STEPS.indexOf(current) : done ? STEPS.length : -1;
   const short: Record<Step, ReactNode> = {
     connecting: fillNames(t("devices.handoff.step.connecting"), { device }), copying: t("devices.handoff.step.copy"), ready: t("devices.handoff.step.ready"),
@@ -90,10 +101,14 @@ export function HandoffProgress({ view, onCancel }: { view: HandoffView; onCance
   };
   return (
     <div ref={root} tabIndex={-1} data-testid="handoff-progress" data-step={view.step} data-role={view.role} data-failure={view.failure} data-woken={view.woken ? "true" : undefined} className="space-y-3 text-start focus:outline-none">
+      {/* The step now, and the end, said from one line there the whole move: a status that comes with its text, as each
+          step's line did, is often not read. Not a failure: its notice is an alert. Mounted first (a last child would put
+          the space under the one before it). */}
+      <p role="status" className="sr-only" data-testid="handoff-said">{failed ? "" : line}</p>
       <p className="font-semibold text-text-primary">{t("devices.handoff.title")}</p>
       {failed || done || !current ? (
         failed ? <Notice testId="handoff-line" tone="error" className="" title={line} next={fillNames(nextOf(FAILURES[view.failure ?? "failed"], t, { wallet: walletNameOf(view.wallet), date: view.expiresAt !== undefined ? dayText(view.expiresAt, language) : "" }), { device })} />
-          : <p data-testid="handoff-line" role="status" className="text-text-primary">{line}</p>
+          : <p data-testid="handoff-line" className="text-text-primary">{line}</p>
       ) : (
         <ol className="space-y-1.5" aria-label={t("devices.handoff.title")}>
           {STEPS.map((step, index) => {
@@ -105,9 +120,16 @@ export function HandoffProgress({ view, onCancel }: { view: HandoffView; onCance
                 </span>
                 {state === "now" ? (
                   <span className="min-w-0 flex-1 space-y-1.5">
-                    <span className="flex items-start gap-1.5">
+                    {/* A blur to another control, or to the page while the ⓘ stays (a click beside it), leaves the focus
+                        there. Asked after the blur: a browser that blurs the ⓘ as it is removed does so in the same commit. */}
+                    <span className="flex items-start gap-1.5" onFocus={() => { focusOnWhy.current = step === "settling"; }}
+                      onBlur={(event) => {
+                        const left = event.target;
+                        if (event.relatedTarget) focusOnWhy.current = false;
+                        else queueMicrotask(() => { if (left.isConnected && document.activeElement !== left) focusOnWhy.current = false; });
+                      }}>
                       <span className="min-w-0 break-words text-text-primary">
-                        <span data-testid="handoff-line" role="status">{line}</span>
+                        <span data-testid="handoff-line">{line}</span>
                         {amount && <span data-testid="handoff-amount"> · {amount}</span>}
                       </span>
                       {step === "settling" && <InfoButton open={why} onToggle={() => setWhy(!why)} controls={whyId} testId="handoff-settle-info" className="mt-px" />}
@@ -173,8 +195,11 @@ export function UseHereDialog({ device, onClose, onStarted }: { device: string; 
     }
     finally { setBusy(false); }
   };
+  // While the pull starts × and Escape do nothing, as on Take over: closing would not stop it, and a refusal would be
+  // said nowhere.
+  const close = () => { if (!busy) onClose(); };
   return (
-    <DeviceDialog title={t("devices.handoff.useHereTitle")} onClose={onClose} testId="handoff-use-here-dialog">
+    <DeviceDialog title={t("devices.handoff.useHereTitle")} onClose={close} testId="handoff-use-here-dialog">
       <p className="text-text-secondary">{fillNames(t("devices.handoff.passwordHint"), { device })}</p>
       <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
         <input ref={passwordInput} type="password" autoFocus autoComplete="current-password" data-testid="handoff-password" aria-label={t("devices.password.current")} placeholder={t("devices.password.current")}
@@ -227,13 +252,23 @@ export function MoveDialog({ device, deviceKey, onClose }: { device: string; dev
   const [error, setError] = useState<Problem | null>(null);
   const [started, setStarted] = useState(false);
   const view = useHandoffView(started);
+  // One push per opening: a language chosen while it is open gives a new `t`, which sent the push again, and React's
+  // strict mode runs the effect twice. The refusal is said in the language shown when it comes.
+  const tRef = useRef(t);
+  tRef.current = t;
+  const pushed = useRef(false);
   useEffect(() => {
+    if (pushed.current) return;
+    pushed.current = true;
     void engine.call("deviceHandoffPush", { key: deviceKey }).then(() => setStarted(true), (cause: unknown) => {
-      setError(handoffProblem(cause, t, { device }) ?? problemText(cause, t));
+      setError(handoffProblem(cause, tRef.current, { device }) ?? problemText(cause, tRef.current));
     });
-  }, [deviceKey, device, t]);
+  }, [deviceKey, device]);
+  // Until the other device takes or refuses the push × and Escape do nothing, as on Use here: closing would not stop
+  // it, and a refusal would be said nowhere. Once the move runs, closing leaves it running in the section.
+  const close = () => { if (started || error) onClose(); };
   return (
-    <DeviceDialog title={fillNames(t("devices.handoff.moveTo"), { device })} onClose={onClose} testId="handoff-move-dialog">
+    <DeviceDialog title={fillNames(t("devices.handoff.moveTo"), { device })} onClose={close} testId="handoff-move-dialog">
       {error && <Notice problem={error} testId="handoff-move-error" className="" />}
       {!error && !view && <p role="status" className="text-text-secondary">{fillNames(t("devices.handoff.waitingOffer"), { device })}</p>}
       {view && <HandoffProgress view={view} onCancel={() => engine.call("deviceHandoffCancel")} />}

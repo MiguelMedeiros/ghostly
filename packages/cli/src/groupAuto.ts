@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { EngineState, GroupView } from "@ghostly/browser/shared/types";
-import { findOwnNamedChat } from "./apiKit";
+import type { EngineState, GroupView, LinkView } from "@ghostly/browser/shared/types";
+import { findOwnNamedChats } from "./apiKit";
 import { CliError } from "./errors";
 
 /**
@@ -16,9 +16,10 @@ export interface AutoJoin { on: boolean; from: string[] }
 /** A chat auto-join accepts invitations over, and its contact's key when it was named. */
 interface Grant { chat: string; contact: string }
 
-/** What auto-join needs of the engine: its state, `group accept`, and picking another group kept under an id. */
+/** What auto-join needs of the engine: its state, a chat's view, `group accept`, and picking another group kept under an id. */
 export interface GroupAutoEngine {
   getState(): EngineState;
+  chatView(linkId: string): LinkView | undefined;
   acceptGroupInvitation(params: { groupId: string }): Promise<void>;
   switchGroup(params: { groupId: string; to: string }): Promise<void>;
 }
@@ -59,8 +60,7 @@ export class GroupAutoJoin {
       // Never a chat found only by a name its contact chose (`findOwnNamedChat`), as `call auto on --from`; a group's
       // name or id is refused as one ("is a group, not a chat", with its id), as there.
       const { links, groups } = this.host.engine.getState();
-      const grants = next.from.map((ref) => findOwnNamedChat(links, ref, groups, "--from takes the chats whose invitations it accepts")).map((link) => ({ chat: link.id, contact: link.peerPubKeyZ32 }));
-      this.grants = grants.filter((g, i) => grants.findIndex((x) => x.chat === g.chat) === i);
+      this.grants = findOwnNamedChats(links, next.from, groups, "--from takes the chats whose invitations it accepts").map((link) => ({ chat: link.id, contact: link.peerPubKeyZ32 }));
     }
     this.save();
     if (this.host.joins) this.check(this.host.engine.getState());
@@ -71,11 +71,12 @@ export class GroupAutoJoin {
    * Whether an invitation over this chat is one this profile accepts by itself: the chat is on the list and its contact's
    * key is still the one named. The engine asks it when 32 invitations wait (`NodeOptions.autoJoins`): such an invitation
    * then takes the place of the oldest waiting from the chat that holds the most, so the invitations of contacts nobody
-   * answers here cannot keep the owner's out.
+   * answers here cannot keep the owner's out. The chat's view alone: asked once per chat among those waiting, each
+   * built every chat's and group's view.
    */
   autoJoins(chat: string): boolean {
     const grant = this.grants.find((g) => g.chat === chat);
-    return !!grant && this.host.engine.getState().links.find((link) => link.id === chat)?.peerPubKeyZ32 === grant.contact;
+    return !!grant && this.host.engine.chatView(chat)?.peerPubKeyZ32 === grant.contact;
   }
 
   /** A chat removed from this device leaves the list; the last one gone turns auto-join off. */

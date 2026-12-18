@@ -29,6 +29,8 @@ function fakeMint() {
   const pending = new Set<string>();
   const quotes = new Map<string, { amount: number; state: string }>();
   const melts = new Map<string, { request: string; amount: number; fee_reserve: number; state: string; expiry: number }>();
+  /** The invoice of every melt the mint took (paid or left pending): one per payment made. */
+  const paidTo: string[] = [];
   /** `melt`: what the mint does with a melt. `down`: paths whose fetch fails, as a mint that is not there. */
   const cfg = { melt: "pay" as "pay" | "pending" | "fail", down: [] as string[] };
   const Y = (secret: string) => hashToCurve(new TextEncoder().encode(secret)).toHex(true);
@@ -75,6 +77,7 @@ function fakeMint() {
       if (cfg.melt === "fail") return refuse(20000, "Lightning payment failed");
       for (const p of inputs) (cfg.melt === "pending" ? pending : spent).add(Y(p.secret));
       m.state = cfg.melt === "pending" ? "PENDING" : "PAID";
+      paidTo.push(m.request);
       return meltAnswer(String(body.quote));
     }
     if (path === "/v1/swap") {
@@ -104,9 +107,10 @@ function fakeMint() {
     if (cfg.down.some((p) => url.pathname.startsWith(p))) throw new TypeError("Failed to fetch");
     return respond(url.pathname, init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {});
   }));
-  return { cfg, token };
+  return { cfg, token, paidTo };
 }
 
+const invoice = (sats: number, fill: number) => fakeInvoice(sats, new Uint8Array(32).fill(fill), "", 3600);
 const fakeDht = () => ({ get: async (): Promise<SignedPacket | null> => null, put: async () => 8, destroy: async () => {} }) as unknown as Mainline;
 
 let node: GhostlyNode;
@@ -134,15 +138,19 @@ describe("pay and wallet redeem refusals, at a fake test mint", { timeout: 60_00
   // Found in a bug hunt: the refusal named the token mint's host only, and no command: a person at a terminal had to
   // rebuild the URL (its path too) to add it.
   it("ecash from a mint not added names the whole mint URL in the command that adds it", async () => {
+    // `refused`: sending the same token again changes nothing. Before, `engine`, which a bot reads as the engine failing.
     expect(await refusal("wallet.redeem", { token: mint.token(4, "https://other-mint.example/cashu") })).toEqual({
-      code: "engine",
+      code: "refused",
       message: "Ecash from other-mint.example is not accepted: its mint is not one of yours (if you trust it to hold your sats: ghostly wallet add-mint https://other-mint.example/cashu)",
+      details: { reason: "mint_not_added", mint: "https://other-mint.example/cashu" },
     });
     // A URL a shell would read as more than a word is offered quoted; one no quoting survives is not printed.
     expect((await refusal("wallet.redeem", { token: mint.token(4, "https://odd-mint.example/$(id)") })).message)
       .toBe("Ecash from odd-mint.example is not accepted: its mint is not one of yours (if you trust it to hold your sats: ghostly wallet add-mint 'https://odd-mint.example/$(id)')");
     expect((await refusal("wallet.redeem", { token: mint.token(4, "https://odd-mint.example/it's") })).message)
       .toBe("Ecash from odd-mint.example is not accepted: its mint is not one of yours (if you trust it to hold your sats: ghostly wallet add-mint <the token's mint URL>)");
+    // Not printed in the words, the URL is still in `details` for a bot.
+    expect((await refusal("wallet.redeem", { token: mint.token(4, "https://odd-mint.example/it's") })).details).toEqual({ reason: "mint_not_added", mint: "https://odd-mint.example/it's" });
     // Nothing was taken: the balance is the faucet's.
     expect(node.getState().wallet.networks?.testnet.balance).toBe(10_000);
   });
@@ -164,33 +172,59 @@ describe("pay and wallet redeem refusals, at a fake test mint", { timeout: 60_00
         message: `Ecash from ${host} is not accepted: its mint is not one of yours, and it is on this machine or a local network (add a mint there only if you run it yourself)`,
       });
     }
-    expect(node.getState().wallet.networks?.testnet.balance).toBe(10_000);
-  });
-
-  // The error code is the CLI's contract: a token naming a mint that is no http(s) URL answers `engine` as 1.13.1
-  // does, with 1.13.1's words. A different code waits for a minor release.
-  it("a token naming no http(s) mint keeps the code engine", async () => {
-    const released: [string, string][] = [
-      ["file:///etc/passwd", "Ecash from  is not accepted"],
-      ["data:text/plain,mint", "Ecash from  is not accepted"],
-      ["javascript:alert(1)", "Ecash from  is not accepted"],
-      ["not a url", "Invalid URL"],
-    ];
-    for (const [url, message] of released) {
-      expect(await refusal("wallet.redeem", { token: mint.token(4, url) }), url).toEqual({ code: "engine", message });
-    }
-    // A host that names a non-http(s) mint gets the hint's words (no `add-mint` offered), with the same code.
-    for (const [url, host] of [["gopher://127.0.0.1:65401", "127.0.0.1"], ["ftp://mint.example", "mint.example"]]) {
-      expect(await refusal("wallet.redeem", { token: mint.token(4, url) }), url).toEqual({
-        code: "engine",
-        message: `Ecash from ${host} is not accepted: its mint is not one of yours, and not one a wallet can add (Mints must use https)`,
-      });
+    // A mint that is no http(s) URL makes no token this wallet can use: said as such, never an empty host or `Invalid URL`.
+    for (const url of ["gopher://127.0.0.1:65401", "ftp://mint.example", "file:///etc/passwd", "data:text/plain,mint", "javascript:alert(1)", "not a url"]) {
+      expect(await refusal("wallet.redeem", { token: mint.token(4, url) }), url).toEqual({ code: "bad_request", message: "That is not a valid ecash token" });
     }
     expect(node.getState().wallet.networks?.testnet.balance).toBe(10_000);
   });
 
   it("a token of one of the mints is still taken", async () => {
     expect(await callApi(ctx, "wallet.redeem", { token: mint.token(8, TEST_MINT) })).toEqual({ amount: 8, fee: 0 });
+    // The wallet's state shows it a moment after the answer: the next case reads its balance from there.
+    await vi.waitFor(() => expect(node.getState().wallet.networks?.testnet.balance).toBe(10_008), { timeout: 10_000 });
+  });
+
+  // Found in a bug hunt: the Cashu card threw the mint's refusal again with its words only, so `pay` said `engine`
+  // where the same refusal is `refused` everywhere else.
+  it("pay whose melt the mint refuses is refused: nothing left the wallet, and sending it again changes nothing", async () => {
+    const before = node.getState().wallet.networks?.testnet.balance;
+    mint.cfg.melt = "fail";
+    try {
+      expect(await refusal("pay", { target: invoice(10, 6) })).toEqual({ code: "refused", message: "The mint refused this Lightning payment, and no sats left your wallet: it is safe to try again. The mint said: Lightning payment failed" });
+    } finally { mint.cfg.melt = "pay"; }
+    // The coins set aside for the melt come back after the refusal is answered.
+    await vi.waitFor(() => expect(node.getState().wallet.networks?.testnet.balance).toBe(before), { timeout: 10_000 });
+  });
+
+  // Found in a bug hunt: the same mint outage was `unavailable` for `wallet receive` and `engine` for `pay` and the faucet.
+  it("a mint that does not answer pay's quote or the faucet is unavailable, as wallet receive's", async () => {
+    mint.cfg.down = ["/v1/melt/quote"];
+    try {
+      expect(await refusal("pay", { target: invoice(10, 7) })).toEqual({ code: "unavailable", message: "testnut.cashu.space could not take this payment right now, and no sats left your wallet: try again later. The mint said: Failed to fetch at https://testnut.cashu.space" });
+    } finally { mint.cfg.down = []; }
+    mint.cfg.down = ["/v1/mint/quote"];
+    try {
+      expect(await refusal("wallet.faucet", { type: "cashu" })).toEqual({ code: "unavailable", message: "testnut.cashu.space could not give test coins right now: try again later. The mint said: Failed to fetch at https://testnut.cashu.space" });
+      expect((await refusal("wallet.receive", { amount: 10 })).code).toBe("unavailable");
+    } finally { mint.cfg.down = []; }
+  });
+
+  // Last: it leaves a melt pending at the mint.
+  it("paying an invoice again while its first payment is pending is refused, never paid twice", async () => {
+    mint.cfg.melt = "pending";
+    const target = invoice(10, 10);
+    try {
+      const first = await callApi(ctx, "pay", { target }) as { setAside?: number };
+      expect(first).toMatchObject({ amount: 10, paid: false, pending: true, paymentHash: "0a".repeat(32) });
+      // The 10 sats and the 2 of fee reserve, at least, held out of the balance while the mint has not settled it.
+      expect(first.setAside).toBeGreaterThanOrEqual(12);
+      expect(await refusal("pay", { target })).toEqual({
+        code: "refused", message: "This invoice is already being paid: it is not settled yet, and is never paid twice (ghostly wallet history)",
+        details: { reason: "pending", paymentHash: "0a".repeat(32) },
+      });
+      expect(mint.paidTo.filter((request) => request === target)).toHaveLength(1);
+    } finally { mint.cfg.melt = "pay"; }
   });
 
 });

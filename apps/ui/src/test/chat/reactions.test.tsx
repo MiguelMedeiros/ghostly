@@ -5,6 +5,7 @@ import { MessageBubble } from "../../components/MessageBubble";
 import { loadEmoji } from "../../lib/emoji";
 import { reactionChips, reactionNoteText } from "../../lib/reactions";
 import { attentionOutcome } from "../../lib/chatMute";
+import { isolate } from "../../lib/ownStatus";
 import type { ChatMessage } from "../../lib/types";
 import { renderApp } from "../render";
 
@@ -33,6 +34,25 @@ describe("the quick bar", () => {
     await user.click(within(bar).getAllByTestId("reaction-quick")[1]);
     expect(onReact).toHaveBeenCalledWith("❤️");
     expect(screen.queryByTestId("reaction-bar")).not.toBeInTheDocument();
+  });
+
+  // `touch:` is under 768 px or a coarse pointer: a phone on its side (874 × 402) and a tablet are 768 px or wider, and
+  // `max-md:` left them the mouse's 36 px. There the bar is a popover of at most 20rem (320 px): seven 44 px buttons,
+  // the row's 2 × 4 px padding and the 2 px border make 318, so the 2 px gaps go on a wide touch screen or the
+  // buttons shrink under 44. Under 768 px the bar is a full-width sheet and keeps its gap.
+  it("on every touch screen, a phone on its side included, the six emoji and + take 44 px, in one row that fits; a mouse keeps 36", async () => {
+    const { user } = renderApp(<MessageBubble message={message()} peerPubKey="peer" onReact={vi.fn()} reactionName={names} />);
+    await user.click(screen.getByTestId("message-react-action"));
+    const bar = screen.getByTestId("reaction-bar");
+    const buttons = [...within(bar).getAllByTestId("reaction-quick"), within(bar).getByTestId("reaction-more")];
+    expect(buttons).toHaveLength(7);
+    for (const button of buttons) {
+      expect(button).toHaveClass("w-9", "h-9", "touch:w-[44px]", "touch:h-[44px]");
+      expect(button.className).not.toMatch(/max-md:[wh]-/);
+    }
+    const row = within(bar).getByRole("toolbar");
+    expect(row).toHaveClass("gap-0.5", "md:pointer-coarse:gap-0", "px-1");
+    expect(row.className).not.toMatch(/(^|\s)(touch|max-md):gap-/);
   });
 
   it("the one I chose is marked, and choosing it again takes it back", async () => {
@@ -335,7 +355,7 @@ describe("chips under the bubble", () => {
 describe("the chat list and notices", () => {
   it("says who reacted to what", () => {
     const t = (key: string, vars?: Record<string, string>) => `${key}:${JSON.stringify(vars)}`;
-    expect(reactionNoteText({ at: 1, by: "peer", emoji: "❤️", snippet: "hi", mine: true }, "Ana", t as never)).toBe('chat.reactions.note:{"name":"Ana","emoji":"❤️","snippet":"hi"}');
+    expect(reactionNoteText({ at: 1, by: "peer", emoji: "❤️", snippet: "hi", mine: true }, "Ana", t as never)).toBe(`chat.reactions.note:${JSON.stringify({ name: isolate("Ana"), emoji: "❤️", snippet: isolate("hi") })}`);
     expect(reactionNoteText({ at: 1, by: "me", emoji: "👍", snippet: "hi", mine: false }, "Ana", t as never)).toContain("chat.reactions.noteMine");
   });
 

@@ -2,6 +2,7 @@ import { NO_PICTURE_METADATA, PICTURE_METADATA_LIMITS, audioMetadataPatches, isS
 import { FileAppender, storedSize } from "../shared/storedFiles";
 import { SMALL_FILE_BYTES, blobDigest, fileBytes, fileBytesOf } from "../shared/fileBytes";
 import { errorLine, fileStore, type StoredFile } from "../shared/idb";
+import { isSystemLine } from "../shared/systemLines";
 import type { MessageFile, StoredMessage } from "../shared/types";
 
 /*
@@ -25,13 +26,16 @@ export interface ForwardResult { to: string; messageIds: string[]; sent: string[
 
 /**
  * Whether a message can be forwarded, and as what. Payments and payment requests (a bearer token or a request is for
- * the chat it was made in), a group's history lines and its payment notes cannot; neither can a message with nothing
- * in it. Identity shares and call lines are not messages here at all.
+ * the chat it was made in), a group's history lines and its payment notes cannot; neither can a line a 1:1 chat's page
+ * draws as the app's own (`isSystemLine`: a refused payment's, stored as the contact's, and a joined line), as the app's
+ * Forward leaves them out (a group's page draws a row in those words as a message), nor a message with nothing in it. Identity shares and call lines are not messages here at all.
  */
 export function forwardKind(message: StoredMessage): "text" | "file" | { refused: string } {
   if (message.sender !== "me" && message.sender !== "peer") return { refused: "This message cannot be forwarded" };
   if (message.paymentId) return { refused: "Payments and payment requests cannot be forwarded" };
-  if (message.event || message.groupPay) return { refused: "This line cannot be forwarded" };
+  if (message.event || message.groupPay || (!message.linkId.startsWith("group:") && isSystemLine(message))) {
+    return { refused: "This line cannot be forwarded" };
+  }
   if (message.file) return "file";
   return message.text.trim() ? "text" : { refused: "This message cannot be forwarded" };
 }
@@ -123,10 +127,13 @@ type ForwardTarget = { linkId: string; wireId: string; timestamp: number; file: 
  * for everyone by its sender, which takes its file: `messageGone`, asked only once the copy failed) is
  * `FORWARD_MESSAGE_GONE`, its record gone with the message still here is "not on this device any more". Only bytes
  * missing from a source still kept whole on record stay "shorter than it says".
+ *
+ * `digests`, one per forward: a stripped copy's digest by its source (id, size and digest). Its bytes are the same for every chat of the
+ * forward (they depend only on the source and its type), so only the first copy is read back to be hashed.
  */
-export async function copyForForward(sourceId: string, target: ForwardTarget, messageGone?: () => Promise<boolean>): Promise<MessageFile> {
+export async function copyForForward(sourceId: string, target: ForwardTarget, messageGone?: () => Promise<boolean>, digests?: Map<string, string>): Promise<MessageFile> {
   try {
-    return await copyFile(sourceId, target);
+    return await copyFile(sourceId, target, digests);
   } catch (error) {
     if (await messageGone?.().catch(() => false)) throw Object.assign(new Error(FORWARD_MESSAGE_GONE), { cause: error });
     if (!(await fileStore.get(sourceId).catch(() => ({ metadata: true })))?.metadata) throw Object.assign(new Error("The file is not on this device any more"), { cause: error });
@@ -134,7 +141,7 @@ export async function copyForForward(sourceId: string, target: ForwardTarget, me
   }
 }
 
-async function copyFile(sourceId: string, target: ForwardTarget): Promise<MessageFile> {
+async function copyFile(sourceId: string, target: ForwardTarget, digests?: Map<string, string>): Promise<MessageFile> {
   const source = await fileStore.get(sourceId);
   if (!source?.metadata) throw new Error("The file is not on this device any more");
   const stored = storedSize(source);
@@ -151,7 +158,9 @@ async function copyFile(sourceId: string, target: ForwardTarget): Promise<Messag
   const stripped = await withoutMetadata(source, stored, target.file, read);
   const blob = typeof stripped === "function" ? undefined : stripped ?? source.blob, size = blob && stripped ? blob.size : stored;
   const readCopy = typeof stripped === "function" ? stripped : read;
-  const known = stripped ? undefined : source.digest;
+  // Keyed by what the source says about itself too, so other bytes under the same id are hashed afresh.
+  const key = `${sourceId}\n${stored}\n${source.digest ?? ""}`;
+  const known = stripped ? digests?.get(key) : source.digest;
   const { linkId, wireId, timestamp } = target, file = stripped ? { ...target.file, size } : target.file;
   const metadata = { name: file.name, size: file.size, mime: file.mime, timestamp, voice: file.voice, video: file.video, image: file.image };
   const record = { id: file.id, linkId, createdAt: timestamp, direction: "out" as const, wireId, metadata, transfer: { state: "transferring" as const, transferred: 0, size: file.size } };
@@ -160,6 +169,7 @@ async function copyFile(sourceId: string, target: ForwardTarget): Promise<Messag
     // gone for both once either record is deleted (see `fileStore`).
     const copy = new Blob([await blob.slice(0, size).arrayBuffer()], { type: blob.type });
     const digest = known ?? (stripped ? await blobDigest(copy) : undefined);
+    if (stripped && digest) digests?.set(key, digest);
     await fileStore.put({ ...record, blob: copy, ...(digest && { digest }) });
     return file;
   }
@@ -172,9 +182,13 @@ async function copyFile(sourceId: string, target: ForwardTarget): Promise<Messag
       await appender.append(part);
       offset += part.length;
     }
+    // A 0-byte file gets no append above: make its empty entry here so its digest and later saves find it.
+    if (size === 0) await bytes.append(file.id, 0, new Uint8Array());
     await appender.close();
-    // The same bytes, so the same digest: read back only when the original never had one written down (or was stripped).
+    // The same bytes, so the same digest: read back only when the original never had one written down (or was stripped,
+    // once per forward).
     const digest = known ?? await bytes.digest(file.id);
+    if (stripped) digests?.set(key, digest);
     await fileStore.put({ ...record, bytes: bytes.kind, digest });
     return file;
   } catch (error) {

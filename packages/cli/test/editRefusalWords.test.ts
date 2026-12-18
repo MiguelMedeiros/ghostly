@@ -25,6 +25,7 @@ function fake(answer: { error: string | null; refused?: boolean; missing?: boole
     getMessage: vi.fn(async (linkId: string, id: string) => rows.find((m) => m.linkId === linkId && m.id === id)),
     getMessages: vi.fn(async (linkId: string) => rows.filter((m) => m.linkId === linkId)),
     groupMessages: vi.fn(async ({ groupId }: { groupId: string }) => rows.filter((m) => m.linkId === `group:${groupId}`)),
+    messagesByWireId: vi.fn(async (linkId: string, wireId: string) => rows.filter((m) => m.linkId === linkId && m.wireId === wireId)),
     editMessage: vi.fn(async () => answer),
     groupTaken: vi.fn(() => 1),
     removeMessage: vi.fn(async () => ({ error: null })),
@@ -124,6 +125,17 @@ describe("message delete --everyone on a message it cannot delete", () => {
     });
     expect(node.removeMessage).not.toHaveBeenCalled();
   });
+
+  it("a contact's message is refused (exit 1) by edit and by delete --everyone alike; it was not_found (exit 3) from the delete", async () => {
+    const { ctx } = refusal("Only your own text messages can be edited");
+    const edit = await callApi(ctx, "chat.edit", { chat: "Alice", message: "peer_x", text: "x" }).catch((e: unknown) => e);
+    const remove = await callApi(ctx, "chat.delete", { chat: "Alice", message: "peer_x", everyone: true }).catch((e: unknown) => e);
+    const group = await callApi(ctx, "chat.delete", { chat: "Crew", message: "bobkey:1:0", everyone: true }).catch((e: unknown) => e);
+    const groupEdit = await callApi(ctx, "group.edit", { group: "Crew", message: "bobkey:1:0", text: "x" }).catch((e: unknown) => e);
+    expect([edit, remove, groupEdit, group].map((e) => (e as { code?: string }).code)).toEqual(["refused", "refused", "refused", "refused"]);
+    // One of mine deleted already stays not found: gone, not someone else's.
+    await expect(callApi(ctx, "chat.delete", { chat: "Alice", message: "me_gone", everyone: true })).rejects.toMatchObject({ code: "not_found" });
+  });
 });
 
 describe("in a private group I was removed from and invited back to, my edit, delete for everyone and reaction from before", () => {
@@ -166,6 +178,33 @@ describe("in a private group I was removed from and invited back to, my edit, de
         code: "bad_request", message: "Your reaction to this message is from before you were removed and invited back, and stays as it is",
       });
     expect(rows.find((m) => m.id === "bobkey:1:0")?.reactions?.me).toEqual({ e: "🔥", n: 5, at: 5 });
+    edits.stop();
+  });
+});
+
+describe("group edit --mention everyone from an admin who got the role after sending the message", () => {
+  it("is refused (exit 1) and nothing changes or goes, where it answered sent while the members got no mention", async () => {
+    // The engine's own refusal (GroupEdits over the group's answer): the edit went out without the `*` it kept here.
+    const me = "m".repeat(52), mineId = `${me}:1:0`;
+    const rows: StoredMessage[] = [row({ linkId: "group:g1", id: mineId, wireId: undefined, member: me, text: "lunch at 1" })];
+    const sent: unknown[] = [];
+    const edits = new GroupEdits({ messages: async (chat) => rows.filter((m) => m.linkId === chat), patch: async (_chat, id, change) => {
+      const at = rows.findIndex((m) => m.id === id), patch = at < 0 ? null : change(rows[at]);
+      if (patch) rows[at] = { ...rows[at], ...patch };
+      return patch ? rows[at] : undefined;
+    }, remove: async () => {}, removeMine: async () => {}, changed: () => {}, send: async (_g, edit) => { sent.push(edit); return null; }, edge: () => undefined,
+      membership: () => ({ me, members: new Set([me, "bobkey"]), community: false, admin: true }), mentionsEveryone: () => false });
+    const { ctx, node } = fake();
+    node.getMessage.mockImplementation(async (linkId: string, id: string) => rows.find((m) => m.linkId === linkId && m.id === id));
+    node.editMessage.mockImplementation(((p: { linkId: string; messageId: string; text: string; mentions?: [] }) => edits.edit(p.linkId.slice("group:".length), p.messageId, p.text, p.mentions)) as never);
+    await expect(callApi(ctx, "group.edit", { group: "Crew", message: mineId, text: "lunch at 1 @everyone", mentions: ["everyone"] })).rejects.toMatchObject({
+      code: "refused", message: "This message was sent before you were the group's admin: an edit of it cannot mention everyone. Send a new message to mention everyone.",
+    });
+    expect(rows[0]).toMatchObject({ text: "lunch at 1" });
+    expect(rows[0].mentions).toBeUndefined();
+    expect(sent).toEqual([]);
+    // The same edit without everyone goes as before.
+    expect(await callApi(ctx, "group.edit", { group: "Crew", message: mineId, text: "lunch at 2" })).toMatchObject({ group: "g1", messageId: mineId, edits: 1 });
     edits.stop();
   });
 });

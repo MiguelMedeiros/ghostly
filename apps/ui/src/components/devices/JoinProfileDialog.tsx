@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
 import { getBrowserHost } from "@ghostly/browser/host";
 import type { EnrollView } from "@ghostly/browser/devices/enroll";
@@ -53,7 +53,11 @@ type Place = "here" | "new" | "loading" | "nowhere";
  *
  * On an iPhone or iPad tab it says to add Ghostly to the Home Screen first, in three steps: a tab keeps other storage.
  */
-export function JoinProfileDialog({ request = {}, standby = false, onClose, onRestore }: { request?: JoinRequest; standby?: boolean; onClose(): void; onRestore(): void }) {
+export function JoinProfileDialog({ request = {}, standby = false, onClose, onRestore, onHold }: {
+  request?: JoinRequest; standby?: boolean; onClose(): void; onRestore(): void;
+  /** Told true while the join finishes and shows its end, which nothing may put aside, and false once it lets go. */
+  onHold?(held: boolean): void;
+}) {
   const { t } = useI18n();
   const lockPassedNow = useLockPassedNow();
   const tab = isIosBrowserTab();
@@ -113,6 +117,15 @@ export function JoinProfileDialog({ request = {}, standby = false, onClose, onRe
     return () => clearInterval(timer);
   }, [step, view]);
   useEffect(() => () => { if (!ended.current) void engine.call("deviceEnrollCancel").catch(() => {}); }, []);
+  // From finishing on, this device is a standby already and only this dialog opens that screen: another code read
+  // meanwhile (the camera opening the link again, another tab handing it over) waits instead of taking its place. Told
+  // as the step commits, before a link event can come in between.
+  const holds = view?.role === "joiner" && (view.step === "finishing" || view.step === "done" || view.step === "unfinished");
+  useLayoutEffect(() => {
+    if (!holds || !onHold) return;
+    onHold(true);
+    return () => onHold(false);
+  }, [holds, onHold]);
   // Add, or Scan again, went away with its step: the focus stays in the dialog. So does Continue, once the browser said it
   // keeps this device's data.
   useEffect(() => { if (step === "enroll") keepFocusIn(body.current); }, [step, view?.step, failure, kept]);
@@ -212,7 +225,7 @@ export function JoinProfileDialog({ request = {}, standby = false, onClose, onRe
   const titles = TITLES[noun];
   const title = step === "choose" ? t("devices.join.already")
     : step === "home" ? t("devices.join.homeTitle")
-      : profile ? t(titles.named, { profile }) : t(titles.yours);
+      : profile ? fillNames(t(titles.named), { profile }) : t(titles.yours);
   // The digits to check, and the end, are plain lines: a screen reader hears them (the digits one by one) from a line that
   // is there from the dialog's start and changes its text (one that comes with its step is often not read).
   const spoken = view?.role !== "joiner" ? ""

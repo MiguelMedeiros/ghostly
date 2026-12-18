@@ -1,5 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { fromBase64Url, isZ32Key, randomBytes, toBase64Url, utf8Encode } from "./bytes";
+import { sinceRepeat, waitLeft } from "./clockStep";
 import { identityFromSeed, publicKeyFromZ32, sign, verify } from "./identity";
 import { applyIdentityEvent, type IdentityTimelineEntry, type IdentityTimelineEvent } from "./identityTimeline";
 import { hasVisible, stripHidden } from "./text";
@@ -34,8 +35,11 @@ export const IDENTITY_MAX_EVIDENCE = 16 * 1024;
 export const IDENTITY_MAX_FRAME = 32 * 1024;
 /** Unanswered challenges a verifier keeps per conversation. */
 const MAX_CHALLENGES = 8;
-/** A challenge still open at `now` (seconds): a presentation for it is still taken. */
-const liveAt = (c: { issuedAt: number }, now: number) => c.issuedAt > now - IDENTITY_CHALLENGE_WINDOW;
+/**
+ * A challenge still open at `now` (seconds): a presentation for it is still taken. One dated after now was saved before
+ * the device clock went back: it has ended (`waitLeft`), or it would stay open for the whole step, also across a restart.
+ */
+const liveAt = (c: { issuedAt: number }, now: number) => waitLeft(c.issuedAt, IDENTITY_CHALLENGE_WINDOW, now) > 0;
 /**
  * Proofs a verifier keeps from one contact. A newer proof of the same identity replaces the older one, and one no longer
  * standing (withdrawn, revoked, expired) gives its place to a new one; past that a presentation is refused before it is
@@ -463,7 +467,8 @@ export class IdentityExchange {
     const shared = this.options.storage.read().shared;
     const kindOf = (s: SharedIdentity) => s.status === "queued" || s.status === "pending" ? "request" as const : s.status === "withdrawal-pending" ? "withdraw" as const : undefined;
     for (const [id, a] of this.attempts) { const s = shared.find(x => x.id === id); if (!s || kindOf(s) !== a.kind) this.attempts.delete(id); }
-    const dueAt = (a: { at: number; tries: number }) => !paced || a.tries > IDENTITY_RESENDS ? Infinity : a.at + IdentityExchange.resendAfter(a.tries);
+    // A try dated after now went before the clock was set back: long ago, so it is due now, not after the whole step.
+    const dueAt = (a: { at: number; tries: number }) => !paced || a.tries > IDENTITY_RESENDS ? Infinity : at - sinceRepeat(a.at, at) + IdentityExchange.resendAfter(a.tries);
     // A request given up for this connection (answered without a challenge, or sent as often as it may be) holds no place.
     const opened = [...this.attempts.values()].filter(a => a.kind === "request" && a.tries <= IDENTITY_RESENDS && dueAt(a) > at);
     let open = opened.length;
@@ -509,8 +514,13 @@ export class IdentityExchange {
     this.attempts.clear();
     this.send({ t: "idp-hello", providers: [...this.options.providers()] });
   }
-  stop(): void {
-    this.requested.clear(); this.peerProviders = undefined; this.issued.clear();
+  /**
+   * `replaced`: a new session took the place of one never seen closed (a move to another transport). What the contact
+   * said it verifies stays: an app of 1.17.5 or older says it once a chat until a close, so never again on that session.
+   */
+  stop(replaced = false): void {
+    this.requested.clear(); this.issued.clear();
+    if (!replaced) this.peerProviders = undefined;
     this.outbox = []; this.attempts.clear();
     if (this.timer !== undefined) clearTimeout(this.timer);
     this.timer = undefined;
@@ -816,9 +826,13 @@ export class IdentityExchange {
       if (stands) return { ...logged, challenges };
       if (!verified || !received) return { ...logged, challenges, received: held && !unavailable
         ? l.received.map(r => r === held ? { ...r, checkedAt: now, status: "unconfirmed" as const, error: reason } : r) : l.received };
+      // A name/picture looked up for this proof stays, as a re-check keeps it, while the check still names the subject it
+      // was looked up for. Another proof (a new key) never takes one, nor this one once it names another subject.
+      const earlier = l.received.find(r => r.id === id);
+      const display = earlier?.display && earlier.verified.subject === verified.subject ? earlier.display : undefined;
       // Its owner withdrew it while it was being checked: kept as if the withdraw had come just after.
       const record: ReceivedIdentity = { id, binding, evidence, verified, presenter: scope.subject, audience: scope.audience, context: scope.context,
-        verifiedAt: prior?.verifiedAt ?? now, checkedAt: prior?.checkedAt ?? now, status: withdrawn ? "withdrawn" : "verified" };
+        verifiedAt: prior?.verifiedAt ?? now, checkedAt: prior?.checkedAt ?? now, status: withdrawn ? "withdrawn" : "verified", ...(display ? { display } : {}) };
       // The older proof it replaced is no longer held: its share stops on the timeline (one already stopped has its stop).
       const replaced = l.received.filter(r => r.id !== id && !received.includes(r) && r.binding.provider === binding.provider && r.verified.subject === subject
         && r.status !== "withdrawn" && r.status !== "revoked");

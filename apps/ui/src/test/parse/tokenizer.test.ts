@@ -76,6 +76,48 @@ describe("formatting markers", () => {
   it("allows the same style inside itself", () => {
     expect(inline("*a *b* c*")).toBe("<bold:a <bold:b> c>");
   });
+
+  it("leans on an emoji as on any other symbol", () => {
+    // Most emoji are two UTF-16 units; the marker reads the whole emoji, not half of it.
+    expect(inline("*nice*🔥")).toBe("<bold:nice>🔥");
+    expect(inline("🔥*nice*")).toBe("🔥<bold:nice>");
+    expect(inline("_hi_😀 there")).toBe("<italic:hi>😀 there");
+    expect(inline("~~old~~👍")).toBe("<strike:old>👍");
+    expect(inline("||secret||🤫")).toBe("<spoiler:secret>🤫");
+    expect(inline("*a*😀*b*")).toBe("<bold:a>😀<bold:b>");
+    // An emoji with a variation selector or a skin tone ends in a mark or a modifier, still part of the emoji.
+    expect(inline("❤️*love*")).toBe("❤️<bold:love>");
+    expect(inline("👍🏽*yes*")).toBe("👍🏽<bold:yes>");
+    // A flag made of tags (England's, Scotland's, Wales') ends in a tag, also part of the emoji.
+    const england = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
+    expect(inline(`${england}*go*`)).toBe(`${england}<bold:go>`);
+    expect(inline(`${england}_go_ ${england}`)).toBe(`${england}<italic:go> ${england}`);
+    // A letter with a combining accent is still a word: no marker opens after it.
+    expect(inline("café*x*")).toBe("café*x*");
+    // Next to a code span or a link, an emoji is read the same way.
+    expect(inline("*see `x`*🔥")).toBe("<bold:see <code:x>>🔥");
+  });
+
+  it("leans on a keycap as on any other emoji, and on a plain digit as on a letter", () => {
+    // A keycap is a digit, # or * followed by a variation selector and U+20E3: one emoji, not the digit.
+    expect(inline("1️⃣*start*")).toBe("1️⃣<bold:start>");
+    expect(inline("*done*2️⃣")).toBe("<bold:done>2️⃣");
+    expect(inline("0️⃣_a_ 9️⃣~~b~~ ||c||3️⃣")).toBe("0️⃣<italic:a> 9️⃣<strike:b> <spoiler:c>3️⃣");
+    expect(inline("*x*.1️⃣")).toBe("<bold:x>.1️⃣");
+    // Without its variation selector it is still a keycap.
+    expect(inline("1\u20E3*x*1\u20E3")).toBe("1\u20E3<bold:x>1\u20E3");
+    expect(inline("#️⃣*x*#️⃣")).toBe("#️⃣<bold:x>#️⃣");
+    // The star of *️⃣ is part of the emoji, never a marker of its own.
+    expect(inline("*️⃣*x*")).toBe("*️⃣<bold:x>");
+    expect(inline("*x**️⃣")).toBe("<bold:x>*️⃣");
+    expect(inline("*a *️⃣ b*")).toBe("<bold:a *️⃣ b>");
+    expect(inline("*️⃣ star *️⃣")).toBe("*️⃣ star *️⃣");
+    // A digit on its own is a word character: no marker opens or closes next to it.
+    expect(inline("1*x*")).toBe("1*x*");
+    expect(inline("*x*1")).toBe("*x*1");
+    expect(inline("2*3*4")).toBe("2*3*4");
+    expect(inline("a1*b*")).toBe("a1*b*");
+  });
 });
 
 describe("code", () => {
@@ -131,6 +173,10 @@ describe("links", () => {
     ["هل رأيت https://x.example/a؟", "هل رأيت [link:https://x.example/a]؟"],
     ["«https://x.example/a»", "«[link:https://x.example/a]»"],
     ["“https://x.example/a”", "“[link:https://x.example/a]”"],
+    ["打开“https://x.example/a”后", "打开“[link:https://x.example/a]”后"],
+    ["«https://x.example/a»و", "«[link:https://x.example/a]»و"],
+    ["https://r.example/»https://x.example/a", "[link:https://r.example/]»[link:https://x.example/a]"],
+    ["打开 https://x.example/a．", "打开 [link:https://x.example/a]．"],
     ["see https://x.example/a…", "see [link:https://x.example/a]…"],
     ["https://ja.wikipedia.org/wiki/東京", "[link:https://ja.wikipedia.org/wiki/東京]"],
   ])("ends a link before the sentence's punctuation in any language: %s", (text, shown) => expect(inline(text)).toBe(shown));
@@ -152,6 +198,10 @@ describe("links", () => {
     ["a left-to-right mark", "https://x.example/a\u200e", "[link:https://x.example/a]\u200e"],
     ["an Arabic letter mark", "https://x.example/a\u061c", "[link:https://x.example/a]\u061c"],
     ["a closed isolate", "\u2067https://x.example/a\u2069", "\u2067[link:https://x.example/a]\u2069"],
+    ["an emoji, then a right-to-left mark", "https://x.example/a\ud83d\udd25\u200f", "[link:https://x.example/a]\ud83d\udd25\u200f"],
+    // The link opened "…/a%C2%AD" and "…/a1": a soft hyphen draws as nothing, and a keycap's digit is part of its emoji.
+    ["a soft hyphen", "https://x.example/a\u00ad", "[link:https://x.example/a]\u00ad"],
+    ["a keycap", "https://x.example/a1\ufe0f\u20e3 https://x.example/b#\u20e3", "[link:https://x.example/a]1\ufe0f\u20e3 [link:https://x.example/b]#\u20e3"],
     ["an emoji inside the path (kept)", "https://x.example/🔥/a", "[link:https://x.example/🔥/a]"],
   ])("ends a link before an emoji or invisible character typed after it: %s", (_name, text, shown) => expect(inline(text)).toBe(shown));
 
@@ -351,6 +401,9 @@ describe("adversarial input", () => {
   const MB = 1_000_000;
   // Linear work grows 4x from a quarter of the input to all of it; backtracking or a rescan grows 16x or more. The
   // ratio holds on a slow runner, where a fixed budget would not; the cap only catches the pathological.
+  // Each case parses and previews both sizes, which took 5 s on a busy runner: the ratio and the 10 s cap judge the
+  // time, so the runner's own limit sits above them instead of vitest's 5 s default.
+  const LINEAR_CASE_TIMEOUT_MS = 20_000;
   it.each<[string, (n: number) => string]>([
     ["marker soup", (n) => "*_~~||`".repeat(n / 7)],
     ["openers with no closers", (n) => "*a _b ~~c ||d ".repeat(n / 14)],
@@ -375,5 +428,5 @@ describe("adversarial input", () => {
     const whole = cost(make(MB));
     expect(whole).toBeLessThan(10 * Math.max(quarter, 25));
     expect(whole).toBeLessThan(10_000);
-  });
+  }, LINEAR_CASE_TIMEOUT_MS);
 });

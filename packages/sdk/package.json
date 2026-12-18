@@ -1,6 +1,6 @@
 {
   "name": "@ghostlytools/sdk",
-  "version": "1.13.5",
+  "version": "1.19.0",
   "type": "module",
   "description": "Build a wallet source, an identity proof, a mini-app or a client for Ghostly without reading its internals: the adapter contracts, their fakes and contract test suites, the plugin registry, and the mini-app API types (Apps run in Ghostly 1.2 and later).",
   "license": "MIT",
@@ -48,10 +48,10 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@noble/ciphers": "^2.4.0",
-    "@noble/curves": "^2.4.0",
-    "@noble/hashes": "2.4.0",
-    "@scure/base": "2.4.0",
+    "@noble/ciphers": "^2.5.0",
+    "@noble/curves": "^2.5.0",
+    "@noble/hashes": "2.5.0",
+    "@scure/base": "2.5.1",
     "b4a": "1.9.0"
   },
   "peerDependencies": {
@@ -66,7 +66,7 @@
     "@ghostly/browser": "*",
     "@ghostly/core": "*",
     "typescript": "^5.9.3",
-    "vite": "^8.3.6",
-    "vitest": "^5.1.0"
+    "vite": "^8.3.7",
+    "vitest": "^5.1.2"
   }
 }

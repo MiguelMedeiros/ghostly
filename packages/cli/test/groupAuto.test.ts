@@ -53,6 +53,13 @@ describe("group auto", () => {
     expect(w.auto.set({ on: true, from: ["Miguel", "chat-owner"] })).toEqual({ on: true, from: ["chat-owner"] });
   });
 
+  it("reads a chat given many times once, as call auto on --from does", () => {
+    // Found in a bug hunt: 50,000 refs from a script were each resolved (8 s of the daemon's thread) before the one chat
+    // they named was kept.
+    const w = world();
+    expect(w.auto.set({ on: true, from: Array(50_000).fill("Miguel") })).toEqual({ on: true, from: ["chat-owner"] });
+  });
+
   it("--from a group says it is a group, not a chat, with its id, as call auto on --from does", () => {
     const w = world();
     w.s.groups = [{ id: "g1crew", name: "Crew", profile: "mesh", members: [], isAdmin: false, status: "active" } as unknown as GroupView];
@@ -174,6 +181,19 @@ describe("group auto", () => {
     w.auto.set({ on: true, from: ["chat-owner"] });
     w.s.links = w.s.links.map((l) => (l.id === "chat-owner" ? { ...l, peerPubKeyZ32: "new-key" } : l));
     expect(w.auto.autoJoins("chat-owner")).toBe(false);
+  });
+
+  it("asks the granted chat's own view, never the engine's whole state, when 32 invitations wait", () => {
+    // The engine asks it once per chat among the 32 waiting for each new invitation: each built every chat's and group's
+    // view (~38 ms at 2,000 chats), up to ~33 times per invitation a contact sent.
+    const w = world();
+    w.auto.set({ on: true, from: ["Miguel"] });
+    const getState = vi.spyOn(w.engine, "getState");
+    w.engine.chatView = (id: string) => w.s.links.find((l) => l.id === id);
+    expect([w.auto.autoJoins("chat-owner"), w.auto.autoJoins("chat-other"), w.auto.autoJoins("chat-gone")]).toEqual([true, false, false]);
+    w.s.links = w.s.links.map((l) => (l.id === "chat-owner" ? { ...l, peerPubKeyZ32: "new-key" } : l));
+    expect(w.auto.autoJoins("chat-owner")).toBe(false);
+    expect(getState).not.toHaveBeenCalled();
   });
 
   it("an invitation over a granted chat kept beside another contact's under the same id is the one taken; the CLI shows both", async () => {

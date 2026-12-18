@@ -1,4 +1,5 @@
 import type { EngineServer, EngineClientSink } from "./engine/server";
+import { ATTACH_NEWEST } from "./shared/attach";
 import { createPeerServer } from "./devices/peer";
 import type { PeerServer, PeerStopOptions } from "./devices/linkOnly";
 import type { NodeOptions } from "./engine/node";
@@ -45,6 +46,8 @@ export function createInPageHost(options: InPageHostOptions): BrowserHost & { an
     openPubkyPassport: options.openPubkyPassport,
     pubkyCookieSession: options.pubkyCookieSession,
     callMedia: options.callMedia,
+    // The page's own lookups go where the engine's do.
+    identityFetch: options.node?.identityFetch,
 
     async connect(onMessage) {
       server ??= createPeerServer(options.node).then((peer) => {
@@ -54,7 +57,9 @@ export function createInPageHost(options: InPageHostOptions): BrowserHost & { an
       });
       const active = await server;
       const client: EngineClientSink = { post: (message) => queueMicrotask(() => onMessage(message)) };
-      active.attach(client);
+      // Each chat's newest page, not its whole history: the page asks for the whole history of a chat it shows.
+      if (active.gated) active.attach(client);
+      else (active as EngineServer).attach(client, undefined, { newest: ATTACH_NEWEST });
       return {
         // A whole history asked for goes to the engine; a device that is not the active one has none.
         send: (request) => void (request.kind === "history" ? !active.gated && (active as EngineServer).history(client, request.linkId) : active.handle(client, request)),

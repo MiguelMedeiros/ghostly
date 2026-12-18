@@ -85,7 +85,11 @@ describe("Receive on a test mint", () => {
   });
 
   it("an expired held quote goes away, never minted", async () => {
-    seed("quotes", [{ quote: "old", mint: TEST_MINT, amount: 100, invoice: "lnbcold", createdAt: 0, expiresAt: Date.now() - 120_000, held: true } satisfies StoredQuote]);
+    // Its life is counted from when it was made here, not from its mint's expiry read on this device's clock (which may
+    // run ahead of the mint's). Made in an earlier run, its ten minutes ended two days ago by this clock: past the day a
+    // quote from an earlier run is given again for a step forward taken while the app was closed, so it goes now.
+    const createdAt = Date.now() - 48 * 3_600_000;
+    seed("quotes", [{ quote: "old", mint: TEST_MINT, amount: 100, invoice: "lnbcold", createdAt, expiresAt: createdAt + 600_000, held: true } satisfies StoredQuote]);
     const { wallet } = setup([TEST_MINT]);
     await wallet.checkQuotes();
     expect(rows("quotes")).toEqual([]);

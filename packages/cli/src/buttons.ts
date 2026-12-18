@@ -5,7 +5,7 @@ import { bool, chatOrGroup, messageOf, noMessage, node, num, oneOf, oneShotWaits
 import { CliError, shownValue } from "./errors";
 import { findSecret, secretWords } from "./secretGuard";
 import { checkTextSize } from "./textSize";
-import { waitForEdit, waitForGroupFrame, waitForMessage } from "./waits";
+import { reachesNobody, waitForEdit, waitForGroupFrame, waitForMessage } from "./waits";
 
 /*
  * Message buttons (WISP 406 · Message Buttons), the bot's side: a message whose text is the question, with up to six
@@ -116,7 +116,7 @@ async function updateButtons(ctx: Parameters<Method>[0], params: Params): Promis
   const before = message.card;
   // Said here, with the buttons it has, as a press says it (not_found, exit 3): the card's own check names only the field.
   if (chosen !== undefined && !before.buttons.some((b) => b.id === chosen))
-    throw new CliError("not_found", `That message has no button ${JSON.stringify(chosen)}; its buttons: ${before.buttons.map((b) => b.id).join(", ")}`, { card: before });
+    throw new CliError("not_found", `That message has no button ${shownValue(chosen)}; its buttons: ${before.buttons.map((b) => b.id).join(", ")}`, { card: before });
   const card = checked({ ...before, ...(chosen !== undefined && { chosen }), ...((close || before.closed) && { closed: true }) });
   const text = newText ?? message.text;
   const wait = oneOf(params, "wait", target.group ? ["none", "sent"] as const : ["none", "confirmed"] as const, "none");
@@ -128,7 +128,7 @@ async function updateButtons(ctx: Parameters<Method>[0], params: Params): Promis
   const edges = wait === "sent" && edited?.edit ? await waitForGroupFrame(ctx, target.id, message.id, edited.edit.seq, ms) : undefined;
   return {
     [target.group ? "group" : "chat"]: target.id, buttons: card.id, messageId: message.id, card, edits: edited?.edit?.seq ?? 0,
-    ...(target.group ? { ...(edges !== undefined && { edges }) } : { confirmed: !!edited && !edited.edit?.pending }),
+    ...(target.group ? { ...(edges !== undefined && { edges }), ...reachesNobody(ctx, target.id, "this update") } : { confirmed: !!edited && !edited.edit?.pending }),
   };
 }
 
@@ -147,7 +147,7 @@ async function pressButton(ctx: Parameters<Method>[0], params: Params): Promise<
   if (!message) throw noMessage(ref, { group: target.group, ref: str(params, "chat", true) }, { whose: "from someone else" });
   if (message.card?.kind !== "buttons") throw new CliError("bad_request", "That message has no buttons");
   const button = message.card.buttons.find((b) => b.id === buttonId);
-  if (!button) throw new CliError("not_found", `That message has no button ${JSON.stringify(buttonId)}; its buttons: ${message.card.buttons.map((b) => b.id).join(", ")}`);
+  if (!button) throw new CliError("not_found", `That message has no button ${shownValue(buttonId)}; its buttons: ${message.card.buttons.map((b) => b.id).join(", ")}`);
   const wait = target.group
     ? oneOf(params, "wait", ["none", "sent"] as const, "none")
     : oneOf(params, "wait", ["none", "sent", "delivered"] as const, oneShotWaits(ctx, target.linkId) ? "sent" : "none");
@@ -159,7 +159,7 @@ async function pressButton(ctx: Parameters<Method>[0], params: Params): Promise<
   if (!replyId) return answer;
   if (target.group) {
     const edges = wait === "sent" ? await waitForGroupFrame(ctx, target.id, replyId, undefined, ms) : node(ctx).groupTaken({ groupId: target.id, messageId: replyId });
-    return { ...answer, edges };
+    return { ...answer, edges, ...reachesNobody(ctx, target.id, "this press") };
   }
   const reply = wait === "none" ? await node(ctx).getMessage(target.linkId, replyId) : await waitForMessage(ctx, target.linkId, replyId, wait, ms);
   return { ...answer, delivery: reply?.delivery ?? null };

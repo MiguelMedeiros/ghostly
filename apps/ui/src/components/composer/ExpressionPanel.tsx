@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "../../contexts/I18nContext";
 import { useLockScreen } from "../../contexts/LockScreenContext";
@@ -51,7 +51,7 @@ export function ExpressionPanel({ boundsRef, dismissRef, onEmoji, onGif, onClose
   onEmoji: (emoji: string) => void;
   onGif: (url: string) => void;
   onClose: () => void;
-  /** Opened from the keyboard: the emoji search takes the focus, as it does after a switch from GIFs. */
+  /** Opened from the keyboard: the emoji search takes the focus, as it does after a switch from GIFs; on a phone, the switch. */
   focusOnOpen?: boolean;
 }) {
   const { t } = useI18n();
@@ -138,6 +138,15 @@ export function ExpressionPanel({ boundsRef, dismissRef, onEmoji, onGif, onClose
     };
   }, [boundsRef, phone]);
 
+  // On a phone a search taking the focus would bring the on-screen keyboard up: opened from the keyboard, the switch
+  // takes it instead, once it is placed (Tab stays in the sheet from there). Before, it stayed behind the backdrop.
+  const focusedOnOpen = useRef(false);
+  useEffect(() => {
+    if (!phone || !focusOnOpen || position === undefined || focusedOnOpen.current) return;
+    focusedOnOpen.current = true;
+    ref.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
+  }, [phone, focusOnOpen, position]);
+
   const choose = (next: ExpressionTab) => { setTab(next); rememberTab(next); setSwitched(true); };
   const tabKeys = (e: KeyboardEvent) => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
@@ -157,8 +166,10 @@ export function ExpressionPanel({ boundsRef, dismissRef, onEmoji, onGif, onClose
   const panel = { id: panelId(tab), role: "tabpanel", "aria-labelledby": tabId(tab) } as const;
   return createPortal(<>
     {phone && <div className="sheet-backdrop" />}
+    {/* As a phone's sheet it runs the screen's whole width: on a phone on its side its emoji, tabs and search keep clear
+        of the side cutouts, as the other sheets do (physical left/right: in Arabic the inline end is the left edge). */}
     <div ref={ref} role="dialog" aria-label={t("composer.expressions")} data-testid="expression-panel" data-tab={tab}
-      className={`expression-panel ${phone ? "sheet expression-sheet" : "expression-popover"}`} data-compact={compact || undefined}
+      className={`expression-panel ${phone ? "sheet expression-sheet pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]" : "expression-popover"}`} data-compact={compact || undefined}
       style={position ?? { visibility: "hidden" }}>
       {tab === "emoji"
         ? <EmojiTab key="emoji" onPick={onEmoji} autoFocus={(switched || focusOnOpen) && !phone && placed} panel={panel} />

@@ -49,6 +49,16 @@ the extension, runs the whole Playwright suite with every gate on, and removes t
 on Ctrl-C too. Safe to run twice in a row. It exits non-zero if either the contracts or the browsers failed, and
 prints how long each phase took.
 
+The container names are fixed, so one machine runs one stack at a time: while another checkout's stack runs, or
+something else holds one of its ports, `e2e:full` waits (up to 20 minutes, `e2e/infra/free.mjs`) rather than
+removing that stack or failing on "address already in use". If the room never comes, it ends `NOT RUN` with the
+reason, and leaves the other stack alone. A stopped container counts as part of that run while anything of its
+checkout still runs (a service booting or restarted, a `down` under way). Containers of a checkout that runs nothing,
+stopped but not removed (with their volumes) and the same on two polls in a row, end it after that one poll, `NOT RUN`,
+naming that checkout by its folder: no wait clears them, and its own `down -v` would remove them, so only their owner
+does, with `npm run e2e:infra:down` from that checkout (or `docker compose -p ghostly-e2e down -v` from any copy of the
+repo if that folder is gone).
+
 To work on one suite, keep the environment up and run what you want against it:
 
 ```bash
@@ -251,8 +261,10 @@ Some of the specs, not all (`e2e/web/` alone has over 100). To list the tests of
 | `desktop-macos/external-links.spec.ts` | macOS only: a link in a message and Settings → About → GitHub go to the system browser (`open_web_link`), not to a dropped new window |
 | `desktop-macos/headless-call.spec.ts` | macOS only: the Desktop app and a headless bot (`packages/cli`) call each other both ways, tones checked on the bot's audio socket and in the app's stats |
 | `desktop-macos/video-stream.spec.ts` | macOS only: a 100 MB video plays and seeks from the `ghostly-file` scheme, read in ranges of at most 4 MiB |
+| `desktop-macos/apps-chess.spec.ts` | macOS only, a release check that runs only when asked (`E2E_RELEASE_CHECK=1`): two Desktop apps open the Chess that comes with the build in a 1:1 chat, each in a window of its own, play both ways, and a window closed and opened again shows the game ([RELEASING.md](../docs/RELEASING.md#4-publish), step 3) |
 | `desktop-macos/connection-ceiling.spec.ts` · `group-hubs-cost.spec.ts` | macOS only, measurements that run only when asked (`E2E_CONNECTION_CEILING=1`, `E2E_MESH_COST=1`): what a 1:1 chat and a call do at WebKit's ceiling of peer connections, and what a private group of 32 costs the app as a hub, a plain member and in a full mesh |
 | `desktop-macos/device-signing-key.spec.ts` | macOS only: the Desktop's WKWebView keeps a non-extractable Ed25519 device signing key (WISP 06), made by the app's own module, which signs after a reload and after the app is opened again |
+| `desktop-macos/menu-language.spec.ts` | macOS only: the menu bar (File, Edit, View, Window, Help and their items) takes the language chosen in Settings, keeps it when the app is opened again, and goes back to English with English; the driver reads the titles (`GET /menu`) |
 | `desktop-macos/notifications.spec.ts` | macOS only: Settings → System notifications in a Desktop copy in a temporary folder (macOS gives it none) says to move the app; from another folder the switch is offered and a notification call is answered. See [Desktop on macOS](#desktop-on-macos) |
 
 ## Desktop
@@ -327,7 +339,9 @@ npm run test:e2e:desktop-macos     # about 15 s once built
   e2e-driver --config apps/desktop/tauri.e2e.conf.json`. The feature compiles in `apps/desktop/src/e2e_driver.rs`: an HTTP
   server on 127.0.0.1 (only when the app starts with `GHOSTLY_E2E_DRIVER=<port>`, and only for requests carrying
   `GHOSTLY_E2E_DRIVER_TOKEN`) that runs a script in a window (`eval_with_callback`) and answers with its value. A
-  release build with the feature does not compile. The same build reads an empty clipboard, never the Mac's.
+  release build with the feature does not compile. The same build reads an empty clipboard, never the Mac's. It
+  bundles the UI without `npm run build`'s `tsc -b`, a minute of CI's Mac job that `npm run typecheck` already does in
+  Frontend lint and types.
   `support/desktopMac.ts` (`openMacDesktop`, `MacDriver`) speaks to it and implements `DesktopApp`, so
   `matrix/people.ts`'s `desktopPerson(name, { open })` drives it like the Linux one; `MacDriver.in(label)` reaches
   another window, such as the one a shared app opens in.
