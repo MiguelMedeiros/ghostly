@@ -30,6 +30,7 @@ import { useStoredSessions } from "../hooks/useStoredSessions";
 import { formatAmount } from "../lib/amount";
 import { useComposition } from "../hooks/useComposition";
 import { useOwnNameField } from "../hooks/useOwnNameField";
+import { SecretGuardDialog } from "../components/SecretGuardDialog";
 import { useFittedNameField } from "../hooks/useGroupNameField";
 import { useFocusLanding } from "../hooks/useFocusLanding";
 import { tabbables } from "../hooks/useDismiss";
@@ -219,7 +220,8 @@ export function Profile() {
         <Row label={t("profile.color")}><ColorSwatches label={t("profile.colorLabel")} testIdPrefix="profile-theme" /></Row>
         <Row label={t("profile.mode")}><Segmented label={t("profile.mode")} value={settings.colorScheme} options={schemes} onChange={updateColorScheme} /></Row>
         <Row label={t("profile.nameInChats")}>
-          <input data-testid="account-nickname" aria-label={t("settings.nicknamePlaceholder")} className={`${input} w-44 flex-1`} placeholder={t("common.anonymous")} {...nickname} />
+          <input data-testid="account-nickname" aria-label={t("settings.nicknamePlaceholder")} className={`${input} w-44 flex-1`} placeholder={t("common.anonymous")} {...nickname.field} />
+          {nickname.secret && <SecretGuardDialog {...nickname.secret} />}
           <button type="button" onClick={randomizeNickname} title={t("settings.randomizeName")} aria-label={t("settings.randomizeName")} className="tap-target grid place-items-center w-10 h-10 shrink-0 rounded-lg text-text-muted hover:text-text-primary hover:bg-surface-alt cursor-pointer">↻</button>
         </Row>
         {/* Per profile: contacts are told at once, or told there is nothing to show (WISP 401 § name and picture). */}
@@ -268,7 +270,7 @@ export function Profile() {
             {entry.id === current.id ? <span className="text-xs text-accent shrink-0">{t("profile.inUse")}</span> : <>
               <Button data-testid="profile-switch" disabled={!canSwitch} onClick={() => attempt(() => switchProfile(entry.id))}>{t("profile.switch")}</Button>
               {entry.id && (
-                <button type="button" data-testid="profile-delete" aria-label={t("profile.deleteNamed", { name: entry.name })} title={t("common.delete")} onClick={() => askDelete(entry)} className="grid place-items-center w-10 h-10 shrink-0 rounded-lg text-text-muted hover:text-danger hover:bg-surface-alt cursor-pointer">
+                <button type="button" data-testid="profile-delete" aria-label={t("profile.deleteNamed", { name: entry.name })} title={t("common.delete")} onClick={() => askDelete(entry)} className="tap-target grid place-items-center w-10 h-10 shrink-0 rounded-lg text-text-muted hover:text-danger hover:bg-surface-alt cursor-pointer">
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" /></svg>
                 </button>
               )}

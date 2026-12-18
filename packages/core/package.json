@@ -1,7 +1,7 @@
 {
   "name": "@ghostly/core",
   "private": true,
-  "version": "1.17.10",
+  "version": "1.19.0",
   "type": "module",
   "description": "Shared Ghost protocol: identity, crypto, Pkarr records, services, WebRTC signaling and DataChannel framing",
   "main": "./src/index.ts",
@@ -21,10 +21,10 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "@noble/ciphers": "^2.4.0",
-    "@noble/curves": "^2.4.0",
-    "@noble/hashes": "2.4.0",
-    "@scure/base": "2.4.0",
+    "@noble/ciphers": "^2.5.0",
+    "@noble/curves": "^2.5.0",
+    "@noble/hashes": "2.5.0",
+    "@scure/base": "2.5.1",
     "b4a": "1.9.0",
     "keet-identity-key": "3.2.0"
   },
@@ -32,6 +32,6 @@
     "@types/node": "^26.6.6",
     "fast-check": "^4.10.2",
     "typescript": "^5.9.3",
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.2"
   }
 }

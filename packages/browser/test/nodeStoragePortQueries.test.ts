@@ -330,6 +330,11 @@ function createMemoryStoragePort() {
     async putCommunitySeq(groupId, seq) {
       communitySeqs.set(groupId, structuredClone(seq));
     },
+    async getGroupsLeft() {
+      return [];
+    },
+    async putGroupLeft() {},
+    async deleteGroupLeft() {},
     async deleteGroup(groupId) {
       groups.delete(groupId);
       groupLive.delete(groupId);

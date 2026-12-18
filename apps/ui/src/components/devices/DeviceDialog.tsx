@@ -28,9 +28,11 @@ export function DeviceDialog({ title, onClose, testId, children }: { title: Reac
   }, []);
   // Escape is taken at its keydown, so the browser makes no close request of it: a `cancel` can be refused only once,
   // and the next Escape closed the dialog while it stays open here (a check, a removal that is running). An input
-  // method's Escape stays the input method's.
+  // method's Escape stays the input method's. A dialog portalled over this one (the name step's secret question) answers
+  // its own: React bubbles its keydown here too, and this closed under it.
   const escape = (event: KeyboardEvent<HTMLDialogElement>) => {
     if (event.key !== "Escape" || event.defaultPrevented || composingKey(event.nativeEvent, null)) return;
+    if (!event.currentTarget.contains(event.target as Node)) return;
     event.preventDefault(); onClose();
   };
   return createPortal(
@@ -55,7 +57,7 @@ export const primaryButton = "inline-flex min-h-11 w-full items-center justify-c
 export const quietButton = "inline-flex min-h-11 w-full items-center justify-center rounded-lg border border-border px-3 py-2.5 text-sm font-semibold text-text-secondary hover:bg-surface-hover cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40";
 /** An action that cannot be undone from here (Remove): the danger color, never the accent. */
 export const dangerButton = "inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-danger-fill px-3 py-2.5 text-sm font-semibold text-white hover:bg-danger-fill/80 forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar-bg disabled:opacity-40 disabled:cursor-not-allowed";
-export const field = "w-full min-w-0 px-3 py-2 min-h-11 bg-input-bg border border-border rounded-lg text-text-primary placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent";
+export const field = "w-full min-w-0 px-3 py-2 min-h-11 bg-input-bg border border-field-border rounded-lg text-text-primary placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent";
 
 /** The six digits as people read them: "482 913", large and spaced. */
 export function Digits({ digits, testId }: { digits: string; testId: string }) {

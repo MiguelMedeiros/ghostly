@@ -4,7 +4,7 @@
  * from this page, where the peer runs. Closing it ends the app, its requests and its cookies.
  */
 import { GhostlyHttpError, viewerResponseHeaders, type ClientRequest, type ClientResponse } from "@ghostly/core";
-import { ANSWER_AHEAD_BYTES, BRIDGE_OPEN_LINK, BRIDGE_PAGE, BRIDGE_PORT, BRIDGE_READY, BRIDGE_REFUSED, BRIDGE_SHOWN, HEAD_TIMEOUT_MS, MAX_RESPONSE_BYTES, SERVICE_FRAME_ALLOW, SERVICE_VIEW_CLOSE, SERVICE_VIEW_ID, closeServiceView, readRequest, serviceOrigin, type ServiceReply, type ServiceRequestMessage, type ServicesHost } from "./protocol";
+import { ANSWER_AHEAD_BYTES, ANSWER_CHUNK_BYTES, BRIDGE_OPEN_LINK, BRIDGE_PAGE, BRIDGE_PORT, BRIDGE_READY, BRIDGE_REFUSED, BRIDGE_SHOWN, HEAD_TIMEOUT_MS, MAX_RESPONSE_BYTES, SERVICE_FRAME_ALLOW, SERVICE_VIEW_CLOSE, SERVICE_VIEW_ID, closeServiceView, readRequest, serviceOrigin, type ServiceCancel, type ServiceRead, type ServiceReply, type ServiceRequestMessage, type ServicesHost } from "./protocol";
 import { SERVICE_LOCKED, callWindowOn, serviceWindowsClosedSince } from "../../../ui/src/lib/serviceWindows";
 import { appInput } from "../../../ui/src/lib/apps/open";
 import { isLocalHost } from "../../../ui/src/lib/parse/linkPreview";
@@ -50,6 +50,13 @@ export interface ContactPresence { offline: () => boolean; watch: (changed: () =
  * person reads is the profile's words in its language, never the worker's English.
  */
 export const ANSWER_BY_MS = HEAD_TIMEOUT_MS - 5_000;
+
+/**
+ * How long the page waits for the app's frame to read on (`flow`) before it lets go of the answer: an answer that
+ * arrived whole is past what the engine looks at, and the frame may stop reading with no `cancel` (a media element
+ * that stops, a fetch whose body is never read, the worker gone mid-body), which would keep the request's place.
+ */
+export const READ_STALL_MS = 30_000;
 
 /**
  * The label of one contact's app as this profile opens it: `viewerTag` (this side's key for the chat, so another
@@ -191,14 +198,16 @@ function heldBytes(request: ServiceRequestMessage): number {
  * too, rather than running on their machine and holding one of the link's places. Ghostly's viewer policy and the
  * guards each page of the app runs first are the services worker's to add (`guarded` in worker.ts), as the bridge
  * registered it for Hide my IP from contacts (`workerScript`): the port this answer goes back on passes the bridge, on
- * the app's own origin, so the app's pages could answer in this page's place.
+ * the app's own origin, so the app's pages could answer in this page's place. `page`: told, for a page the app's frame
+ * asked for, what this page said in its place (null: the contact's page went).
  */
-export async function serve(port: MessagePort, data: unknown, send: ServiceSend, jar: CookieJar, words: OpenerWords, view?: AbortSignal): Promise<void> {
+export async function serve(port: MessagePort, data: unknown, send: ServiceSend, jar: CookieJar, words: OpenerWords, view?: AbortSignal, page?: (said: string | null) => void): Promise<void> {
   const request = readRequest(data);
   // Once an error went, nothing more does: the port is the worker's, and it took that as the whole answer.
   let ended = false;
   const post = (reply: ServiceReply, transfer: Transferable[] = []) => {
     if (ended) return;
+    if (request?.destination === "iframe" && (reply.type === "head" || reply.type === "error")) page?.(reply.type === "error" ? reply.text : null);
     if (reply.type === "error") {
       ended = true;
       // Said in the profile's language and direction, as the app's page reads them.
@@ -222,7 +231,7 @@ export async function serve(port: MessagePort, data: unknown, send: ServiceSend,
   const wake = () => { readOn?.(); readOn = null; };
   stop.signal.addEventListener("abort", wake);
   port.onmessage = (event) => {
-    const said = event.data as { type?: unknown; bytes?: unknown } | null;
+    const said = event.data as Partial<ServiceCancel | ServiceRead> | null;
     if (said?.type === "cancel") stop.abort();
     else if (said?.type === "read" && typeof said.bytes === "number" && said.bytes > read) { read = said.bytes; wake(); }
   };
@@ -236,6 +245,8 @@ export async function serve(port: MessagePort, data: unknown, send: ServiceSend,
     stop.abort();
   }, ANSWER_BY_MS);
   let release: (() => void) | null = null;
+  // The wait for the frame to read an event stream on (below).
+  let unreadFor: ReturnType<typeof setTimeout> | undefined;
   try {
     // Its turn on the link, after the app's requests sent before it: none past the room this page keeps for them.
     release = await holdRoom(jar, heldBytes(request), stop.signal);
@@ -247,7 +258,7 @@ export async function serve(port: MessagePort, data: unknown, send: ServiceSend,
     const cookie = jar.header(path);
     const headers = request.headers.filter(([name]) => name.toLowerCase() !== "cookie");
     if (cookie) headers.push(["cookie", cookie]);
-    const answer = await send({ method: request.method, path: request.path, headers, body: request.body ? new Uint8Array(request.body) : null, maxResponseBytes: MAX_RESPONSE_BYTES, signal: stop.signal });
+    const answer = await send({ method: request.method, path: request.path, headers, body: request.body ? new Uint8Array(request.body) : null, maxResponseBytes: MAX_RESPONSE_BYTES, signal: stop.signal, stream: true });
     const hostError = words.hostError(answer.headers);
     if (hostError !== null) {
       stop.abort();
@@ -269,13 +280,56 @@ export async function serve(port: MessagePort, data: unknown, send: ServiceSend,
     let lost = null as Error | null;
     void answer.failed?.then((error) => { lost = error; wake(); });
     let sent = 0;
+    // What went ahead of the frame, each chunk counted as at least `ANSWER_CHUNK_BYTES`, and where each of those chunks
+    // ends in the answer: one comes off once the frame read past its end.
+    let ahead = 0;
+    const unread: { end: number; counted: number }[] = [];
+    let first = 0;
+    const aheadNow = () => {
+      while (first < unread.length && unread[first]!.end <= read) ahead -= unread[first++]!.counted;
+      if (first === unread.length || first >= 1024) {
+        unread.splice(0, first);
+        first = 0;
+      }
+      return ahead;
+    };
+    // An event stream stays open on the link through quiet spells while this page waits on it (`stream`), and the page
+    // waits on it until the frame is `ANSWER_AHEAD_BYTES` behind: one whose frame read nothing of what went ahead for
+    // `READ_STALL_MS` is let go before that, as past it, or a quiet stream the frame never reads keeps the request's
+    // place for minutes. One timer at a time, from the first chunk the frame has not read: none while it is caught up.
+    const events = request.flow && answer.headers.some(([name, value]) => name.toLowerCase() === "content-type" && /^\s*text\/event-stream\s*(;|$)/i.test(value));
+    const watchRead = (from: number) => {
+      unreadFor = setTimeout(() => {
+        unreadFor = undefined;
+        if (stop.signal.aborted || lost || aheadNow() === 0) return;
+        if (read > from) return watchRead(read);
+        // The link's request goes, which ends the body here: the frame gets the error, and the place goes on.
+        stop.abort();
+      }, READ_STALL_MS);
+    };
     for await (const chunk of body) {
       if (stop.signal.aborted) break;
       const bytes = ownsBuffer(chunk) ? chunk : chunk.slice();
       sent += bytes.byteLength;
+      if (request.flow) {
+        const counted = Math.max(bytes.byteLength, ANSWER_CHUNK_BYTES);
+        ahead += counted;
+        unread.push({ end: sent, counted });
+      }
       post({ type: "chunk", bytes }, [bytes.buffer]);
+      if (events && unreadFor === undefined) watchRead(read);
       // Not read on from the link until the frame takes what went ahead: left unread there, the engine lets it go.
-      while (request.flow && sent - read > ANSWER_AHEAD_BYTES && !stop.signal.aborted && !lost) await new Promise<void>((resolve) => { readOn = resolve; });
+      while (request.flow && aheadNow() > ANSWER_AHEAD_BYTES && !stop.signal.aborted && !lost) {
+        const before = read;
+        let stalled: ReturnType<typeof setTimeout> | undefined;
+        await new Promise<void>((resolve) => { readOn = resolve; stalled = setTimeout(wake, READ_STALL_MS); });
+        clearTimeout(stalled);
+        if (read === before && !stop.signal.aborted && !lost) {
+          // The link's request goes too, so the contact stops sending what nobody will read.
+          stop.abort();
+          throw new GhostlyHttpError("unread", "The app's frame stopped reading");
+        }
+      }
       if (lost) throw lost;
     }
     post({ type: "end" });
@@ -287,6 +341,7 @@ export async function serve(port: MessagePort, data: unknown, send: ServiceSend,
   } finally {
     release?.();
     clearTimeout(late);
+    clearTimeout(unreadFor);
     view?.removeEventListener("abort", pageGone);
     port.close();
   }
@@ -472,6 +527,8 @@ export async function openServiceView(options: { host: ServicesHost; tag: string
   const src = `${origin}${BRIDGE_PAGE}`;
   /** Why the bridge shows no app (`BRIDGE_REFUSED`), in the profile's words: said until Try again. */
   let refused: string | null = null;
+  /** What this page said in place of the last page the bridge's frame asked for (`serve`), null once one came. */
+  let pageSaid: string | null = null;
   /** What the notice says now: null while the app is on screen. */
   let shown: string | null = null;
   /** Try again is asking the engine to reach the contact; `tried`: it did, and they were still offline after. */
@@ -578,7 +635,14 @@ export async function openServiceView(options: { host: ServicesHost; tag: string
     window.open(link, "_blank", "noopener,noreferrer");
   };
   let offeredLink: string | null = null;
+  /**
+   * The link the offer named when the person pressed it, until the press ends: the press takes the focus out of the
+   * app's frame, which the app sees and can ask for another site on, still within this input's `OWN_INPUT_MS`. Asked
+   * meanwhile, it is not offered: the click opens what the press was on.
+   */
+  let pressed: string | null = null;
   const hold = (link: string) => {
+    if (pressed !== null) return;
     offeredLink = link;
     // Its site as the address bar shows it (a lookalike name in its punycode), in its own direction.
     site.textContent = `⁨${new URL(link).host}⁩`;
@@ -589,6 +653,15 @@ export async function openServiceView(options: { host: ServicesHost; tag: string
     offer.hidden = false;
   };
   offer.addEventListener("click", () => { if (offeredLink && linksOpened < LINKS_PER_VIEW) openTab(offeredLink); });
+  const press = (event: Event) => {
+    if (event instanceof KeyboardEvent && event.key !== "Enter" && event.key !== " ") return;
+    pressed = offeredLink;
+  };
+  // Let go after its click, which comes in the same task as the pointerup or Space's keyup.
+  const letGo = () => { if (pressed !== null) setTimeout(() => { pressed = null; }); };
+  offer.addEventListener("pointerdown", press);
+  offer.addEventListener("keydown", press);
+  const LET_GO = ["pointerup", "pointercancel", "keyup"] as const;
   const onMessage = (event: MessageEvent) => {
     if (event.source !== frame.contentWindow || event.origin !== origin) return;
     const message = event.data as { type?: unknown; reason?: unknown; url?: unknown } | null;
@@ -601,7 +674,9 @@ export async function openServiceView(options: { host: ServicesHost; tag: string
       return;
     }
     if (message?.type === BRIDGE_REFUSED) {
-      refused = message.reason === "blocked" ? options.words.blocked : options.words.unguarded;
+      // The worker says this page's words for the frame's page in a page of its own origin (`said` in worker.ts), which
+      // the bridge cannot read and so takes for an unguarded one: they are said here instead.
+      refused = message.reason === "blocked" ? options.words.blocked : pageSaid ?? options.words.unguarded;
       present();
       return;
     }
@@ -611,10 +686,12 @@ export async function openServiceView(options: { host: ServicesHost; tag: string
     ports.clear();
     bridge.abort();
     bridge = new AbortController();
+    pageSaid = null;
     const { signal } = bridge;
     const channel = new MessageChannel();
     ports.add(channel.port1);
-    channel.port1.onmessage = (request) => { if (request.ports[0]) void serve(request.ports[0], request.data, options.send, jar, options.words, signal); };
+    const page = (said: string | null) => { if (!signal.aborted) pageSaid = said; };
+    channel.port1.onmessage = (request) => { if (request.ports[0]) void serve(request.ports[0], request.data, options.send, jar, options.words, signal, page); };
     // With Hide my IP on, the bridge runs the WebRTC guard too (the app's frame, on its origin, reaches its window), and
     // registers the services worker that guards the app's pages for it (`workerScript`). Its frame of the app is named
     // in the profile's language too, as a screen reader reaches both, but never by `label`: the app reads that name.
@@ -639,6 +716,7 @@ export async function openServiceView(options: { host: ServicesHost; tag: string
     removeEventListener("keydown", onKey, true);
     removeEventListener("popstate", onPop);
     for (const type of OWN_INPUTS) removeEventListener(type, onOwnInput, true);
+    for (const type of LET_GO) removeEventListener(type, letGo, true);
     for (const port of ports) port.close();
     bridge.abort();
     view.remove();
@@ -668,6 +746,8 @@ export async function openServiceView(options: { host: ServicesHost; tag: string
   addEventListener("keydown", onKey, true);
   addEventListener("popstate", onPop);
   for (const type of OWN_INPUTS) addEventListener(type, onOwnInput, true);
+  // Anywhere: a press dragged off the offer ends there, with no click.
+  for (const type of LET_GO) addEventListener(type, letGo, true);
   close.addEventListener("click", end);
   view.addEventListener(SERVICE_VIEW_CLOSE, end);
   frame.src = src;

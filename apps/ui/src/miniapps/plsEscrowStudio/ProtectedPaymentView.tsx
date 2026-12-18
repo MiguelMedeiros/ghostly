@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 import { ESCROW_LIMITS, ESCROW_MAINNET_ENABLED, cardLine, groupName, stripHidden } from "@ghostly/core";
 import { engine } from "@ghostly/browser/platform/engine";
@@ -13,7 +14,7 @@ import { formatAmount } from "../../lib/amount";
 import { useEngineValue } from "../../lib/engineState";
 import { fitText } from "../../lib/fitText";
 import { focusInPlace } from "../../lib/focus";
-import { groupPath, groupRouteId, invitationRow, memberName, sameNamed } from "../../lib/groups";
+import { groupPath, groupRouteId, invitationRow, memberName, othersName, sameNameForm, sameNamed, withKeyEnd } from "../../lib/groups";
 import { contactName as chatName, usePeerChats } from "../../lib/identities";
 import { initial } from "../../lib/initial";
 import { isolate } from "../../lib/ownStatus";
@@ -22,7 +23,6 @@ import { contactTag } from "../../lib/publicKeyLabel";
 import { radioGroupKeys, radioTabStop } from "../../lib/radioGroup";
 import { Select } from "../../components/ui/Select";
 import { Button, Notice, chosenInForcedColors } from "../../components/wallet/ui";
-import { reducedPlsMarketListings } from "./marketVerified";
 import type { StudioChatContext } from "./PlsEscrowStudio";
 import type { StudioTranslate } from "./i18n";
 import type { Language } from "../../lib/settings";
@@ -30,7 +30,10 @@ import type { Language } from "../../lib/settings";
 type ContactLink = Pick<
   LinkView,
   "id" | "label" | "peerNick" | "peerPubKeyZ32" | "profile" | "groups" | "dataLink" | "blocked"
->;
+> & {
+  /** The chat stopped as the contact's key changed (WISP 400): nothing goes to them until the person acts. */
+  keyChanged: boolean;
+};
 
 const pickContactLink = ({
   id,
@@ -41,6 +44,7 @@ const pickContactLink = ({
   groups,
   dataLink,
   blocked,
+  pairing,
 }: LinkView): ContactLink => ({
   id,
   label,
@@ -50,6 +54,7 @@ const pickContactLink = ({
   groups,
   dataLink,
   blocked,
+  keyChanged: !!pairing?.keyMismatch,
 });
 
 /** What this view reads of a group member: who they are and what they are called, not whether they are online. */
@@ -142,16 +147,17 @@ function cleanGroupTitle(raw: string, fallback: string): string {
 
 export function ProtectedPaymentView({
   chat,
-  marketEntries,
   onClose,
   s,
   language,
+  noticeSlot = null,
 }: {
   chat?: StudioChatContext | null;
-  marketEntries: readonly unknown[];
   onClose: () => void;
   s: StudioTranslate;
   language: Language;
+  /** Where to say what the payment comes to while Developer tools show over the form (kept, hidden): null while it shows. */
+  noticeSlot?: HTMLElement | null;
 }) {
   const { t } = useI18n();
   const nav = useAppNavigation();
@@ -167,7 +173,7 @@ export function ProtectedPaymentView({
   const myNick = useEngineValue((st) => st?.settings.nick);
   const peerChats = usePeerChats(Boolean(links?.length), links);
 
-  const contactDisplayName = useCallback(
+  const baseContactName = useCallback(
     (link: ContactLink): string =>
       chatName(peerChats.get(link.peerPubKeyZ32)) ||
       link.label ||
@@ -189,9 +195,37 @@ export function ProtectedPaymentView({
   );
 
   const pairedContacts = useMemo<ContactLink[]>(
-    () => (links ?? []).filter((l) => !l.id.startsWith("group:") && !l.blocked && Boolean(l.peerPubKeyZ32)),
+    () => (links ?? []).filter((l) => !l.id.startsWith("group:") && !l.blocked && !l.keyChanged && Boolean(l.peerPubKeyZ32)),
     [links],
   );
+
+  // Names are what each contact says it is called: two that show the same one are told apart by the end of their key.
+  const contactDisplayName = useMemo(() => {
+    const byForm = new Map<string, number>();
+    for (const c of pairedContacts) {
+      const form = sameNameForm(baseContactName(c));
+      byForm.set(form, (byForm.get(form) ?? 0) + 1);
+    }
+    return (link: ContactLink): string => {
+      const name = baseContactName(link);
+      return (byForm.get(sameNameForm(name)) ?? 0) > 1 ? withKeyEnd(name, link.peerPubKeyZ32) : name;
+    };
+  }, [pairedContacts, baseContactName]);
+
+  // The member keys of contacts I blocked, in any group: never a mediator, offered or by default.
+  const blockedMemberKeys = useMemo(() => {
+    const keys = new Set<string>();
+    const blockedIds = new Set<string>();
+    for (const l of links ?? []) {
+      if (!l.blocked) continue;
+      blockedIds.add(l.id);
+      if (l.peerPubKeyZ32) keys.add(l.peerPubKeyZ32);
+    }
+    for (const g of groups ?? []) {
+      for (const [linkId, key] of Object.entries(g.memberLinks ?? {})) if (blockedIds.has(linkId)) keys.add(key);
+    }
+    return keys;
+  }, [links, groups]);
 
   // Determine active context: explicit group chat, explicit 1:1 chat, or standalone (#/apps)
   const routeGrpId = groupRouteId(location.pathname);
@@ -223,17 +257,6 @@ export function ProtectedPaymentView({
       )
     : Boolean(activeGroup && activeGroup.members.filter((m) => !m.me).length >= 2);
   const useContactFlow = !explicitGroupId && !useGroupRoster && (isExplicitOneToOne || pairedContacts.length > 0);
-
-  const verifiedMarketPeers = useMemo(() => {
-    const set = new Set<string>();
-    if (!useGroupRoster) return set;
-    for (const listing of reducedPlsMarketListings(marketEntries)) {
-      if (listing.listingType === "arbitrator" && listing.ghostlyPeer) {
-        set.add(listing.ghostlyPeer);
-      }
-    }
-    return set;
-  }, [useGroupRoster, marketEntries]);
 
   // ---- Group Roster State ----
   const groupOtherMembers = useMemo<GroupMemberView[]>(
@@ -269,15 +292,11 @@ export function ProtectedPaymentView({
 
   const groupArbChoices = useMemo<GroupArbChoice[]>(() => {
     if (!useGroupRoster || !activeSellerMember) return [];
-    const remaining = groupOtherMembers.filter((m) => m.key !== activeSellerMember.key);
-    const sorted = [...remaining].sort((a, b) => {
-      const aVer = verifiedMarketPeers.has(a.key) ? 0 : 1;
-      const bVer = verifiedMarketPeers.has(b.key) ? 0 : 1;
-      return aVer - bVer;
-    });
-    const choices: GroupArbChoice[] = sorted.map((m) => ({
+    // Roster order: a market listing is signed only by its own sender, so it never puts a member first.
+    const remaining = groupOtherMembers.filter((m) => m.key !== activeSellerMember.key && !blockedMemberKeys.has(m.key));
+    const choices: GroupArbChoice[] = remaining.map((m) => ({
       id: `member:${m.key}`,
-      label: memberName(m, t, groupDupes),
+      label: othersName(memberName(m, t, groupDupes), t),
       arbitratorPeer: m.key,
     }));
     choices.push({
@@ -286,7 +305,7 @@ export function ProtectedPaymentView({
       arbitratorPeer: undefined,
     });
     return choices;
-  }, [useGroupRoster, activeSellerMember, groupOtherMembers, verifiedMarketPeers, t, groupDupes, s]);
+  }, [useGroupRoster, activeSellerMember, groupOtherMembers, blockedMemberKeys, t, groupDupes, s]);
 
   const [selectedGroupArbId, setSelectedGroupArbId] = useState<string>("");
   const activeGroupArb = useMemo<GroupArbChoice | undefined>(() => {
@@ -325,8 +344,8 @@ export function ProtectedPaymentView({
       if (!sellerMemberKey || !grp.members.some((m) => m.key === sellerMemberKey)) continue;
       const dupes = sameNamed(grp.members, myNick ?? "");
       for (const m of grp.members) {
-        if (m.me || m.key === sellerMemberKey) continue;
-        const mLabel = memberName(m, t, dupes);
+        if (m.me || m.key === sellerMemberKey || blockedMemberKeys.has(m.key)) continue;
+        const mLabel = othersName(memberName(m, t, dupes), t);
         out.push({
           id: `shared:${grp.id}:${m.key}`,
           label: mLabel,
@@ -358,7 +377,7 @@ export function ProtectedPaymentView({
       }
       out.push({
         id: `contact:${c.id}`,
-        label: contactDisplayName(c),
+        label: othersName(contactDisplayName(c), t),
         kind: "contact",
         contactLinkId: c.id,
       });
@@ -377,7 +396,7 @@ export function ProtectedPaymentView({
       kind: "invite-later",
     });
     return out;
-  }, [useContactFlow, activeContactSeller, eligibleGroups, pairedContacts, myNick, t, s, contactDisplayName]);
+  }, [useContactFlow, activeContactSeller, eligibleGroups, pairedContacts, blockedMemberKeys, myNick, t, s, contactDisplayName]);
 
   const [selectedContactArbId, setSelectedContactArbId] = useState<string>("");
   const activeContactArb = useMemo<OneToOneArbChoice | undefined>(() => {
@@ -431,7 +450,9 @@ export function ProtectedPaymentView({
   const hasParticipants = useGroupRoster ? Boolean(activeGroup && activeSellerMember) : Boolean(activeContactSeller);
   // The card's title is the description on one line: the engine refuses one of only joiners, fillers or marks.
   const titleShows = cardLine(cleanSingleLineTitle(trimmedDescription), Infinity) !== undefined;
-  const canSubmit = Boolean(!chat?.blocked && hasParticipants && amountValid && titleShows);
+  // A chat stopped on a key change takes nothing either, as its composer's + → Protected Payment.
+  const chatKeyChanged = Boolean(chat?.linkId && links?.find((l) => l.id === chat.linkId)?.keyChanged);
+  const canSubmit = Boolean(!chat?.blocked && !chatKeyChanged && hasParticipants && amountValid && titleShows);
 
   const reusableSharedGroup = useMemo<GroupView | undefined>(() => {
     if (!useContactFlow || !activeContactSeller) return undefined;
@@ -455,11 +476,13 @@ export function ProtectedPaymentView({
       !reusableSharedGroup,
   );
 
-  const shownCounterpartyName = useGroupRoster
+  const counterpartyName = useGroupRoster
     ? activeSellerMember
       ? memberName(activeSellerMember, t, groupDupes)
       : ""
     : activeContactSeller?.name ?? "";
+  // Someone named as the app calls me is quoted (`othersName`), as the recipient and mediator lists show them.
+  const shownCounterpartyName = othersName(counterpartyName, t);
 
   const shownArbitratorName = useGroupRoster
     ? activeGroupArb?.label ?? s("simple.arbitratorOpen")
@@ -483,7 +506,21 @@ export function ProtectedPaymentView({
     : null;
 
   const youInitial = initial(myNick?.trim() || s("simple.youLabel"));
-  const peerInitial = shownCounterpartyName ? initial(shownCounterpartyName) : "?";
+  const peerInitial = counterpartyName ? initial(counterpartyName) : "?";
+
+  // The group a request went out in, until the view leaves for it (below).
+  const [sentIn, setSentIn] = useState<string | null>(null);
+
+  const leaveFor = useCallback(
+    (groupId: string) => {
+      const targetPath = groupPath(groupId);
+      onClose();
+      if (location.pathname !== targetPath) {
+        nav.conversation(targetPath);
+      }
+    },
+    [onClose, location.pathname, nav],
+  );
 
   const proposeIn = useCallback(
     async (groupId: string, draft: ProposalDraft, sellerPeer?: string, arbitratorPeer?: string) => {
@@ -498,15 +535,18 @@ export function ProtectedPaymentView({
         ...(sellerPeer ? { sellerPeer } : {}),
         ...(arbitratorPeer ? { arbitratorPeer } : {}),
       });
-
-      const targetPath = groupPath(groupId);
-      onClose();
-      if (location.pathname !== targetPath) {
-        nav.conversation(targetPath);
-      }
+      setSentIn(groupId);
     },
-    [onClose, location.pathname, nav],
+    [setSentIn],
   );
+
+  // Sent, it closes the Studio and opens the group; not while Developer tools show over the form (a wait for invitees
+  // ends there too): that would close them, and the Builder's work with them. Said there, it leaves on the way back.
+  useEffect(() => {
+    if (!sentIn || noticeSlot) return;
+    setSentIn(null);
+    leaveFor(sentIn);
+  }, [sentIn, noticeSlot, leaveFor]);
 
   const submitProposal = async (confirmedSecret = false) => {
     if (!canSubmit || submitting || waiting) return;
@@ -566,7 +606,7 @@ export function ProtectedPaymentView({
 
           // The recipient, and the mediator when one is picked, join on accepting the invitation; a new member gets no
           // history (WISP 900), so the request waits for them. A retry invites again only who is neither in nor invited.
-          const invitees = [{ linkId: activeContactSeller.linkId, name: activeContactSeller.name }];
+          const invitees = [{ linkId: activeContactSeller.linkId, name: othersName(activeContactSeller.name, t) }];
           if (activeContactArb?.kind === "contact" && activeContactArb.contactLinkId) {
             invitees.push({ linkId: activeContactArb.contactLinkId, name: activeContactArb.label });
           }
@@ -663,10 +703,10 @@ export function ProtectedPaymentView({
 
   const sellerOptions = useMemo(() => {
     if (canSwitchSellerInGroup) {
-      return groupOtherMembers.map((m) => ({ value: m.key, label: memberName(m, t, groupDupes) }));
+      return groupOtherMembers.map((m) => ({ value: m.key, label: othersName(memberName(m, t, groupDupes), t) }));
     }
     if (canSwitchSellerInContacts) {
-      return pairedContacts.map((c) => ({ value: c.id, label: contactDisplayName(c) }));
+      return pairedContacts.map((c) => ({ value: c.id, label: othersName(contactDisplayName(c), t) }));
     }
     return [];
   }, [canSwitchSellerInGroup, canSwitchSellerInContacts, groupOtherMembers, pairedContacts, t, groupDupes, contactDisplayName]);
@@ -698,6 +738,26 @@ export function ProtectedPaymentView({
       setArbPickerOpen(false);
     }
   };
+
+  const errorNotice = submitError && (
+    <Notice
+      tone="error"
+      testId="pls-protected-error"
+      title={submitError.title ?? s("simple.proposeErrorTitle")}
+      next={submitError.title ? undefined : s("simple.proposeErrorNext")}
+      details={submitError.details}
+    />
+  );
+  const waitNotice = waitingFor.length > 0 && (
+    <Notice tone="wait" testId="pls-protected-waiting">
+      {waitingFor.length > 1
+        ? s("simple.waitingForTwo", {
+            seller: isolate(waitingFor[0]!.name),
+            mediator: isolate(waitingFor[1]!.name),
+          })
+        : s("simple.waitingForOne", { name: isolate(waitingFor[0]!.name) })}
+    </Notice>
+  );
 
   return (
     <>
@@ -1095,29 +1155,12 @@ export function ProtectedPaymentView({
         </div>
       </div>
 
-      {submitError && (
-        <Notice
-          tone="error"
-          testId="pls-protected-error"
-          title={submitError.title ?? s("simple.proposeErrorTitle")}
-          next={submitError.title ? undefined : s("simple.proposeErrorNext")}
-          details={submitError.details}
-        />
-      )}
+      {!noticeSlot && errorNotice}
 
       {/* Mounted all along, so the wait is read out when it starts and again when who is awaited changes: closing
           the view ends the wait with nothing sent. */}
       <div role="status" aria-live="polite" aria-atomic="true" data-testid="pls-protected-waiting-status" className="min-w-0 empty:-mt-3.5">
-        {waitingFor.length > 0 && (
-          <Notice tone="wait" testId="pls-protected-waiting">
-            {waitingFor.length > 1
-              ? s("simple.waitingForTwo", {
-                  seller: isolate(waitingFor[0]!.name),
-                  mediator: isolate(waitingFor[1]!.name),
-                })
-              : s("simple.waitingForOne", { name: isolate(waitingFor[0]!.name) })}
-          </Notice>
-        )}
+        {!noticeSlot && waitNotice}
       </div>
 
       {/* Primary Bottom Action */}
@@ -1145,6 +1188,35 @@ export function ProtectedPaymentView({
           }}
         />
       )}
+      {noticeSlot &&
+        createPortal(
+          <>
+            {errorNotice}
+            <div role="status" aria-live="polite" aria-atomic="true" data-testid="pls-protected-away-status" className="min-w-0">
+              {sentIn ? (
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <Notice tone="success" testId="pls-protected-sent" className="min-w-0 flex-[1_1_12rem] text-xs font-medium">
+                    {s("simple.sentInGroup", {
+                      group: isolate(groups?.find((g) => g.id === sentIn)?.name || s("simple.title")),
+                    })}
+                  </Notice>
+                  <Button
+                    data-testid="pls-protected-sent-open"
+                    onClick={() => {
+                      setSentIn(null);
+                      leaveFor(sentIn);
+                    }}
+                  >
+                    {t("chat.entity.openGroup")}
+                  </Button>
+                </div>
+              ) : (
+                waitNotice
+              )}
+            </div>
+          </>,
+          noticeSlot,
+        )}
     </>
   );
 }

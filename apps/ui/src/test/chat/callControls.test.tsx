@@ -6,6 +6,7 @@ import { CallOverlay } from "../../components/CallOverlay";
 import { IncomingCallNotification } from "../../components/IncomingCallNotification";
 import { FakeMediaStream, FakeTrack } from "../../../../../packages/react/test/fakes";
 import { renderApp } from "../render";
+import { windowIs } from "../viewport";
 
 // covers: calls.screen-share, calls.audio, calls.video, calls.mini-window, calls.end-and-answer, calls.reconnect
 
@@ -222,9 +223,7 @@ describe("sharing the screen from inside a call", () => {
   // agents#1630: a phone's camera held upright gives a 3:4 picture, 160 px high from 64 px down: the notice at a fixed
   // 10.5rem landed 48 px into it.
   it("on a phone, sits below your own picture whatever its shape: a camera held sideways or upright", () => {
-    const width = window.innerWidth;
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: 375 });
-    onTestFinished(() => { Object.defineProperty(window, "innerWidth", { configurable: true, value: width }); });
+    windowIs(true);
     overlay({ remoteHasVideo: true, remoteIsScreenSharing: true, isVideoOff: false, localStream: new FakeMediaStream([new FakeTrack("video")]) as unknown as MediaStream });
     const notice = screen.getByTestId("call-sharing");
     const video = screen.getByTestId("call-self-view").querySelector("video")!;
@@ -274,6 +273,7 @@ describe("sharing the screen from inside a call", () => {
 
     expect(screen.queryByTestId("share-screen-off")).toBeNull();
     await user.keyboard("{Enter}");
+    await user.keyboard(" ");
     expect(onToggleScreenShare).not.toHaveBeenCalled();
     expect(screen.getByTestId("share-screen-off")).toHaveTextContent("Screen sharing is not available on Linux yet");
     expect(screen.getByTestId("share-screen-off")).toHaveAttribute("role", "alert");
@@ -335,6 +335,34 @@ describe("the contact's name on the call screens", () => {
     unmount();
     overlay({ peerName: "Ana!" });
     expect(screen.getByText("Ana!")).toHaveAttribute("dir", "auto");
+  });
+
+  // A long name is cut with "…" in the call window (the ringing card shows it whole): its title shows all of it.
+  it("can be read whole in the call window when it is cut", () => {
+    const name = "عبدالرحمنبنمحمدبنعبداللهالقحطاني";
+    overlay({ peerName: name });
+    expect(screen.getByText(name)).toHaveClass("truncate");
+    expect(screen.getByText(name)).toHaveAttribute("title", name);
+  });
+});
+
+describe("the call screens' words", () => {
+  // The Spanish window and buttons said "Llamada de audio", the chat's lines "Llamada de voz …": one thing, one name.
+  it("in Spanish, call a voice call the same in the window as in the chat's lines", () => {
+    overlay({}, { language: "es" });
+    expect(screen.getByTestId("call-status")).toHaveTextContent(/^Llamada de voz/);
+  });
+
+  // In Arabic "Calling" and "Connecting" were nearly the same words: the two states could not be told apart.
+  it("in Arabic, tell Calling from Connecting", () => {
+    // "جاري" and "جارٍ" are one word spelled two ways: what tells the states apart is what comes after it.
+    const words = () => screen.getByTestId("call-status").textContent!.trim().split(/\s+/).slice(1).join(" ");
+    const { rerender } = overlay({ callState: "offering" }, { language: "ar" });
+    const calling = words();
+    rerender(<CallOverlay callState="connecting" localStream={null} remoteStream={null} isMuted={false} isVideoOff canSendVideo remoteHasVideo={false}
+      callStartedAt={Date.now()} peerName="Ana" onHangUp={vi.fn()} onToggleMute={vi.fn()} onToggleVideo={vi.fn()} />);
+    expect(calling).not.toBe("");
+    expect(words()).not.toBe(calling);
   });
 });
 

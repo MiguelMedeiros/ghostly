@@ -1,4 +1,4 @@
-import { NO_ATTEMPTS, bytesEqual, fromBase64Url, handoffAttemptAllowed, handoffAttemptFailed, handoffAttemptSucceeded, handoffRetryAfter, turnStatedVerifier, turnVerifierMark, type TurnRecord } from "@ghostly/core";
+import { NO_ATTEMPTS, bytesEqual, fromBase64Url, handoffAttemptAllowed, handoffAttemptFailed, handoffAttemptSucceeded, handoffRetryAfter, readTurnPacket, turnKeys, turnStatedVerifier, turnVerifierMark, type TurnRecord } from "@ghostly/core";
 import type { DevicePatch, DeviceRecord } from "./state";
 import type { TurnKeeper, TurnOutcome } from "./turn";
 
@@ -70,17 +70,27 @@ export function canTakeOver(record: DeviceRecord | null): boolean {
  * Whether the verifier this standby keeps is still the profile's, by the last record of the device set it knows (the
  * one just read, or the one it stored): false only when that record states the mark of another verifier. A record that
  * states none (an app from before wrote it) leaves the device with what it has, and so does this device's own record.
- * Only a standby is held to it: a device replaced by a takeover it did not want takes the turn back with the password
- * it knows, whatever the device that replaced it states.
+ * Only a standby is held to it, and a `moving` device that makes a set of its own with the same password: a device
+ * replaced by a takeover it did not want takes the turn back with the password it knows, whatever the device that
+ * replaced it states.
  */
 export function verifierStands(record: DeviceRecord, latest: TurnRecord | null): boolean {
-  if (record.state !== "standby" || !record.verifier || !latest || latest.tombstone) return true;
+  if ((record.state !== "standby" && record.state !== "moving") || !record.verifier || !latest || latest.tombstone) return true;
   const own = record.ownSlot === undefined ? undefined : record.deviceSet[record.ownSlot]?.key;
   const author = latest.slots[latest.author];
   if (own && author && bytesEqual(author.key, fromBase64Url(own))) return true;
   const stated = turnStatedVerifier(latest.instance);
   return !stated || bytesEqual(stated, turnVerifierMark(record.verifier));
 }
+
+/** The last record of the device set this device stored (`turnPacket`), or null when it holds none that reads. */
+export function storedTurnRecord(record: DeviceRecord): TurnRecord | null {
+  if (!record.d || !record.turnPacket) return null;
+  const read = readTurnPacket(turnKeys(fromBase64Url(record.d)), fromBase64Url(record.turnPacket));
+  return read.kind === "valid" ? read.record : null;
+}
+
+const changed = (target: string | undefined) => new TakeoverRefusal("changed", `The lock password was changed${target ? ` on ${target}` : ""}. Use here moves the profile with the new one.`);
 
 /** Whether the record names a pull's staging namespace apart from the profile's own (`handoff.ts`, `dropStaging`). */
 const staged = (record: DeviceRecord): boolean => record.handoff?.role === "taking" && !!record.handoff.staging && record.handoff.staging !== record.profile;
@@ -111,6 +121,9 @@ export async function checkTakeoverPassword(ports: Pick<TakeoverPorts, "amend" |
   // lock password.
   if (record.copy !== "frozen" && !record.verifier) return;
   if (!record.verifier) throw new TakeoverRefusal("no-password", "This device cannot check the profile's password yet.");
+  // A verifier the last record stored here says is no longer the profile's checks nothing: the new password would be
+  // "wrong" against it and spend a try, and the old one must not be taken.
+  if (!verifierStands(record, storedTurnRecord(record))) throw changed(takeoverTarget(record));
   if (typeof password !== "string" || !password) throw new TakeoverRefusal("password", "Type the profile's password.");
   // A proof that cannot be loaded (on the web it is fetched on first use) checks nothing: not a wrong password, no try.
   if (ports.ready && !(await ports.ready().then(() => true, () => false))) throw new TakeoverRefusal("offline", "The password check could not be loaded. Go online to take over.");
@@ -146,7 +159,7 @@ export async function forceTakeover(ports: TakeoverPorts, request: TakeoverReque
   }
   // After the read the takeover acts on, before anything is written: the last record there is to know.
   const outcome = await keeper.raise({
-    before: (latest) => { if (!verifierStands(record, latest)) throw new TakeoverRefusal("changed", `The lock password was changed${target ? ` on ${target}` : ""}. Use here moves the profile with the new one.`); },
+    before: (latest) => { if (!verifierStands(record, latest)) throw changed(target); },
   });
   if (!outcome) throw new TakeoverRefusal("state", "This profile has no device set.");
   return outcome;

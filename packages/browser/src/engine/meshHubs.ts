@@ -1,5 +1,5 @@
 import {
-  COMMUNITY_TOPOLOGY, MESH_HUBS, REACTION_LIMITS, ReactionWindow, beaconKeys, isDiscoveryBudgetError, beaconRecords, hubRank, lobbyKeys, lobbyRecords, mayBeHub, meshHubs, mergeBeacon, mergeLobby, pickMeshHubs, readBeacon, readLobby, rosterHas,
+  COMMUNITY_TOPOLOGY, MESH_HUBS, REACTION_LIMITS, ReactionWindow, beaconKeys, isDiscoveryBudgetError, beaconRecords, hubRank, lobbyKeys, lobbyRecords, mayBeHub, meshHubs, mergeBeacon, mergeLobby, pickMeshHubs, readBeacon, readLobby, rosterHas, sinceRepeat,
   type GhostRecord, type GroupCommit, type GroupEdgeFrame, type GroupReactedFrame, type GroupSession, type Hub, type WireReaction,
 } from "@ghostly/core";
 import type { StoredGroup } from "../shared/types";
@@ -129,6 +129,8 @@ interface HubLive {
   lastTry: number;
   /** As a hub: no write of my entry before then (the relays' budget held the last one, or the read it needs, back). */
   publishAfter: number;
+  /** When that hold began: one dated after now began before the device clock went back, and is over. */
+  publishHeldAt: number;
   /** When a relay last answered my read of the beacon (or took my write of it): a held read answers an old packet. */
   readAt: number;
   /** Too few hubs: I step up no sooner than this, and on a reading made since (0 while there are enough). */
@@ -184,6 +186,11 @@ interface HubLive {
   taken: Map<string, number>;
   /** As a hub: the reactions passed on per window from each member, as a member takes them (`REACTION_LIMITS.receive`). */
   reactionPace: Map<string, ReactionWindow>;
+  /**
+   * As a hub: each member's reactions past its window (`reactionPace`), the highest numbers (`REACTION_LIMITS.receive`
+   * of them), passed on highest first as it has room, each with the edge it came on.
+   */
+  reactionsWaiting: Map<string, Map<string, { from: string; frame: GroupReactedFrame }>>;
   /** As a hub: the edges it keeps (every other member), held for it in the budget of connections while they open. */
   need: number;
   /** Members that said on their own edge that they leave (`group-bye`): no hub of mine, whatever the beacon says, until the commit takes them out. */
@@ -224,9 +231,9 @@ export class MeshHubs {
     let live = this.live.get(groupId);
     if (!live) {
       const clocks = new HubClocks(() => live!.me, HUB_CLOCK_READ_GAP_MS);
-      this.live.set(groupId, (live = { started: now, epoch: -1, beacon: [], clocks, me: "", firstRead: false, epochRead: false, lastRead: 0, lastWrite: 0, lastTry: 0, publishAfter: 0, readAt: 0, stepUpAt: 0, hub: false, hubSince: 0,
+      this.live.set(groupId, (live = { started: now, epoch: -1, beacon: [], clocks, me: "", firstRead: false, epochRead: false, lastRead: 0, lastWrite: 0, lastTry: 0, publishAfter: 0, publishHeldAt: 0, readAt: 0, stepUpAt: 0, hub: false, hubSince: 0,
       members: new Map(), lastLobbyPoll: 0, lobbyBusyUntil: 0, myHubs: [], lobbyWrites: new Map(), hubWaits: new Map(), avoided: new Map(), hubsUp: new Set(),
-      seenHubs: new Map(), claimed: new Map(), reach: new Map(), reachVia: new Map(), reachLegacy: new Map(), reachHeard: new Map(), takesHubs: new Set(), sentReach: "", lastReach: 0, met: new Map(), expect: new Set(), wantedSize: 0, primed: false, gone: new Map(), reactions: new Map(), taken: new Map(), reactionPace: new Map(), need: 0, departed: new Set(), unreached: new Map(), reachNone: new Map(), standFor: { at: "", mine: [] } }));
+      seenHubs: new Map(), claimed: new Map(), reach: new Map(), reachVia: new Map(), reachLegacy: new Map(), reachHeard: new Map(), takesHubs: new Set(), sentReach: "", lastReach: 0, met: new Map(), expect: new Set(), wantedSize: 0, primed: false, gone: new Map(), reactions: new Map(), taken: new Map(), reactionPace: new Map(), reactionsWaiting: new Map(), need: 0, departed: new Set(), unreached: new Map(), reachNone: new Map(), standFor: { at: "", mine: [] } }));
     }
     return live;
   }
@@ -476,6 +483,10 @@ export class MeshHubs {
    */
   async tick(groupId: string, session: GroupSession, group: StoredGroup, now: number): Promise<boolean> {
     const live = this.get(groupId, now);
+    for (const member of [...live.reactionsWaiting.keys()]) {
+      if (live.hub && session.status === "active" && rosterHas(session.roster, member)) this.passWaiting(groupId, session, live, member);
+      else live.reactionsWaiting.delete(member);
+    }
     if (session.status !== "active" || !this.large(session)) {
       const was = live.hub || live.myHubs.length > 0;
       if (live.hub) { live.hub = false; await this.publish(groupId, session, live, now, false).catch(() => {}); }
@@ -496,7 +507,9 @@ export class MeshHubs {
     const policy = session.hubPolicy, me = session.myKey, inRoster = (key: string) => rosterHas(session.roster, key);
     const may = mayBeHub(me, policy, inRoster, this.staysOnline);
     const readEvery = live.hub || may ? this.timings.beaconEveryMs : this.timings.beaconReadMs;
-    if (!live.lastRead || now - live.lastRead >= readEvery) await this.read(groupId, session, live, now);
+    // Repeat stamps dated after now were taken before the device clock went back: long ago, or the hub stops reading
+    // and writing the beacon, reading its lobby and saying whom it reaches for the whole step.
+    if (!live.lastRead || sinceRepeat(live.lastRead, now) >= readEvery) await this.read(groupId, session, live, now);
     const others = this.listed(live, session, now);
     // A hub keeps an edge with every member: on an app with a budget of connections (a Mac's WKWebView opens about 46
     // in all), only while that fits beside its other groups. Pinned or not: past the budget, a call would not connect.
@@ -518,7 +531,7 @@ export class MeshHubs {
       live.hub = false; live.members.clear(); live.unreached.clear();
       // One hub too many is not in the beacon: nothing to take out of it.
       if (!may || !fits) await this.publish(groupId, session, live, now, false).catch(() => {});
-    } else if (live.hub && now - live.lastTry >= 5_000 && now >= live.publishAfter && (now - live.lastWrite >= this.timings.beaconEveryMs || !live.beacon.some(h => h.key === me))) {
+    } else if (live.hub && sinceRepeat(live.lastTry, now) >= 5_000 && (now >= live.publishAfter || live.publishHeldAt > now) && (sinceRepeat(live.lastWrite, now) >= this.timings.beaconEveryMs || !live.beacon.some(h => h.key === me))) {
       await this.publish(groupId, session, live, now, true).catch(() => {});
     }
     if (live.hub) {
@@ -602,7 +615,7 @@ export class MeshHubs {
       try { records = await this.host.resolve(keys.identity.pubKeyZ32, true); } catch (error) { this.holdPublish(live, now, error); return; }
       // A beacon merged from a held reading would write over the hubs written since: no write until a real one.
       const wait = this.held(keys.identity.pubKeyZ32);
-      if (wait !== undefined) { live.publishAfter = now + wait; return; }
+      if (wait !== undefined) { live.publishAfter = now + wait; live.publishHeldAt = now; return; }
       existing = live.clocks.inMyTime(readBeacon(keys, records ?? []), now);
       live.readAt = now;
       if (listed) {
@@ -626,7 +639,7 @@ export class MeshHubs {
    * read, held 290 times of 339 on 20 apps: agents#1691), but once the budget says it frees a request.
    */
   private holdPublish(live: HubLive, now: number, error: unknown): void {
-    if (isDiscoveryBudgetError(error)) live.publishAfter = now + Math.min(Math.max(error.retryInMs, 5_000), PUBLISH_WAIT_MAX_MS);
+    if (isDiscoveryBudgetError(error)) { live.publishAfter = now + Math.min(Math.max(error.retryInMs, 5_000), PUBLISH_WAIT_MAX_MS); live.publishHeldAt = now; }
   }
 
   /** As a hub: who asked in my lobby, and which of my members are still around. */
@@ -642,7 +655,7 @@ export class MeshHubs {
       else if (now - since > this.timings.memberGoneMs) live.members.delete(key);
     }
     const every = now < live.lobbyBusyUntil ? this.timings.lobbyPollMs : this.timings.lobbyIdlePollMs;
-    if (now - live.lastLobbyPoll >= every) {
+    if (sinceRepeat(live.lastLobbyPoll, now) >= every) {
       live.lastLobbyPoll = now;
       const keys = lobbyKeys(rv, groupId, session.myKey);
       const entries = readLobby(keys, (await this.host.resolve(keys.identity.pubKeyZ32, true).catch(() => null)) ?? []);
@@ -690,7 +703,7 @@ export class MeshHubs {
     for (const hub of kept) {
       const id = edges.get(hub);
       if (id && this.host.linkReady(id)) continue;
-      if (now - (live.lobbyWrites.get(hub) ?? 0) < this.timings.lobbyWriteMs) continue;
+      if (sinceRepeat(live.lobbyWrites.get(hub) ?? 0, now) < this.timings.lobbyWriteMs) continue;
       live.lobbyWrites.set(hub, now);
       if (!id) live.expect.add(hub); else this.host.expectPeer?.(id);
       const keys = lobbyKeys(rv, groupId, hub);
@@ -712,7 +725,8 @@ export class MeshHubs {
     const said = `${up.join(",")}|${via.join(",")}|${none.join(",")}`;
     // Said when it changed (at most every `reachEveryMs`), and once a minute anyway: it is also how members that could
     // not read the beacon know I am a hub.
-    if (!only && ((said === live.sentReach && now - live.lastReach < REACH_AGAIN_MS) || now - live.lastReach < this.timings.reachEveryMs)) return;
+    const since = sinceRepeat(live.lastReach, now);
+    if (!only && ((said === live.sentReach && since < REACH_AGAIN_MS) || since < this.timings.reachEveryMs)) return;
     if (!only) { live.sentReach = said; live.lastReach = now; }
     // Only of my own edges: that is all a hub can know of members' apps (and all a member takes from it).
     const legacy = this.legacyOf(groupId).filter(key => up.includes(key));
@@ -806,10 +820,38 @@ export class MeshHubs {
     const at = `${frame.k} ${frame.id}`, held = live.reactions.get(at);
     if (held && held.n >= frame.n) return;
     if (!live.hub) { if (held) live.reactions.set(at, frame); return; }
-    // Paced per member before it goes on, as each member would take them: past the window, not passed on at all.
-    let pace = live.reactionPace.get(frame.k);
-    if (!pace) live.reactionPace.set(frame.k, pace = new ReactionWindow(REACTION_LIMITS.receive, REACTION_LIMITS.windowMs));
-    if (!pace.take()) return;
+    // Paced per member before it goes on, as each member would take them. Past the window, the highest numbers wait for
+    // room and go first: a member's numbers only go up, so old copies said again (any member holds them) never keep a
+    // newer one of that member from going on. Dropped, the window went to whoever filled it first.
+    let waiting = live.reactionsWaiting.get(frame.k);
+    if (!waiting) live.reactionsWaiting.set(frame.k, waiting = new Map());
+    const known = waiting.get(at);
+    if (!known || known.frame.n < frame.n) waiting.set(at, { from, frame });
+    while (waiting.size > REACTION_LIMITS.receive) {
+      let lowest = at;
+      for (const [key, entry] of waiting) if (entry.frame.n < waiting.get(lowest)!.frame.n) lowest = key;
+      waiting.delete(lowest);
+    }
+    this.passWaiting(groupId, session, live, frame.k);
+  }
+
+  /** As a hub, a member's reactions that wait (`reactionsWaiting`) go on, highest number first, as its window has room. */
+  private passWaiting(groupId: string, session: GroupSession, live: HubLive, member: string): void {
+    const waiting = live.reactionsWaiting.get(member);
+    if (!waiting) return;
+    let pace = live.reactionPace.get(member);
+    if (!pace) live.reactionPace.set(member, pace = new ReactionWindow(REACTION_LIMITS.receive, REACTION_LIMITS.windowMs));
+    for (const [at, { from, frame }] of [...waiting].sort((a, b) => b[1].frame.n - a[1].frame.n)) {
+      const held = live.reactions.get(at);
+      if (held && held.n >= frame.n) { waiting.delete(at); continue; }
+      if (!pace.take()) break;
+      waiting.delete(at);
+      this.sendReaction(groupId, session, live, from, at, frame);
+    }
+    if (!waiting.size) live.reactionsWaiting.delete(member);
+  }
+
+  private sendReaction(groupId: string, session: GroupSession, live: HubLive, from: string, at: string, frame: GroupReactedFrame): void {
     live.reactions.delete(at);
     live.reactions.set(at, frame);
     while (live.reactions.size > REACTIONS_KEPT) live.reactions.delete(live.reactions.keys().next().value!);
@@ -829,7 +871,7 @@ export class MeshHubs {
   reached(groupId: string, session: GroupSession, from: string, frame: Record<string, unknown>, now: number): boolean {
     if (!rosterHas(session.roster, from) || from === session.myKey || !Array.isArray(frame.k) || frame.k.length > session.roster.length) return false;
     const live = this.get(groupId, now);
-    if (now - (live.reachHeard.get(from) ?? -Infinity) < REACH_HEARD_MS) return false;
+    if (sinceRepeat(live.reachHeard.get(from) ?? -Infinity, now) < REACH_HEARD_MS) return false;
     if (session.hubPolicy.no.includes(from) || live.departed.has(from)) return false;
     const seen = live.seenHubs.get(from);
     const inBeacon = live.beacon.some(h => h.key === from) || (seen !== undefined && now - seen <= this.timings.graceMs);

@@ -321,6 +321,48 @@ describe("DataLink refuses signals it must not act on", () => {
     expect(a.pcs).toHaveLength(1);
   });
 
+  it("takes the answer to its new offer from a clock set back since its last signal: the answer names that offer", async () => {
+    const a = link("aaaa", "bbbb");
+    // The peer's clock ran five minutes ahead when its offer was taken, and the connection it made closed since.
+    const ahead = NOW + 5 * 60_000;
+    await a.dl.handleSignal(JSON.stringify(offerFrom({ ts: ahead })), seen(NOW - 1_000));
+    a.pc().channel.open();
+    a.pc().setConnectionState("failed");
+    expect(a.dl.state).toBe("idle");
+    // The peer's clock was set right; this side offers, and the peer answers it by its clock now.
+    vi.advanceTimersByTime(60_000);
+    await a.dl.connect();
+    const offer = parseRtcSignal(a.lastSignal())!;
+    await a.dl.handleSignal(JSON.stringify({ ...offerFrom({ t: "a", ts: NOW + 61_000, s: "active" }), o: offer.ts }));
+    expect(a.dl.state).toBe("connecting");
+    expect(a.pc().remoteDescription?.type).toBe("answer");
+    // Applied, it is not applied twice, nor taken as one made again.
+    await a.dl.handleSignal(JSON.stringify({ ...offerFrom({ t: "a", ts: NOW + 61_000, s: "active" }), o: offer.ts }));
+    expect(a.dl.state).toBe("connecting");
+    expect(a.pcs).toHaveLength(2);
+    // The offer the clock made while it ran ahead, fed again, is still older than what this link knows.
+    await a.dl.handleSignal(JSON.stringify(offerFrom({ ts: ahead })), seen(Date.now() - 1_000));
+    expect(a.dl.state).toBe("connecting");
+    expect(a.pcs).toHaveLength(2);
+  });
+
+  it("an answer fed again while the first copy is still being applied is dropped, not applied to a stable connection", async () => {
+    // A real connection in `stable` refuses a second answer.
+    const a = link("aaaa", "bbbb", (pc) => {
+      const apply = pc.setRemoteDescription.bind(pc);
+      pc.setRemoteDescription = async (description) => {
+        if (description.type === "answer" && pc.remoteDescription?.type === "answer") throw new Error("wrong state: stable");
+        await apply(description);
+      };
+    });
+    await a.dl.connect();
+    const offer = parseRtcSignal(a.lastSignal())!;
+    const answer = JSON.stringify({ ...offerFrom({ t: "a", ts: NOW + 1_000, s: "active" }), o: offer.ts });
+    await Promise.all([a.dl.handleSignal(answer), a.dl.handleSignal(answer)]);
+    expect(a.dl.state).toBe("connecting");
+    expect(a.pcs).toHaveLength(1);
+  });
+
   it("an offer from a clock nine minutes ahead does not let that clock's older offers back in", async () => {
     const b = link("bbbb", "aaaa");
     const ahead = NOW + 9 * 60_000;
@@ -1148,5 +1190,56 @@ describe("DataLink says what each attempt showed about direct connections (direc
     void b.dl.handleSignal(JSON.stringify(offerFrom({ ts: Date.now() })));
     expect(onDirect.mock.calls).toEqual([["no-public"]]);
     expect(b.dl.state).toBe("answering");
+  });
+});
+
+describe("DataLink.answerAgain: an answer or a crossing offer that never went out", () => {
+  const stalling = (pc: FakePeerConnection) => { pc.stalls = true; pc.iceGatheringState = "gathering"; };
+  const published = (side: ReturnType<typeof link>) => side.options.publishSignal.mock.calls.map(([s]) => s).filter((s): s is string => s !== null);
+  const gatherOut = () => vi.advanceTimersByTimeAsync(GATHER_STALL_MS * GATHER_ATTEMPTS);
+
+  it("makes an answer that found no candidate again while the offer stands, at most REANSWERS times", async () => {
+    const b = link("bbbb", "aaaa", stalling, { offerStanding: () => true });
+    const answering = b.dl.handleSignal(JSON.stringify(offerFrom()), seen(NOW - 1_000));
+    await gatherOut(); await answering;
+    expect(b.dl.state).toBe("idle");
+    for (let i = 1; i <= REANSWERS; i++) {
+      expect(b.dl.answerAgain()).toBe(true);
+      expect(b.dl.state).toBe("answering");
+      await gatherOut();
+      expect(b.dl.state).toBe("idle");
+    }
+    expect(b.dl.answerAgain()).toBe(false);
+    expect(b.pcs).toHaveLength(GATHER_ATTEMPTS * (REANSWERS + 1));
+    expect(published(b)).toEqual([]);
+  });
+
+  it("does not answer again an offer the peer withdrew, nor one too close to the end of its attempt", async () => {
+    let standing = false;
+    const b = link("bbbb", "aaaa", stalling, { offerStanding: () => standing });
+    const answering = b.dl.handleSignal(JSON.stringify(offerFrom()), seen(NOW - 1_000));
+    await gatherOut(); await answering;
+    expect(b.dl.answerAgain()).toBe(false);
+    standing = true;
+    await vi.advanceTimersByTimeAsync(CONNECT_TIMEOUT_MS - 15_000 - GATHER_STALL_MS * GATHER_ATTEMPTS);
+    expect(b.dl.answerAgain()).toBe(false);
+    expect(b.pcs).toHaveLength(GATHER_ATTEMPTS);
+  });
+
+  it("the lower key answers the crossing offer it set aside once its own offer never went out", async () => {
+    const offer = offerFrom({ ts: NOW + 1 });
+    let made = 0;
+    const a = link("aaaa", "bbbb", pc => { if (++made <= GATHER_ATTEMPTS) stalling(pc); }, { offerStanding: ts => ts === offer.ts });
+    const connecting = a.dl.connect();
+    await vi.advanceTimersByTimeAsync(1);
+    await a.dl.handleSignal(JSON.stringify(offer), seen(NOW));
+    expect(a.dl.state).toBe("offering");
+    await gatherOut(); await connecting;
+    expect(a.dl.state).toBe("idle");
+    expect(published(a)).toEqual([]);
+    expect(a.dl.answerAgain()).toBe(true);
+    await vi.advanceTimersByTimeAsync(GATHER_STALL_MS);
+    expect(a.dl.state).toBe("connecting");
+    expect(parseRtcSignal(a.lastSignal())).toMatchObject({ t: "a", o: offer.ts });
   });
 });

@@ -39,7 +39,7 @@ type IceServers = { urls: string; username?: string; credential?: string }[];
 /** `builds`: the engine states the side's manager built whole (`getState`, a view of every chat). */
 interface Side { calls: CallManager; events: { type: string; [k: string]: unknown }[]; signals: (string | null)[]; link: Partial<LinkView>; builds: number }
 
-function pairOfManagers(stacks: { a?: () => Promise<CallStack | string>; b?: () => Promise<CallStack | string>; now?: () => number; nowB?: () => number; delay?: number; maxRedials?: number; stall?: { afterMs: number; endMs: number }; iceServersB?: IceServers; relayOnlyB?: boolean; earlyAnswerMs?: number; callPaceMs?: number; quickRedialMs?: number; otherChatB?: boolean; checkingRedialMs?: number } = {}): { a: Side; b: Side } {
+function pairOfManagers(stacks: { a?: () => Promise<CallStack | string>; b?: () => Promise<CallStack | string>; now?: () => number; nowB?: () => number; delay?: number; maxRedials?: number; stall?: { afterMs: number; endMs: number }; iceServersB?: IceServers; relayOnlyB?: boolean; earlyAnswerMs?: number; callPaceMs?: number; quickRedialMs?: number; otherChatB?: boolean; chatsB?: string[]; checkingRedialMs?: number } = {}): { a: Side; b: Side } {
   // Each side's clock: the same one unless `nowB` gives the second side its own.
   const nowA = stacks.now ?? Date.now, nowB = stacks.nowB ?? nowA;
   const make = (chat: string): Side => {
@@ -49,6 +49,8 @@ function pairOfManagers(stacks: { a?: () => Promise<CallStack | string>; b?: () 
   const a = make("chat-ab"), b = make("chat-ba");
   // `otherChatB`: the second side has a chat with someone else too, which auto-answer may name in place of this one.
   const other = { id: "chat-bc", profile: "paired-chat/1", callsUnavailable: null, label: "to chat-bc" };
+  // `chatsB`: more chats on the second side, whose calls the tests ring by hand.
+  const chatsB = (stacks.chatsB ?? []).map((id) => ({ id, profile: "paired-chat/1", callsUnavailable: null, label: `to ${id}` }));
   const engine = (me: Side, other: () => Side, heardAt: () => number, iceServers: IceServers = [], relayOnly = false, more: unknown[] = []): CallEngine => {
     const state = () => ({ links: [me.link, ...more], settings: { iceServers, ...(relayOnly ? { relayOnly } : {}) } }) as unknown as EngineState;
     return {
@@ -61,7 +63,7 @@ function pairOfManagers(stacks: { a?: () => Promise<CallStack | string>; b?: () 
     };
   };
   a.calls = new CallManager({ engine: engine(a, () => b, nowB), emit: (type, _id, fields) => a.events.push({ type, ...fields }), profileDir: tmp(), stack: stacks.a, now: stacks.now, maxRedials: stacks.maxRedials, stall: stacks.stall, callPaceMs: stacks.callPaceMs, quickRedialMs: stacks.quickRedialMs, checkingRedialMs: stacks.checkingRedialMs });
-  b.calls = new CallManager({ engine: engine(b, () => a, nowA, stacks.iceServersB, stacks.relayOnlyB, stacks.otherChatB ? [other] : []), emit: (type, _id, fields) => b.events.push({ type, ...fields }), profileDir: tmp(), stack: stacks.b, now: stacks.nowB ?? stacks.now, maxRedials: stacks.maxRedials, earlyAnswerMs: stacks.earlyAnswerMs, quickRedialMs: stacks.quickRedialMs });
+  b.calls = new CallManager({ engine: engine(b, () => a, nowA, stacks.iceServersB, stacks.relayOnlyB, [...(stacks.otherChatB ? [other] : []), ...chatsB]), emit: (type, _id, fields) => b.events.push({ type, ...fields }), profileDir: tmp(), stack: stacks.b, now: stacks.nowB ?? stacks.now, maxRedials: stacks.maxRedials, earlyAnswerMs: stacks.earlyAnswerMs, quickRedialMs: stacks.quickRedialMs });
   return { a, b };
 }
 
@@ -588,6 +590,21 @@ describe("a call to a contact who is away", () => {
     const daemonCalls = new CallManager({ engine, emit: () => {}, profileDir: tmp(), answers: true });
     await expect(daemonCalls.answer(undefined, {})).rejects.toMatchObject({ code: "not_found" });
     expect(() => daemonCalls.flush(undefined)).toThrow(expect.objectContaining({ code: "not_found" }));
+  });
+
+  it("names the daemon it needs to hang up a call it does not hold", async () => {
+    const link = { id: "chat-ab", label: "bia", profile: "paired-chat/1" } as unknown as LinkView;
+    const engine: CallEngine = engineOf(() => ({ links: [link] }) as unknown as EngineState);
+    const calls = new CallManager({ engine, emit: () => {}, profileDir: tmp(), answers: false });
+    const daemon = { code: "unavailable", message: "Calls need the daemon (a call outlives this command): start it with `ghostly daemon --detach`" };
+    // It said "No call is on" / "No call <id>: it ended or never existed" (exit 3): a script read that no call was.
+    await expect(calls.hangup(undefined)).rejects.toMatchObject(daemon);
+    await expect(calls.hangup("dfc7797f7080")).rejects.toMatchObject(daemon);
+    await expect(calls.hangup("bia")).rejects.toMatchObject(daemon);
+    // A chat that is not there is still the chat's problem.
+    await expect(calls.hangup("nobody")).rejects.toMatchObject({ code: "not_found", message: expect.stringMatching(/^No chat "nobody"/) });
+    // A daemon with no call still says so.
+    await expect(new CallManager({ engine, emit: () => {}, profileDir: tmp(), answers: true }).hangup(undefined)).rejects.toMatchObject({ code: "not_found", message: "No call is on" });
   });
 });
 
@@ -1316,7 +1333,7 @@ describe("two call managers", { timeout: 60_000 }, () => {
       await withEnv({ GHOSTLY_STUN: "0" }, async () => {
         const counted = countingStack();
         // None held back (`QUICK_REDIAL_MS`): every call rings, so each wants its early answer.
-        const { a, b } = pairOfManagers({ b: counted, quickRedialMs: 0, iceServersB: [{ urls: `stun:127.0.0.1:${silent.address().port}` }] });
+        const { a, b } = pairOfManagers({ b: counted, quickRedialMs: 0, chatsB: Array.from({ length: 10 }, (_, c) => `chat-${c}`), iceServersB: [{ urls: `stun:127.0.0.1:${silent.address().port}` }] });
         await a.calls.start("chat-ab", {});
         await until(() => b.events.find((e) => e.type === "call.incoming"));
         const offer = JSON.parse(signalsOf(a, "o")[0]!) as { ts: number };
@@ -1690,7 +1707,7 @@ describe("two call managers", { timeout: 60_000 }, () => {
 
   describe("a call that ends while it is answered or placed", () => {
     /** One manager whose signals go nowhere, and what its profile's folder still holds: socket files, listening servers. */
-    const lone = (chat: string, options: { stack?: () => Promise<CallStack | string>; now?: () => number; quickRedialMs?: number } = {}) => {
+    const lone = (chat: string, options: { stack?: () => Promise<CallStack | string>; now?: () => number; quickRedialMs?: number; answers?: boolean } = {}) => {
       const dir = tmp();
       const side = { events: [], signals: [], link: { id: chat, profile: "paired-chat/1", callsUnavailable: null, label: `to ${chat}` } } as unknown as Side;
       const engine: CallEngine = engineOf(() => ({ links: [side.link] }) as unknown as EngineState, async ({ signal }) => { side.signals.push(signal); });
@@ -1731,6 +1748,17 @@ describe("two call managers", { timeout: 60_000 }, () => {
       expect(callee.servers()).toBe(0);
       // No answer was sent for a call that was over.
       expect(signalsOf(callee.side, "a")).toEqual([]);
+      await caller.side.calls.stopAll();
+      await callee.side.calls.stopAll();
+    });
+
+    it("a one-shot's `call hangup` still declines a call that rings while it runs", async () => {
+      const { caller, offer } = await offered();
+      const callee = lone("chat-ba", { answers: false });
+      callee.side.calls.onSignal("chat-ba", offer());
+      const ringing = callee.side.calls.list()[0] as { call: string };
+      expect(await callee.side.calls.hangup(undefined)).toMatchObject({ call: ringing.call, state: "ended", reason: "hangup" });
+      expect(signalsOf(callee.side, "h")).toHaveLength(1);
       await caller.side.calls.stopAll();
       await callee.side.calls.stopAll();
     });

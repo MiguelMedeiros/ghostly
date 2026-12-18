@@ -129,6 +129,20 @@ describe("who is speaking in a call", () => {
     for (const body of avatarRules) expect(body).not.toMatch(/transition/);
   });
 
+  it("drops the mark and moves the ring as before when the device's clock is set back mid-call", () => {
+    call();
+    hear(0.1);
+    expect(avatar().style.getPropertyValue("--voice-level")).toBe("0.4");
+    // A phone or a VM fixing its time: an hour back. The contact goes quiet, then speaks louder.
+    vi.setSystemTime(Date.now() - 3_600_000);
+    hear(0, 480);
+    expect(avatar()).toHaveAttribute("data-speaking", "false");
+    hear(0.1);
+    hear(0.2, 320);
+    expect(avatar()).toHaveAttribute("data-speaking", "true");
+    expect(avatar().style.getPropertyValue("--voice-level")).toBe("0.8");
+  });
+
   it("takes a breath or a fan for silence", () => {
     call();
     hear(0.01);

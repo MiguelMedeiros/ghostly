@@ -67,7 +67,7 @@ Implementation evidence below is what is merged on `dev` on 2026-09-28. Pull req
 | [204](204-bark.md) | Ark via Bark | Draft | Experimental: Mainnet on Second's server (#305) and Testnet; regtest verified; not compatible with Arkade; exits pending |
 | [205](205-lnurl.md) | Lightning Addresses and LNURL-pay | Draft | Paying an address or LNURL through a Lightning card; strict checks; no receiving |
 | [Fedimint · 207](207-fedimint.md) | Fedimint ecash and Lightning through a federation | Draft | Experimental, Mainnet and Testnet (#192, #341); web SDK canary; regtest verified (ecash in chats, Lightning through the gateway); not yet tried with real funds |
-| [Spark · 206](206-spark.md) | Spark payments | Draft | Experimental (#188): Spark to Spark (addresses and invoices) through the Breez SDK; Testnet on Breez's regtest; Mainnet with the person's Breez API key (#341) |
+| [Spark · 206](206-spark.md) | Spark payments | Draft | Experimental (#188): Spark to Spark (addresses and invoices) through the Breez SDK; Testnet on Breez's regtest; Mainnet with a built-in or personal Breez API key (#341) |
 | [300](300-peer-proofs.md) | Identity Proofs | Draft | Experimental provider contract (2026-09-23): made once per profile, shared per contact; the providers below |
 | [301](301-nostr.md) | Nostr | Draft | Experimental provider `nostr` (NIP-07, NIP-46) |
 | [Nostr social · 309](309-nostr-social.md) | Nostr social layer | Draft | Experimental: profile, follows, notes on request; publication through the person's signer, off by default |
@@ -116,7 +116,7 @@ Dependencies in headers describe the candidate modular design. Conditional depen
 1. **00-03, 100-101:** review process/Core/key lifecycle, then capability/transport agreement and the WebRTC binding. Exit: exact profiles and two independent implementations with downgrade, invite and reconnect tests.
 2. **102-103:** demonstrate interchangeable data adapters using the same application capability. Exit: measured supported platforms, endpoint authentication and policy-respecting failure/fallback; not just sockets connecting.
 3. **300-302:** demonstrate optional external proofs and no-proof sessions. Exit: independent verification, replay/rotation tests and explicit correlation tradeoffs. Keet remains gated by API feasibility in 303.
-4. **Groups:** 800 and 901 remain review drafts. 900 has two implemented profiles: the [group mesh](902-group-mesh.md) (up to 32 members, hubs past 16) and the [group community](903-group-community.md) (up to 256), each with text, a picture, payments between members, and files and voice messages ([503](503-group-files.md)). Communities have group calls since 1.12, through the node their admin names ([602](602-group-calls.md)); calls in private groups, more than one admin and channels need their own scope decision.
+4. **Groups:** 800 and 901 remain review drafts. 900 has two implemented profiles: the [group mesh](902-group-mesh.md) (up to 32 members, hubs past 16) and the [group community](903-group-community.md) (up to 256), each with text, a picture, payments between members, and files and voice messages ([503](503-group-files.md)). Communities have group calls since 1.12, through the node their admin names ([602](602-group-calls.md)), and since 1.18 up to 8 members of a private group, or of a community that names no node, call with their devices linked directly ([603](603-p2p-group-calls.md)); more than one admin and channels need their own scope decision.
 
 400, 500, 600, 700 and 200/201/203 document existing application capabilities and their modular evolution. These milestones do not promise implementation dates or claim that all adapters exist. Group security, topology and abuse limits must be validated before release claims.
 
@@ -146,7 +146,7 @@ A proposal only. Every entry stays Draft until Miguel decides. "Stable 1.0" mean
 | 203 Lightning | Stable 1.0 | Default through the mints; own sources plug in |
 | 204 Bark | Experimental | No exit yet; Mainnet since 2026-09-26 |
 | 205 LNURL-pay | Stable 1.0 | Paying only, strict checks, no wire format |
-| 206 Spark | Experimental | Mainnet (your Breez API key) and Testnet |
+| 206 Spark | Experimental | Mainnet (Breez access included in official builds) and Testnet |
 | 207 Fedimint | Experimental | Mainnet and Testnet, canary SDK |
 | 300 Identity Proofs | Experimental | Contract rebuilt 2026-09-23 |
 | 301 Nostr | Experimental | Provider on the young contract |
@@ -267,7 +267,7 @@ Web ↔ extension and native ↔ extension exchanges were observed, including cl
 
 ## Native paired-chat adapters (2026-09-20)
 
-[Implemented profile](TRANSPORT-INCREMENT.md): Iroh 1.2.0 via Rust QUIC/TLS exporter and HyperDHT 6.36.0 via packaged native UDP/Noise runtime. Both reuse the shared participation/session authentication and durable chat engine. Web/extension advertise only their available WebRTC adapter. Real local transport integration tests and two Tauri app exchanges validated switching without changing conversation IDs, pins or history. No independent application implementation, external proof or group support is implied. The baseline tables above remain historical.
+[Implemented profile](TRANSPORT-INCREMENT.md): Iroh 1.2.0 via Rust QUIC/TLS exporter and HyperDHT 6.37.0 via packaged native UDP/Noise runtime. Both reuse the shared participation/session authentication and durable chat engine. Web/extension advertise only their available WebRTC adapter. Real local transport integration tests and two Tauri app exchanges validated switching without changing conversation IDs, pins or history. No independent application implementation, external proof or group support is implied. The baseline tables above remain historical.
 
 ## Optional Nostr proof increment (2026-09-20, history)
 

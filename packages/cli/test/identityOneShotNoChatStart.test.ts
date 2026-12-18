@@ -105,9 +105,9 @@ describe("one-shot identity add and identity complete start no saved chat", { ti
     [
       "timeout past Pubky's limit",
       ["identity", "add", "pubky", "--timeout", "600"],
-      "bad_request",
-      1,
-      "timeout must be a number from 5 to 300: Pubky Ring or Pubky Passport waits at most 300 s for an approval",
+      "usage",
+      2,
+      "--timeout takes a number of seconds from 5 to 300 for Pubky Ring or Pubky Passport (it waits at most 300 s for an approval), not 600",
     ],
   ])("refuses %s with zero relay requests", async (label, args, code, exit, message) => {
     relay.requests.length = 0;

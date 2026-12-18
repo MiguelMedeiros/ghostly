@@ -25,7 +25,7 @@ import { APPS_ENABLED } from "@ghostly/browser/shared/features";
 import { registerPlatformHost } from "../../ui/src/lib/platformHost";
 import { installLazyWebApps } from "./lazyWebApps";
 import { closeOnlineWakeNotices, closeWakeNotices, currentPush, pushSupported, subscribePush, syncWakeTable, syncWakeText, unsubscribePush } from "./pwa/push";
-import { SHARE_FORWARD_AFTER_MS, askForShare, followNewVersion, handShareOver, listenForShares, listenForTaps, openedForShare, registerServiceWorker } from "./pwa/serviceWorker";
+import { SHARE_FORWARD_AFTER_MS, askForShare, followNewVersion, handShareOver, keepLanguageOffline, listenForShares, listenForTaps, openedForShare, registerServiceWorker, shareCarriedOver } from "./pwa/serviceWorker";
 
 // A build for the e2e suite runs mini-apps through the real runner and broker before the app has a screen for them.
 if (import.meta.env.VITE_APPS_TEST === "1") void import("../../ui/src/lib/apps/testHook").then((hook) => hook.installAppsTestHook());
@@ -49,8 +49,9 @@ setPushPlatform({ supported: pushSupported, subscribe: subscribePush, current: c
 gateSounds();
 
 // Read once, as the page opened and before anything is awaited: a link that reaches it later (while it starts, or
-// waits behind another tab) takes the address, the share is still this page's.
-const sharing = openedForShare();
+// waits behind another tab) takes the address, the share is still this page's. Or the page before it in this tab gave
+// shares back to the worker as it went (a reload on its own route): this page asks for those the same way.
+const sharing = shareCarriedOver() || openedForShare();
 
 // The chosen local profile (WISP 04): its own chats, database, settings and single-peer lock. The
 // default profile keeps the original names, so nothing existing moves. A profile a handoff moved whose pointer was lost
@@ -61,6 +62,8 @@ const profile = await openProfile(recoverHandoffPointer);
 // guard (public/boot-guard.js) already asked for this one beside the entry's files (localePreload.ts), so on a first
 // visit this takes it from there rather than starting one more round trip now.
 await loadLocale(loadSettings().language);
+// Kept for offline by the worker too, once it controls this page: a language picked while it installed is not in its cache.
+keepLanguageOffline(() => loadSettings().language);
 
 /** The profile's language, for what the entry draws before the app (and its providers) can. */
 function profileTranslator() {
@@ -127,12 +130,9 @@ await becomeThePeer(peerLock, () => {
   draw(sharing ? "sharing" : link ? "link" : "plain");
   // The lock is there but the browser refuses it: the same screen as a browser without it.
 }).catch((error: unknown) => (error instanceof PeerLockUnavailable ? cannotRun(["locks"], error) : Promise.reject(error)));
-// A tab that waited while another took a new version reloads into it instead, once that tab asked for the lock again.
-await mayStart(() => untilAskedFor(peerLock));
-
-isPeer = true;
 // Links no tab answered while this one waited are this tab's to open, unless another page is there now: the first back
-// in the address, each later one once the app took the one before (`openInTurn`).
+// in the address, each later one once the app took the one before (`openInTurn`). Before the check below, so a reload
+// into a new version opens the first one too.
 const unansweredLinks = stopLink();
 const [unanswered, ...laterLinks] = window.location.hash.replace(/^#\/?/, "") === "" ? unansweredLinks : [];
 if (unanswered) {
@@ -140,6 +140,10 @@ if (unanswered) {
 }
 /** A link this tab opens while it is the app: as if its address had changed to it, for the intakes to take. */
 const openLink = (route: string) => { window.location.hash = route; };
+// A tab that waited while another took a new version reloads into it instead, once that tab asked for the lock again.
+await mayStart(() => untilAskedFor(peerLock));
+
+isPeer = true;
 // This tab is the app: a visit, once per tab (its reloads are the same one), for the install hint.
 countInstallVisit();
 // The device state, before anything of the profile starts (WISP 06 § The gate): one small local read. A profile that

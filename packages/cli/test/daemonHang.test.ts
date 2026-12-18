@@ -81,6 +81,24 @@ describe("a daemon that accepts the socket but never answers", () => {
     expect(methods).toEqual([HELLO, "status"]);
   }, 30_000);
 
+  it("a write gives up at 15 s on a daemon of this release that never greets (stopped with Ctrl+Z), and nothing is written", async () => {
+    // The version now comes with the hello's answer: a daemon that never got that far keeps the write unsent as well.
+    const dir = home("hung-greeting");
+    createProfile(dir, "default");
+    const paths = profilePaths(dir, "default");
+    newDaemonSecret(paths.dir);
+    writeFileSync(paths.lock, String(process.pid));
+    let bytes = 0;
+    const server: Server = createServer((connection) => { connection.on("error", () => {}); connection.on("data", (chunk) => { bytes += chunk.length; }); });
+    await new Promise<void>((resolve) => server.listen(paths.socket, resolve));
+    cleanups.push(() => { server.close(); rmSync(paths.socket, { force: true }); });
+    const started = Date.now();
+    const failure = error(await within(25_000, ["--home", dir, "send", "bob", "hi", "--wait", "none"]), "timeout", 4);
+    expect(Date.now() - started).toBeLessThan(20_000);
+    expect(failure.message).toMatch(/did not answer in 15 s; nothing was done/);
+    expect(bytes).toBe(0);
+  }, 30_000);
+
   it("daemon stop ends the process that holds the profile when the daemon does not answer: restart can then start a fresh one", async () => {
     const { dir, paths } = await wedged("hung-stop");
     // The wedged daemon's process: one that ignores SIGTERM, as a daemon whose event loop runs no handler does.

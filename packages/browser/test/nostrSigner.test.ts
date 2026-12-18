@@ -47,6 +47,29 @@ describe('external Nostr signers', () => {
       await failed;
     } finally { vi.useRealTimers(); await fixture.close(); }
   });
+  // A signer that answers `auth_url` (approve on its page) had nostr-tools' own 5 minutes armed: the CLI's longer
+  // --timeout ended there, in nostr-tools' words.
+  it('waits its whole timeout for a signer that sends an approval page, past nostr-tools\' own 5 minutes', async () => {
+    let approve!: () => void;
+    const gate = new Promise<void>(resolve => { approve = resolve; });
+    const fixture = await startTestBunker(0, { hold: () => gate, authUrl: 'https://signer.example/approve' });
+    const onAuth = vi.fn();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const signed = withNostrSigner({ bunker:fixture.bunker,signal:new AbortController().signal,onAuth,timeoutMs:600_000 }, async signer => {
+        const externalKey=await signer.getPublicKey();
+        const c: ProofChallenge={adapter:'nostr',externalKey,subject:createIdentity().pubKeyZ32,audience:createIdentity().pubKeyZ32,
+          context:'a'.repeat(64),session:'b'.repeat(64),nonce:'Z'.repeat(43),issuedAt:1800000000,expiresAt:1800086400};
+        return signer.signEvent(nostrProofTemplate(c));
+      });
+      signed.catch(() => {});
+      while (!onAuth.mock.calls.length) await new Promise(r => setImmediate(r));
+      expect(onAuth).toHaveBeenCalledWith('https://signer.example/approve');
+      await vi.advanceTimersByTimeAsync(400_000);
+      approve();
+      await expect(signed).resolves.toMatchObject({ pubkey: fixture.userPub });
+    } finally { vi.useRealTimers(); await fixture.close(); }
+  });
   // agents#6035: the work after the signature (the engine checking and saving the proof, a NIP-05 lookup up to 30 s)
   // was raced against the two minutes and the cancel too: "Your Ghostly identity is unchanged" while the proof was saved.
   it('lets the work after a signature finish when the cancel or the two minutes come meanwhile, and still ends a signer step that waits', async () => {
@@ -96,6 +119,20 @@ describe('external Nostr signers', () => {
   it('cancels signer work before it can request a signature', async () => {
     const controller=new AbortController(); controller.abort(); const work=vi.fn();
     await expect(withNostrSigner({signal:controller.signal,onAuth:vi.fn()},work)).rejects.toThrow(); expect(work).not.toHaveBeenCalled();
+  });
+  // Node's WebSocket fires `error` again from the close() nostr-tools makes in its `error` handler: a relay that refused
+  // the connection recursed to "Maximum call stack size exceeded", thrown out of the event as an uncaught exception.
+  it('ends in nostr-tools\' words when the bunker relay refuses the connection, with nothing thrown past it', async () => {
+    const fixture = await startTestBunker(0);
+    await fixture.close();
+    const uncaught = vi.fn();
+    process.on('uncaughtException', uncaught);
+    try {
+      await expect(withNostrSigner({ bunker:fixture.bunker,signal:new AbortController().signal,onAuth:vi.fn() }, signer => signer.getPublicKey()))
+        .rejects.toThrow(/^nostr-tools\/nip46: /);
+      await new Promise(r => setTimeout(r, 100));
+      expect(uncaught).not.toHaveBeenCalled();
+    } finally { process.off('uncaughtException', uncaught); }
   });
 });
 

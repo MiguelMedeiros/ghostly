@@ -8,11 +8,13 @@
 //   neither CI Success nor the draft's fast tier (CI Success (draft)) green on its last commit, or with CI Success red
 //   there, waits without losing its place. So does one with `queue:hold` (HOLD), whatever else it has: it never boards
 //   or lands until the label comes off, and the train never takes the hold off itself. So does one a reviewer asked
-//   changes on: "Review: changes needed (head <sha>)" on its head, newer than any "Review: approved" on its head, holds
+//   changes on: "Review: changes needed (head <sha>)" on its head (a comment, or a GitHub review on that commit, by its
+//   body or as "changes requested"), newer than any "Review: approved" on its head, holds
 //   it with no time limit, whatever "in progress" comes after it; a later approved or a new head ends it (for every
 //   pull request, `queue:priority` too). So does one with a review running: a reviewer's newest `Review:` comment is
 //   "Review: in progress (head <sha>)" on its head, posted less than 90 minutes ago (REVIEW_HOLD, `reviewHold`); a
-//   verdict, a new head or the bound ends it (not for `queue:priority`).
+//   verdict, a new head or the bound ends it (not for `queue:priority`). The train's own rebase of a lone one is not a
+//   new head: a verdict on the queued head counts on it, and one on the rebase counts too (`reviewedHeads`).
 //   A green run of CI that skipped
 //   jobs the pull request's own files turn on (ci.yml planned it from other files: a run for another base) does not
 //   count; the run before it does. Nor does a
@@ -87,7 +89,10 @@
 //   token may update its branch: `queue` again once that head is green (the train takes the label off), or a squash
 //   merge by hand. Up to date with its own full CI still running, it waits in line for that run. With none that can
 //   count (its newest cancelled, or a green one not its own or planned for other files), its position comment says
-//   what starts one that does (the train never starts that run itself).
+//   what starts one that does (the train never starts that run itself). So does one into `dev` whose own files change
+//   no workflow but whose branch lacks `dev`'s last workflow change: GitHub refuses the queue app's merge of it (its
+//   diff against `dev` holds that workflow), so it leaves the line with `queue:hand-merge` before it boards, for a
+//   coordinator to update its branch.
 // - Signatures: GitHub writes and signs the commit of a squash merge, so what the train lands on `dev`, alone or in a
 //   batch, shows as Verified, with one message format ("<title> (#n)", then one "* <subject>" line per commit). The
 //   train reads each new commit back and warns when it is not verified. GitHub never signs a rebase merge, and a
@@ -137,35 +142,45 @@ export const onHold = (p) => !!p?.labels?.includes(HOLD);
  */
 export const REVIEW_HOLD = 90 * 60_000;
 // The first line of a review comment: "Review: in progress (head <sha>)" when one starts, then the verdict (markdown,
-// emoji or spaces before it are fine, as review-verdict reads it).
-const REVIEW_LINE = /^[\W_]*review:\s*(in progress|approved|changes needed)\b(?:\s*\(head ([0-9a-z]+)\))?/i;
+// emoji or spaces before it are fine), read as review-verdict reads it: the head is a `head <sha>` anywhere on that line
+// ("(head `<sha>`)", "head: <sha>", ", head <sha>" too). A GitHub review counts by that line of its body, else by its
+// state, on the commit it was given on.
+const REVIEW_LINE = /^[\W_]*review:\s*(in progress|approved|changes needed)\b/i;
+const HEAD_NAMED = /\bhead\W{0,3}([0-9a-z]+)\b/gi;
+const REVIEW_STATES = { APPROVED: "approved", CHANGES_REQUESTED: "changes needed" };
 // Who may start one: an account that could put `queue:hold` on it as well. Anyone may comment on a public pull request.
 const REVIEWERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 /**
  * A review holding a pull request's head `sha`, { since, until } (ms; `until` null: no time limit), or null. `Review:`
- * comments by a reviewer say it, naming this head (all of it, or its first 7 or more digits). "Changes needed" on this
+ * comments and GitHub reviews (`comments` holds both) by a reviewer say it, naming this head (all of it, or its first 7
+ * or more digits; a GitHub review names the commit it was given on). "Changes needed" on this
  * head holds it with no time limit (as review-verdict reads it) while it is newer than any "approved" on this head,
  * whatever "in progress" comes after it, so a pull request that still has `queue` before its reviewer takes the label
  * off never boards, nor once a re-review that never ends started on it. Else the newest one, "in progress" on this
  * head, holds it until REVIEW_HOLD after it was posted; a later verdict or the bound passing ends that. A new head ends
  * both, with nothing to lift. `priority` (`queue:priority`: a flake, a blocker) skips only the "in progress" hold.
  * While it holds, the pull request is held like one with `queue:hold`: it waits in line, keeps its place, and a batch
- * it is aboard stops before landing it.
+ * it is aboard stops before landing it. `sha` may list several heads that are one patch (`reviewedHeads`): a comment on
+ * any of them counts as on this head.
  */
 export function reviewHold(comments, sha, now, priority = false) {
-  const onHead = (head) => !!head && !!sha && (head === sha.toLowerCase() || (head.length >= 7 && sha.toLowerCase().startsWith(head)));
+  const heads = [sha].flat().filter(Boolean).map((s) => s.toLowerCase());
+  const onHead = (head) => !!head && heads.some((s) => head === s || (head.length >= 7 && s.startsWith(head)));
   let newest = null;
   let asked = NaN;
   let approved = NaN;
   for (const c of comments ?? []) {
-    if (!REVIEWERS.has(c.author_association)) continue;
-    const m = REVIEW_LINE.exec((c.body ?? "").trimStart().split("\n", 1)[0]);
-    if (!m) continue;
-    const at = Date.parse(c.created_at);
-    const what = m[1].toLowerCase();
-    const head = m[2]?.toLowerCase();
+    // A GitHub review a maintainer dismissed no longer stands, whatever its body says.
+    if (!REVIEWERS.has(c.author_association) || c.state === "DISMISSED") continue;
+    const first = (c.body ?? "").trimStart().split("\n", 1)[0];
+    const what = REVIEW_LINE.exec(first)?.[1].toLowerCase() ?? REVIEW_STATES[c.state];
+    // A GitHub review not submitted yet has no time.
+    const at = Date.parse(c.submitted_at ?? c.created_at);
+    if (!what || Number.isNaN(at)) continue;
+    const heads = c.commit_id ? [c.commit_id.toLowerCase()] : [...first.matchAll(HEAD_NAMED)].map((h) => h[1].toLowerCase());
+    const head = heads.find(onHead);
     if (!(at < newest?.at)) newest = { at, what, head };
-    if (!onHead(head)) continue;
+    if (!head) continue;
     if (what === "changes needed" && !(at < asked)) asked = at;
     if (what === "approved" && !(at < approved)) approved = at;
   }
@@ -676,6 +691,16 @@ export function positionText(base, pr, place, batch, head = pr.sha, alone = null
 const isPosition = (c, login) => c.user?.login === login && (c.body ?? "").startsWith(POSITION);
 
 export const queuedHead = (sticky) => sticky?.body?.match(HEAD)?.[1] ?? null;
+/**
+ * The heads a `Review:` comment may name for pull request `p`: its head, and while that head is the train's own rebase
+ * of the queued one (its lone mark), the queued (reviewed) head and the train's earlier rebase too: one patch.
+ */
+export const reviewedHeads = (p) => {
+  const ours = !!p.alone && (p.alone.sha === p.sha || p.alone.from === p.sha);
+  return [p.sha, ...(ours ? [queuedHead(p.sticky), p.alone.from] : [])].filter(Boolean);
+};
+
+const PRIORITY_TOO = ` It had \`${LABEL.priority}\`, which the train took off with \`${LABEL.queue}\`: add both again, or only \`${LABEL.queue}\` if it no longer goes first.`;
 
 const newCommitsText = (what) =>
   `Merge train: this pull request got new commits after it was queued (${what}), so it left the line. Add \`queue\` again once this head is reviewed and green.`;
@@ -767,6 +792,9 @@ const workflowText = (base, workflows) =>
       ? `A coordinator updates its branch (\`gh pr update-branch\`) and, once CI Success is green on that head, merges it (\`gh pr merge --squash\`) or adds \`queue\` again: up to date and green, it lands alone with no push`
       : `A coordinator lands it into \`${base}\` by hand, or adds \`queue\` again once the app is given that permission`
   } (the train takes \`${LABEL.handMerge}\` off).`;
+// Behind a workflow change on dev: its own files change none, but its diff against dev holds dev's newer workflow.
+const workflowBehindText = (base, commit) =>
+  `Merge train: the workflows (\`.github/workflows/\`) changed on \`${base}\` since its branch left it (last in ${commit.slice(0, 12)}), so GitHub refuses its merge by the queue app (its token has no \`workflows\` permission), and the train may not push an update of its branch either. It left the line for a coordinator (\`${LABEL.handMerge}\`): the rest of the line goes on without it. A coordinator updates its branch (\`gh pr update-branch\`) and adds \`queue\` again once CI Success is green on that head (the train takes \`${LABEL.handMerge}\` off).`;
 const pushRefusedText = (base, message) =>
   `Merge train: GitHub refused the push of its rebase onto \`${base}\` twice (${escapeMark(message)}), so it left the line: the rest of the line goes on without it. A rule on its branch or the queue app's permissions keep the app from pushing it: once that is fixed, add \`queue\` again (the train takes \`queue:failed\` off); or land it by hand into \`${base}\`.`;
 const mergeRefusedText = (base, message) =>
@@ -906,6 +934,7 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
   const open = await gh.pulls(base);
   const batches = open.filter((p) => isBatch(p, base, login)).sort((a, b) => a.number - b.number);
   const queued = open.filter((p) => !isBatch(p, base, login) && (inLine(p.labels) || also.includes(p.number)));
+  const comments = new Map();
   await inTurns(queued, READS_AT_ONCE, async (p) => {
     const events = (p.events = await gh.events(p.number));
     p.queuedAt = queuedAt(events, p.createdAt, p.labels);
@@ -923,9 +952,8 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
     p.redAt = p.ci === "failure" ? gateDoneAt(jobs, "CI Success") : null;
     p.failed = p.ci === "failure" ? failedJobs(jobs) : [];
     const said = await gh.comments(p.number);
+    comments.set(p.number, [...said, ...(await gh.reviews(p.number))]);
     p.sticky = said.find((c) => isPosition(c, login));
-    // A fix with `queue:priority` (a flake, a blocker) does not wait for a review to end, but changes needed holds it too.
-    p.review = reviewHold(said, p.sha, now, p.priority);
     // GitHub lists both oldest first, and anyone may comment: past what the train reads, its own position comment (the
     // reviewed head) or the latest `queue` may be missing. That is a doubt, not "none yet": it waits, and gets no new comment.
     if (events.truncated) p.unread = "events";
@@ -947,6 +975,9 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
     if (p.sticky && relabeled && Date.parse(p.sticky.updated_at ?? p.sticky.created_at) < Date.parse(relabeled)) [p.stale, p.sticky] = [p.sticky, undefined];
     p.alone = aloneMark(p.sticky);
     p.mergeRefused = mergeRefusedMark(p.sticky, p.sha);
+    // A fix with `queue:priority` (a flake, a blocker) does not wait for a review to end, but changes needed holds it too.
+    // On the train's own rebase, a verdict on the head the reviewer read (the queued one) counts as well.
+    p.review = reviewHold(comments.get(p.number), reviewedHeads(p), now, p.priority);
     // No position comment records the queued head yet: tell it by time, when the branch became this head against the
     // label. A force push the pull request logged counts too, whatever head it left (one put back reads as old).
     if (!p.sticky && inLine(p.labels)) {
@@ -991,19 +1022,24 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
   }
   /**
    * A pull request read again right before it lands, at the head `sha` the run read: its labels, draft and head, and a
-   * review that started on that head since (its comments, read again too). `out`: closed, pushed to, moved to another
-   * base, or out of the line. GitHub merges into the base it has when asked (the merge's `sha` guards only the head), and
-   * the run read its events, where a move shows (`baseChangedAfterQueue`), before it: moved since, it lands no more here.
+   * review that started on that head since (its comments and GitHub reviews, read again too). `out`: closed, pushed
+   * to, moved to another base, or out of the line. GitHub merges into the base it has when asked (the merge's `sha`
+   * guards only the head), and the run read its events, where a move shows (`baseChangedAfterQueue`), before it: moved
+   * since, it lands no more here.
+   * `heads`: the heads a `Review:` comment may name for it (`reviewedHeads`), `sha` alone by default.
    */
-  const readAgain = async (n, sha) => {
+  const readAgain = async (n, sha, heads = sha) => {
     const read = await gh.pull(n);
-    if (read.open && read.sha === sha && !onHold(read)) read.review = reviewHold(await gh.comments(n), read.sha, now, read.labels.includes(LABEL.priority));
+    if (read.open && read.sha === sha && !onHold(read)) read.review = reviewHold([...(await gh.comments(n)), ...(await gh.reviews(n))], heads, now, read.labels.includes(LABEL.priority));
     read.out = !read.open || read.sha !== sha || read.base !== base || !(inLine(read.labels) || also.includes(n));
     return read;
   };
 
   const leave = async (p, label, text) => {
     gone.add(p.number);
+    // `queue:priority` comes off with `queue`: a comment that says to add `queue` again says so, or the fix for a red
+    // base comes back without it and waits behind the batch held for that red.
+    if (text && p.labels.includes(LABEL.priority) && /`queue` again/i.test(text)) text += PRIORITY_TOO;
     if (label) await w.addLabel(p.number, label);
     for (const l of Object.values(LABEL)) if (l !== label && p.labels.includes(l)) await w.removeLabel(p.number, l);
     if (p.sticky ?? p.stale) await w.deleteComment((p.sticky ?? p.stale).id);
@@ -1536,7 +1572,7 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
    * its place and its mark, as `flyAlone` leaves a held one; out of the line, the next run reads it again.
    */
   const landAlone = async (p) => {
-    const read = await readAgain(p.number, p.sha);
+    const read = await readAgain(p.number, p.sha, reviewedHeads(p));
     if (read.out || isHeld(read) || read.draft) {
       if (read.out) gone.add(p.number);
       else Object.assign(p, { labels: read.labels, review: read.review, draft: read.draft });
@@ -1790,6 +1826,18 @@ export async function tick({ gh, git, base, login, dry = false, stamp = new Date
       say(`HAND-MERGE #${p.number} (changes a workflow, which this token may not push)`);
       done.dropped.push(p.number);
       await leave(p, LABEL.handMerge, workflowText(base, p.workflows));
+    }
+    // One whose branch lacks dev's last workflow change: its diff against dev holds that workflow, so GitHub refuses its
+    // squash merge by the queue app (403 "Resource not accessible by integration"), in a batch that went green. Every
+    // one behind such a change boarded, was refused and left as `queue:failed`, run after run. dev is linear (squash and
+    // rebase merges only): a branch that holds dev's last workflow change holds every earlier one.
+    const behindWorkflow = ready.filter((p) => !p.workflows.length && !gone.has(p.number));
+    const changed = base === "dev" && behindWorkflow.length ? await gh.lastChange(await gh.branchSha(base), ".github/workflows") : null;
+    for (const p of changed ? behindWorkflow : []) {
+      if ((await gh.behindBy(changed, p.sha)) === 0) continue;
+      say(`HAND-MERGE #${p.number} (behind a workflow change on \`${base}\`, which this token may not merge)`);
+      done.dropped.push(p.number);
+      await leave(p, LABEL.handMerge, workflowBehindText(base, changed));
     }
   }
   /** The next batch waiting for company (`holdBatch`), or null. */
@@ -2138,6 +2186,7 @@ export function restLayer(token, repo, { budget = 100, wait = (ms) => new Promis
       return moved && Date.parse(moved) > Date.parse(first) ? moved : first;
     },
     comments: (n) => all(`/issues/${n}/comments`),
+    reviews: (n) => all(`/pulls/${n}/reviews`),
     /**
      * Who last wrote each comment, or each pull request's body (by `node_id`): its last editor, else its author, by the
      * login REST gives (a bot's with "[bot]"). One GitHub no longer has, or whose account is gone, is left out. One
@@ -2196,6 +2245,8 @@ export function restLayer(token, repo, { budget = 100, wait = (ms) => new Promis
     },
     /** How many commits of `baseSha` the commit `headSha` lacks: 0 when it already holds them. */
     behindBy: async (baseSha, headSha) => (await must("GET", `/compare/${baseSha}...${headSha}?per_page=1`)).behind_by,
+    /** The newest commit in the history of `sha` that changed something under `path`, or null when none did. */
+    lastChange: async (sha, path) => (await must("GET", `/commits?sha=${sha}&path=${encodeURIComponent(path)}&per_page=1`))[0]?.sha ?? null,
   };
 }
 

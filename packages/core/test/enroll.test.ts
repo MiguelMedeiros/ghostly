@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEVICE_INVITE_BYTES, DEVICE_INVITE_LIFETIME_S, createChatInvite, createDeviceInvite, deviceInviteExpired, deviceInviteJoinerKeyZ32, deviceInviteJoinerParams, encodeDeviceInvite,
   enrollCancelFrame, enrollCancelReason, enrollDigits, enrollGrantFrame, enrollHelloFrame, enrollMessage, enrollProofFrame, fromBase64Url,
-  identityFromSeed, identityFromSeedB64, readDeviceInvite, readEnrollGrant, readEnrollHello, readInviteCode, seedSigner, toBase64Url, toZ32, utf8Encode,
+  identityFromSeed, identityFromSeedB64, MAX_ICE_SERVERS, MAX_PKARR_RELAYS, readDeviceInvite, readEnrollGrant, readEnrollHello, readInviteCode, seedSigner, toBase64Url, toZ32, utf8Encode,
   verifyEnrollProof, type DeviceInvite,
 } from "../src/index";
 import { readInviteCode as readInviteCode102 } from "./fixtures/invite-1.0.2";
@@ -237,12 +237,15 @@ describe("enroll/1", () => {
   });
 
   it("a grant carries the person's network settings, checked as the device record checks them", () => {
-    const network = { off: true, relays: ["https://r.example"], readRelays: true, irohRelays: ["https://i.example"], hyperdhtRelay: "wss://h.example", iceServers: [{ urls: "turn:t.example", username: "u", credential: "c" }] };
+    const network = { off: true, relays: ["https://r.example"], readRelays: true, irohRelays: ["https://i.example"], hyperdhtRelay: "wss://h.example", iceServers: [{ urls: "turn:t.example", username: "u", credential: "c" }], pushRelay: "https://push.example", relayOnly: true };
     const frame = enrollGrantFrame({ d: seed("D"), set: [{ key: inviter.publicKey, name: "A" }, { key: joiner.publicKey, name: "B" }], turn: 5, rev: 0, network });
     expect(readEnrollGrant(frame, inviter.publicKey, joiner.publicKey)?.network).toEqual(network);
     // Without one, none; a malformed one refuses the grant.
     expect(readEnrollGrant({ ...frame, net: undefined }, inviter.publicKey, joiner.publicKey)?.network).toBeUndefined();
-    for (const net of [{ relays: "x" }, { relays: Array(17).fill("x") }, { off: "yes" }, { hyperdhtRelay: 7 }, { iceServers: [{ urls: 3 }] }, [1]]) {
+    // As many Iroh relays as Settings takes (five: n0's four and Ghostly's own), not one more.
+    const five = { irohRelays: Array.from({ length: 5 }, (_, i) => `https://i${i}.example`) };
+    expect(readEnrollGrant({ ...frame, net: five }, inviter.publicKey, joiner.publicKey)?.network).toEqual(five);
+    for (const net of [{ relays: "x" }, { relays: Array(17).fill("x") }, { irohRelays: Array(6).fill("x") }, { off: "yes" }, { hyperdhtRelay: 7 }, { iceServers: [{ urls: 3 }] }, { pushRelay: 7 }, { pushRelay: "x".repeat(2049) }, { relayOnly: "yes" }, [1]]) {
       expect(readEnrollGrant({ ...frame, net }, inviter.publicKey, joiner.publicKey)).toBeNull();
     }
   });
@@ -251,5 +254,14 @@ describe("enroll/1", () => {
     expect(enrollCancelReason(enrollCancelFrame("digits"))).toBe("digits");
     expect(enrollCancelReason({ t: "enroll-cancel", why: "boredom" })).toBe("failed");
     expect(enrollCancelReason({ t: "enroll-done" })).toBeNull();
+  });
+
+  it("a grant holds as many Pkarr relays and ICE servers as Settings takes, and refuses one more", () => {
+    const relays = Array.from({ length: MAX_PKARR_RELAYS }, (_, i) => `https://r${i}.example`);
+    const iceServers = Array.from({ length: MAX_ICE_SERVERS }, (_, i) => ({ urls: `turn:t${i}.example:3478`, username: "u", credential: "c" }));
+    const grant = (network: Parameters<typeof enrollGrantFrame>[0]["network"]) => enrollGrantFrame({ d: seed("D"), set: [{ key: inviter.publicKey, name: "A" }, { key: joiner.publicKey, name: "B" }], turn: 5, rev: 0, network });
+    expect(readEnrollGrant(grant({ relays, iceServers }), inviter.publicKey, joiner.publicKey)?.network).toEqual({ relays, iceServers });
+    expect(readEnrollGrant(grant({ relays: [...relays, "https://more.example"] }), inviter.publicKey, joiner.publicKey)).toBeNull();
+    expect(readEnrollGrant(grant({ iceServers: [...iceServers, { urls: "turn:more.example:3478" }] }), inviter.publicKey, joiner.publicKey)).toBeNull();
   });
 });
