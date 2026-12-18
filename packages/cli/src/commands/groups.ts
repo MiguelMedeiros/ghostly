@@ -1,3 +1,5 @@
+import { MAX_GROUP_CALL_SFU } from "@ghostly/core";
+import { callNodeProblem } from "../callNode";
 import { CliError, shownValue } from "../errors";
 import { type Command, groupWait, here, picture, refs, showSecret, secret, cursor, pageLimit, reaction, shownWord, timeout, typingFor, typingKind, typingWords } from "./shared";
 
@@ -39,6 +41,13 @@ export const commands: Record<string, Command> = {
       if (options.sfu === undefined && options.clear !== true && options.e2ee === undefined) throw new CliError("usage", `Missing --sfu, --e2ee, --no-e2ee or --clear: ghostly ${GROUP_CALL}`);
       if (options.sfu !== undefined && options.clear === true) throw new CliError("usage", "--clear removes the call node: not with --sfu");
       if (options.e2ee !== undefined && options.clear === true) throw new CliError("usage", "--clear removes the call node: not with --e2ee or --no-e2ee");
+      // A value that is no https origin, or one past the limit, is wrong whatever the profile holds: said here, before
+      // the profile opens. Before: bad_request (exit 1) once the group was found, after not_found (exit 3) for a group
+      // not there. An origin in another spelling is told by the API, whose answer names the group. The value is not
+      // repeated here.
+      const wrong = typeof options.sfu === "string" ? callNodeProblem(options.sfu) : undefined;
+      if (wrong?.problem === "origin") throw new CliError("usage", "--sfu takes the call node's https origin, like https://call.example.com");
+      if (wrong?.problem === "long") throw new CliError("usage", `--sfu is too long: a call node is an https origin of at most ${MAX_GROUP_CALL_SFU} characters`);
       return { group: a.group, ...(options.clear === true ? { clear: true } : options.sfu !== undefined ? { sfu: options.sfu } : {}), ...(options.e2ee !== undefined && { e2ee: options.e2ee === true }), ...secret(options) };
     },
   },
@@ -77,11 +86,12 @@ export const commands: Record<string, Command> = {
     options: { yes: { type: "boolean", description: "Confirm" } }, params: ({ options }, { group }) => ({ group, yes: options.yes === true }),
   },
   "group link": {
-    method: "group.link", usage: "group link <group> [--off] [--reset]", summary: "Print the group's link (anyone who has it can join); --reset: a new one, the old one stops working; --off", args: ["group"],
-    options: { off: { type: "boolean", description: "Turn the link off" }, reset: { type: "boolean", description: "Replace it: the old link stops working" } },
+    method: "group.link", usage: "group link <group> [--off] [--reset] [--wait none|sent] [--timeout s]", summary: "Print the group's link (anyone who has it can join); --reset: a new one, the old one stops working; --off", args: ["group"],
+    options: { off: { type: "boolean", description: "Turn the link off" }, reset: { type: "boolean", description: "Replace it: the old link stops working" },
+      wait: { ...groupWait.wait, description: "With --reset or --off in a community, none or sent: until an edge took the change, as the members still let people in with the old link until then (default: none with a daemon, sent without)" }, timeout: groupWait.timeout },
     params: ({ options }, a) => {
       if (options.off === true && options.reset === true) throw new CliError("usage", "--off turns the link off: not with --reset");
-      return { group: a.group, on: options.off !== true, reset: options.reset === true };
+      return { group: a.group, on: options.off !== true, reset: options.reset === true, wait: options.wait, timeout: timeout(options) };
     },
   },
   "group list": { method: "group.list", usage: "group list [--show-secret]", summary: "Groups, invitations and auto-join", options: showSecret, params: ({ options }) => secret(options) },
@@ -108,8 +118,12 @@ export const commands: Record<string, Command> = {
     options: showSecret, params: ({ options }, a) => ({ group: a.group, member: a.member, ...secret(options) }),
   },
   "group rename": {
-    method: "group.rename", usage: "group rename <group> <name...> [--force] [--show-secret]", summary: "Rename the group (admin; the picture stays)", args: ["group", "name..."],
-    options: { ...showSecret, force: nameForce }, params: ({ options }, a) => ({ group: a.group, name: shownWord(a.name!, "<name>"), ...forced(options), ...secret(options) }),
+    method: "group.rename", usage: "group rename <group> <name...> [--force] [--wait none|sent] [--timeout s] [--show-secret]", summary: "Rename the group (admin; the picture stays)", args: ["group", "name..."],
+    options: {
+      ...showSecret, force: nameForce,
+      wait: { ...groupWait.wait, description: "none or sent: until a member's edge took it, in a private group (default: none with a daemon, sent without)" }, timeout: groupWait.timeout,
+    },
+    params: ({ options }, a) => ({ group: a.group, name: shownWord(a.name!, "<name>"), ...forced(options), ...secret(options), wait: options.wait, timeout: timeout(options) }),
   },
   "group rotate": {
     method: "group.rotate", usage: "group rotate <group> [--show-secret]", summary: "A fresh group secret, members unchanged (admin)", args: ["group"],

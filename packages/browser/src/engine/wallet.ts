@@ -869,9 +869,12 @@ export class CashuWallet {
     if (next.length) this.scheduleQuotes(Math.min(...next));
   }
 
-  /** When the mint is next asked about this quote: at its pace, and not before the wait its mint's silence earned. */
+  /**
+   * When the mint is next asked about this quote: at its pace, and not before the wait its mint's silence earned (read
+   * through `due`, so a wait the device clock was set back across is over).
+   */
   private nextAsk(quote: StoredQuote, now: number): number {
-    return Math.max(this.quoteAsk.at(quote.quote, 0), nextInvoiceAsk({
+    return Math.max(this.quoteAsk.due(quote.quote, now) ? 0 : this.quoteAsk.at(quote.quote, 0), nextInvoiceAsk({
       createdAt: quote.createdAt,
       expiresAt: expiryOf(quote),
       watchedUntil: this.quoteWatched.get(quote.quote),
@@ -1359,6 +1362,8 @@ export class CashuWallet {
       unit = metadata.unit;
       // In this wallet's spelling of its mints. The library redeems the token at the same mint in any spelling.
       mint = mintUrlSpelling(metadata.mint);
+      // A mint is an http(s) server: a token that names anything else (`file:`, `data:`, no URL at all) names no mint.
+      if (!/^https?:$/.test(new URL(mint).protocol)) throw new Error("no http(s) mint");
       faceValue = metadata.amount.toNumber();
     } catch {
       throw new Error("That is not a valid ecash token");

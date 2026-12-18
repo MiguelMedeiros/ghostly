@@ -7,16 +7,15 @@ import { nostr, nostrProofTemplate, type NostrEvent } from "./nostr";
 /**
  * A long domain as a card shows it: its end, the part that names who owns it (`…ghostly.tools`), never its start, which
  * is whatever the owner chose (`github.com.account-…` under any domain they own). Whole labels from the end, as many as
- * fit in `room` characters; when they leave less than half of it (`…co.uk`, one long label before it), the end's
- * characters instead.
+ * fit in `room` characters; while they fill less than half of it (`…co.uk`, `…example.org`), the next label too, whole
+ * however long: never a cut inside a label, which would read alike for `anastasia-…` and `zzastasia-…`.
  */
 export function shortDomain(domain: string, room = 24): string {
   if (domain.length <= room) return domain;
   const labels = domain.split(".");
   let end = labels.pop() ?? "";
-  while (labels.length && end.length + 1 + labels[labels.length - 1]!.length <= room - 1) end = `${labels.pop()}.${end}`;
-  if (end.length < room / 2) end = domain.slice(-(room - 1));
-  return `…${end}`;
+  while (labels.length && (end.length < room / 2 || end.length + 1 + labels[labels.length - 1]!.length <= room - 1)) end = `${labels.pop()}.${end}`;
+  return labels.length ? `…${end}` : end;
 }
 
 /**

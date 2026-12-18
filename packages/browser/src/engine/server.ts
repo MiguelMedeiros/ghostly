@@ -41,9 +41,10 @@ export class EngineServer implements PeerServer {
   private readonly sending = new Map<string, Promise<void>>();
   /**
    * Per chat, the contact's call offer that nothing here has answered yet. A client that attaches while it rings hears
-   * it too: the extension's peer runs with no tab open, and a tab opened during the ring used to show no call.
+   * it too: the extension's peer runs with no tab open, and a tab opened during the ring used to show no call. `at`: when
+   * it came, on the monotonic clock: it began to ring then.
    */
-  private readonly offers = new Map<string, string>();
+  private readonly offers = new Map<string, { signal: string; at: number }>();
   /**
    * Per client, the chats whose last call signal from it was a hang-up, and when (on the monotonic clock). The `null`
    * that clears it a few seconds later (`HANG_UP_CLEAR_MS`) is about that call: it leaves a call that rings since alone.
@@ -85,8 +86,15 @@ export class EngineServer implements PeerServer {
    * does a message (`unheardAttention`). A ring nobody answers sends nothing more: the host ends it after the app's ring.
    */
   unheardCall?: (linkId: string, signal: string | null) => void;
-  /** The chats whose ringing call the host was told of (`unheardCall`) and not yet of its end, and when it began to ring. */
-  private readonly unheardRings = new Map<string, number>();
+  /**
+   * A contact's call that rang with no client attached and was missed (`offer`): the contact hung up before any page
+   * answered it, or it was held back as a quick redial (`QUICK_REDIAL_MS`). Only a page wrote its Missed call line, so
+   * one that rang with every tab closed left nothing once its notification went: the host keeps the line, as a page
+   * would have (useWebRTC). Not when a page attached meanwhile: that page rang it, and writes it.
+   */
+  unheardMissed?: (linkId: string, offer: string) => void;
+  /** The chats whose ringing call the host was told of (`unheardCall`) and not yet of its end: when it began to ring, and its offer. */
+  private readonly unheardRings = new Map<string, { at: number; offer: string }>();
   /**
    * Per chat, when the contact's last call told to the host was missed after it barely rang, or held back since
    * (`QUICK_REDIAL_MS`, on the monotonic clock): the next one that comes this soon is not told, as a page does not ring it.
@@ -108,7 +116,7 @@ export class EngineServer implements PeerServer {
         onMessageChanges: (linkId, changes) => { this.changed(linkId); void this.inOrder(linkId, () => this.sendChanges(linkId, changes)).catch(() => {}); },
         onCallSignal: (linkId, signal) => {
           const kind = signalKind(signal);
-          if (kind === "o") this.offers.set(linkId, signal);
+          if (kind === "o") this.offers.set(linkId, { signal, at: performance.now() });
           else this.offers.delete(linkId);
           this.broadcast({ kind: "call-signal", linkId, signal });
           // With no page to ring, the host does (the extension's peer runs with no tab open); and stops once it ends.
@@ -122,7 +130,7 @@ export class EngineServer implements PeerServer {
         // A range the contact's app asks of a served file: the page that served it reads it and answers.
         onAppRange: (linkId, range) => this.broadcast({ kind: "app-range", linkId, range }),
         // An update check of the installed apps ran: the pages read them again, and stop one it stopped.
-        onAppsChecked: () => this.broadcast({ kind: "apps-checked" }),
+        onAppsChecked: ({ stores }) => this.broadcast({ kind: "apps-checked", stores }),
         // Another device took the turn (WISP 06): the pages show the standby screen and start again into the gate.
         onDeviceGate: (gate) => this.broadcast({ kind: "device-gate", gate }),
       },
@@ -162,8 +170,10 @@ export class EngineServer implements PeerServer {
    * this engine's it was told, a chat that has not changed since is not sent: it has it (the extension's pages mirror
    * every chat into the stored chats they share). Its newest page goes with its first change, as a chat's the client
    * does not have.
+   * `restored`: the snapshot is sent once the chats are restored (`GhostlyNode.restored`), not once the start is over (its
+   * links started too: seconds at hundreds of chats). A start that fails after that is told to the client then.
    */
-  attach(client: EngineClientSink, read?: { mark: number; ids: Iterable<string> }, scope: { newest?: number; marks?: boolean; since?: AttachMark } = {}): void {
+  attach(client: EngineClientSink, read?: { mark: number; ids: Iterable<string> }, scope: { newest?: number; marks?: boolean; since?: AttachMark; restored?: boolean } = {}): void {
     this.clients.add(client);
     const sent = new Set<string>();
     if (read) for (const id of read.ids) if ((this.changedAt.get(id) ?? 0) <= read.mark) sent.add(id);
@@ -171,11 +181,20 @@ export class EngineServer implements PeerServer {
     if (scope.newest) this.newest.set(client, scope.newest);
     else this.newest.delete(client);
     const since = scope.since?.epoch === this.epoch && typeof scope.since.mark === "number" ? scope.since.mark : undefined;
-    void this.ready.then(async () => {
-      if (!this.clients.has(client)) return;
+    let failed = false;
+    // The peer never started (the profile's database did not open): the client is told why, so the app says so
+    // instead of showing a chat list that looks alive. Before, this was dropped here and nothing was said.
+    const fail = (error: unknown) => {
+      if (failed) return;
+      failed = true;
+      this.post(client, { kind: "start-failed", failure: profileOpenFailure(error) });
+    };
+    if (scope.restored) this.ready.catch(fail);
+    void (scope.restored ? this.node.restored : this.ready).then(async () => {
+      if (!this.clients.has(client) || failed) return;
       client.post({ kind: "state", state: this.node.getState() });
       // A call still ringing; one too old to answer is forgotten (the client would refuse it too).
-      for (const [linkId, signal] of this.offers) {
+      for (const [linkId, { signal }] of this.offers) {
         if (parseCallSignal(signal)?.t === "o") client.post({ kind: "call-signal", linkId, signal });
         else this.offers.delete(linkId);
       }
@@ -197,11 +216,7 @@ export class EngineServer implements PeerServer {
       if (!this.clients.has(client)) return;
       this.marking.set(client, mark);
       client.post({ kind: "mark", epoch: this.epoch, mark, ...(since !== undefined && { skipped }) });
-    }, (error: unknown) => {
-      // The peer never started (the profile's database did not open): the client is told why, so the app says so
-      // instead of showing a chat list that looks alive. Before, this was dropped here and nothing was said.
-      this.post(client, { kind: "start-failed", failure: profileOpenFailure(error) });
-    }).catch(() => {
+    }, fail).catch(() => {
       // The client went away mid-snapshot (dropped, as broadcast does).
       this.clients.delete(client);
     });
@@ -221,6 +236,13 @@ export class EngineServer implements PeerServer {
       this.node.setActiveLink({ linkId: null });
       // Apps run in the pages: with none left, none runs, and the contacts hear so.
       this.node.appsCloseAll();
+      // A contact's call still ringing in the last page, which leaves it to ring out on the caller's side and writes no
+      // Missed call line (useWebRTC on `pagehide`): it rang with no page from now on, and its hang-up keeps the line
+      // (`unheardMissed`). Not told as ringing anew: the page rang it, and the person left it.
+      for (const [linkId, { signal, at }] of this.offers) {
+        if (parseCallSignal(signal)?.t !== "o") this.offers.delete(linkId);
+        else if (!this.unheardRings.has(linkId)) this.unheardRings.set(linkId, { at, offer: signal });
+      }
     }
     if (this.onCall.delete(client)) this.node.setCallOn({ on: this.onCall.size > 0 });
     if (this.present.delete(client) && this.present.size === 0) this.node.setPresence({ presence: "idle" });
@@ -447,24 +469,28 @@ export class EngineServer implements PeerServer {
     const now = performance.now(), missedAt = this.unheardMissedAt.get(linkId);
     if (!this.unheardRings.has(linkId) && missedAt !== undefined && now - missedAt >= 0 && now - missedAt < QUICK_REDIAL_MS) {
       this.unheardMissedAt.set(linkId, now);
+      // Kept as missed, as a page keeps it: counted on the burst's line.
+      this.unheardMissed?.(linkId, signal);
       return;
     }
-    this.unheardRings.set(linkId, now);
+    this.unheardRings.set(linkId, { at: now, offer: signal });
     this.unheardCall?.(linkId, signal);
   }
 
   /**
    * A ring the host was told of (`unheardCall`) is over: it is told so, once. `byContact`: the contact hung up, which
-   * holds their next call back when it barely rang (`BURST_RING_MS`), and nothing when it rang a while.
+   * holds their next call back when it barely rang (`BURST_RING_MS`), and nothing when it rang a while; with no page
+   * attached, it was missed (`unheardMissed`).
    */
   private unheardRingEnded(linkId: string, byContact = false): void {
-    const since = this.unheardRings.get(linkId);
-    if (since === undefined) return;
+    const ring = this.unheardRings.get(linkId);
+    if (ring === undefined) return;
     this.unheardRings.delete(linkId);
     const now = performance.now();
-    if (byContact && now - since < BURST_RING_MS) this.unheardMissedAt.set(linkId, now);
+    if (byContact && now - ring.at < BURST_RING_MS) this.unheardMissedAt.set(linkId, now);
     else this.unheardMissedAt.delete(linkId);
     this.unheardCall?.(linkId, null);
+    if (byContact && !this.clients.size) this.unheardMissed?.(linkId, ring.offer);
   }
 }
 

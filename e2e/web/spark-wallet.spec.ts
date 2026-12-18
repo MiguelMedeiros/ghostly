@@ -22,7 +22,7 @@ const composer = async (p: Peer, amount: string) => {
   await p.page.getByTestId("payment-amount").fill(amount);
 };
 
-test("Spark on Mainnet: New asks for a Breez API key first, and makes nothing without one", { tag: ["@feature:wallet.spark.mainnet-key", "@feature:wallet.instances.create"] }, async ({ peer }) => {
+test("Spark on Mainnet without a build key: New asks for a Breez API key, and makes nothing without one", { tag: ["@feature:wallet.spark.mainnet-key", "@feature:wallet.instances.create"] }, async ({ peer }) => {
   const alice = await peer("spark-mainnet", { offlineMainnet: true });
   await openWallet(alice);
   await alice.page.getByTestId("wallet-add").click();
@@ -30,7 +30,7 @@ test("Spark on Mainnet: New asks for a Breez API key first, and makes nothing wi
   await dialog.getByRole("radio", { name: "Mainnet" }).click();
   const spark = dialog.getByTestId("new-wallet-type-spark");
   await expect(dialog.getByTestId("new-wallet-type-spark-status")).toHaveText("Create…");
-  await expect(spark).toContainText("with your Breez API key");
+  await expect(spark).toContainText("A Spark wallet (Breez) on Bitcoin.");
   await spark.click();
   await expect(dialog.getByTestId("new-wallet-progress")).toHaveCount(0);
   const key = dialog.getByTestId("new-wallet-api-key");

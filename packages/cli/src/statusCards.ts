@@ -4,7 +4,7 @@ import { findSecret, secretWords } from "./secretGuard";
 import { bool, chatOrGroup, keptForJoin, node, num, oneOf, oneShotWaits, state, str, type ApiContext, type Method, type Params } from "./apiKit";
 import { CliError, asCliError, shownValue } from "./errors";
 import { checkTextSize } from "./textSize";
-import { waitForEdit, waitForGroupFrame, waitForMessage } from "./waits";
+import { reachesNobody, waitForEdit, waitForGroupFrame, waitForMessage } from "./waits";
 
 /*
  * Status cards (WISP 405 · Status Cards): a bot's task or routine, sent as a message with a card and kept current by
@@ -237,7 +237,7 @@ async function sendCard(ctx: ApiContext, params: Params, kind: Kind, waiting?: W
     carried(carriersOf(ctx), carrierKey(target.linkId, kind, id), result.messageId);
     waiting?.();
     const edges = wait === "sent" ? await waitForGroupFrame(ctx, target.id, result.messageId, undefined, ms) : undefined;
-    return answer(target, kind, id, result.messageId, { card, ...(edges !== undefined && { edges }) });
+    return answer(target, kind, id, result.messageId, { card, ...(edges !== undefined && { edges }), ...reachesNobody(ctx, target.id, "this card") });
   }
   const result = await node(ctx).sendMessage({ linkId: target.linkId, text, card });
   if (result.error) throw new CliError(result.refused ? "refused" : "unavailable", result.error);
@@ -334,7 +334,7 @@ async function updateCard(ctx: ApiContext, params: Params, kind: Kind, waiting?:
   return answer(target, kind, id, message.id, {
     card, queued, edits: edited?.edit?.seq ?? 0,
     // An update still waiting for its time went nowhere yet: it is not confirmed, whatever the message's last edit says.
-    ...(target.group ? { ...(edges !== undefined && { edges }) } : { confirmed: (!queued || wait !== "none") && !!edited && !edited.edit?.pending, ...keptForJoin(ctx, target.linkId, "the update") }),
+    ...(target.group ? { ...(edges !== undefined && { edges }), ...reachesNobody(ctx, target.id, "this update") } : { confirmed: (!queued || wait !== "none") && !!edited && !edited.edit?.pending, ...keptForJoin(ctx, target.linkId, "the update") }),
   });
 }
 

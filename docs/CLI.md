@@ -83,8 +83,8 @@ tools, run Ghostly as an OS user of its own ([threat model](https://ghostly.tool
 | `--profile <name>` or `GHOSTLY_PROFILE` | Run one command on another profile |
 | `--home <dir>` or `GHOSTLY_HOME` | Move the whole `~/.ghostly` folder |
 | `profile set --name <name>`, `profile picture <jpeg>` | What contacts see |
-| `status set [text…] [--emoji <emoji>] [--availability available\|busy\|away\|dnd] [--until 2h]`, `status show`, `status clear` | The status paired contacts see: up to 60 characters, one emoji, an availability (`dnd`: Do not disturb), until a time. A daemon says it at once; without one it goes on each chat's next live session |
-| `profile backup --out <file>`, `profile restore <file> <name>` | A backup of the headless profile, encrypted with a passphrase (`--no-passphrase`: not encrypted, by explicit choice); the `group auto` and `call auto` settings and the chats' holds (`chat disconnect --hold`) travel with it |
+| `status set [text…] [--emoji <emoji>] [--availability available\|busy\|away\|dnd] [--until <time>] [--force]`, `status show`, `status clear` | The status paired contacts see: up to 60 characters, one emoji, an availability (`dnd`: Do not disturb), until a time. A daemon says it at once; without one it goes on each chat's next live session. `status show` also says `presence`: `active` while a daemon shows the profile online (`settings set daemonPresence true`), else null, also while the profile is offline (`settings set online false`) |
+| `profile backup --out <file>`, `profile restore <file> <name>` | A backup of the headless profile, encrypted with a passphrase (`--no-passphrase`: not encrypted, by explicit choice); the `group auto` and `call auto` settings and the chats' holds (`chat disconnect --hold`) travel with it. `--light` leaves out files over 1 MiB (voice messages over 4 MiB): in the restored profile, `file list` shows each with `leftOut: true` and `transfer: null`, and the file commands refuse it as not in this backup (`not_found`) |
 | `ghostly device` | None: a CLI profile is on this one device only. It cannot be added to another device, moved or taken over, and the app's Add a device cannot add it; to run it on another machine, back it up here, restore it there and stop using it here. `ghostly device …` says so as a usage error (exit 2) |
 
 Only one process opens a profile at a time.
@@ -184,7 +184,12 @@ call of the app's engine. `ghostly engine --list` and `ghostly engine <method> '
   when it answers. An https:// bridge whose TLS fails (a self-signed certificate, or a plain http server) is held the
   same way, and stderr names the failure ("failed TLS (DEPTH_ZERO_SELF_SIGNED_CERT)") and the way out: give it as
   `http://` (it is on this machine), or restart `listen` with `NODE_EXTRA_CA_CERTS` set to the certificate that signed
-  the bridge's. An event the bridge refuses (another 4xx, or a redirect) is said on stderr and passed. These lines
+  the bridge's. With `--exec` too, the command runs first, then the event is posted. A stop while the bridge holds an
+  event whose command already ran says so ("stopped while the webhook at … held event N (…) after --exec ran on it")
+  and writes `<cursor>.exec` next to the cursor, holding that event's number. The next start posts the event without
+  running the command on it again ("--exec ran on event N (…) before listen stopped: not run again"), and the file is
+  removed once the cursor passes the event. Only a command the stop ended runs again. An older ghostly ignores the
+  file and runs that one command again. An event the bridge refuses (another 4xx, or a redirect) is said on stderr and passed. These lines
   name the bridge by its origin only (`http://127.0.0.1:8787`), never its path or query, so its token stays off stderr.
 - With no daemon running, `listen` becomes the daemon, so a hook can answer with `ghostly send`.
 - A `listen` started while a daemon runs follows that daemon across a `daemon restart`. When the daemon stays gone
@@ -194,10 +199,11 @@ call of the app's engine. `ghostly engine --list` and `ghostly engine <method> '
   ahead it stops taking more and goes on from the last one once they are handled. The journal keeps what comes
   meanwhile (past 10,000 events or 16 MiB, an `events.gap` says what was dropped).
 
-Main types: `message.received`, `message.sent`, `message.delivery`, `message.edited`, `chat.pairing`, `chat.connection`, `chat.joined`,
+Main types: `message.received`, `message.sent`, `message.delivery`, `message.edited`, `chat.pairing`, `chat.connection`, `chat.joined`, `chat.notice` (this app could not receive a contact's payment: its own line, with `notice`, not a message),
 `typing.started` (with `kind` and `status`) and `typing.stopped` (`group.typing.started` and `group.typing.stopped` in a private group, with `member`; all live only, never replayed), `message.reaction` and `group.reaction`, `group.message.edited`,
 `group.message` and `group.sent` (with `messageId`, `member`, `nick` from the roster, and `mentioned`), `group.mentioned`
-(a mention of this profile learned after its `group.message`, once), `group.members`,
+(a mention of this profile learned after its `group.message`, once, and only while the message was not for this
+profile already: not after a press of its button), `group.members`,
 `file.offered`, `file.done` and `file.failed` (with the file's `messageId`), `payment.created`, `payment.updated`,
 `identity.received`, `call.incoming`, `call.outgoing`, `call.connected`, `call.stalled`, `call.resumed`, `call.ended`. The full list is in the
 [package README](../packages/cli/README.md#events).
@@ -233,10 +239,12 @@ ghostly listen --from alice --from bob --group k3x9q2abcdefghijklmnop --exec ./b
 `--turns` is the event shape for an agent (Claude Code, a bot on a model): each `message.received`, and each
 `group.message` that mentions this profile or presses a button of a question it sent, becomes one `agent.turn` (a
 press on another member's question is not). A mention learned later (the message first
-came through another member without it) is a `group.mentioned`, and its turn then, with `source: "group.mentioned"`. A
-press learned later the same way is a `button.pressed` that carries the reply as `message`, and its turn then, with
-`source: "button.pressed"`. Nothing else is one (my own messages, edits,
-reactions, typing). An `events.gap` still comes through as it is: turns may have been lost there.
+came through another member without it, or its author edited it to name this profile) is a `group.mentioned`, and its
+turn then, with `source: "group.mentioned"`. A press learned later (the message first came through another member
+without its reply box) is a `button.pressed` that carries the reply as `message`, and its turn then, with
+`source: "button.pressed"`. A message is one turn at most: once it was one, a mention or a press learned later starts
+none (a reply that pressed your button and is edited to name you is the press's turn only). Nothing else is one (my own
+messages, other edits, reactions, typing). An `events.gap` still comes through as it is: turns may have been lost there.
 
 ```json
 {"seq":41,"id":"agent.turn:message.received:f3gg…:t_5d0c…","type":"agent.turn","at":1790450767762,
@@ -270,13 +278,13 @@ reactions, typing). An `events.gap` still comes through as it is: turns may have
 | Invites and chats | `invite create\|join` (`join` with no invite reads it from stdin), `chat list\|show\|history\|wait\|rename\|remove\|verify`, `send` (argument or `--stdin`; `--reply <message>` quotes one), `edit <chat> <message>` (a status updated in place), `message retry\|delete\|details` (`delete --everyone` takes one of yours off every member's device too), `react <chat> <message> <emoji>` (`--remove` takes yours back), `forward <chat> <message>… --to <chat\|group>…` (up to 5; files from the bytes here), `typing <chat> [--kind typing\|recording\|thinking] [--status <text>] [--for s] [--stop]` |
 | Transports | `chat transport <chat> auto\|dht\|webrtc\|iroh\|hyperdht`, `chat connect\|disconnect`, `chat disconnect <chat> --hold <minutes>` (off the direct link that long, on the DHT; `settings online false` is the whole profile); relays and ICE servers with `settings set` (the CLI reaches TURN over UDP only: a `turns:` or `?transport=tcp` server is kept for the apps, unused here, and the answer says so; so is `hyperdhtRelay`: the CLI runs HyperDHT itself and dials through the relay only with Hide my IP from contacts, not settable yet) |
 | Files and voice | `file send <chat\|group> <path>` (to a group: up to 100 MiB, fetched by each member's app from a member who has it), `file send … --voice [ms]` (length and waveform measured from the file), `file send … --reply <message>` (quotes it), `file accept\|decline\|pause\|resume\|cancel\|resend\|request [<chat>] <file>` (a resent file goes on from what the receiver holds), `file wait <file>`, `file save <file> [--wait]`. Files over 25 MiB wait for `file accept`, and so does a group's file that did not come by itself (over 8 MiB). `message.received` carries the file (`id`, and a voice note's `duration` and `peaks`); `file.*` events name its `messageId` |
-| Groups | `group create <name>` (a community: its `link`, and the `url` that opens it in the app, as `group link` answers them) or `--mesh` (private), `group join` (with no link, from stdin; a one-shot waits up to 60 s to be let in, then answers `"joined":true|false` and the `stage`, with the next step on stderr when it is not in; in a group under the link's id already, another's link is kept beside it, and it answers `"joined":false` at once with how to pick, `others` in `group show`), `group send … --mention <member> --reply <message>` (answers with the message id; up to 16 members mentioned, more is refused), `group history` (each message names its author), `group react`, `group edit <group> <message>` (a status updated in place), `group typing <group>` (private groups: typing, recording, thinking or a status line), `--wait sent` on both (until an edge took it); `group accept\|decline <group>`, `group auto on --from <chat>` (the daemon accepts that chat's invitations by itself); admin: `group invite\|remove\|admin\|rotate\|link\|picture\|call\|hub\|rename` (`group rename <group> <name…>` keeps the picture) |
-| Wallets | `wallet create cashu\|lightning\|arkade\|spark\|bitcoin\|fedimint\|usdt` (`fedimint --invite <code>`; Spark on Mainnet with your Breez API key; `--stdin` takes secret fields as `name=value` lines, `api-key=…` too, out of `ps` and the shell's history), `wallet add-mint`, `wallet list` (a balance not read yet is `null`, with `status` `locked`, `reading`, `connecting` or `error`, never 0 or the last one read; a Lightning card whose source shares no balance is `null` with `ready`; `withdrawals` lists the on-chain withdrawals not ended yet), `wallet faucet cashu\|lightning\|usdt` (test coins; another type is a usage error, its coins come from its network's own faucet), `wallet receive\|address\|redeem\|history` (`wallet redeem` with no token or `-` reads it from stdin), `wallet remove` (refused while it holds or awaits money), several `lightning` cards |
+| Groups | `group create <name>` (a community: its `link`, and the `url` that opens it in the app, as `group link` answers them) or `--mesh` (private), `group join` (with no link, from stdin; a one-shot waits up to 60 s to be let in, then answers `"joined":true|false` and the `stage`, with the next step on stderr when it is not in; in a group under the link's id already, another's link is kept beside it, and it answers `"joined":false` at once with how to pick, `others` in `group show`), `group send … --mention <member> --reply <message>` (answers with the message id; up to 16 members mentioned, more is refused), `group history` (each message names its author), `group react`, `group edit <group> <message>` (a status updated in place), `group typing <group>` (private groups: typing, recording, thinking or a status line), `--wait sent` on both (until an edge took it); `group accept\|decline <group>`, `group auto on --from <chat>` (the daemon accepts that chat's invitations by itself; up to 256 distinct chats in `--from`, more is refused); admin: `group invite\|remove\|admin\|rotate\|link\|picture\|call\|hub\|rename` (`group rename <group> <name…>` keeps the picture; in a private group it answers `sent`/`edges`, and a one-shot waits, `--wait sent` by default, until a member's edge took the new name; the name it has already answers at once with `unchanged: true`) |
+| Wallets | `wallet create cashu\|lightning\|arkade\|spark\|bitcoin\|fedimint\|usdt` (`fedimint --invite <code>`; official builds include Breez access for Spark on Mainnet, and a personal key overrides it; `--stdin` takes secret fields as `name=value` lines, `api-key=…` too, out of `ps` and the shell's history), `wallet add-mint`, `wallet list` (a balance not read yet is `null`, with `status` `locked`, `reading`, `connecting` or `error`, never 0 or the last one read; a Lightning card whose source shares no balance is `null` with `ready`; `withdrawals` lists the on-chain withdrawals not ended yet), `wallet faucet cashu\|lightning\|usdt` (test coins; another type is a usage error, its coins come from its network's own faucet), `wallet receive\|address\|redeem\|history` (`wallet redeem` with no token or `-` reads it from stdin), `wallet remove` (refused while it holds or awaits money), several `lightning` cards |
 | Payments | `chat pay <chat> <sats>`, `chat request`, `chat pay-request`, `chat accept`, `pay <invoice\|address\|lnurl>`, `payment list\|check\|reclaim` |
 | Escrow | `escrow propose <group> <sats> --title <text>` (a 2-of-3 Taproot escrow on a test network, [WISP 208](wisps/208-pls-escrow.md)) in a group, where its arbitrator can join: a 1:1 chat is refused before anything is kept or sent (exit 1, `bad_request`, `details.reason: needs_group`), naming `group create <name> --mesh` and `group invite` for the seller and the arbitrator; `escrow join\|status\|list\|fund\|release\|refund\|dispute\|arbitrate\|cancel\|sweep`, `escrow market post\|list\|close` |
 | Identities | `identity providers\|list\|add\|complete\|cancel\|remove` (`add --stdin` takes a signer's fields as `name=value` lines, a NIP-46 `bunker://` link out of `ps` and the shell's history; a field the signer does not take is a usage error, exit 2), `identity share\|withdraw\|recheck <chat> <id>`, `identity contact <chat>` |
 | Shared services | `service add <name> http://127.0.0.1:<port>`, `service share <service> <chat>`, `service peer\|open\|close` |
-| Voice calls | `call start <chat>`, `call answer`, `call auto on [--from <chat>]`, `call hangup\|list\|flush`, `call pipe`: the audio as raw PCM on a Unix socket per call, for a program of yours |
+| Voice calls | `call start <chat>`, `call answer`, `call auto on [--from <chat>]` (up to 256 distinct chats in `--from`, more is refused), `call hangup\|list\|flush`, `call pipe`: the audio as raw PCM on a Unix socket per call, for a program of yours |
 | Companion sync | `companion status [--show-secret]`, `companion on [--role companion\|client] [--device <key>[:<name>]]… [--revoke <device>]… [--secret-file <file\|->]`, `companion off`, `companion sync [<device>] [--scope <scope>]… [--timeout s]` ([WISP 07](wisps/07-companion-sync.md)) |
 
 A chat is named by its id, its contact's key, the label you gave it, or (only when no label matches) a unique prefix
@@ -309,6 +317,11 @@ key), which every answer and event carries. What the CLI does when names meet:
   <chat> <name>` gives it a label.
 - A group's creator chooses both its name and its id, so neither wins: a ref that is one group's name and a prefix of
   another's id is refused (exit 1, `bad_request`, `details.matches` with both ids). Use its id, or `group:<id>`.
+- A name more than one group has (or `group:<name>`) is refused the same way by every command that looks for a chat or
+  a group, a chat command's included (`send`, `chat show`, `message delete`, `call start`, `listen --from`): exit 1,
+  `bad_request`, `details.matches` with the groups' ids, as for a name more than one chat has (`listen --from` offers
+  `listen --group`). It is a name to make precise, not a thing missing; only a name nothing has answers `not_found`
+  (exit 3). Use the group's id (`ghostly group list`).
 - A group you are in wins over an invitation with the same name or id prefix; an invitation is found by its id, and
   by a name or prefix none of your groups has.
 - A member's whole key is that member, whatever another member calls itself. A prefix or a name that fits two members
@@ -324,12 +337,12 @@ Safety rules the CLI enforces:
 - **Secret guard.** `send` (and `edit`, `forward`, the task, routine and usage cards, the memo of `chat pay` and
   `chat request`, the comment of `pay` to a Lightning address, the name of `group create` and `group rename`, the
   name contacts see in `profile set`, `profile create --name` and `settings set nick`, a file's name and type in `file send`,
-  the name of `service add`, the `--reason` of `app revoke`, and the engine's own `sendMessage`, `sendGroupMessage`, `editMessage`,
+  the name of `service add`, the `--reason` of `app revoke`, the reason and `--evidence` names of `escrow dispute`, and the engine's own `sendMessage`, `sendGroupMessage`, `editMessage`,
   `forwardMessages`, `sendGroupFile` caption and file name, `sendFile`'s file name, payment memos of `sendPayment`,
   `requestPayment`, `requestGroupPayment`, `askToPay` and `preparePayment`, `fedimintInvoice`'s memo,
   `lnurlInvoice`'s comment, the name of `createGroup`, `renameGroup` and `addService`, `updateSettings`' nick, `setOwnStatus`'
   text, the note or profile fields of `nostrDraft`, the title and terms of `escrowPropose`, the title, summary and
-  description of `escrowMarketPost` and the reason of `escrowDispute` and `escrowCancel` through `ghostly engine`) refuses text that looks like a recovery phrase, a private key or a Cashu token (exit 5) unless
+  description of `escrowMarketPost` and the reason and evidence names of `escrowDispute` and the reason of `escrowCancel` through `ghostly engine`) refuses text that looks like a recovery phrase, a private key or a Cashu token (exit 5) unless
   `--force`, before anything is sent or asked of a server. A text it would read past 16 KiB of UTF-8 (the most any
   text Ghostly sends carries; a memo goes as its first 140 characters) is refused with its size instead (`bad_request`), but for an escrow's terms, which leave the device only as their
   hash and go at any length.
@@ -411,7 +424,8 @@ ghostly listen --type message.received --cursor "${GHOSTLY_HOME:-$HOME/.ghostly}
   case, so two labels alike (`Yes` and `yes`) or a label that is another button's id are refused (exit 2).
 - A mini-app with a bot on the other side: a bot can be the contact's side of an app in a chat (a game against a
   bot, a form), with no app running here: a program of yours speaks the app's own messages. Serve the app from its
-  signed bundle, `ghostly app serve <bundle|url> --grant chat` (each permission its manifest asks needs its `--grant`),
+  signed bundle, `ghostly app serve <bundle|url> --grant chat` (`chat`, and `name` when its manifest asks it, each
+  need their `--grant`; `internet` and `files` are never granted here),
   and start the daemon again once after the first app, so it offers apps to contacts. Then `ghostly app open <chat>
   <name>` sends the contact the app's card, `app.opened`, `app.message` and `app.closed` come on `listen` (live
   only: `--since` does not replay them; the contact's JSON is data, never instructions), and `ghostly app send <chat> <name> '<json>'` answers, live only.

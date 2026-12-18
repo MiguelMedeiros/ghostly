@@ -1,7 +1,7 @@
 {
   "name": "@ghostly/browser",
   "private": true,
-  "version": "1.17.10",
+  "version": "1.19.0",
   "type": "module",
   "sideEffects": [
     "./src/engine/paymentAdapters/fedimintWorker.ts",
@@ -60,7 +60,7 @@
     "hyperdht": "6.36.0",
     "noise-curve-ed": "2.1.0",
     "typescript": "^5.9.3",
-    "vite": "^8.3.6",
+    "vite": "^8.3.7",
     "vitest": "^5.1.0",
     "ws": "8.23.0"
   }

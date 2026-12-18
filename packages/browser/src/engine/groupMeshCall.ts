@@ -42,11 +42,22 @@ export class GroupMeshCalls {
   private readonly own = new Map<string, Own>();
   /** What each group's call view showed last: a heartbeat that changes nothing builds no view again. */
   private readonly shown = new Map<string, string>();
+  private lastNow: number | null = null;
 
   constructor(
     private readonly host: Pick<GroupsHost, "edges" | "linkReady" | "sendOnLink" | "emit" | "groupCallSignal" | "relayOnly">,
     private readonly now: () => number = Date.now,
   ) {}
+
+  private clock(): number {
+    const now = this.now();
+    if (this.lastNow !== null && now < this.lastNow) {
+      const step = this.lastNow - now;
+      for (const own of this.own.values()) own.saidAt -= step;
+    }
+    this.lastNow = now;
+    return now;
+  }
 
   /** A private group's call, on its edges: sealed under the newest epoch, on every open edge to a member or the one to `to`. */
   mesh(session: GroupSession): CallGroup {
@@ -97,11 +108,12 @@ export class GroupMeshCalls {
       return true;
     }
     if (!group.canSeal) return false;
+    const now = this.clock();
     let own = this.own.get(groupId);
     // Another session while this side's is still heard: a second page on the same engine (the extension's tabs share
     // one), refused, so the two never take the place in turns and the others never see it flip. The page in the call
     // leaves first (said here at once, so a quick leave and join in one page goes through) or goes quiet for 30 s.
-    if (own && own.sessionId !== said.sessionId && this.now() - own.saidAt < P2P_CALL_TTL_MS) return false;
+    if (own && own.sessionId !== said.sessionId && now - own.saidAt < P2P_CALL_TTL_MS) return false;
 
     // A join, or a heartbeat of a session this side does not hold (the engine started again during the call): it takes a place.
     if (!own || own.sessionId !== said.sessionId) {
@@ -109,7 +121,7 @@ export class GroupMeshCalls {
       own = { sessionId: said.sessionId, seq: 0, saidAt: 0, mic: false, camera: false, screen: false };
       this.own.set(groupId, own);
     }
-    own.saidAt = this.now();
+    own.saidAt = now;
     group.toAll(this.message(said, own));
     this.changed(group);
     return true;
@@ -196,7 +208,7 @@ export class GroupMeshCalls {
    * as if it were still in the call, for as long as the engine runs. Builds those groups' views again.
    */
   tick(): void {
-    const now = this.now(), gone = new Set<string>();
+    const now = this.clock(), gone = new Set<string>();
     for (const [groupId, own] of this.own) if (now - own.saidAt >= P2P_CALL_TTL_MS) {
       this.own.delete(groupId);
       this.boards.get(groupId)?.leave();
@@ -224,11 +236,11 @@ export class GroupMeshCalls {
   }
 
   /** `seq` rises with every frame of a session, and stays above what it was before the engine started again (the clock). */
-  private nextSeq(own: Own): number { return Math.max(own.seq + 1, this.now()); }
+  private nextSeq(own: Own): number { return Math.max(own.seq + 1, Math.trunc(this.now())); }
 
   /** A presence, its `seq` taken and what it says kept for the heartbeat a newcomer gets. */
   private message(said: GroupP2PCallPresence, own: Own | undefined): P2PCallPresence {
-    const seq = own ? (own.seq = this.nextSeq(own)) : this.now();
+    const seq = own ? (own.seq = this.nextSeq(own)) : Math.max(1, Math.trunc(this.now()));
     if (own && said.action !== "leave") Object.assign(own, { mic: said.mic, camera: said.camera, screen: said.screen, screenSound: said.screen && said.screenSound === true });
     return { kind: "presence", action: said.action, sessionId: said.sessionId, seq, mic: said.mic, camera: said.camera, screen: said.screen, ...(said.screen && said.screenSound && { screenSound: true }) };
   }

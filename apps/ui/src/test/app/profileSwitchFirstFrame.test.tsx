@@ -93,4 +93,11 @@ describe("the page a switch leaves", () => {
     act(() => announceSwitch(work.id, { elsewhere: true }));
     expect(JSON.parse(sessionStorage.getItem("ghostly_switching")!)).toMatchObject({ words: "Another Ghostly tab opened ⁨Work⁩…", lang: "en", dir: "ltr" });
   });
+
+  it("says the built-in profile's name as its overlay does, in its language", () => {
+    renderApp(<LockScreenProvider><ProfileSwitchSplash /></LockScreenProvider>, { language: "pt" });
+    act(() => announceSwitch(""));
+    expect(screen.getByTestId("profile-switch-splash")).toHaveTextContent("Abrindo ⁨Pessoal⁩…");
+    expect(JSON.parse(sessionStorage.getItem("ghostly_switching")!)).toMatchObject({ name: "Personal", builtIn: true, words: "Abrindo ⁨Pessoal⁩…", lang: "pt" });
+  });
 });

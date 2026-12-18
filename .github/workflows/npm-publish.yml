@@ -102,6 +102,8 @@ jobs:
 
       - name: Build
         if: steps.version.outputs.published == 'false'
+        env:
+          VITE_BREEZ_API_KEY: ${{ secrets.VITE_BREEZ_API_KEY }}
         run: npm run build -w @ghostlytools/cli
 
       # npm installs a published package's npm-shrinkwrap.json as written, so a person gets the tree this lockfile

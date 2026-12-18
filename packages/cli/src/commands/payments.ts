@@ -1,4 +1,4 @@
-import { type Command, net, card, memo, confirmReal, force, sats, pageLimit, pairs } from "./shared";
+import { type Command, net, card, memo, confirmReal, force, sats, inRange, pageLimit, pairs } from "./shared";
 import { ADDRESS_TYPES, CHAT_METHODS, FAUCET_TYPES, PAY_METHODS, WALLET_TYPES } from "../words";
 import { CliError, shownValue } from "../errors";
 
@@ -103,7 +103,7 @@ export const commands: Record<string, Command> = {
   },
   "wallet create": {
     method: "wallet.create", usage: "wallet create <type> [--network testnet] [--provider <id>] [--value name=value]... [--stdin] [--invite <code>] [--api-key <key>]", summary: "A wallet: cashu, lightning, arkade, spark, bitcoin, fedimint, usdt (bark: app only)",
-    args: ["type"], words: { type: WALLET_TYPES }, options: { network: net, provider: { type: "string", description: "Lightning or on-chain source (wallet list shows them)" }, value: { type: "list", description: "A field of the source's form, name=value" }, stdin: { type: "boolean", description: "Secret fields as name=value lines on stdin (api-key=… for the API key), kept out of ps" }, invite: { type: "string", description: "Fedimint: the federation's invite" }, "api-key": { type: "string", description: "Spark on Mainnet: your Breez API key (better on stdin: --stdin)" } },
+    args: ["type"], words: { type: WALLET_TYPES }, options: { network: net, provider: { type: "string", description: "Lightning or on-chain source (wallet list shows them)" }, value: { type: "list", description: "A field of the source's form, name=value" }, stdin: { type: "boolean", description: "Secret fields as name=value lines on stdin (api-key=… for the API key), kept out of ps" }, invite: { type: "string", description: "Fedimint: the federation's invite" }, "api-key": { type: "string", description: "Spark on Mainnet: override the built-in Breez API key or supply one if missing (prefer --stdin)" } },
     params: ({ options }, { type }) => ({ type, network: options.network, provider: options.provider, invite: options.invite, apiKey: options["api-key"], values: pairs(options.value), stdin: options.stdin === true ? true : undefined }),
   },
   "wallet faucet": {
@@ -145,7 +145,7 @@ export const commands: Record<string, Command> = {
       address: a.address,
       mint: options.mint,
       network: options.network,
-      feeRate: options["fee-rate"],
+      feeRate: inRange(options, "fee-rate", "a fee rate in sat/vB", 1, 5000),
       quoteOnly: options["quote-only"] === true,
       confirmReal: options["confirm-real"] === true,
     }),

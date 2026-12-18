@@ -7,10 +7,11 @@ import type { GroupCallError } from "../hooks/useGroupCall";
 import { applySpeaker } from "../lib/mediaDevices";
 import { useI18n, type Translate, type TranslationKey } from "../contexts/I18nContext";
 import { useIsLocked } from "../contexts/LockScreenContext";
-import { listText } from "../lib/listText";
+import { listText, namesText } from "../lib/listText";
 import { useBackCloses, useTabTrap } from "../hooks/useDismiss";
 import { useFocusCameFrom } from "../hooks/useFocusCameFrom";
 import { useFocusKept } from "../hooks/useFocusKept";
+import { MOBILE_QUERY } from "../hooks/useIsMobile";
 import { canTakeFocus } from "../lib/focus";
 import { initial } from "../lib/initial";
 import { fillNames } from "../lib/fillNodes";
@@ -20,10 +21,10 @@ import { mediaProblemKeys } from "../lib/mediaProblemText";
 import { ownDirection } from "../lib/ownDirection";
 import { isolate } from "../lib/ownStatus";
 import { openAppSettings } from "../desktop/androidCameraRefusal";
-import { DeviceMenu, DeviceNoticeBar } from "./CallOverlay";
+import { DeviceMenu, DeviceNoticeBar, CALL_BUTTON } from "./CallOverlay";
 import { InfoButton } from "./layout/Section";
 import { useCallModeration, type GroupCallModerator } from "../hooks/useCallModeration";
-import { ModerationProblem, RemovedFromCall, TileModerationMenu } from "./GroupCallModerationMenu";
+import { ModerationProblem, RemovedFromCall, RemoveQuestion, TileModerationMenu, type RemoveAsk } from "./GroupCallModerationMenu";
 import { TileVolume } from "./GroupCallVolume";
 import { callAudioContext, elementTakesVolume, gainPlays, setVolumeOf, volumeMaxOn, volumeOf } from "../lib/groupCallVolume";
 
@@ -37,6 +38,11 @@ export interface GroupCallParticipant {
   /** Their shared screen carries its sound (a tab's or the system's); false while sharing a screen without it. */
   screenSound?: boolean;
   speaking: boolean;
+  /**
+   * A call with no call node (`useP2PGroupCall`): whether this device reaches them, its own connection to them being
+   * up (`connected`), not yet (`connecting`), or not in time (`failed`). Unset in a call node's room, which reaches all.
+   */
+  reaching?: "connecting" | "connected" | "failed";
   /** What the group's admin took away from them in this call (WISP 602 § Moderation): off until the admin allows it. */
   byAdmin?: { mic: boolean; camera: boolean; screen: boolean };
   /** Played and shown here: the hook attaches none of them to the page itself. */
@@ -81,11 +87,19 @@ interface GroupCallViewProps {
 
 const MINI_KEY = "ghostly_group_call_mini";
 
+/** LiveKit's PublishTrackError for a source the room's permissions leave out (403, "insufficient permissions"). */
+function takenByAdmin(cause: unknown): boolean {
+  const { name, status } = (cause ?? {}) as { name?: unknown; status?: unknown };
+  return name === "PublishTrackError" && status === 403;
+}
+
 /**
  * Why your mic, camera or screen did not come on, as the 1:1 call says it: a title, and the next step when there is one.
  * Refused in the Android app, `android`: the line opens Android's settings, as the 1:1 call's notice does.
  */
 function errorLines(error: GroupCallError, t: Translate): { title: string; next?: string; android?: boolean } {
+  // The admin took it away while its prompt or picker was open: the room refused it, the button's words say why.
+  if (takenByAdmin(error.cause)) return { title: t(error.action === "mic" ? "calls.group.mutedByAdmin" : "calls.group.offByAdmin") };
   if (error.action === "mic" || error.action === "camera") {
     const problem = mediaProblem(error.cause);
     if (problem === "denied" || problem === "unavailable") {
@@ -117,31 +131,42 @@ function useShareOrder(sharing: string[]): string[] {
 /**
  * What a screen reader hears as the call moves on: "Connected" once in the room, then who joined and who left, several
  * at once in one line ("Ana, Bo joined"), and those who left on a line of their own. The people already there when you join are not read out one by one, and the active speaker and
- * others' mics are left out: they change every few seconds.
+ * others' mics are left out: they change every few seconds. In a call with no call node, a face that turns "Can't reach",
+ * or back to "Connecting..." after it was reached or given up on, is said with the name too; the first "Connecting..."
+ * of someone who just came is their joined line. Each new line is said even when its words are the last ones again
+ * (`round`): Ana lost a second time is news too.
  */
-function useCallNews(participants: GroupCallParticipant[], connected: boolean, t: Translate): string[] {
-  const [news, setNews] = useState<string[]>([]);
-  const seen = useRef<Map<string, string> | null>(null);
-  const people = participants.map((p) => `${p.identity}\n${p.name}`).join("\n\n");
+function useCallNews(participants: GroupCallParticipant[], connected: boolean, t: Translate): { lines: string[]; round: number } {
+  const [news, setNews] = useState<{ lines: string[]; round: number }>({ lines: [], round: 0 });
+  const seen = useRef<Map<string, Pick<GroupCallParticipant, "name" | "reaching">> | null>(null);
+  const people = participants.map((p) => `${p.identity}\n${p.name}\n${p.reaching ?? ""}`).join("\n\n");
   useEffect(() => {
     if (!connected) {
       seen.current = null;
-      setNews([]);
+      setNews((n) => (n.lines.length ? { lines: [], round: n.round + 1 } : n));
       return;
     }
     const before = seen.current;
-    const now = new Map(participants.map((p) => [p.identity, p.name]));
+    const now = new Map(participants.map((p) => [p.identity, { name: p.name, reaching: p.reaching }]));
     seen.current = now;
     if (!before) {
-      setNews([t("calls.connected")]);
+      setNews((n) => ({ lines: [t("calls.connected")], round: n.round + 1 }));
       return;
     }
-    const joined = [...now].filter(([id]) => !before.has(id)).map(([, name]) => name);
-    const left = [...before].filter(([id]) => !now.has(id)).map(([, name]) => name);
+    const joined = [...now].filter(([id]) => !before.has(id)).map(([, p]) => p.name);
+    const left = [...before].filter(([id]) => !now.has(id)).map(([, p]) => p.name);
     const said = (names: string[], one: TranslationKey, many: TranslationKey) =>
       names.length === 0 ? [] : [names.length === 1 ? t(one, { name: names[0]! }) : t(many, { names: listText(names, t) })];
-    const lines = [...said(joined, "calls.group.joined", "calls.group.joinedMany"), ...said(left, "calls.group.left", "calls.group.leftMany")];
-    if (lines.length) setNews(lines);
+    const turned = (to: "connecting" | "failed") => [...now].filter(([id, p]) => {
+      const was = before.get(id)?.reaching;
+      return p.reaching === to && was !== undefined && was !== to;
+    }).map(([, p]) => p.name);
+    const reach = (names: string[], key: TranslationKey) => (names.length ? [t(key, { names: namesText(names, t) })] : []);
+    const lines = [
+      ...said(joined, "calls.group.joined", "calls.group.joinedMany"), ...said(left, "calls.group.left", "calls.group.leftMany"),
+      ...reach(turned("failed"), "calls.group.p2p.cantReachNames"), ...reach(turned("connecting"), "calls.group.p2p.connectingTo"),
+    ];
+    if (lines.length) setNews((n) => ({ lines, round: n.round + 1 }));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `people` stands for the participants
   }, [connected, people, t]);
   return news;
@@ -262,11 +287,14 @@ function TrackAudio({ track, speaker, volume = 1, testId = "group-call-audio" }:
   return <audio ref={ref} autoPlay className="hidden" data-testid={testId} />;
 }
 
-/** Muted, or muted by the admin (`byAdmin`): ringed, and named so, on the tile and to a screen reader. */
+/**
+ * Muted, or muted by the admin (`byAdmin`): ringed, and named so, on the tile and to a screen reader. On the window's own
+ * colour, as the call's buttons are: danger's red on a black tint was about 1.1:1 in a light theme, where that red is dark.
+ */
 function MutedMark({ label, byAdmin = false }: { label: string; byAdmin?: boolean }) {
   return (
     <span data-testid="group-call-muted" data-by-admin={byAdmin} role="img" aria-label={label} title={label}
-      className={`grid place-items-center w-6 h-6 rounded-full bg-black/60 text-danger shrink-0 ${byAdmin ? "ring-2 ring-danger forced-colors:border forced-colors:border-[color:CanvasText]" : ""}`}>
+      className={`grid place-items-center w-6 h-6 rounded-full bg-chat-bg text-danger shrink-0 ${byAdmin ? "ring-2 ring-danger forced-colors:border forced-colors:border-[color:CanvasText]" : ""}`}>
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <line x1="1" y1="1" x2="23" y2="23" />
         <path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6M17 16.95A7 7 0 0 1 5 12v-2m14 0v2c0 .76-.13 1.49-.35 2.17M12 19v4" />
@@ -299,14 +327,25 @@ function Tile({ person, you, kind, speaking, name, face, menu, whole = false }: 
           <span aria-hidden="true" className="text-text-muted text-2xl">{initial(face)}</span>
         </div>
       )}
-      <div className={`absolute flex items-center gap-1.5 ${whole ? "bottom-[calc(0.375rem+env(safe-area-inset-bottom))] left-[calc(0.375rem+env(safe-area-inset-left))] right-[calc(0.375rem+env(safe-area-inset-right))]" : "bottom-1.5 inset-x-1.5"}`}>
-        {kind === "face" && (person.byAdmin?.mic ? <MutedMark label={t("calls.group.mutedByAdmin")} byAdmin /> : !person.mic && <MutedMark label={t("calls.group.muted")} />)}
-        <span dir="auto" className="min-w-0 truncate rounded-md bg-black/60 px-1.5 py-0.5 text-xs text-white">{name}</span>
-        {/* What the others get of your screen's sound: all the system plays (but this page), or nothing when the
-            browser gave the picture alone (or the sound was left unticked). */}
-        {kind === "screen" && you && person.screenSound !== undefined && (
-          <span data-testid="group-call-screen-sound" data-sound={person.screenSound} className="min-w-0 truncate rounded-md bg-black/60 px-1.5 py-0.5 text-xs text-white">
-            {t(person.screenSound ? "calls.sharing.withSound" : "calls.sharing.noSound")}
+      <div className={`absolute flex flex-col-reverse items-start gap-1 ${whole ? "bottom-[calc(0.375rem+env(safe-area-inset-bottom))] left-[calc(0.375rem+env(safe-area-inset-left))] right-[calc(0.375rem+env(safe-area-inset-right))]" : "bottom-1.5 inset-x-1.5"}`}>
+        <div className="flex max-w-full items-center gap-1.5">
+          {kind === "face" && (person.byAdmin?.mic ? <MutedMark label={t("calls.group.mutedByAdmin")} byAdmin /> : !person.mic && <MutedMark label={t("calls.group.muted")} />)}
+          <span dir="auto" className="min-w-0 truncate rounded-md bg-black/60 px-1.5 py-0.5 text-xs text-white">{name}</span>
+          {/* What the others get of your screen's sound: all the system plays (but this page), or nothing when the
+              browser gave the picture alone (or the sound was left unticked). */}
+          {kind === "screen" && you && person.screenSound !== undefined && (
+            <span data-testid="group-call-screen-sound" data-sound={person.screenSound} className="min-w-0 truncate rounded-md bg-black/60 px-1.5 py-0.5 text-xs text-white">
+              {t(person.screenSound ? "calls.sharing.withSound" : "calls.sharing.noSound")}
+            </span>
+          )}
+        </div>
+        {/* A call with no call node: someone this device has not reached yet, or could not reach (their own
+            connection to them is down), says so on their face, read with their name. On a line of its own above it
+            (after it in the page, so read after it): beside the name and the muted mark the two shrank alike, and a
+            phone's 3 columns cut it to "C…" in every language. */}
+        {kind === "face" && !you && (person.reaching === "connecting" || person.reaching === "failed") && (
+          <span data-testid="group-call-reach" data-reach={person.reaching} className="max-w-full truncate rounded-md bg-black/60 px-1.5 py-0.5 text-xs text-white">
+            {t(person.reaching === "failed" ? "calls.group.p2p.cantReach" : "calls.connecting")}
           </span>
         )}
       </div>
@@ -325,7 +364,7 @@ export const GroupCallView = memo(GroupCallWindow);
 
 function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggleScreen, onLeave, canShareScreen = false, pinned = false, onReturnToChat, layer, devices = null, connected = true, error = null, nameOf: groupNameOf, raised = 0, moderator, info: infoText }: GroupCallViewProps) {
   const { t } = useI18n();
-  const moderation = useCallModeration(moderator, connected);
+  const moderation = useCallModeration(moderator, connected, call.participants);
   // How loud each of the others plays here, kept by their key past this call (lib/groupCallVolume.ts).
   const [, setVolumesSet] = useState(0);
   const setVolume = (identity: string, volume: number) => {
@@ -361,7 +400,7 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
     if (raised) setMini(false);
   }, [raised]);
   // The sizes of the 1:1 call's small window (CallOverlay): on a touch screen its five buttons need 264 × 168.
-  const phone = window.innerWidth < 768;
+  const phone = window.matchMedia(MOBILE_QUERY).matches;
   const touch = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
   const miniWindow = useFloatingBox(
     "ghostly_group_call_window_box",
@@ -395,6 +434,11 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
   }, [mini, box, cameFrom]);
   // As in the 1:1 call: the device notice goes with the focus maybe on it, which goes to the Devices button it is about.
   useFocusKept(box, () => box.current?.querySelector<HTMLElement>("[data-testid=call-devices]") ?? null);
+  // The remove a tile's menu asks about, kept here: the question stays when that member's tile goes.
+  const [removing, setRemoving] = useState<RemoveAsk | null>(null);
+  // No longer the admin: the question goes for good, not back when the admin's menu is.
+  const admin = moderation !== null;
+  useEffect(() => { if (!admin) setRemoving(null); }, [admin]);
 
   const { local, participants, activeSpeaker } = call;
   // Who comes and goes is said by the group's own name for them too, not the node's.
@@ -429,7 +473,7 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
   const menuOf = (p: GroupCallParticipant) => mini || p === local ? undefined : (
     <>
       <TileVolume name={shown(p)} volume={volumeOf(p.identity)} max={volumeMaxOn(devices?.speaker)} onChange={(volume) => setVolume(p.identity, volume)} host={box} />
-      {moderation && <TileModerationMenu identity={p.identity} name={shown(p)} moderation={moderation} host={box} />}
+      {moderation && <TileModerationMenu identity={p.identity} name={shown(p)} moderation={moderation} host={box} onAsk={setRemoving} />}
     </>
   );
   const faces = everyone.map((p) => (
@@ -455,7 +499,7 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
   // Over a shared screen the buttons sit on the picture, in the whole window and in the small one (which shows it too):
   // white at 10% vanished over a bright one.
   const overPicture = !!presenter;
-  const plainLook = overPicture ? "bg-black/70 text-white hover:bg-black/80" : "bg-white/10 text-white hover:bg-white/20";
+  const plainLook = overPicture ? "bg-black/70 text-white hover:bg-black/80" : `${CALL_BUTTON} hover:bg-border-bright`;
   const screenLabel = held?.screen ? t("calls.group.offByAdmin") : local.screen ? t("calls.stopSharing") : t("calls.shareScreen");
   return createPortal(
     <div
@@ -484,7 +528,7 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
         </svg>
       </button>
 
-      <div role="status" className="sr-only" data-testid="group-call-news">{news.map((line) => <p key={line}>{line}</p>)}</div>
+      <div role="status" className="sr-only" data-testid="group-call-news">{news.lines.map((line, i) => <p key={`${news.round}:${i}`}>{line}</p>)}</div>
 
       {participants.map((p) => p.tracks.audio && <TrackAudio key={p.identity} track={p.tracks.audio} speaker={devices?.speaker} volume={volumeOf(p.identity)} />)}
       {participants.map((p) => p.tracks.screenAudio && <TrackAudio key={`${p.identity}-screen`} track={p.tracks.screenAudio} speaker={devices?.speaker} volume={volumeOf(p.identity)} testId="group-call-screen-audio" />)}
@@ -556,6 +600,7 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
       )}
 
       {!mini && <ModerationProblem moderation={moderation} />}
+      {moderation && removing && <RemoveQuestion key={`${removing.from}-${removing.identity}`} ask={removing} moderation={moderation} host={box} onClose={() => setRemoving(null)} />}
 
       {/* A headset unplugged, the chosen microphone back: said over the controls, in the whole window (the small one has no room).
           It waits while the error line is shown, which sits at its place, as in the 1:1 call: drawn together, neither could be read. */}
@@ -591,7 +636,7 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
             </svg>
           </button>
         )}
-        {anyHeld && !mini && <InfoButton open={heldInfo} onToggle={() => setHeldInfo(!heldInfo)} controls={heldInfoId} testId="group-call-by-admin-info" className="text-white/80" />}
+        {anyHeld && !mini && <InfoButton open={heldInfo} onToggle={() => setHeldInfo(!heldInfo)} controls={heldInfoId} testId="group-call-by-admin-info" />}
         <button onClick={onLeave} data-testid="group-call-leave" title={t("calls.group.leave")}
           className="call-compact-keep w-16 h-16 max-md:w-[72px] max-md:h-[72px] rounded-full bg-danger-fill flex items-center justify-center text-white hover:bg-danger-fill/80 transition-colors cursor-pointer">
           <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
