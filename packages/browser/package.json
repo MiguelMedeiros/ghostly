@@ -45,7 +45,7 @@
     "@tetherto/wdk-wallet-evm": "1.0.0-beta.26",
     "ethers": "6.17.0",
     "keet-identity-key": "3.2.0",
-    "nostr-tools": "2.26.0",
+    "nostr-tools": "2.26.1",
     "openpgp": "6.3.2",
     "sodium-javascript": "0.8.0"
   },
@@ -53,15 +53,15 @@
     "react": "^19.2.4"
   },
   "devDependencies": {
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.4",
     "@types/ws": "8.18.2",
     "bip39-mnemonic": "2.5.0",
-    "fake-indexeddb": "^6.2.8",
+    "fake-indexeddb": "^6.2.9",
     "hyperdht": "6.37.0",
     "noise-curve-ed": "2.1.0",
     "typescript": "^5.9.3",
     "vite": "^8.3.7",
-    "vitest": "^5.1.0",
-    "ws": "8.23.0"
+    "vitest": "^5.1.2",
+    "ws": "8.23.2"
   }
 }
