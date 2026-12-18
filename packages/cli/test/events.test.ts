@@ -8,7 +8,7 @@ import { EventHub, JOURNAL_KEEP_BYTES, JOURNAL_MAX_BYTES, SEEN_KEEP_MS, type Gho
 import { Allowlist, toTurn } from "../src/listen";
 import { turnRef } from "../src/turnRefs";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
-// covers: headless.events, headless.typing, headless.files
+// covers: headless.events, headless.typing, headless.files, headless.presence
 
 /**
  * The stream derived from the engine's own events: each fact once, with a stable id, across restarts; a first run
@@ -251,6 +251,39 @@ describe("the event stream", () => {
       { type: "typing.stopped", chat: "c1", kind: undefined, status: undefined },
     ]);
     expect(new Set(events.map((e) => e.id)).size).toBe(events.length);
+  });
+
+  it("says when a contact sets or clears a status, or their presence changes, once per change (chat.status)", async () => {
+    const { h, events } = await hub("peer-status.jsonl");
+    h.baseline(state([link("c1")]), new Map());
+    const lunch = { availability: "busy", emoji: "🍕", text: "At lunch", until: Date.now() + 3_600_000 } as const;
+    h.sink.post({ kind: "state", state: state([link("c1", { peerStatus: lunch })]) });
+    h.sink.post({ kind: "state", state: state([link("c1", { peerStatus: { ...lunch } })]) });
+    h.sink.post({ kind: "state", state: state([link("c1", { peerStatus: lunch, peerPresence: "idle" })]) });
+    h.sink.post({ kind: "state", state: state([link("c1", { peerPresence: "active" })]) });
+    h.sink.post({ kind: "state", state: state([link("c1")]) });
+    expect(events.map(({ type, chat, status, presence }) => ({ type, chat, status, presence }))).toEqual([
+      { type: "chat.status", chat: "c1", status: { ...lunch }, presence: null },
+      { type: "chat.status", chat: "c1", status: { ...lunch }, presence: "idle" },
+      { type: "chat.status", chat: "c1", status: null, presence: "active" },
+      { type: "chat.status", chat: "c1", status: null, presence: null },
+    ]);
+    expect(new Set(events.map((e) => e.id)).size).toBe(events.length);
+    // Live only, as typing: a contact who keeps changing it pushes nothing out of the journal.
+    expect(h.replay(0)).toEqual([]);
+  });
+
+  it("a contact's status reaching its until sends one chat.status with status null, as chat show has it then", async () => {
+    const { h, events } = await hub("peer-status-ended.jsonl");
+    const lunch = { availability: "busy", text: "At lunch", until: Date.now() + 60_000 } as const;
+    h.baseline(state([link("c1", { peerStatus: lunch, peerPresence: "active" })]), new Map());
+    // A view drawn while the status still says it lasts, but past its until by this clock: ended.
+    h.sink.post({ kind: "state", state: state([link("c1", { peerStatus: { ...lunch, until: Date.now() - 1 }, peerPresence: "active" })]) });
+    // The engine's redraw at until, which leaves it out: no news.
+    h.sink.post({ kind: "state", state: state([link("c1", { peerPresence: "active" })]) });
+    expect(events.map(({ type, chat, status, presence }) => ({ type, chat, status, presence }))).toEqual([
+      { type: "chat.status", chat: "c1", status: null, presence: "active" },
+    ]);
   });
 
   it("a contact's proof back at a status it had before is a new fact, with its own id and the reason", async () => {

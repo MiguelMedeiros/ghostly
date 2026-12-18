@@ -58,7 +58,7 @@ export const JOIN_NOTICE = /^👋 (?:(.+) )?joined$/;
 type Listener = (event: GhostlyEvent) => void;
 type Seen = Map<string, Map<string, string>>;
 
-interface ChatShape { stage: string | null; live: boolean; transport: string | null; name: string | null; typing: boolean; typingKind: string; typingStatus: string | null; pin: PinView | null; peer: string | null }
+interface ChatShape { stage: string | null; live: boolean; transport: string | null; name: string | null; typing: boolean; typingKind: string; typingStatus: string | null; pin: PinView | null; peer: string | null; peerStatus: string }
 /** A contact's proof as `identity.received` and `identity.status` tell it. */
 interface ReceivedJson { id: string; provider: string; subject: string; status: string; verified: unknown; error: string | null }
 interface GroupShape { status: string | null; members: string[]; typing: Record<string, { kind: string; status?: string }>; pin: PinView | null }
@@ -87,6 +87,8 @@ export class EventHub {
   private reserved = 0;
   /** Typing changes told this run: a change's id carries it, as it takes no seq of its own (`emitLive`). */
   private typingChanges = 0;
+  /** A contact's status and presence changes told this run, for their ids as typing's (`emitLive`). */
+  private statusChanges = 0;
   private journalLines = 0;
   private journalBytes = 0;
   /**
@@ -760,6 +762,14 @@ export class EventHub {
       }
       if (shape.name !== before.name) this.emit("chat.renamed", `chat.renamed:${id}:${this.now()}`, { chat: id, name: shape.name });
       this.pinned("chat", id, before.pin, shape.pin);
+      // The contact set or cleared a status, or their presence changed (active, idle, or none once the session ends;
+      // WISP 401 § Presence and status): as `chat show` has them now. Live only, as typing: this side takes up to 15
+      // status frames a minute from a contact, which journaled would push the other chats' events out of the journal,
+      // and `chat show` always has the state now.
+      if (shape.peerStatus !== before.peerStatus) {
+        const view = chatJson(link);
+        this.emitLive("chat.status", `chat.status:${id}:${this.now()}:${++this.statusChanges}`, { chat: id, status: view.status, presence: view.presence });
+      }
       // The contact started or stopped writing (WISP 401 § Typing): it stops by itself 6 s after its last word. What
       // it is doing (typing, recording, thinking, a bot's status) goes with the start, and a change while it lasts
       // is a start again (its id then carries a count, so two changes in one millisecond stay apart). Live only, as app
@@ -1417,6 +1427,9 @@ function chatShape(link: LinkView): ChatShape {
     stage: link.pairingProgress?.stage ?? null, live: view.live, transport: view.transport, name: view.name, typing: !!link.peerTyping,
     typingKind: link.peerTyping ? link.peerTypingKind ?? "typing" : "typing", typingStatus: link.peerTyping ? link.peerTypingStatus ?? null : null, pin: link.pin ?? null,
     peer: view.peer || null,
+    // As `chat show` has them: a status reaching its `until` leaves the view (the engine draws it again then), so it
+    // is a change to `status: null`.
+    peerStatus: JSON.stringify([view.status, view.presence]),
   };
 }
 
