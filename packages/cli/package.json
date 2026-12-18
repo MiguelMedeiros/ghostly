@@ -59,7 +59,7 @@
     "ethers": "6.17.0",
     "eventsource": "^5.1.4",
     "fake-indexeddb": "6.2.8",
-    "hyperdht": "6.36.0",
+    "hyperdht": "6.37.0",
     "mpg123-decoder": "1.0.3",
     "node-datachannel": "^0.33.6",
     "nostr-tools": "2.26.0",
