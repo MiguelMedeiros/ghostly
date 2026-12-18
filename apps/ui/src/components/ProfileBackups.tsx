@@ -20,6 +20,7 @@ import { fillNames } from "../lib/fillNodes";
 import { listText } from "../lib/listText";
 import { isolate } from "../lib/ownStatus";
 import { exactText } from "../lib/exactText";
+import { problemText, type Problem } from "../lib/problemText";
 
 const EMPTY_S3: S3Config = { endpoint: "", region: "us-east-1", bucket: "", prefix: "ghostly", accessKeyId: "", secretAccessKey: "" };
 type Open = "none" | "backup" | "restore" | "s3";
@@ -30,13 +31,42 @@ type Content = "everything" | "light";
 const hasHeldRealMoney = () => Object.values(servicesPlatform?.wallet?.getState()?.backupReminders ?? {}).some((record) => record.funded !== undefined);
 
 /**
+ * How a restore that did not finish ended: cancelled, or the error it failed with. Kept for this tab while its line is
+ * on screen, so the page says it again after a reload: the extension's page that restores a backup waits for it before
+ * it starts again for another tab's switch or peer restart, and that reload took the line away with nothing said. Kept
+ * as it happened, not in words: the page may load in another profile's language.
+ */
+type RestoreEnd = { cancelled: true } | { name: string; message: string };
+const RESTORE_END_KEY = "ghostly_restore_ended";
+function keptRestoreEnd(): RestoreEnd | null {
+  try {
+    const kept = JSON.parse(sessionStorage.getItem(RESTORE_END_KEY) ?? "null") as Partial<{ cancelled: true; name: string; message: string }> | null;
+    if (kept?.cancelled === true) return { cancelled: true };
+    return kept && typeof kept.name === "string" && typeof kept.message === "string" ? { name: kept.name, message: kept.message } : null;
+  } catch { return null; }
+}
+function keepRestoreEnd(end: RestoreEnd | null): void {
+  try {
+    if (end) sessionStorage.setItem(RESTORE_END_KEY, JSON.stringify(end));
+    else sessionStorage.removeItem(RESTORE_END_KEY);
+  } catch { /* storage refused: a reload takes the line away */ }
+}
+
+/**
  * Backups of the whole profile (WISP 05) to a file or S3-compatible storage (WISP 1000). A restore always
  * becomes a new profile, then Ghostly switches to it. Both show their progress and can be cancelled.
  */
 export function ProfileBackups({ canSwitch, openBackup = false }: { canSwitch: boolean; openBackup?: boolean }) {
   const { settings, updateBackupStorage } = useSettings();
   const { t, language } = useI18n();
-  const { busy, error, setError, run } = useRun();
+  // A restore that did not finish, and the line that says so: the one said before the page reloaded, again.
+  const [ended, setEnded] = useState<{ end: RestoreEnd; done: string; error: Problem | null } | null>(() => {
+    const end = keptRestoreEnd();
+    if (!end) return null;
+    if ("cancelled" in end) return { end, done: t("profile.backups.restoreCancelled"), error: null };
+    return { end, done: "", error: problemText(Object.assign(new Error(end.message), { name: end.name }), t, "generic") };
+  });
+  const { busy, error, setError, run } = useRun(undefined, ended?.error ?? null);
   const wallet = servicesPlatform?.wallet;
   const { job, start, saving, end, cancel } = useBackupJob();
   // `openBackup`: the wallet's backup reminder led here. Back up is open, and its passphrase takes the focus.
@@ -52,7 +82,12 @@ export function ProfileBackups({ canSwitch, openBackup = false }: { canSwitch: b
   const [passphrase, setPassphrase] = useState(""), [confirm, setConfirm] = useState("");
   // A backup is sealed with a passphrase unless the person chooses otherwise, and says so once more.
   const [protection, setProtection] = useState<Protection>("passphrase"), [understood, setUnderstood] = useState(false);
-  const [done, setDone] = useState("");
+  const [done, setDone] = useState(ended?.done ?? "");
+  // Kept while it is the line on screen: not once Close or another backup took it away, nor after the person left the page.
+  useEffect(() => {
+    keepRestoreEnd(ended && ended.done === done && JSON.stringify(ended.error) === JSON.stringify(error) ? ended.end : null);
+    return () => keepRestoreEnd(null);
+  }, [ended, done, error]);
   // A finished backup empties the passphrase, so Download is off when the progress closes: the focus goes to this line.
   const doneLine = useRef<HTMLDivElement>(null);
   const [content, setContent] = useState<Content>("everything");
@@ -93,10 +128,16 @@ export function ProfileBackups({ canSwitch, openBackup = false }: { canSwitch: b
   ].filter(Boolean).join(" ");
   /** Runs a backup or restore under the progress bar. Cancelled, it says so and nothing more. */
   const underProgress = (kind: "backup" | "restore", isSealed: boolean, work: (signal: ReturnType<typeof start>) => Promise<void>) => run(async () => {
-    setDone("");
+    setDone(""); setEnded(null);
     try { await work(start(kind, isSealed)); } catch (e) {
-      if (!isCancelled(e)) throw e;
-      setDone(t(kind === "backup" ? "profile.backups.cancelled" : "profile.backups.restoreCancelled"));
+      const cancelled = isCancelled(e), line = cancelled ? t(kind === "backup" ? "profile.backups.cancelled" : "profile.backups.restoreCancelled") : "";
+      // A restore's end is kept with its line; the error's line is the one useRun shows (`problemText`, no network).
+      if (kind === "restore") {
+        setEnded(cancelled ? { end: { cancelled: true }, done: line, error: null }
+          : { end: e instanceof Error ? { name: e.name, message: e.message } : { name: "Error", message: String(e) }, done: "", error: problemText(e, t, "generic") });
+      }
+      if (!cancelled) throw e;
+      setDone(line);
     } finally { end(); }
   });
 

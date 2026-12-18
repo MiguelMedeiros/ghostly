@@ -322,6 +322,7 @@ export class EnrollInviter extends Enrollment {
     } else {
       this.key = await createDeviceSigningKey(profile, { forceSeed: this.options.forceSeed });
       this.d = firstDeviceSetSecret(await this.options.didSeed());
+      if (this.over) return this.view;
       // A profile that gets its first device set: nothing may be at its turn address yet. A record there means
       // another copy of this profile (a restored backup) made a device set this one does not hold.
       const read = await readAt(network, this.d, this.key.publicKey, 0);
