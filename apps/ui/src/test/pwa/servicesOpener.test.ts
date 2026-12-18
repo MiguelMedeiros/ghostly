@@ -871,6 +871,10 @@ describe("opening a contact's app", () => {
       say({ type: BRIDGE_REFUSED, reason: "unguarded" });
       expect(notice.hidden).toBe(false);
       expect(notice.textContent).toBe(`${stopped}Try again`);
+      // A page of the app that came in the same frame forgets those words: a later refusal is the page's own.
+      expect(await ask(channel, "/", "iframe")).toMatchObject({ type: "head", status: 200 });
+      say({ type: BRIDGE_REFUSED, reason: "unguarded" });
+      expect(notice.textContent).toBe("This page of Demo cannot be shown hereTry again");
       // Try again loads the bridge anew: a page of the app it would not show is said as such, its picture's failure
       // aside (no page of its own the worker says it in).
       view.querySelector<HTMLButtonElement>("[data-testid=service-view-retry]")!.click();
@@ -885,7 +889,7 @@ describe("opening a contact's app", () => {
       expect(await ask(channel, "/next", "iframe")).toMatchObject({ type: "error", text: stopped });
       say({ type: BRIDGE_REFUSED, reason: "blocked" });
       expect(notice.textContent).toBe("This browser blocks Demo hereTry again");
-      expect(pages).toEqual(["/", "/next", "/", "/broken.png", "/next"]);
+      expect(pages).toEqual(["/", "/next", "/", "/", "/broken.png", "/next"]);
       closeServiceView();
     });
 
