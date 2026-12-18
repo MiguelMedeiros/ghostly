@@ -10,7 +10,8 @@ import {
  * A member back after more was said than the store holds: what it missed below the store rolled out of every member's
  * store. Its sync said it had what is below the lowest number missing, which stayed below everything stored until the
  * gap was given up after `GAP_ASKS` syncs, so each member it synced with handed it the whole store again on its next
- * three syncs, every frame dropped as a duplicate (256 messages: 1,024 frames with one member, 3,840 with four).
+ * three syncs, every frame dropped as a duplicate (256 messages: 1,024 frames with one member, 3,840 with four). Now two
+ * answers of a member that hand nothing below the same lowest stop only the syncs to that member from asking below it.
  */
 
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
@@ -21,11 +22,14 @@ class Net {
   readonly members = new Map<string, Member>();
   readonly sent: { to: string; frame: CommunityFrame }[] = [];
   now = 1_000_000;
+  /** Lost on the way: it never reaches `to`. */
+  drop?: (from: string, to: string, frame: CommunityFrame) => boolean;
   private waitingHandled: ((handled: boolean) => void)[] = [];
   private pending: Promise<unknown>[] = [];
   private hooks(member: Member): CommunitySessionHooks {
     const deliver = (to: Member | undefined, frame: CommunityFrame): boolean => {
       if (!to || !to.online || !member.online || to === member) return false;
+      if (this.drop?.(member.name, to.name, frame)) return true;
       this.sent.push({ to: to.name, frame });
       this.pending.push(to.session.handle(member.session.myKey, clone(frame)));
       return true;
@@ -105,22 +109,100 @@ async function rolledReturn(helpers: number, said: number) {
   return { rounds, shown: bob.texts.length, once: new Set(bob.texts).size === bob.texts.length };
 }
 
+/** Bob's syncs to `to`, 30 s after the last, each answer handled; `during` runs while the answers are open. */
+async function round(net: Net, bob: Member, to: Member[], during?: () => Promise<void>): Promise<void> {
+  net.now += 30_000;
+  for (const other of to) bob.session.catchUp(other.session.myKey);
+  await net.settle();
+  await during?.();
+  for (let i = 0; i < 40; i++) await net.step();
+}
+
 describe("a community member back after the store rolled past what it missed", { timeout: 300_000 }, () => {
-  it("is handed the store once by the member it syncs with, not on each of its next three syncs", async () => {
+  // Twice, not once: one answer can't tell a frame out of its member's store from one lost on the way.
+  it("is handed the store twice by the member it syncs with, not on each of its next three syncs", async () => {
     const r = await rolledReturn(1, 600);
     expect(r).toMatchObject({ shown: COMMUNITY_LIMITS.store, once: true });
-    expect(r.rounds).toEqual([COMMUNITY_LIMITS.store, 0, 0, 0, 0, 0]);
+    expect(r.rounds).toEqual([COMMUNITY_LIMITS.store, COMMUNITY_LIMITS.store, 0, 0, 0, 0]);
   });
 
-  it("with four members to sync with: each hands the store once", async () => {
+  it("with four members to sync with: each hands the store twice", async () => {
     const r = await rolledReturn(4, 600);
     expect(r).toMatchObject({ shown: COMMUNITY_LIMITS.store, once: true });
-    expect(r.rounds).toEqual([4 * COMMUNITY_LIMITS.store, 0, 0, 0, 0, 0]);
+    expect(r.rounds).toEqual([4 * COMMUNITY_LIMITS.store, 4 * COMMUNITY_LIMITS.store, 0, 0, 0, 0]);
   });
 
   it("back before the store rolled: handed what it missed once (as before)", async () => {
     const r = await rolledReturn(1, 200);
     expect(r).toMatchObject({ shown: 200, once: true });
     expect(r.rounds).toEqual([200, 0, 0, 0, 0, 0]);
+  });
+});
+
+describe("what one member's answers lacked is still asked of the others, and of it again", { timeout: 300_000 }, () => {
+  it("a first member to answer that itself missed the oldest: the next one still hands them", async () => {
+    const net = new Net();
+    const alice = net.create("Alice");
+    const bob = await net.admit(alice, "Bob");
+    const carol = await net.admit(alice, "Carol");
+    const ann = await net.admit(alice, "Ann");
+    await net.settle();
+    // Ann was away for Carol's first 100 and has not caught up; Alice holds all 200 (no store rolled).
+    bob.online = false; ann.online = false;
+    for (let i = 0; i < 100; i++) await say(net, carol, `Carol ${i}`);
+    ann.online = true;
+    for (let i = 100; i < 200; i++) await say(net, carol, `Carol ${i}`);
+    bob.online = true;
+    // Back, Bob syncs Ann first, then Ann and Alice: Ann's two answers lacking Carol's first 100 stop only his syncs to Ann.
+    await round(net, bob, [ann]);
+    await round(net, bob, [ann]);
+    expect(bob.texts).toHaveLength(100);
+    for (let r = 0; r < 5; r++) await round(net, bob, [ann, alice]);
+    expect(bob.texts).toHaveLength(200);
+    expect(bob.session.missing(carol.session.myKey)).toBe(0);
+  });
+
+  it("the lowest frames of an answer lost on the way: the next answer hands them", async () => {
+    const net = new Net();
+    const alice = net.create("Alice");
+    const bob = await net.admit(alice, "Bob");
+    const carol = await net.admit(alice, "Carol");
+    await net.settle();
+    bob.online = false;
+    for (let i = 0; i < 100; i++) await say(net, carol, `Carol ${i}`);
+    bob.online = true;
+    let dropped = 0;
+    net.drop = (from, to, frame) => from === "Alice" && to === "Bob" && frame.t === "group-msg" && dropped++ < 10;
+    await round(net, bob, [alice]);
+    net.drop = undefined;
+    expect(bob.texts).toHaveLength(90);
+    for (let r = 0; r < 5; r++) await round(net, bob, [alice]);
+    expect(bob.texts).toHaveLength(100);
+  });
+
+  it("a frame handed on live inside an answer says nothing of what that member's store holds", async () => {
+    const net = new Net();
+    const alice = net.create("Alice");
+    const bob = await net.admit(alice, "Bob");
+    const carol = await net.admit(alice, "Carol");
+    await net.settle();
+    bob.online = false;
+    for (let i = 0; i < 100; i++) await say(net, carol, `Carol ${i}`);
+    bob.online = true;
+    // Alice's next two answers are lost on the way, but inside each Carol says one more, which reaches Bob only as
+    // Alice hands it on live.
+    const live: CommunityFrame[] = [];
+    net.drop = (from, to, frame) => to === "Bob" && frame.t === "group-msg" && (from === "Alice" || (from === "Carol" && live.push(frame) > 0));
+    for (let r = 0; r < 2; r++) {
+      await round(net, bob, [alice], async () => {
+        await say(net, carol, `Carol live ${r}`);
+        await bob.session.handle(alice.session.myKey, { ...clone(live[live.length - 1]), lv: alice.session.myKey });
+        await net.settle();
+      });
+    }
+    net.drop = undefined;
+    expect(bob.texts).toEqual(["Carol live 0", "Carol live 1"]);
+    for (let r = 0; r < 4; r++) await round(net, bob, [alice]);
+    expect(bob.texts).toHaveLength(102);
   });
 });
