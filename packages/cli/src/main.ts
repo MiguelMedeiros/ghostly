@@ -10,7 +10,7 @@ import { childEnv, dropSecretEnv } from "./childEnv";
 import { COMMANDS, idSlot, noMoreThan, numberSlot, positionals, takesText, TEXT_COMMANDS } from "./commands";
 import { callRef } from "./commands/calls";
 import { fileHere, here, inRange,INPUT_BYTES, listAtMost, localStat, noteTerminalRead, readInput, since as sinceOf, STDIN_TOO_BIG, timeout, translate } from "./commands/shared";
-import { ENGINE_METHODS, ENGINE_PARAMS, ENGINE_READS, READ_PARAMS, SECRET_RESULTS, hideSecretFields } from "./engineMethods";
+import { ENGINE_METHODS, ENGINE_PARAMS, ENGINE_READS, READ_PARAMS, SECRET_RESULTS, engineParamsProblem, engineTakesLine, hideSecretFields } from "./engineMethods";
 import { asCliError, CliError, type ErrorCode, EXIT, localFileError, secretFileError, SINGLE_DEVICE } from "./errors";
 import type { GhostlyEvent } from "./events";
 import type { Host } from "./host";
@@ -215,8 +215,9 @@ function chatOrGroup(method: string, params: Record<string, unknown>): boolean {
   // it comes over the group's edges only, and with the groups unstarted the wait ran out with no byte here.
   if (method.startsWith("file.") && typeof params.file === "string" && params.file.startsWith("group-")) return true;
   // And `pin`'s and `forward --to`'s: a group's pin or forwarded copy goes over the same edges (the pin never went,
-  // and a forward's wait could only time out).
-  return method === "chat.pin" || method === "chat.forward";
+  // and a forward's wait could only time out). So does `file send`'s: a group's file is announced over them (its
+  // message never left the device, and the answer, exit 0, said nothing of it).
+  return method === "chat.pin" || method === "chat.forward" || method === "file.send";
 }
 
 /**
@@ -744,7 +745,8 @@ export const SPECIAL: [usage: string, summary: string, options?: Record<string, 
   ["settings get [--show-secret]", "The profile's settings: each key settings set takes with its value in effect (unset: the default)", { "show-secret": o("boolean", "Show credentials too") }],
   ["settings set <key> <json-value> [--force]", "Change one: relays, irohRelays, hyperdhtRelay, iceServers, publicProfiles, online, shareProfile, sendTyping, autoDownloads, serveFiles, daemonPresence, nick, escrowAutoApproveSats, escrowOwnerChat, escrowMainnetBeta. daemonPresence true: contacts see this profile online while a daemon runs it (off by default). hyperdhtRelay is kept for the apps: this CLI's own HyperDHT does not dial through it. <json-value> - (or none, piped) reads it from stdin: a TURN password stays out of ps; pipe it, a terminal is refused", { force: o("boolean", "Set a nick even if it looks like a seed, a key or ecash") }],
   ["engine <method> [json-params | -] [--confirm-real] [--show-secret] [--yes] [--force]", "Any call of the app's engine, with its own parameters (engine --list --verbose names them)", { "confirm-real": o("boolean", "Confirm a Mainnet (real money) spend"), "show-secret": o("boolean", "Print a call's secrets"), yes: o("boolean", "Confirm a call that deletes chats or groups"), force: o("boolean", "Send a text that looks like a secret, or remove a chat (or clear the profile) while a delete for everyone has not reached the contact") }],
-  ["engine --list [--verbose]", "The engine's calls", { verbose: o("boolean", "With what each call takes: { linkId, label }, ? for an optional one") }],
+  // --list names the row, in its usage: no text, so it is no line of the Options.
+  ["engine --list [--verbose]", "The engine's calls", { list: o("boolean", ""), verbose: o("boolean", "With what each call takes: { linkId, label }, ? for an optional one") }],
   ["call pipe [<chat|call>]", "A call's audio on stdin/stdout: raw s16le mono PCM at the call's rate (e.g. with sox or ffmpeg)"],
   ["identity add <provider> [subject] [--signer id] [--field name=value]... [--stdin] [--days n] [--timeout s]", "Make an identity proof (a tool's or a published one finishes with identity complete)", {
     signer: o("string", "Which signer makes the proof (identity providers lists them)"), field: o("list", "A field of the provider's form, name=value"),
@@ -1827,10 +1829,15 @@ async function engineCommand(argv: string[]): Promise<void> {
       throw new CliError("usage", `The parameters must be JSON (an object), not ${kind}`);
     }
   }
+  // What the call takes is the command line's to get right, so it is said here, before the profile opens and before
+  // --yes or --confirm-real is asked: before, `engine switchGroup` asked for --yes (exit 5), and only then said its
+  // parameters were missing (bad_request, exit 1).
+  const problem = engineParamsProblem(method, params as Record<string, unknown> | undefined);
+  if (problem) throw new CliError("usage", engineTakesLine(method, problem), { takes: ENGINE_PARAMS[method] ?? READ_PARAMS[method] });
   const confirmReal = parsed.options["confirm-real"] === true;
   if (confirmReal && params && typeof params === "object") (params as Record<string, unknown>).confirmedReal = true;
   const yes = parsed.options.yes === true;
-  let result = await withSession(g, (s) => s.call("engine.call", { method, params, confirmReal, yes, force: parsed.options.force === true }), { offline: ENGINE_READS.includes(method) });
+  let result = await withSession(g, (s) => s.call("engine.call", { method, params, confirmReal, yes, showSecret, force: parsed.options.force === true }), { offline: ENGINE_READS.includes(method) });
   if (method === "getState" && !showSecret && result && typeof result === "object") {
     const { hideStateSecrets } = await engineApi();
     result = hideStateSecrets(result as Parameters<typeof hideStateSecrets>[0]);
@@ -2170,7 +2177,8 @@ async function callPipeCommand(argv: string[]): Promise<void> {
  * The command's words when the line asks for help (`help <words>`, or `--help`/`--help=true`/`-h` before any `--`), else
  * null. `--help=false` asks for none: the command runs. A `-h` or `--help` that is an option's value, as the parser
  * reads it (`profile set --name --help`, `edit … --text "$NEW"`), asks for none either: it printed the help with exit 0
- * and changed nothing.
+ * and changed nothing. A `help` line takes the global options and its topic's own: any other option, or a global one
+ * with no value or an empty one, is a usage error (thrown).
  */
 function helpAsked(argv: readonly string[]): string[] | null {
   const end = argv.indexOf("--");
@@ -2184,7 +2192,41 @@ function helpAsked(argv: readonly string[]): string[] | null {
       if (!option) rest.push(head[i]);
       else if (option.type !== "boolean" && !head[i].includes("=")) i++;
     }
-    return words(rest);
+    const topic = words(rest);
+    // The rest of the line is parsed as every command's is: a global option with no value (`help -p`) or an unknown
+    // one (`help --jsn chat`) is a usage error, not the whole command list. The topic's own options stay its words:
+    // `help send --wait` is send's help, as `send --wait --help` is, and they name the option an unknown one meant.
+    const own = Object.fromEntries(Object.entries(optionsOf(topic)).filter(([name]) => !Object.hasOwn(GLOBAL_OPTIONS, name)));
+    const ownOption = (word: string) => {
+      if (globalOption(word)) return false;
+      if (/^-[^-]$/.test(word)) return Object.values(own).some((o) => o.short === word[1]);
+      const name = word.startsWith("--") ? word.slice(2).split("=")[0] : undefined;
+      return name !== undefined && (Object.hasOwn(own, name) || (name.startsWith("no-") && own[name.slice(3)]?.type === "boolean"));
+    };
+    // An own option's value is left out with it, taken as is even when it starts with `-` (`help send --reply -p` is
+    // send's help, as `send --reply -p --help` is), as the branch below skips it. A global option keeps its value the
+    // same way, as the topic loop above reads it: `help send -p --wait` is send's help for profile `--wait`.
+    const line: string[] = [];
+    for (let i = 1; i < head.length; i++) {
+      const word = head[i];
+      const global = globalOption(word);
+      if (global) {
+        line.push(word);
+        if (global.type !== "boolean" && !word.includes("=") && i + 1 < head.length) line.push(head[++i]);
+        continue;
+      }
+      if (!ownOption(word)) { line.push(word); continue; }
+      const option = word.startsWith("--") ? own[word.slice(2)] : Object.values(own).find((o) => o.short === word[1]);
+      if (!option || option.type === "boolean") continue;
+      if (option.optionalValue && !(i + 1 < head.length && head[i + 1] !== "" && Number.isFinite(Number(head[i + 1])))) continue;
+      i++;
+    }
+    const { options } = parseArgs(line, own, undefined, { command: "help" });
+    // An empty one (`--profile="$P"`, P unset) too, in the words every command refuses it with (`globals`): help
+    // answered with exit 0.
+    if (options.home === "") ghostlyHome("");
+    if (options.profile === "") currentProfile("", "");
+    return topic;
   }
   const options = optionsOf(words(head));
   for (let i = 0; i < head.length; i++) {
@@ -2198,12 +2240,16 @@ function helpAsked(argv: readonly string[]): string[] | null {
   return null;
 }
 
-/** The options of the command `words` name (its longest command), with the global ones: what takes a value on its line. */
+/**
+ * The options of the command `words` name (its longest command), with the global ones: what takes a value on its line.
+ * Every row with those words counts: `engine --list [--verbose]` is a row of its own beside `engine <method>`, and
+ * `help engine --list --verbose` blamed --list.
+ */
 function optionsOf(words: readonly string[]): Record<string, OptionSpec> {
   for (let n = words.length; n > 0; n--) {
     const asked = words.slice(0, n).join(" ");
-    const row = helpRows().find((r) => commandWords(r.usage).join(" ") === asked);
-    if (row) return { ...GLOBAL_OPTIONS, ...row.options };
+    const rows = helpRows().filter((r) => commandWords(r.usage).join(" ") === asked);
+    if (rows.length) return Object.assign({ ...GLOBAL_OPTIONS }, ...rows.map((row) => row.options));
   }
   return GLOBAL_OPTIONS;
 }

@@ -340,7 +340,7 @@ export interface StoredGroup {
   /** The group's pinned message (WISP 400 § Pinned message): the latest pin; `id` "" once unpinned. */
   pin?: StoredPin;
   /**
-   * My highest reaction number in this group, as a 1:1 chat keeps it (`StoredLink.reactionsLast`; a private group's
+   * My highest reaction number in this group, as a 1:1 chat keeps it (`StoredLink.reactionsLast`; the group's
    * `GroupLight`): the first reaction of a run reads no history for it. Absent on a group from before it was kept: read
    * from the history once, then kept.
    */
@@ -383,9 +383,9 @@ export interface StoredGroup {
    * Where `state.seq` was raised to when `state` was last written whole (`engine/groupRows.ts`), in epoch `e`: the numbers
    * below `n` are this app's to send at, and the group's small row (`GroupLive`) says how far it went. An app from before
    * reads `state` alone and sends from `n` on, above everything said here. A `state.seq` other than `n` is one such an app
-   * wrote since.
+   * wrote since. A community's the same, with `community.seq` under the commit `e` (`community.seqH`).
    */
-  seqReserved?: { e: number; n: number };
+  seqReserved?: { e: number | string; n: number };
   /** A community group (`group-community/1`) I am in: its session state. Mesh groups use `state`. */
   community?: CommunityState;
   /**
@@ -405,13 +405,15 @@ export interface StoredGroup {
 export type { CommunitySeq } from "@ghostly/core";
 
 /**
- * What a message sent or received changes of a private group's state, in a row of its own (settings store,
- * `groupLiveKey`): written alone at each message, while the group's record (its chain, its secrets) is written only when
- * they change (`engine/groupRows.ts`). `top`: the signature of the last commit of the chain it goes with.
+ * What a message sent or received changes of a group's state, in a row of its own (settings store, `groupLiveKey`):
+ * written alone at each message, while the group's record (its chain, its secrets) is written only when they change
+ * (`engine/groupRows.ts`). `top`: the signature of the last commit of the chain it goes with. A community's holds the
+ * frames its messages' rows do not (`CommunityState.store`) too.
  */
 export interface GroupLive {
   top: string;
-  state: Pick<GroupState, "seq" | "seqEpoch" | "seen" | "sent" | "owed" | "alone" | "provisional" | "nicks" | "unsaid">;
+  state: Pick<GroupState, "seq" | "seqEpoch" | "seen" | "sent" | "owed" | "alone" | "provisional" | "nicks" | "unsaid">
+    | Pick<CommunityState, "seq" | "seqH" | "seen" | "nicks" | "store" | "lasting" | "unheard" | "alone" | "unsaid">;
   came?: StoredGroup["came"];
 }
 
@@ -423,7 +425,8 @@ export interface GroupLive {
  * `large`: the members noted in `StoredGroup.large` since the record was written, which the record's are added to.
  * `relayEdits`: the state's (`GroupState.relayEdits`); absent in rows from before it was kept here, whose record holds
  * them. `of`: what the record held of them when the row was written (a hash); a record that holds something else now
- * was written by an app from before since, and counts. Absent in rows from before it.
+ * was written by an app from before since, and counts. Absent in rows from before it. A community's too, for a
+ * reaction, a pin or a quote resolved (its deletions for everyone write its record): always with `of`.
  */
 export interface GroupLight {
   pin?: StoredPin;

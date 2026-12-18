@@ -792,6 +792,26 @@ describe("useP2PGroupCall", () => {
     await waitFor(() => expect(a.result.current.participants[0].speaking).toBe(true));
   });
 
+  it("drops the speaking mark once a voice falls silent, even after the device's clock is set back", async () => {
+    // The mark was held while the wall clock's now minus the last loud read stayed under the hold: set back an hour,
+    // whoever spoke last stayed marked, and the active speaker, for that hour.
+    const contexts = audioContexts();
+    const group = new Group();
+    const a = group.join("aaa");
+    group.join("bbb");
+    await grantAll();
+    await waitFor(() => expect(contexts).toHaveLength(4));
+    for (const c of contexts) c.level = 0.5;
+    await waitFor(() => expect(a.result.current.participants[0].speaking).toBe(true));
+    const wall = Date.now.bind(Date);
+    vi.spyOn(Date, "now").mockImplementation(() => wall() - 3_600_000);
+    for (const c of contexts) c.level = 0;
+    await pastReads();
+    expect(a.result.current.participants[0].speaking).toBe(false);
+    expect(a.result.current.local.speaking).toBe(false);
+    expect(a.result.current.activeSpeaker).toBeNull();
+  });
+
   it("connects to the first seven others by key at most", () => {
     const peers = Array.from({ length: 10 }, (_, i) => ({ key: `k${9 - i}`, name: "", sessionId: "s", mic: true, camera: false, screen: false }));
     expect(meshPeers({ myKey: "k5", peers }).map((p) => p.key)).toEqual(["k0", "k1", "k2", "k3", "k4", "k6", "k7"]);

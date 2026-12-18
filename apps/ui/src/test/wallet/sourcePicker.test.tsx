@@ -859,6 +859,18 @@ describe("the providers' own forms", () => {
       expect(onSubmit).toHaveBeenCalledWith({ mnemonic: phrase, apiKey: "" });
     });
 
+    it("uses bundled Breez access without putting the build key in the form or submission", async () => {
+      vi.stubEnv("VITE_BREEZ_API_KEY", "client-key");
+      try {
+        const { user, onSubmit } = render(BreezForm, "breez", "mainnet");
+        expect(screen.queryByLabelText("Breez API key")).not.toBeInTheDocument();
+        expect(save()).toBeDisabled();
+        await user.click(screen.getByTestId("breez-phrase-written"));
+        await user.click(save());
+        expect(onSubmit).toHaveBeenCalledWith({ mnemonic: shownPhrase("breez-new-phrase"), apiKey: "" });
+      } finally { vi.unstubAllEnvs(); }
+    });
+
     it("needs an API key on Mainnet", async () => {
       const { user, onSubmit } = render(BreezForm, "breez", "mainnet");
       expect(screen.getByText("Mainnet needs one: Breez gives them for free.")).toBeInTheDocument();

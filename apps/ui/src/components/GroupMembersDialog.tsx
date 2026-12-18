@@ -248,7 +248,9 @@ export function GroupMembersDialog({ group, onClose, focusKey, returnFocus }: { 
       </button>
     </div>
     {live.status === "active" && (live.isAdmin || (live.profile === "community" && live.entryLink)) && <GroupLinkPanel group={live} />}
-    <ul ref={list} tabIndex={-1} className="mt-3 max-h-56 space-y-1 overflow-y-auto rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent" data-testid="group-member-list">
+    {/* A private group's 32 members at most scroll with the dialog: in a box of their own, 14rem tall, an admin's rows
+        (Hand over admin, Remove, a hub choice) showed one or two members at a time. A community's (up to 256) keep the box. */}
+    <ul ref={list} tabIndex={-1} className={`mt-3 space-y-1 ${live.profile === "community" ? "max-h-56 overflow-y-auto " : ""}rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent`} data-testid="group-member-list">
       {live.members.map(m => <MemberRow key={m.key} member={m} focused={m.key === focusKey} out={out} viaHub={viaHubs(m)} photo={photoOf(m)} myNick={m.me ? myNick : undefined}
         peerKey={m.me ? undefined : contactKey(m.key)} status={m.me || out ? "" : viaHubs(m) ? t("group.member.viaHub") : edgeLabel(m, now, t, since)}
         tools={!live.isAdmin || m.me ? "" : hubChoice ? "hubs" : "admin"} sameName={sameNamed(live.members).has(m.key)} busy={busy !== null} onHub={setHub} onPromote={setPromoting} onRemove={setRemoving} />)}

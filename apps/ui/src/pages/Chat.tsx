@@ -866,6 +866,15 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   // So also when the block comes from elsewhere: another tab of the extension (one engine), an engine client.
   const blockedOnCall = !!chatLink?.blocked && onCall;
   useEffect(() => { if (blockedOnCall) endCallOfBlocked(); }, [blockedOnCall, endCallOfBlocked]);
+  // And when the chat is deleted elsewhere during the call (another tab of the extension, whose check cannot see this
+  // page's call): its link goes, the engine hangs the call up on its way out (`removeLink`), and the call ends here too
+  // rather than talking on in a chat that is gone. A link not there yet (the chat still opening) is not one gone, nor
+  // one missing from a peer started again under the call (the extension's): its first states have not every chat yet.
+  // So only gone from the state of the same peer that showed it.
+  const linkSeenOn = useRef<number | null>(null);
+  if (chatLinkId) linkSeenOn.current = engine.stateLost;
+  const linkGoneOnCall = linkSeenOn.current === engine.stateLost && !chatLinkId && onCall;
+  useEffect(() => { if (linkGoneOnCall) endCallOfBlocked(); }, [linkGoneOnCall, endCallOfBlocked]);
 
   // What the contact last said on the session wins over a name read out of an older message.
   const contactNick = profileNick !== undefined ? profileNick : peerNick;
@@ -1034,7 +1043,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     <div role="status" data-testid="wake-call" data-state={wakeCall.waking ? "waking" : "gave-up"}
       className="top-notice flex items-center gap-3 rounded-lg border border-border bg-panel-header px-4 py-2 text-sm text-text-primary shadow-xl">
       <span>{fillNames(t(wakeCall.waking ? "calls.waking" : "calls.wakeGaveUp"), { name: shownName })}</span>
-      {wakeCall.waking && <button type="button" onClick={cancelWake} data-testid="wake-call-cancel" className="text-accent hover:text-accent-hover cursor-pointer">{t("common.cancel")}</button>}
+      {wakeCall.waking && <button type="button" onClick={cancelWake} data-testid="wake-call-cancel" className="tap-target text-accent hover:text-accent-hover cursor-pointer">{t("common.cancel")}</button>}
     </div>
   );
   // A call could not use the microphone or camera (refused, or none there), or "Hide my IP from contacts" kept it from
