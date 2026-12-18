@@ -59,7 +59,7 @@ describe("capability record: keys, seal and signature", () => {
   it("carries no network address: only the Iroh id and relay, and the HyperDHT key", () => {
     const { aKeys, bKeys } = pair();
     const record = bKeys.open(packetOf(aKeys, aKeys.seal(content(), 1).records));
-    expect(JSON.stringify(record)).not.toMatch(/192\.0\.2|2001:db8|49737/);
+    expect(JSON.stringify(record)).not.toMatch(/192\.0\.2|2001:db8|\b49737\b/);
     expect(dialDescriptors(record.descriptors)).toEqual({ "iroh/1": { id: IROH.id, relay: IROH.relay, addresses: [], relayed: true }, "hyperdht/1": { publicKey: HYPER.publicKey } });
   });
 

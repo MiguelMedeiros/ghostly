@@ -59,8 +59,9 @@ for (const profile of ["mesh", "community"] as const) {
     expect(await node.react({ linkId: chat, messageId: "ana:0", emoji: "❤️" })).toMatchObject({ error: null });
     expect(line(node)).toMatchObject({ emoji: "❤️", by: "me", message: "ana:0", snippet: "hello 0" });
     await stop();
-    // A private group keeps it in its record's small row (`GroupLight`): its whole record is not written for it.
-    if (profile === "mesh") expect(whole).not.toHaveBeenCalled();
+    // A group keeps it in its record's small row (`GroupLight`), a private group's or a community's: its whole record is
+    // not written for it.
+    expect(whole).not.toHaveBeenCalled();
     whole.mockRestore();
 
     // After a start, the same line, though the newest messages read hold only the 👍.

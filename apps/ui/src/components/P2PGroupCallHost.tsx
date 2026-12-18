@@ -93,8 +93,8 @@ export function P2PGroupCallHost() {
 
 /** What `P2PGroupCallButton` and its call read of `group`, and nothing else of it. */
 function callGroup(group: GroupView): P2PGroupCallGroup {
-  const { id, name, picture, profile, status, myKey, formerNames, p2pCall } = group;
-  return { id, name, picture, profile, status, myKey, formerNames, p2pCall, members: group.members.map(({ key, me, nick }) => ({ key, me, nick })) };
+  const { id, name, picture, profile, status, myKey, formerNames, p2pCall, hubs } = group;
+  return { id, name, picture, profile, status, myKey, formerNames, p2pCall, hubs, members: group.members.map(({ key, me, nick }) => ({ key, me, nick })) };
 }
 
 // Drawn again only when its own group, place or window size changes: not for the toast or another group's call.

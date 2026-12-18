@@ -2866,7 +2866,9 @@ impl SqliteMessageStore {
                     if message_matches_search(&msg, walk.normalized) {
                         walk.matches.push(msg);
                         misses = 0;
-                    } else if walk.max_scan.is_none() {
+                    } else {
+                        // With a `max_scan` too: the rows the index names after the switch count toward it, and a
+                        // word found only far back is not walked to 512 rows a call (the chat list's search).
                         misses += 1;
                         if misses >= FTS_SELECTIVE_CAP {
                             switched_to_fts = true;
@@ -4466,6 +4468,41 @@ mod tests {
         assert_eq!(store.get_card_messages().unwrap().len(), 1);
         assert_eq!(store.get_file_messages("chat-idx").unwrap().len(), 1);
         assert_eq!(store.get_framed_messages("group:ops").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn dense_query_found_only_far_back_switches_to_fts_under_max_scan() {
+        // The chat list's search asks with `max_scan` (512): a word in over 256 rows of the chat, all of them older than
+        // its newest 1,000, is found in one call, not after a walk of 512 rows a call.
+        let mut store = SqliteMessageStore::open_in_memory(SqliteStoreOptions::default()).unwrap();
+        let mut batch = Vec::with_capacity(1_300);
+        for i in 0..1_300 {
+            let text = if i < 300 {
+                format!("farneedle {i}")
+            } else {
+                format!("nothing here {i}")
+            };
+            batch.push(msg("chat-deep", &format!("r_{i:04}"), 1_000 + i, &text));
+        }
+        store.put_messages(&batch).unwrap();
+
+        let page = store
+            .search_messages("farneedle", Some("chat-deep"), None, 1, None, Some(512))
+            .unwrap();
+        assert_eq!(page.messages.len(), 1);
+        assert_eq!(page.messages[0]["id"], "r_0299");
+        // 256 misses, then the first row the index names.
+        assert_eq!(page.scanned, 257);
+        let next = page.next_cursor.expect("older matches are left");
+        assert_eq!(next.id, "r_0299");
+
+        // Within a smaller budget the walk stops at it, and its cursor goes on from there.
+        let short = store
+            .search_messages("farneedle", Some("chat-deep"), None, 1, None, Some(100))
+            .unwrap();
+        assert!(short.messages.is_empty());
+        assert_eq!(short.scanned, 100);
+        assert_eq!(short.next_cursor.unwrap().id, "r_1200");
     }
 
     #[test]
