@@ -583,6 +583,10 @@ describe("real money", () => {
     expect(paymentJson({ ...request, invoice: "lntbs1x" })).toMatchObject({ method: "lightning", methods: ["lightning"] });
     // Paid over Lightning, a request carries the card's mint: that is not a way to pay it in ecash.
     expect(paymentJson({ ...request, invoice: "lntbs1x", mint: "https://mint.test" })).toMatchObject({ method: "lightning", methods: ["lightning"] });
+    // A Lightning-only request (`--rail lightning`, or a received invoice-only one) is stored with no mints: `mints: []`.
+    expect(paymentJson({ ...request, invoice: "lntbs1x", mints: [] })).toMatchObject({ method: "lightning", methods: ["lightning"] });
+    expect(paymentJson({ ...request, invoice: "lntbs1x", mints: [], mint: "https://mint.test" })).toMatchObject({ method: "lightning", methods: ["lightning"] });
+    expect(paymentJson({ ...request, kind: "payment", invoice: "lntbs1x", mints: [] })).toMatchObject({ method: "lightning" });
     // A Fedimint request names no mint: a plain `chat pay-request` pays its invoice, its federation's ecash only through a review.
     expect(paymentJson({ ...request, federations: ["f"], invoice: "lntbs1x" })).toMatchObject({ method: "lightning", methods: ["lightning", "fedimint"] });
     // A payment row is paid one way: it has no list.
