@@ -127,6 +127,21 @@ describe("an open invoice of ours on a device clock ahead of its mint's", () => 
     await wallet.stop();
   });
 
+  it("a test mint's held one from an earlier run, its life ended lately by a clock stepped ahead: kept its life again here, then goes unminted", async () => {
+    const first = setup([TEST_MINT]);
+    expect(await first.wallet.receiveLightning(100, undefined, "testnet")).toMatchObject({ held: true });
+    await first.wallet.stop();
+    vi.setSystemTime(Date.now() + 2 * HOUR);
+    const { wallet } = setup([TEST_MINT]);
+    await wallet.checkQuotes();
+    expect(rows("quotes")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(HOUR + 2 * 60_000);
+    await wallet.checkQuotes();
+    expect(rows("quotes")).toEqual([]);
+    expect(mint.mintProofsBolt11).not.toHaveBeenCalled();
+    await wallet.stop();
+  });
+
   it("still counts as open when its wallet is about to be removed", () => {
     const now = REAL + 2 * HOUR;
     const quote: StoredQuote = { quote: "q1", mint: MINT, amount: 100, invoice: INVOICE, createdAt: now - 60_000, expiresAt: REAL + HOUR };
