@@ -301,6 +301,7 @@ export interface ChatFilesHost {
   /**
    * The monotonic clock the files are paced by (`FilePace`): a chunk's round trip to its confirm. Not the wall clock: the
    * device clock set back an hour mid-upload read a round trip of 1 ms, and a 1 Gbit/s upload went at a ninth of its rate.
+   * A file arriving counts its quiet time on it too (`idleFor`, `armNudge`).
    */
   elapsed?(): number;
   /**
@@ -797,7 +798,7 @@ export class ChatFiles {
     const incoming = entry.in!;
     entry.record.idleMs = undefined;
     incoming.quietState = entry.record.state;
-    incoming.quietFrom = this.idleCounts ? this.now() : undefined;
+    incoming.quietFrom = this.idleCounts ? this.elapsed() : undefined;
   }
 
   /** Whether an incoming file's idle time counts now: while a session is open and what arrives is not held. */
@@ -811,13 +812,15 @@ export class ChatFiles {
   holdIncoming(held: boolean): void {
     if (this.incomingHeld === held) return;
     this.incomingHeld = held;
-    const now = this.now();
+    const now = this.elapsed();
     for (const entry of this.unended) if (entry.in) this.foldIdle(entry, now);
   }
 
   /**
    * How long an incoming file went with no byte and no change of state while a session was open: what its record kept,
-   * and this session's stretch. Time with no session (closed, the app gone, either side away) does not count.
+   * and this session's stretch. Time with no session (closed, the app gone, either side away) does not count. The
+   * stretch counts on the monotonic clock (`elapsed`): a device clock set a week ahead while it waited for its next
+   * byte ended it "The offer expired" and dropped its part.
    */
   private idleFor(entry: Entry, now: number): number {
     const from = entry.in!.quietFrom;
@@ -869,7 +872,7 @@ export class ChatFiles {
     void this.sayRoom();
     for (const id of this.unsaid) if (this.send({ t: "pf-abort", id })) this.unsaid.delete(id);
     // The idle time of what arrives counts again from now: none while no session was open (WISP 501 § Consent).
-    const now = this.now();
+    const now = this.elapsed();
     for (const entry of this.unended) if (entry.in) { entry.record.idleMs = this.idleFor(entry, now) || undefined; entry.in.quietFrom = this.idleCounts ? now : undefined; entry.in.quietState = entry.record.state; }
     clearInterval(this.sweeper);
     this.sweeper = setInterval(() => this.sweep(), FILE_LIMITS.sweepEveryMs);
@@ -902,7 +905,7 @@ export class ChatFiles {
     this.host.uplink?.leave(this);
     clearInterval(this.sweeper);
     this.sweeper = undefined;
-    const now = this.now();
+    const now = this.elapsed();
     // One that ended has no timer left and nothing in flight (`end`).
     for (const entry of [...this.unended]) {
       if (entry.out) { entry.out.generation++; clearTimeout(entry.out.timer); clearTimeout(entry.out.wake); entry.out.next = entry.record.confirmed; entry.out.block = undefined; }
@@ -929,7 +932,7 @@ export class ChatFiles {
    * paused there or here, or with no session, it waits as long as it takes (WISP 501 § Consent).
    */
   sweep(): void {
-    const now = this.now();
+    const now = this.now(), elapsed = this.elapsed();
     let freed = false;
     // Only the files not ended: walking every one the chat kept cost each session opened 5 ms at 100,000 files.
     for (const entry of [...this.unended]) {
@@ -938,9 +941,9 @@ export class ChatFiles {
         const incoming = entry.in!;
         // Ended only while a session carries it there (`pf-refuse`); its idle time counts only then anyway.
         if (!this.attached || incoming.verifying || incoming.starting) continue;
-        if (this.idleFor(entry, now) < FILE_LIMITS.offerTtlMs) {
+        if (this.idleFor(entry, elapsed) < FILE_LIMITS.offerTtlMs) {
           // A stall so far is kept with its record, so a restart (the app closed with no goodbye) loses at most a sweep's worth.
-          if (incoming.quietFrom !== undefined && now - incoming.quietFrom >= FILE_LIMITS.stallMs) { this.foldIdle(entry, now); this.changed(entry); }
+          if (incoming.quietFrom !== undefined && elapsed - incoming.quietFrom >= FILE_LIMITS.stallMs) { this.foldIdle(entry, elapsed); this.changed(entry); }
           continue;
         }
         void this.discardStored(entry);
@@ -1275,7 +1278,7 @@ export class ChatFiles {
       entry.in!.gapAt = undefined;
       this.changed(entry);
       this.send({ t: "pf-accept", id: entry.record.id, offset: entry.in!.written });
-      entry.in!.heardAt = this.now();
+      entry.in!.heardAt = this.elapsed();
       this.armNudge(entry);
     }, (error) => {
       incoming.starting = false;
@@ -1416,7 +1419,7 @@ export class ChatFiles {
   private onData(entry: Entry, frame: Record<string, unknown>): void {
     const { record } = entry, incoming = entry.in!;
     if (record.state !== "active" || !incoming.target) return;
-    incoming.heardAt = this.now();
+    incoming.heardAt = this.elapsed();
     const { offset, data } = frame;
     // The bytes themselves when they came as a binary message (files/4), base64url text in a `pf-data` frame.
     const binary = data instanceof Uint8Array;
@@ -1491,9 +1494,9 @@ export class ChatFiles {
     const incoming = entry.in!;
     clearTimeout(incoming.timer);
     if (!this.attached || entry.record.state !== "active") return;
-    incoming.heardAt ??= this.now();
+    incoming.heardAt ??= this.elapsed();
     incoming.timer = setTimeout(() => {
-      const quiet = this.now() - (incoming.heardAt ?? 0);
+      const quiet = this.elapsed() - (incoming.heardAt ?? 0);
       if (quiet < FILE_LIMITS.idleMs) this.armNudge(entry, FILE_LIMITS.idleMs - quiet);
       else void this.askAgain(entry);
     }, delay);
@@ -1508,7 +1511,7 @@ export class ChatFiles {
     if (!this.attached || record.state !== "active" || incoming.verifying) return;
     incoming.gapAt = undefined;
     this.send({ t: "pf-accept", id: record.id, offset: incoming.written });
-    incoming.heardAt = this.now();
+    incoming.heardAt = this.elapsed();
     this.armNudge(entry);
   }
 
