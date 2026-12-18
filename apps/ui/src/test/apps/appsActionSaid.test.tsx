@@ -144,6 +144,22 @@ describe("the Apps page says what an action did", () => {
     expect(screen.getByTestId("toast-text").textContent).toBe(`${isolate("Chess")} installed.`);
   });
 
+  it("Update on a store's listing of a newer version: the page says the app was updated to it, not installed", async () => {
+    let apps = [installed()];
+    const preview: AppPreview = { digest: DIGEST, ref: REF, publisher: KEY, fingerprint: "yz7m oxuc bd4u 8aqt", from: URL_, icon: null, install: "update", asks: [],
+      run: { status: "ok" }, listedBy: [], unknownPublisher: false, stage: `${DIGEST}\nscreen`,
+      manifest: { ghostlyApp: 1, publisher: KEY, name: "chess", version: "1.3.0", sequence: 8, kind: "mini-app", title: "Chess", tagline: "Play chess",
+        entry: "index.html", permissions: ["chat"], runtime: { host: ">=1.2", clients: ["web", "desktop"] }, license: "MIT", files: [] } };
+    fakeEngine.on("appList", () => apps)
+      .on("appStoreList", () => [store({ apps: [{ ref: REF, sequence: 8, digest: DIGEST, urls: [URL_], title: "Chess", tagline: "Play chess" }] })])
+      .on("appPreview", () => preview).on("appInstall", () => { apps = [installed({ version: "1.3.0", sequence: 8 })]; return apps[0]!; });
+    const { user } = renderApp(<Apps />, { route: "/apps" });
+    await user.click(within(await screen.findByTestId("app-store")).getByTestId("app-listing-update"));
+    await user.click(await screen.findByTestId("app-install-confirm"));
+    await waitFor(() => expect(within(screen.getByTestId("installed-app")).getByTestId("installed-app-open")).toHaveFocus());
+    expect(screen.getByTestId("toast-text").textContent).toBe(`${isolate("Chess")} updated to ⁦1.3.0⁩.`);
+  });
+
   it("Update says the new version only once the screen has the focus, not while the list is still being read again", async () => {
     let apps = [installed({ pending: { sequence: 8, version: "1.3.0", added: [] } })];
     let release = () => {};
