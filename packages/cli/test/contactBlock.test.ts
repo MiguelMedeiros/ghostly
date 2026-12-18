@@ -26,7 +26,7 @@ function fake() {
       settings.blockedContacts = blocked ? [...list, peerPubKeyZ32] : list;
     }),
   };
-  const ctx = { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode: "daemon", version: "test" } as unknown as ApiContext;
+  const ctx = { runtime: { server: { node }, paths: { name: "default" } }, calls: { endBlocked: vi.fn() }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode: "daemon", version: "test" } as unknown as ApiContext;
   return { ctx, node, links };
 }
 

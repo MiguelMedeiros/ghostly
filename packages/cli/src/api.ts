@@ -1150,6 +1150,8 @@ const METHODS: Record<string, Method> = {
     const link = chatOf(ctx, params);
     if (!link.peerPubKeyZ32) throw new CliError("refused", "Nobody joined this chat yet: there is no contact to block");
     await node(ctx).setContactBlocked({ peerPubKeyZ32: link.peerPubKeyZ32, blocked: true });
+    // Their hang-up is not heard any more, so a call with them ends here, as `engine setContactBlocked` ends it.
+    await ctx.calls.endBlocked();
     return blockedJson(ctx, link.peerPubKeyZ32);
   },
   async "contact.blocked"(ctx) {
