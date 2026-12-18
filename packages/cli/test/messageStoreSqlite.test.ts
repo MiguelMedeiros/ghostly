@@ -453,6 +453,26 @@ describe("SqliteMessageStore trigram FTS5 substring search and ChatTextSearch / 
     expect(await new ChatTextSearch(port).found(["n"], "ab")).toEqual(["n"]);
   });
 
+  it("finds a word common in a chat only far back in one store call of the chat list's search, not 512 rows a call", async () => {
+    // Over 256 rows hold it, all older than the chat's newest 3,000: the walk under `maxScan` goes to the index after
+    // 256 misses, as it does without one.
+    const store = await openStore(join(tempDir(), "deep.db"));
+    store.putMessages(Array.from({ length: 3_300 }, (_, i) =>
+      makeMsg({ linkId: "deep", id: `r_${String(i).padStart(4, "0")}`, timestamp: 1_000 + i, text: i < 300 ? `farneedle ${i}` : `nothing here ${i}` })));
+    const calls: (number | undefined)[] = [];
+    const port = {
+      searchMessages: async (query: string, options: Parameters<SqliteMessageStore["searchMessages"]>[1]) => {
+        calls.push(options.maxScan);
+        return store.searchMessages(query, options);
+      },
+    };
+    expect(await new ChatTextSearch(port).found(["deep"], "farneedle")).toEqual(["deep"]);
+    expect(calls).toEqual([512]);
+    // The budget still holds: under 256 rows, nothing is found and the cursor goes on from the last row looked at.
+    const short = store.searchMessages("farneedle", { linkId: "deep", limit: 1, maxScan: 100 });
+    expect(short).toEqual({ messages: [], nextCursor: { linkId: "deep", timestamp: 4_200, id: "r_3200" } });
+  });
+
   it("finds my group message in join words, which the group page shows as mine (its joined line is the event row)", async () => {
     const dir = tempDir();
     const unsealed = await openStore(join(dir, "unsealed.db"));

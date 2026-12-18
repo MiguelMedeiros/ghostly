@@ -4451,6 +4451,10 @@ describe("a pull request with a review running (Review: in progress)", () => {
     expect(reviewHold([given("Looks fine so far", "COMMENTED")], sha, start + 60_000)).toBeNull();
     expect(reviewHold([given("", "CHANGES_REQUESTED", start, sha, "NONE")], sha, start + 60_000)).toBeNull();
     expect(reviewHold([{ ...given("Review: changes needed", "PENDING"), submitted_at: undefined }], sha, start + 60_000)).toBeNull();
+    // One a maintainer dismissed says nothing, whatever its body says.
+    expect(reviewHold([given("Review: changes needed", "DISMISSED")], sha, start + 60_000)).toBeNull();
+    expect(reviewHold([given("Review: in progress", "DISMISSED")], sha, start + 60_000)).toBeNull();
+    expect(reviewHold([given("", "CHANGES_REQUESTED"), given("Review: approved", "DISMISSED", start + 60_000)], sha, start + 2 * 60_000)).toEqual(held);
   });
 
   it("never lands one with changes needed in a GitHub review on its head; it lands after a later approved", async () => {
@@ -4463,6 +4467,31 @@ describe("a pull request with a review running (Review: in progress)", () => {
     review(repo, 11, "Review: approved (head `h11`)", start + 2 * REVIEW_HOLD);
     await repo.run({ now: start + 2 * REVIEW_HOLD + 60_000 });
     expect(repo.landed).toEqual(["#11"]);
+  });
+
+  it("counts no verdict from a GitHub review a maintainer dismissed, whatever its body says; a live one still counts by its body", async () => {
+    const given = (state: string, body: string) => ({ id: id++, body, state, commit_id: "h11", submitted_at: new Date(start + 10 * 60_000).toISOString(), author_association: "OWNER" });
+    const asked = "Waiting: a reviewer asked for changes on its head";
+    const cases: [string, string[], ReturnType<typeof given>, boolean][] = [
+      // A dismissed approval does not end a changes-needed hold, with a `Review:` line or without one.
+      ["dismissed approval with a Review: line", ["Review: changes needed (head h11)"], given("DISMISSED", "Review: approved (head h11)"), false],
+      ["dismissed approval with no body", ["Review: changes needed (head h11)"], given("DISMISSED", ""), false],
+      // A dismissed request for changes holds nothing, with a `Review:` line or without one.
+      ["dismissed changes needed with a Review: line", [], given("DISMISSED", "Review: changes needed (head h11)"), true],
+      ["dismissed changes requested with no body", [], given("DISMISSED", ""), true],
+      // A live review still counts by its body first.
+      ["live review approving by its Review: line", ["Review: changes needed (head h11)"], given("COMMENTED", "Review: approved (head h11)"), true],
+      ["live review asking changes by its Review: line", [], given("COMMENTED", "Review: changes needed (head h11)"), false],
+    ];
+    for (const [name, comments, gr, lands] of cases) {
+      const repo = fakeRepo();
+      repo.add(11);
+      for (const body of comments) review(repo, 11, body);
+      repo.reviews.set(11, [gr]);
+      await repo.run({ now: start + 30 * 60_000 });
+      expect(repo.landed, name).toEqual(lands ? ["#11"] : []);
+      if (!lands) expect(said(repo, 11), name).toMatch(asked);
+    }
   });
 
   // GitHub ran the `*/15` schedule every 5 to 26 hours from 2026-12-01: a verdict waits for whatever starts the next run.

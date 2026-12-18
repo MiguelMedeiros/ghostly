@@ -20,7 +20,7 @@ function fake() {
 }
 
 const DOMAIN = "Domain takes a subject, its domain (example.com): ghostly identity add domain <subject>";
-const SSH = "SSH key takes a subject, its public key (ssh-ed25519 AAAA… (or SHA256:…)): ghostly identity add ssh <subject>";
+const SSH = "SSH key takes a subject, its public key (ssh-ed25519 AAAA…, or SHA256:…): ghostly identity add ssh <subject>";
 
 describe("identity add with no subject for a proof made in two steps", () => {
   it("the socket's identity.add refuses it as a usage error, before the engine is asked", async () => {

@@ -13,7 +13,7 @@ import type { FileInfo } from "../src/files";
  * Timers (`setTimeout`) run on the same clock. `said` is every confirm the receiver sent, and when; `lastDataAt` when
  * the file's last bytes reached it.
  */
-async function slowUplink(options: { size: number; upBytesPerMs: number; delayMs: number | ((now: number) => number); sayEveryMs: number; jitterMs?: number }) {
+async function slowUplink(options: { size: number; upBytesPerMs: number; delayMs: number | ((now: number) => number); sayEveryMs: number; jitterMs?: number; clockBack?: { at: number; ms: number } }) {
   let now = 0, upFree = 0, toB = 0, toA = 0, seed = 1, lastDataAt = -1;
   const random = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 32; };
   const delay = () => (typeof options.delayMs === "number" ? options.delayMs : options.delayMs(now)) + (options.jitterMs ? random() * options.jitterMs : 0);
@@ -47,7 +47,8 @@ async function slowUplink(options: { size: number; upBytesPerMs: number; delayMs
     openTarget: async () => ({ offset: 0, append: async () => {}, flush: async () => {}, verify: async () => true, discard: async () => {} }),
     openSource: async () => ({ read: async (offset, length) => new Uint8Array(Math.min(length, options.size - offset)), digest: async () => "A".repeat(43) }),
     changed: (record) => { records.set(`${record.direction}:${record.id}`, record); },
-    now: () => now,
+    now: () => (name === "a" && options.clockBack && now >= options.clockBack.at ? now - options.clockBack.ms : now),
+    elapsed: () => now,
     batchConfirms: true,
   });
   const a = new ChatFiles(host("a")), b = new ChatFiles(host("b"));
@@ -146,6 +147,17 @@ describe("a file sent over a slow uplink", () => {
     // What the sender says meanwhile still takes about the path's own time (30 to 230 ms), and a trial's queue at most.
     const worst = Math.max(...latencies.map((l) => l.ms));
     expect(worst, `texts took up to ${Math.round(worst)} ms`).toBeLessThan(230 + FILE_LIMITS.trialQueueMs);
+  }, 60_000);
+
+  it("keeps its rate when the sender's device clock is set back an hour mid-transfer", async () => {
+    // 1 Gbit/s, 50 ms each way, the wall clock set back an hour 3 s in. Paced by it, the chunks in flight read a round
+    // trip of 1 ms, so every one after it read as 100 ms of queue: 1.1 MiB/s for the next 5 s, where the path carries
+    // 9.7, and the 120 MiB took 22 s instead of 13.
+    const size = 120 * 1024 * 1024;
+    const { confirmed, seconds } = await slowUplink({ size, upBytesPerMs: 125_000, delayMs: 50, sayEveryMs: 60_000, clockBack: { at: 3_000, ms: 3_600_000 } });
+    const perRoundTrip = FILE_LIMITS.windowBytes / 0.1, after = rate(confirmed, 3_000, 8_000);
+    expect(after, `${(after / 2 ** 20).toFixed(2)} MiB/s`).toBeGreaterThan(perRoundTrip * 0.8);
+    expect(seconds).toBeLessThan(size / perRoundTrip / 0.8);
   }, 60_000);
 
   it("keeps a full window on a fast link with a long round trip", async () => {

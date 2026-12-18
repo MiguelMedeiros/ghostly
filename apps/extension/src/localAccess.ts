@@ -108,9 +108,19 @@ export function withLocalAccess(pattern: string, origin: string, task: () => Pro
   });
 }
 
-/** The last app of this page's profile at `origin` went (`removeService`): off its list (localAllowList.ts), and its host's pattern, if nothing else is there. */
+/**
+ * The last app of this page's profile at `origin` went (`removeService`): off its list (localAllowList.ts), and its host's
+ * pattern, if nothing else is there. Under the lock a share allows and adds its app in, and only while none of the
+ * profile's apps is at `origin` then: a share in another tab at the same address, between the remove and this, found it
+ * still allowed, and its app would be refused to every contact. A profile that could not be read keeps it.
+ */
 export async function forgetLocalAccess(origin: string): Promise<void> {
-  await disallowLocalOrigin(pageNamespace(), origin);
+  const ns = pageNamespace();
+  await locked(async () => {
+    const shared = await sharedTargets(databaseFor(ns)).catch(() => null);
+    if (!shared || shared.some((target) => { try { return parseLocalTarget(target).origin === origin; } catch { return false; } })) return;
+    await disallowLocalOrigin(ns, origin);
+  });
   await release([localAccessPattern(origin)]);
 }
 

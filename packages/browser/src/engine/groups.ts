@@ -1,5 +1,5 @@
 import {
-  GroupSession, GROUP_EDIT_FRAME, GROUP_PIN_FRAME, GROUP_REACTION_FRAME, GROUP_REACTED_FRAME, GROUP_TYPING_FRAME, readReaction, MAX_GROUP_CHAIN, parseGroupCommit, GROUP_MEMBER_CAP, LEGACY_GROUP_MEMBERS, GROUP_VERSION_LARGE, GROUP_VERSION_HUBS, GROUP_VERSION_SIGNALS, GROUP_SIGNAL_FRAME, GROUP_READ_NOTE, KNOCK_TTL_MS, MEMBER_KEY, PIN_LIMITS, ReactionWindow, createIdentity, decodeGroupEntryLink, encodeGroupEntryLink, identityFromSeedB64,
+  sinceRepeat, GroupSession, GROUP_EDIT_FRAME, GROUP_PIN_FRAME, GROUP_REACTION_FRAME, GROUP_REACTED_FRAME, GROUP_TYPING_FRAME, readReaction, MAX_GROUP_CHAIN, parseGroupCommit, GROUP_MEMBER_CAP, LEGACY_GROUP_MEMBERS, GROUP_VERSION_LARGE, GROUP_VERSION_HUBS, GROUP_VERSION_SIGNALS, GROUP_SIGNAL_FRAME, GROUP_READ_NOTE, KNOCK_TTL_MS, MEMBER_KEY, PIN_LIMITS, ReactionWindow, createIdentity, decodeGroupEntryLink, encodeGroupEntryLink, identityFromSeedB64,
   EXPECT_PEER_MS, presenceSeenAt, groupName, knockIdentity, knockRecords, mentionsMember, pinIsNewer, readPin, receivedTimestamp, mergeKnocks, readKnocks, rosterAdmin, rosterHas, verifyCommitSignature, decodeCommunityLink, commitHash,
   CatchUpAnswers, GROUP_ADMIN_OFF_ERROR, GROUP_CALL_P2P_FRAME, GROUP_LIMITS, frameBytes, meshMessageRef, type GroupMessageFrame,
   GROUP_HAVE_FRAME, GROUP_VERSION_FILES, GROUP_WANT_FRAME, GROUP_WANT_NO_FRAME, type GroupFileMeta,
@@ -249,7 +249,7 @@ export class FramesTaken {
 /** Where groups and their history are kept: the engine's database, or a test's memory. */
 export interface GroupStore {
   getGroups(): Promise<StoredGroup[]>;
-  /** `live`: a private group's small row too, in the same write (`null` deletes it); only with `putGroupLive`. */
+  /** `live`: a group's small row too, private or community, in the same write (`null` deletes it); only with `putGroupLive`. */
   putGroup(group: StoredGroup, live?: GroupLive | null): Promise<void>;
   deleteGroup(groupId: string): Promise<void>;
   getMessages(linkId: string): Promise<StoredMessage[]>;
@@ -265,13 +265,13 @@ export interface GroupStore {
   /** Bounded newest-back summary read (`lastMessage`, `lastPeerMessage`, `lastMentionMessage`) for boot and `unmark`. */
   getMessageSummary?(linkId: string, options?: MessageSummaryOptions): Promise<ChatMessageSummary>;
   /**
-   * The private groups' small rows (`engine/groupRows.ts`): what a message changes is written there alone. A store
+   * The groups' small rows, private and community (`engine/groupRows.ts`): what a message changes is written there alone. A store
    * without them writes the whole record at every save, as before.
    */
   getGroupLive?(): Promise<Map<string, GroupLive>>;
   putGroupLive?(groupId: string, live: GroupLive): Promise<void>;
   /**
-   * A private group's pin and deletions for everyone, while its record is behind on them (`GroupLight`); `putGroup` with
+   * A group's pin and deletions for everyone (a community's pin and reactions), while its record is behind on them (`GroupLight`); `putGroup` with
    * a small row deletes it. A store without them writes the whole record for each, as before.
    */
   getGroupLight?(): Promise<Map<string, GroupLight>>;
@@ -1197,14 +1197,14 @@ export class Groups {
   /** Files and voice messages in every group, private or community (WISP 503 · Group Files). */
   readonly files?: GroupFileDesk;
 
-  /** Where private groups are written: a message writes the group's small row, a commit its record too (`GroupRows`). */
+  /** Where groups are written, private or community: a message writes the group's small row, a commit its record too (`GroupRows`). */
   private readonly rows: GroupRows;
   private readonly store: GroupStore;
 
   constructor(private readonly host: GroupsHost, store: GroupStore = db, private readonly timings: EntryTimings = ENTRY_TIMINGS, communityTimings: CommunityTimings = COMMUNITY_TIMINGS, random?: () => number, hubTimings: MeshHubTimings = MESH_HUB_TIMINGS) {
     this.rows = new GroupRows(store);
     this.store = this.rows.store;
-    this.communities = new Communities(host, store, communityTimings, random);
+    this.communities = new Communities(host, this.store, communityTimings, random);
     this.hubs = new MeshHubs(host, { stored: id => this.stored.get(id), save: group => { if (this.stored.get(group.id) === group) void this.store.putGroup(group).catch(() => {}); } }, hubTimings);
     this.typings = new GroupTypings(host);
     this.meshCalls = new GroupMeshCalls(host, () => this.now());
@@ -2637,7 +2637,8 @@ export class Groups {
         // With every entry session taken, a knock read now could open nothing: its requests go to the edges. A group with
         // no room reads them all the same, to tell a knocking joiner so (`group-full`).
         const busy = (pending?.size ?? 0) >= MAX_PENDING_ENTRIES;
-        const since = now - (this.lastPoll.get(group.id) ?? 0);
+        // A read dated after now was taken before the clock went back: long ago (`sinceRepeat`), not a wait of the step.
+        const since = sinceRepeat(this.lastPoll.get(group.id) ?? 0, now);
         if (busy) continue;
         // A read the relays' budget held back is no reading: none while the hold lasts, and one as soon as it ends.
         const held = this.knocksHeldUntil.get(group.id);
@@ -2645,8 +2646,9 @@ export class Groups {
         if (now >= (this.warmUntil.get(group.id) ?? 0)) { if (since >= this.timings.pollMs || held !== undefined) quiet.push(group.id); }
         else if (since >= this.timings.warmPollMs || held !== undefined) await this.pollKnocks(group, session, now);
       }
-      if (quiet.length && now - this.lastQuietPoll >= this.timings.pollMs) {
-        const groupId = quiet.reduce((a, b) => (this.lastPoll.get(b) ?? 0) < (this.lastPoll.get(a) ?? 0) ? b : a);
+      if (quiet.length && sinceRepeat(this.lastQuietPoll, now) >= this.timings.pollMs) {
+        const ago = (id: string) => sinceRepeat(this.lastPoll.get(id) ?? 0, now);
+        const groupId = quiet.reduce((a, b) => ago(b) > ago(a) ? b : a);
         const group = this.stored.get(groupId), session = this.sessions.get(groupId);
         if (group?.entry && !group.left && session?.isAdmin) {
           this.lastQuietPoll = now;
@@ -3686,7 +3688,7 @@ export class Groups {
     const now = this.now(), down = this.downSince.get(groupId);
     const since = down?.get(key);
     down?.set(key, 0);
-    if (!since || now - since < HERE_AFTER_MS || now - (this.hereHeard.get(groupId)?.get(key) ?? -Infinity) < HERE_AFTER_MS) return;
+    if (!since || now - since < HERE_AFTER_MS || sinceRepeat(this.hereHeard.get(groupId)?.get(key) ?? -Infinity, now) < HERE_AFTER_MS) return;
     const edges = this.host.edges(groupId);
     for (const other of session.others) {
       const edge = edges.get(other);
@@ -3702,11 +3704,11 @@ export class Groups {
     let heard = this.hereHeard.get(groupId);
     if (!heard) this.hereHeard.set(groupId, (heard = new Map()));
     const now = this.now();
-    if (now - (heard.get(key) ?? -Infinity) < EXPECT_AGAIN_MS) return;
+    if (sinceRepeat(heard.get(key) ?? -Infinity, now) < EXPECT_AGAIN_MS) return;
     heard.set(key, now);
     const edge = this.host.edges(groupId).get(key);
     if (!edge || this.host.linkReady(edge)) return;
-    const acted = (this.hereActed.get(groupId) ?? []).filter(at => now - at < 60_000);
+    const acted = (this.hereActed.get(groupId) ?? []).filter(at => sinceRepeat(at, now) < 60_000);
     if (acted.length >= HERE_PER_MINUTE) return;
     this.hereActed.set(groupId, [...acted, now]);
     this.host.expectPeer?.(edge);
@@ -3735,7 +3737,7 @@ export class Groups {
       if (key === via) continue;
       // Asked lately of a member still connected (this one included): its answer is on the way.
       const prior = asked.get(key);
-      if (prior && up(prior.via) && now - prior.at < MESH_GOSSIP_MS) continue;
+      if (prior && up(prior.via) && sinceRepeat(prior.at, now) < MESH_GOSSIP_MS) continue;
       asked.set(key, { via, at: now });
       out.push(key);
     }
@@ -3765,7 +3767,7 @@ export class Groups {
     const edge = this.host.edges(groupId).get(via);
     if (!edge || !this.host.linkReady(edge)) return false;
     if ((this.host.linkWaiting?.(edge) ?? 0) > 0) return true;
-    return now - at < MESH_SYNC_HOLD_MAX_MS && now - Math.max(at, this.lastHanded.get(groupId)?.get(via) ?? 0) < MESH_SYNC_HOLD_MS;
+    return now - at < MESH_SYNC_HOLD_MAX_MS && sinceRepeat(Math.max(at, this.lastHanded.get(groupId)?.get(via) ?? 0), now) < MESH_SYNC_HOLD_MS;
   }
 
   /**
@@ -3833,7 +3835,7 @@ export class Groups {
     for (const [key, mark] of lacking) {
       if (key === via || !up(key) || !session.mayHold(via, key)) continue;
       const prior = asked.get(key);
-      if (prior && prior.via !== via && up(prior.via) && now - prior.at < MESH_GOSSIP_MS && session.mayHold(prior.via, key)) continue;
+      if (prior && prior.via !== via && up(prior.via) && sinceRepeat(prior.at, now) < MESH_GOSSIP_MS && session.mayHold(prior.via, key)) continue;
       let entry = tried.get(key);
       if (!entry || entry.mark !== mark) tried.set(key, (entry = { mark, of: new Set(), noticed: entry?.noticed, last: entry?.last }));
       if (entry.of.has(via)) continue;
@@ -3886,7 +3888,7 @@ export class Groups {
     let changed = false;
     for (const [key, mark] of lacking) {
       const entry = tried.get(key);
-      if (!entry || entry.mark !== mark || entry.at === undefined || now - entry.at < MESH_GAP_AGAIN_MS) continue;
+      if (!entry || entry.mark !== mark || entry.at === undefined || sinceRepeat(entry.at, now) < MESH_GAP_AGAIN_MS) continue;
       // A member let in since those epochs is not asked (`gapsOf`): it holds none of them.
       if (!connected.includes(key) || !connected.every(member => entry.of.has(member) || !session.mayHold(member, key))) continue;
       let gone = this.gapsGone.get(groupId);
@@ -3909,7 +3911,7 @@ export class Groups {
    * nothing on waits for the gossip turn, as before.
    */
   private gapsAgain(groupId: string, session: GroupSession, now: number, connected: readonly string[]): void {
-    if (now - (this.gapsLooked.get(groupId) ?? -Infinity) < MESH_GAP_AGAIN_MS / 2) return;
+    if (sinceRepeat(this.gapsLooked.get(groupId) ?? -Infinity, now) < MESH_GAP_AGAIN_MS / 2) return;
     this.gapsLooked.set(groupId, now);
     const lacking = session.lacking();
     let tried = this.gapsAsked.get(groupId);
@@ -3926,15 +3928,20 @@ export class Groups {
       if (!up(key)) continue;
       // The author handed on some of what I asked it for (one of a burst past its pace, kept, `GroupState.owed`): it
       // holds the rest, and is asked again, a pace's worth at a time.
-      if (own && now - own.at >= MESH_GAP_AGAIN_MS && session.filledSince(key, own.asked)) {
+      if (own && sinceRepeat(own.at, now) >= MESH_GAP_AGAIN_MS && session.filledSince(key, own.asked)) {
         entry.of.add(key);
         entry.at = now;
         entry.own = { at: now, asked: session.missOf(key) };
         try { this.host.sendOnLink(edges.get(key)!, session.syncFrame([], key)); } catch { /* it closed: the gossip turn asks it */ }
         continue;
       }
-      if (!last) { if (now - (entry.noticed ?? now) >= MESH_GAP_AGAIN_MS) fresh.set(key, mark); continue; }
-      if (now - last.at < MESH_GAP_AGAIN_MS || !up(last.via)) continue;
+      if (!last) {
+        // Noticed before the clock went back (dated after now): noticed now, so it waits `MESH_GAP_AGAIN_MS`, not the step.
+        if ((entry.noticed ?? now) > now) entry.noticed = now;
+        if (now - (entry.noticed ?? now) >= MESH_GAP_AGAIN_MS) fresh.set(key, mark);
+        continue;
+      }
+      if (sinceRepeat(last.at, now) < MESH_GAP_AGAIN_MS || !up(last.via)) continue;
       if (!session.filledSince(key, last.asked)) continue;
       // What is left is of epochs it was not in (it was let in since): another member is asked now.
       if (session.mayHold(last.via, key)) again.set(last.via, [...(again.get(last.via) ?? []), key]); else fresh.set(key, mark);
@@ -3971,7 +3978,7 @@ export class Groups {
    */
   private meshTick(now: number): void {
     this.tickNow = now;
-    const reconcile = now - this.lastReconcile >= RECONCILE_MS;
+    const reconcile = sinceRepeat(this.lastReconcile, now) >= RECONCILE_MS;
     if (reconcile) this.lastReconcile = now;
     for (const [groupId, session] of this.sessions) {
       if (session.status !== "active" || this.stored.get(groupId)?.left) continue;
@@ -3998,7 +4005,7 @@ export class Groups {
       const connected = session.others.filter(key => !down.includes(key) && told?.has(key));
       const away = session.others.filter(key => !connected.includes(key));
       this.gapsAgain(groupId, session, now, connected);
-      if (now - (this.lastGossip.get(groupId) ?? -Infinity) < MESH_GOSSIP_MS) continue;
+      if (sinceRepeat(this.lastGossip.get(groupId) ?? -Infinity, now) < MESH_GOSSIP_MS) continue;
       const edges = this.host.edges(groupId);
       if (!connected.length) continue;
       const lacking = session.lacking();

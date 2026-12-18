@@ -721,6 +721,9 @@
     "offlineFirst": "你已离线：请先上线",
     "offlineRecheck": "你已离线：上线后才能重新检查",
     "oidcCannotFinish": "这个提供方无法在这里完成登录",
+    "oidcClockFast": "此设备的时钟快了约 {{off}}",
+    "oidcClockNext": "请把日期和时间设置正确，然后重新登录。",
+    "oidcClockSlow": "此设备的时钟慢了约 {{off}}",
     "oidcKeys": "无法读取登录服务提供方的密钥",
     "oidcNotSetUp": "此 Ghostly 版本未配置这个提供方",
     "oidcNotSetUpNext": "请选择另一个提供方。",
@@ -923,6 +926,7 @@
     "noneAnswered": "中继没有响应",
     "noneAnsweredNext": "请检查网络连接，然后重试。",
     "notAddress": "这不是中继地址：{{address}}",
+    "pkarrAtMost": "最多使用 {{max}} 个 Pkarr 中继",
     "useHttps": "请使用 https:// 中继地址：{{address}}",
     "useShorter": "请使用更短的中继地址：{{address}}",
     "useWss": "请使用 wss:// 中继地址"

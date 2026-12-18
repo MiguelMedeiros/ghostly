@@ -111,6 +111,21 @@ describe("the group call grid", () => {
     expect(screen.queryByTestId("group-call-reach")).toBeNull();
   });
 
+  it("keeps the face's reach on a line of its own above the name, at the tile's whole width, so a phone's tile shows it whole", () => {
+    view(state(0, { participants: [person("ana", { name: "Alexandra Constantinopla", mic: false, reaching: "connecting" })] }));
+    const reach = screen.getByTestId("group-call-reach");
+    const name = within(tiles()[1]).getByText("Alexandra Constantinopla");
+    // Beside the name and the muted mark, the two shrank alike: a phone's 3 columns cut it to "C…" in every language.
+    expect(name.parentElement).not.toContainElement(reach);
+    const column = reach.parentElement!;
+    expect(column).toContainElement(name);
+    expect(column).toHaveClass("flex", "flex-col-reverse", "items-start", "absolute");
+    expect(name.parentElement).toHaveClass("flex", "max-w-full", "items-center");
+    expect(reach).toHaveClass("max-w-full", "truncate");
+    // Read after the name, as before: drawn above it, it comes after it in the page.
+    expect(tiles()[1]).toHaveTextContent("Alexandra ConstantinoplaConnecting...");
+  });
+
   it("says it in the app's language", () => {
     renderApp(<GroupCallView call={state(0, { participants: [person("ana", { reaching: "failed" })] })} groupName="Community" onToggleMic={vi.fn()} onToggleCamera={vi.fn()} onToggleScreen={vi.fn()} onLeave={vi.fn()} />, { language: "ar" });
     expect(screen.getByTestId("group-call-reach")).toHaveTextContent("تعذّر الوصول");

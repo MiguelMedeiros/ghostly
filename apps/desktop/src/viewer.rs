@@ -433,6 +433,25 @@ const CLIPBOARD_GUARD: &str = r#"(function noClipboardWrites(w) {
     const targetOf = getter(w.MutationRecord, "target");
     const addedOf = getter(w.MutationRecord, "addedNodes");
     const nodeType = getter(w.Node, "nodeType");
+    const ownerOf = getter(w.Node, "ownerDocument");
+    let startOf = null;
+    try {
+      for (let p = w.Range.prototype; p && startOf === null; p = apply(above, null, [p])) {
+        const found = describe(p, "startContainer");
+        if (found && typeof found.get === "function") startOf = found.get;
+      }
+    } catch (e) {}
+    const sweepAt = (target) => {
+      sweep();
+      try {
+        let node = target;
+        try { apply(nodeType, node, []); } catch (e) { node = apply(startOf, target, []); }
+        const there = apply(view, apply(nodeType, node, []) === 9 ? node : apply(ownerOf, node, []), []);
+        if (there === null || there === w) return;
+        shut(there);
+        for (let i = apply(count, there, []); i-- > 0;) shut(there[i]);
+      } catch (e) {}
+    };
     const matches = elements.matches;
     const within = elements.querySelectorAll;
     const piecemeal = kindOf !== null && targetOf !== null && addedOf !== null && nodeType !== null && typeof matches === "function" && typeof within === "function";
@@ -552,7 +571,7 @@ const CLIPBOARD_GUARD: &str = r#"(function noClipboardWrites(w) {
         if (name === "paste" || ((name === "copy" || name === "cut") && !tapping())) return false;
         const args = [name];
         for (let i = 1; i < arguments.length; i++) args[i] = arguments[i];
-        try { return apply(run, this, args); } finally { sweep(); }
+        try { return apply(run, this, args); } finally { sweepAt(this); }
       };
       define(proto, "execCommand", { value: guarded, writable: false, enumerable: exec.enumerable, configurable: false });
       const trim = text.prototype.trim;
@@ -760,6 +779,8 @@ const CLIPBOARD_GUARD: &str = r#"(function noClipboardWrites(w) {
         [w.CharacterData, ["before", "after", "replaceWith"]],
         [w.DocumentType, ["before", "after", "replaceWith"]],
         [w.Document, ["append", "prepend", "replaceChildren", "write", "writeln", "body"]],
+        [w.DocumentFragment, ["append", "prepend", "replaceChildren"]],
+        [w.ShadowRoot, ["innerHTML", "setHTMLUnsafe", "setHTML"]],
         [w.Range, ["insertNode", "surroundContents"]],
         [w.HTMLTableElement, ["caption", "tHead", "tFoot"]],
         [w.HTMLSelectElement, ["add"]],
@@ -774,7 +795,7 @@ const CLIPBOARD_GUARD: &str = r#"(function noClipboardWrites(w) {
           if (!found || typeof found[key] !== "function") continue;
           const real = found[key];
           found[key] = function () {
-            try { return apply(real, this, arguments); } finally { sweep(); }
+            try { return apply(real, this, arguments); } finally { sweepAt(this); }
           };
           try { define(owner, names[n], found); } catch (e) {}
         }
