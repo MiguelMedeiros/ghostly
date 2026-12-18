@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { CallState } from "../lib/types";
 import { CORNERS, useFloatingBox, type Corner } from "../hooks/useFloatingBox";
 import type { CallDevices } from "../hooks/useCallDevices";
+import { useMediaRef } from "../hooks/useMediaRef";
 import { applySpeaker, type DeviceKind } from "../lib/mediaDevices";
 import { useI18n } from "../contexts/I18nContext";
 import { useIsLocked } from "../contexts/LockScreenContext";
@@ -84,22 +85,6 @@ const MINI_KEY = "ghostly_call_mini";
  * theme. White on a 10 % white tint was about 1.0:1 on a light theme's pale window: the buttons all but vanished.
  */
 export const CALL_BUTTON = "border border-field-border bg-surface-hover text-text-primary";
-
-/**
- * A ref for one of the call's <video>s or its <audio> that takes the stream back from the element as it leaves the page:
- * the call ends, or the camera is turned off. Left holding the stream, WebKitGTK kept its player for as long as the
- * page lived, with its GStreamer threads and sockets: two threads and nine sockets more after each video call on Linux.
- */
-function useMediaRef<T extends HTMLMediaElement>(ref: RefObject<T | null>): (element: T | null) => (() => void) | undefined {
-  return useCallback((element: T | null) => {
-    ref.current = element;
-    if (!element) return undefined;
-    return () => {
-      element.srcObject = null;
-      if (ref.current === element) ref.current = null;
-    };
-  }, [ref]);
-}
 
 /** Corner grips of a floating box; they show when the pointer is over it. */
 function Grips({ handleProps }: { handleProps: (corner: Corner) => Record<string, unknown> }) {
