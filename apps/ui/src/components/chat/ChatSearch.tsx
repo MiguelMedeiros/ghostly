@@ -3,6 +3,7 @@ import type { GroupPayNote } from "@ghostly/browser/shared/types";
 import { useI18n } from "../../contexts/I18nContext";
 import type { ChatSearch } from "../../hooks/useChatSearch";
 import { matchRanges } from "../../lib/chatSearch";
+import { altKeyPrefix } from "../../lib/keyLabels";
 import type { ChatMessage } from "../../lib/types";
 import { spokenShort } from "./spokenMessage";
 import { draftDirection } from "../../lib/documentLanguage";
@@ -50,8 +51,8 @@ const button = "shrink-0 grid place-items-center w-8 h-8 touch:w-[44px] touch:h-
 
 /**
  * The bar under a chat's header while its search is open (useChatSearch): the words, how many messages hold them and
- * which one is shown, ↑ for an older match and ↓ for a newer one (Enter and Shift+Enter), ✕ or Escape to close (the focus
- * goes back to what had it before). A screen reader hears the count with the match: who wrote it and the start of what
+ * which one is shown, ↑ for an older match and ↓ for a newer one (Enter and Shift+Enter), Alt+Enter to the message shown
+ * (the focus on its row), ✕ or Escape to close (the focus goes back to what had it before). A screen reader hears the count with the match: who wrote it and the start of what
  * it says, as the chat reads out a message that comes in (`nameOf`, `appCards`, `noteLine`: MessageAnnouncer's).
  */
 export function ChatSearchBar({ search, nameOf, appCards = false, noteLine }: {
@@ -98,10 +99,11 @@ export function ChatSearchBar({ search, nameOf, appCards = false, noteLine }: {
           onKeyDown={(e) => {
             if (composition.composing(e)) return;
             if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); search.dismiss(); }
-            else if (e.key === "Enter") { e.preventDefault(); if (e.shiftKey) search.newer(); else search.older(); }
+            else if (e.key === "Enter") { e.preventDefault(); if (e.altKey) search.focusMatch(); else if (e.shiftKey) search.newer(); else search.older(); }
           }}
           placeholder={t("chat.search.placeholder")}
           aria-label={t("chat.search.placeholder")}
+          aria-keyshortcuts="Enter Shift+Enter Alt+Enter Escape"
           className="min-w-0 flex-1 rounded-md bg-transparent px-1.5 py-1 text-sm text-text-primary placeholder:text-text-muted outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring [&::-webkit-search-cancel-button]:hidden"
         />
         {/* The count as it is seen; a screen reader reads the line under it, the same count with the match. */}
@@ -125,7 +127,7 @@ export function ChatSearchBar({ search, nameOf, appCards = false, noteLine }: {
           <svg {...icon}><path d="M18 6 6 18M6 6l12 12" /></svg>
         </button>
       </div>
-      {info && <p id={infoId} data-testid="chat-search-info-text" className="m-0 mt-1 ps-7 text-xs leading-relaxed text-text-secondary">{t("chat.search.info")}</p>}
+      {info && <p id={infoId} data-testid="chat-search-info-text" className="m-0 mt-1 ps-7 text-xs leading-relaxed text-text-secondary">{t("chat.search.info")} {t("chat.search.keys", { alt: altKeyPrefix() })}</p>}
     </div>
   );
 }

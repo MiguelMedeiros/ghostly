@@ -65,7 +65,9 @@ export function useVoiceRing<T extends HTMLElement>(stream: MediaStream | null, 
     let shownAt = -Infinity;
     const timer = setInterval(() => {
       const level = meter.read();
-      const now = Date.now();
+      // On the monotonic clock: on the device's, a clock set back mid-call held the mark and the ring's width as they
+      // were for as long as the step.
+      const now = performance.now();
       if (level >= SPEAKING) heardAt = now;
       const speaking = now - heardAt < HOLD_MS;
       const said = speaking ? (Math.round(level * STEP) / STEP).toFixed(1) : "0";

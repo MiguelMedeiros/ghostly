@@ -124,7 +124,8 @@ class EngineClient {
   /**
    * What this page last told the peer about itself that the peer keeps only in memory (`sessionWord`): the chat on
    * screen, whether the person is here, a call on. A peer that starts again (the extension's offscreen document,
-   * replaced) knows none of it, and the page says it only when it changes: each connection is told it again.
+   * replaced) knows none of it, and the page says it only when it changes: each connection is told it again. `at` is
+   * the monotonic time it was said (`performance.now()`), so a device clock set back or forward moves no word's age.
    */
   private readonly said = new Map<string, { method: EngineMethod; params: unknown; at: number }>();
   /** Per `said` key, the calls waiting for a connection to send it: the newest word goes with them, not before. */
@@ -348,7 +349,7 @@ class EngineClient {
     const word = sessionWord(method, params[0]);
     if (word) {
       // The newest word is the one a later connection is told, even when this call never reaches a peer.
-      if (word.kept) this.said.set(word.key, { method, params: params[0], at: Date.now() });
+      if (word.kept) this.said.set(word.key, { method, params: params[0], at: performance.now() });
       else this.said.delete(word.key);
       this.due.set(word.key, (this.due.get(word.key) ?? 0) + 1);
     }
@@ -389,7 +390,7 @@ class EngineClient {
           if (open && (this.held.has(open) || this.asked.has(open))) this.reread.add(open);
           this.asked.clear();
           this.held.clear();
-          const lostAt = Date.now();
+          const lostAt: LostAt = { wall: Date.now(), mono: performance.now() };
           const texts: { resolve: (v: unknown) => void; reject: (e: Error) => void; text: SentText }[] = [];
           for (const { resolve, reject, text } of this.pending.values()) {
             if (text) texts.push({ resolve, reject, text });
@@ -434,13 +435,17 @@ class EngineClient {
 
   /**
    * The id of the row a text cut off by the peer going away was kept under, read from the next peer; none when not kept.
-   * `lostAt`: when the peer went, the latest a group text's row can be dated.
+   * `lostAt`: when the peer went, the latest a group text's row can be dated (`rowSpans`).
    */
-  private async keptRow({ linkId, text, from, until }: SentText, lostAt: number): Promise<string | undefined> {
-    const last = until ?? lostAt;
-    const { messages } = await this.call("messagePage", { linkId, after: from - 1, before: last + 1, limit: 100 });
-    const taken = this.answeredRows.get(linkId) ?? [];
-    return messages.find((m) => m.sender === "me" && m.timestamp >= from && m.timestamp <= last && m.text === text && !taken.includes(m.id))?.id;
+  private async keptRow(sent: SentText, lostAt: LostAt): Promise<string | undefined> {
+    const { linkId, text } = sent;
+    for (const [first, last] of rowSpans(sent, lostAt)) {
+      const { messages } = await this.call("messagePage", { linkId, after: first - 1, before: last + 1, limit: 100 });
+      const taken = this.answeredRows.get(linkId) ?? [];
+      const kept = messages.find((m) => m.sender === "me" && m.timestamp >= first && m.timestamp <= last && m.text === text && !taken.includes(m.id));
+      if (kept) return kept.id;
+    }
+    return undefined;
   }
 
   /** A text's send answered with its row (or a lost one found kept): that row is this send's, and no later one's. */
@@ -459,7 +464,8 @@ class EngineClient {
     for (const [key, { method, params, at }] of this.said) {
       if (this.due.has(key)) continue;
       // The peer before went idle by itself 10 minutes after the last "active" (`STATUS_IDLE_AFTER_MS`): so does this one.
-      const said = method === "setPresence" && (params as { presence?: unknown }).presence === "active" && Date.now() - at >= STATUS_IDLE_AFTER_MS
+      // Counted on the monotonic clock, as that peer's own idle timer ran: a clock step is not time away.
+      const said = method === "setPresence" && (params as { presence?: unknown }).presence === "active" && performance.now() - at >= STATUS_IDLE_AFTER_MS
         ? { presence: "idle" } : params;
       connection.send({ kind: "request", id: this.nextId++, method, params: said } as Parameters<EngineConnection["send"]>[0]);
     }
@@ -636,13 +642,21 @@ function sessionWord(method: string, params: unknown): { key: string; kept: bool
 
 /**
  * A text sent, and the times its row can carry: what finds that row in the chat. A chat's is dated at the page's own time
- * (`sendMessage`'s `timestamp`); a group's at the peer's, after the page asked and before the peer went (no `until`).
+ * (`sendMessage`'s `timestamp`); a group's at the peer's, after the page asked and before the peer went (no `until`;
+ * `sentAt`, the monotonic time of the page's call, measures that span whatever the device clock did: `rowSpans`).
  */
 interface SentText {
   linkId: string;
   text: string;
   from: number;
   until?: number;
+  sentAt?: number;
+}
+
+/** When the peer went: the wall clock (what rows are dated by) and the monotonic one (`performance.now()`). */
+interface LostAt {
+  wall: number;
+  mono: number;
 }
 
 function sentText(params: Parameters<EngineApi["sendMessage"]>[0]): SentText | undefined {
@@ -663,7 +677,24 @@ const GROUP_ROW_SLACK_MS = 2_000;
 /** A group text is saved before its send answers too (`GroupSession.sendText`), and the next peer says it (`resume`). */
 function sentGroupText(params: Parameters<EngineApi["sendGroupMessage"]>[0]): SentText | undefined {
   const { groupId, text } = params ?? {};
-  return typeof groupId === "string" && typeof text === "string" && text.trim() ? { linkId: `group:${groupId}`, text: text.trim(), from: Date.now() - GROUP_ROW_SLACK_MS } : undefined;
+  return typeof groupId === "string" && typeof text === "string" && text.trim()
+    ? { linkId: `group:${groupId}`, text: text.trim(), from: Date.now() - GROUP_ROW_SLACK_MS, sentAt: performance.now() } : undefined;
+}
+
+/**
+ * The spans of wall-clock time a cut-off text's row can be dated in, oldest first. A chat's: its own time. A group's: the
+ * peer's clock between the page's call and the peer going away. The device clock may be stepped in that while (set back
+ * or forward), and the row then carries a time on either side of the step: so each end is counted from the other by
+ * the monotonic time between them. With no step the two spans are the same one; with a step they are read apart, never
+ * the hours between them (an older row in the same words there is not this send's).
+ */
+function rowSpans({ from, until, sentAt }: SentText, lostAt: LostAt): [number, number][] {
+  if (until !== undefined) return [[from, until]];
+  const elapsed = sentAt === undefined ? 0 : Math.max(0, lostAt.mono - sentAt);
+  const before: [number, number] = [from, from + GROUP_ROW_SLACK_MS + elapsed];
+  const after: [number, number] = [lostAt.wall - elapsed - GROUP_ROW_SLACK_MS, lostAt.wall];
+  if (before[1] < after[0] || after[1] < before[0]) return before[0] < after[0] ? [before, after] : [after, before];
+  return [[Math.min(before[0], after[0]), Math.max(before[1], after[1])]];
 }
 
 /** A state the peer sent, whole: what it left out (`PostedState`) is what this page has from the state before. */

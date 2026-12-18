@@ -60,7 +60,7 @@ vi.mock("../../hooks/useP2PGroupCall", async (load) => {
       const joined = !!port;
       const [mic, setMic] = useState(true);
       return useMemo(() => ({
-        participants: [], activeSpeaker: null, status: joined ? "connected" : "idle", error: null, removedByAdmin: false, joinedElsewhere: false, joinAsking: false, micTrack: null,
+        participants: [], activeSpeaker: null, status: joined ? "connected" : "idle", reconnecting: false, error: null, removedByAdmin: false, joinedElsewhere: false, joinAsking: false, micTrack: null,
         local: { identity: ME, name: "Me", mic, camera: false, screen: false, speaking: false, tracks: {} },
         toggleMic: async () => setMic((on) => !on), toggleCamera: async () => {}, toggleScreen: async () => {}, switchMicrophone: async () => {}, switchCamera: async () => {}, leave: async () => {},
       }), [joined, mic]);

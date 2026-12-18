@@ -67,6 +67,7 @@ async function run(path: Path, mode: string) {
     openSource: async () => ({ read: async (offset, length) => new Uint8Array(Math.min(length, path.size - offset)), digest: async () => "A".repeat(43) }),
     changed: (record) => { records.set(`${record.direction}:${record.id}`, record); },
     now: () => now,
+    elapsed: () => now,
     // A receiver of 1.7.4 and before, or a group's edge, confirms nearly every chunk.
     batchConfirms: mode !== "every chunk",
   });

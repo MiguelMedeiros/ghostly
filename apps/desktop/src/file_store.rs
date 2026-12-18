@@ -859,7 +859,8 @@ fn save_folder(downloads: Option<PathBuf>, home: Option<PathBuf>) -> Option<Path
 }
 
 /// Asks where to save a copy (the system's save dialog), then copies the file there. False when
-/// the person cancelled. `lang`: the language the page is shown in, for the dialog's title on Linux (`save_title`).
+/// the person cancelled, and while another Save or an app's pick dialog is up (`file_dialog`): that one opens no
+/// second dialog. `lang`: the language the page is shown in, for the dialog's title on Linux (`save_title`).
 #[tauri::command]
 pub async fn file_bytes_save<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -880,12 +881,20 @@ pub async fn file_bytes_save<R: tauri::Runtime>(
     }
     #[cfg(not(target_os = "android"))]
     {
+        use tauri::Manager;
         use tauri_plugin_dialog::DialogExt;
         let _ = source;
+        let Some(up) = crate::file_dialog::DIALOGS.open() else {
+            return Ok(false);
+        };
         let dialog = app.dialog().file().set_file_name(suggested_name(&name));
+        // Attached to the Ghostly window on Windows and macOS; Linux's GTK 3 dialog takes no parent.
+        let dialog = match app.get_webview_window("main") {
+            Some(main) => dialog.set_parent(&main),
+            None => dialog,
+        };
         #[cfg(target_os = "linux")]
         let dialog = {
-            use tauri::Manager;
             let paths = app.path();
             match save_folder(paths.download_dir().ok(), paths.home_dir().ok()) {
                 Some(folder) => dialog.set_directory(folder),
@@ -896,9 +905,12 @@ pub async fn file_bytes_save<R: tauri::Runtime>(
         let dialog = dialog.set_title(save_title(lang.as_deref().unwrap_or_default()));
         #[cfg(not(target_os = "linux"))]
         let _ = lang;
-        let target = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
-            .await
-            .map_err(|e| e.to_string())?;
+        let target = tauri::async_runtime::spawn_blocking(move || {
+            let _up = up;
+            dialog.blocking_save_file()
+        })
+        .await
+        .map_err(|e| e.to_string())?;
         let Some(target) = target else {
             return Ok(false);
         };

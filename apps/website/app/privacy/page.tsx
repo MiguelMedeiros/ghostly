@@ -231,10 +231,11 @@ export default async function PrivacyPage() {
             <Term>Wallets.</Term> A wallet talks to the services it runs on: a Cashu mint, a Fedimint federation, an
             Ark server, a Lightning node or wallet you connect, a Bitcoin node or block explorer, an Ethereum service,
             or a test faucet on Testnet. They see your IP address and the operations they serve. Some of them hold your
-            funds. So that you can receive right away, a new profile gets a Mainnet Cashu wallet and a Mainnet USDT
-            wallet on its first start: the app then contacts the default Cashu mints and an Ethereum service
-            (<Code>ethereum.publicnode.com</Code>), even before you open the wallet. Making them moves no money. Every
-            other wallet waits until you create it.
+            funds. When you start the app with a new profile, it sets up Mainnet Cashu and USDT wallets. It contacts
+            the default Cashu mints and an Ethereum service (<Code>ethereum.publicnode.com</Code>). Official builds
+            also set up a Mainnet Spark wallet and contact the Breez API, the Spark operators and Lightspark’s Spark
+            service provider. These connections can happen before you open the wallet screen. Setup moves no money.
+            The CLI creates wallets only when you ask.
           </li>
           {apps && (
             <li>
