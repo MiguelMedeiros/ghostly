@@ -2039,6 +2039,32 @@ describe("companion-sync/1 multi-device convergence, idempotency, compaction, an
     expect(Object.keys(freshClient.getPeerCursors(source.deviceId))).toHaveLength(600);
   });
 
+  it("keeps a sibling's acks and delta cursors to what a snapshot restores, so the saved snapshot still loads", () => {
+    const { phone, companion, makeRoster } = createFixture();
+    const roster = makeRoster();
+    const engine = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster });
+    const phoneId = deviceKeyZ32(phone.publicKey);
+    engine.appendDelta({ scope: "chat:alice", itemId: "m-1", revision: 1, kind: "chat.message", timestamp: 10, payload: { text: "hi" } });
+
+    // Scopes this device never had, 512 to a frame (maxCursorsPerBatch), past maxTrackedScopesPerPeer in all.
+    const frames = Math.ceil(COMPANION_SYNC_LIMITS.maxTrackedScopesPerPeer / COMPANION_SYNC_LIMITS.maxCursorsPerBatch) + 1;
+    let n = 0;
+    for (let f = 0; f < frames; f++) {
+      const cursors: Record<string, number> = {};
+      for (let i = 0; i < COMPANION_SYNC_LIMITS.maxCursorsPerBatch; i++) cursors[`chat:made-up-${n++}`] = 1;
+      expect(engine.handleMessage(phoneId, { type: "sync.ack", batchId: `a-${f}`, cursors }).ok).toBe(true);
+      expect(engine.handleMessage(phoneId, { type: "sync.delta", batchId: `d-${f}`, hasMore: false, items: [], cursors }).ok).toBe(true);
+    }
+    // An ack of what was sent from here still counts, and never past its head.
+    engine.handleMessage(phoneId, { type: "sync.ack", batchId: "a-real", cursors: { "chat:alice": 9 } });
+
+    const snap = engine.exportSnapshot();
+    expect(snap.ackedByPeer[phoneId]).toEqual({ "chat:alice": 1 });
+    expect(Object.keys(snap.peerCursors[phoneId])).toHaveLength(COMPANION_SYNC_LIMITS.maxTrackedScopesPerPeer);
+    const restored = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster });
+    expect(restored.restoreSnapshot(JSON.parse(JSON.stringify(snap)))).toMatchObject({ ok: true });
+  });
+
   it("drives all remaining catch-up batches when pushUpdates / createPushBatch runs after an unacked dropped hello reply", async () => {
     const { desktop, companion, makeRoster } = createFixture();
     const roster = makeRoster();
