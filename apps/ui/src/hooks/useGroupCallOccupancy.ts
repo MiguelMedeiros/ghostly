@@ -45,6 +45,12 @@ export interface GroupCallOccupancyNow {
   since?: number;
 }
 
+/**
+ * The clock every wait and age here is counted on: one that only goes forward, as they live in this page alone. On the
+ * wall clock, one set back an hour held the next ask for the hour, and kept the last answer as fresh as long.
+ */
+const clock = () => performance.now();
+
 /** When each group's call was last asked about on this page, so opening it again within the floor waits the rest. */
 const askedAt = new Map<string, number>();
 /** Each group's last answer, when it came and for which `call`: opened again within the floor, the header shows it at once. */
@@ -89,7 +95,7 @@ function retryAfterMs(seconds: number | null | undefined): number {
 /** The group's last answer while within the floor, and only for the `call` it has now (not another node's). */
 function freshAnswer(groupId: string, stamp: string): GroupCallOccupancyNow | null {
   const kept = answers.get(groupId);
-  return kept && kept.stamp === stamp && Date.now() - kept.at < OCCUPANCY_FLOOR_MS ? kept.occupancy : null;
+  return kept && kept.stamp === stamp && clock() - kept.at < OCCUPANCY_FLOOR_MS ? kept.occupancy : null;
 }
 
 /**
@@ -151,12 +157,12 @@ export function useGroupCallOccupancy(groupId: string, call: { sfu: string; e2ee
     const plan = () => {
       const asks = nodeAsks(node);
       if (asks.unsupported || outside.current === key || hiddenUnder !== null) return;
-      const wait = Math.max((askedAt.get(groupId) ?? -Infinity) + OCCUPANCY_FLOOR_MS, asks.until) - Date.now();
+      const wait = Math.max((askedAt.get(groupId) ?? -Infinity) + OCCUPANCY_FLOOR_MS, asks.until) - clock();
       if (wait <= 0) void ask();
       else timer = setTimeout(plan, wait);
     };
     const ask = async () => {
-      askedAt.set(groupId, Date.now());
+      askedAt.set(groupId, clock());
       const mine = ++now.current.lastAsk;
       const offs = now.current.offs;
       let result: GroupCallOccupancyResult | null = null;
@@ -172,19 +178,19 @@ export function useGroupCallOccupancy(groupId: string, call: { sfu: string; e2ee
       const before = now.current.offs !== offs;
       if (result?.ok) {
         occupancy = { count: result.count, ...(result.since !== undefined && { since: result.since }) };
-        if (!before) answers.set(groupId, { occupancy, at: Date.now(), stamp });
+        if (!before) answers.set(groupId, { occupancy, at: clock(), stamp });
         asks.failures = 0;
         asks.until = 0;
       } else {
         answers.delete(groupId);
         const code = result?.code ?? "no_answer";
         if (code === "unsupported") asks.unsupported = true;
-        else if (code === "rate_limited") asks.until = Date.now() + retryAfterMs(result && "retryAfter" in result ? result.retryAfter : null);
+        else if (code === "rate_limited") asks.until = clock() + retryAfterMs(result && "retryAfter" in result ? result.retryAfter : null);
         else if (code === "not_member") outside.current = key;
         else if (code === "hidden") hiddenUnder = relayOnlyNow.current;
         else if (code === "no_answer") {
           asks.failures += 1;
-          asks.until = Date.now() + occupancyBackoffMs(asks.failures);
+          asks.until = clock() + occupancyBackoffMs(asks.failures);
         }
         // `refused`, `bad_reply` and a code this page does not know: the floor, as after a 200.
       }

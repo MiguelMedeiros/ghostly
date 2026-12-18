@@ -73,6 +73,26 @@ describe("the engine's relay settings", () => {
     expect((await db.getSettings())).toMatchObject({ irohRelays: ["https://iroh.example.org/"], pushRelay: "https://push.example.org", hyperdhtRelay: "wss://dht.example.org" });
   });
 
+  // Said as "Not a relay address" with the address without them, an address the field takes: a typo looked for in vain.
+  it("refuses an Iroh or HyperDHT relay with a user and password in it as such, never saying the password, and keeps what was set", async () => {
+    await db.putSettings({ online: false, nick: "", relays: [], iceServers: [], mints: [], mintsInitialized: true, irohRelays: ["https://iroh.example.org/"], hyperdhtRelay: "wss://dht.example.org" });
+    const engine = await started();
+    const refusals = [
+      { irohRelays: ["https://iroh.example.org/", "https://user:secret@relay.example.org"] },
+      { hyperdhtRelay: "wss://user:secret@relay.example.org" },
+    ];
+    for (const settings of refusals) {
+      const error = await engine.updateSettings({ settings }).then(() => null, (e: unknown) => e as Error);
+      expect(error?.message).toBe("Leave the user and password out of the address");
+      expect(`${error?.message} ${error?.stack}`).not.toContain("secret");
+    }
+    // Any other problem in it is said as before, the address named without its user and password.
+    const other = await engine.updateSettings({ settings: { irohRelays: ["https://user:secret@relay,example.org"] } }).then(() => null, (e: unknown) => e as Error);
+    expect(other?.message).toBe("Not a relay address: https://relay,example.org");
+    expect(`${other?.message} ${other?.stack}`).not.toContain("secret");
+    expect(engine.getSettings()).toMatchObject({ irohRelays: ["https://iroh.example.org/"], hyperdhtRelay: "wss://dht.example.org" });
+  });
+
   it("loads relays saved before their host was checked as saved: none dropped, no defaults in their place", async () => {
     // Refused at load, the Iroh relays would turn into n0's defaults, and the push relay into none, without a word.
     const saved = { irohRelays: ["https://a.example,https://b.example/"], pushRelay: "https://relay,example.org", hyperdhtRelay: "wss://relay*x.example.org" };

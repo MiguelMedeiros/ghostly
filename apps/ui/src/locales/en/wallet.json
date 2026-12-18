@@ -508,7 +508,7 @@
       "fedimint": "Ecash of a federation you join with its invite code.",
       "intro": "Each wallet lives on one network. Test coins and real money never mix.",
       "lightning": "Your own Lightning wallet or node: NWC, LND, Core Lightning and more.",
-      "spark": "A Spark wallet (Breez) on Bitcoin, with your Breez API key.",
+      "spark": "A Spark wallet (Breez) on Bitcoin.",
       "sparkTestnet": "A Spark wallet (Breez), on regtest.",
       "usdt": "USDT on Ethereum.",
       "usdtTestnet": "Test USDT on Sepolia."

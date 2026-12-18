@@ -401,6 +401,9 @@ describe("adversarial input", () => {
   const MB = 1_000_000;
   // Linear work grows 4x from a quarter of the input to all of it; backtracking or a rescan grows 16x or more. The
   // ratio holds on a slow runner, where a fixed budget would not; the cap only catches the pathological.
+  // Each case parses and previews both sizes, which took 5 s on a busy runner: the ratio and the 10 s cap judge the
+  // time, so the runner's own limit sits above them instead of vitest's 5 s default.
+  const LINEAR_CASE_TIMEOUT_MS = 20_000;
   it.each<[string, (n: number) => string]>([
     ["marker soup", (n) => "*_~~||`".repeat(n / 7)],
     ["openers with no closers", (n) => "*a _b ~~c ||d ".repeat(n / 14)],
@@ -425,5 +428,5 @@ describe("adversarial input", () => {
     const whole = cost(make(MB));
     expect(whole).toBeLessThan(10 * Math.max(quarter, 25));
     expect(whole).toBeLessThan(10_000);
-  });
+  }, LINEAR_CASE_TIMEOUT_MS);
 });

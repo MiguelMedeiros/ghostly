@@ -3,7 +3,7 @@ import { VIEWER_PORT, type EngineStatus, type HttpRequest, type HttpRequestReply
 import { fromOwnPage } from "./shared/sender";
 import { isViewerOrigin, parseViewerUrl, viewerUrl, VIEWER_URL_PATTERN } from "./shared/viewer";
 import { rememberPendingUpdate, takePagesToReopen } from "./updates";
-import { disallowLocalPatterns, localOriginAllowed } from "./localAllowList";
+import { disallowLocalPatterns, finishDisallowing, localOriginAllowed } from "./localAllowList";
 import servicesEn from "../../ui/src/locales/en/services.json";
 import { isLocalHost } from "../../ui/src/lib/localHost";
 
@@ -361,6 +361,8 @@ chrome.permissions.onRemoved.addListener(({ origins }) => {
     .then(() => chrome.runtime.sendMessage({ target: "engine", type: "local-access-removed", origins } satisfies RuntimeMessage))
     .catch(() => {});
 });
+// A take-back the last worker marked and stopped before writing the lists (`disallowLocalPatterns`).
+void finishDisallowing().catch(() => {});
 
 /**
  * A tab that shows the app already, on any of its pages (`app.html#/chat/…`). Asked of the extension's own contexts:

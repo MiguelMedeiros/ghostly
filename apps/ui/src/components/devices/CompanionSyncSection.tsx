@@ -6,6 +6,7 @@ import { useI18n } from "../../contexts/I18nContext";
 import { useSettings } from "../../contexts/SettingsContext";
 import { useFocusKept } from "../../hooks/useFocusKept";
 import { useFocusLanding } from "../../hooks/useFocusLanding";
+import { namesText } from "../../lib/listText";
 import { tryLockPassword, waitSeconds } from "../../lib/lockAttempts";
 import { problemText, type Problem } from "../../lib/problemText";
 import { rawError } from "../../lib/errorText";
@@ -431,7 +432,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
       {status?.rePairNeeded && status.rePairNeeded.length > 0 && (
         <div className="px-4 py-3">
           <Notice tone="warning" testId="companion-repair-notice">
-            {t("devices.companion.rePairNotice", { devices: status.rePairNeeded.map((name) => `\u2068${name}\u2069`).join(", ") })}
+            {t("devices.companion.rePairNotice", { devices: namesText(status.rePairNeeded, t) })}
           </Notice>
         </div>
       )}

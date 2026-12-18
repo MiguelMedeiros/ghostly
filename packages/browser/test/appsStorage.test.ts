@@ -695,4 +695,30 @@ describe("the engine", () => {
     expect(JSON.parse(counter!.value)).toEqual({ rows: 1, keyBytes: "fresh".length, size: "fresh".length + JSON.stringify(value).length });
     await peer.shutdown({ quiet: true });
   });
+
+  it("a chat whose contact is still joining is a scope already, and keeps it once paired; nothing opens with the contact before", async () => {
+    // Chess opened in a new chat before the contact's key was pinned: every storage call was refused (bad-scope), so it
+    // showed "failed" in place of its board, and kept it after the pairing.
+    const peer = await node({ apps: true });
+    // A new chat, as the person makes one: its invite out, no contact yet.
+    const { linkId } = await peer.createLink();
+    const app = await bundle();
+    net.put(BUNDLE_URL, app.bytes);
+    const preview = await peer.appPreview({ url: BUNDLE_URL });
+    await peer.appInstall({ digest: preview.digest, grant: ["chat"] });
+    const { ref } = app;
+    await peer.appStorageSet({ ref, scope: linkId, key: "game", value: { m: [] } });
+    expect(await peer.appStorageGet({ ref, scope: linkId, key: "game" })).toEqual({ value: { m: [] } });
+    expect(await peer.appStorageKeys({ ref, scope: linkId })).toEqual(["game"]);
+    // Local only until then: no chat app id, no `open` to whoever joins.
+    await expect(peer.appOpen({ linkId, ref, version: "1.0.0" })).rejects.toThrow("This chat is not paired yet");
+    // The contact's key pinned: the same chat id, the same rows.
+    const live = (peer as unknown as { links: Map<string, { stored: { pairedPeerKey?: string } }> }).links.get(linkId)!;
+    live.stored = { ...live.stored, pairedPeerKey: createIdentity().pubKeyZ32 };
+    await peer.appStorageSet({ ref, scope: linkId, key: "flip", value: true });
+    expect(await peer.appStorageKeys({ ref, scope: linkId })).toEqual(["flip", "game"]);
+    await peer.appStorageDelete({ ref, scope: linkId, key: "flip" });
+    expect(await peer.appStorageKeys({ ref, scope: linkId })).toEqual(["game"]);
+    await peer.shutdown({ quiet: true });
+  });
 });

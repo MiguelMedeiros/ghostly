@@ -149,11 +149,12 @@ export const WEBSITE_INPUTS = [
   "packages/core/src/didDht.ts",
   "packages/core/src/pkarr.ts",
   // group-calls.test.mjs checks the site's text against the group header's call button, the Linux Desktop's refusal
-  // and the CLI's group commands, and the chat guide's group section with it.
+  // and the CLI's group commands, and the chat guide's group section and the features list with it.
   "apps/ui/src/pages/GroupChat.tsx",
   "apps/ui/src/desktop/groupCallSupport.ts",
   "packages/cli/src/commands/groups.ts",
   "docs/CHAT.md",
+  "docs/FEATURES.md",
   // companion-sync.test.mjs checks WISP 07's header against the CLI's companion commands and Profile's section.
   "packages/cli/src/commands/general.ts",
   "apps/ui/src/pages/Profile.tsx",
@@ -468,16 +469,19 @@ export async function changesWorkflow({ pull, api }) {
  * train's own rebase of a lone pull request (trainRebased), whoever is in line: the train sends one alone when the others
  * cannot board yet, and lands it only on its full run; planned fast, it was rebased again every 20 minutes and held the
  * line for good. That is also how one at the tip with no full run gets it, should the others leave the line first. And
- * so does one that changes a workflow (changesWorkflow): the train lands it only alone, on its own full run at the tip. Without `queue` (`queue:priority` alone too) it runs everything, as before, but one whose fast
- * tier is already green on this head (it left draft once that passed) first waits up to QUEUE_POLLS for the feeder's
- * `queue`: it stops waiting, and runs everything, as soon as it gets `queue:hold`, turns back into a draft or gets
- * another head.
+ * so does one that changes a workflow (changesWorkflow): the train lands it only alone, on its own full run at the tip.
+ * And one from a fork (its head in another repository than `repo`, or in one since deleted), wherever it is: the train
+ * never boards it, so it is landed by hand, on a full run. Without `queue` (`queue:priority` alone too) it runs
+ * everything, as before, but one whose fast tier is already green on this head (it left draft once that passed) first
+ * waits up to QUEUE_POLLS for the feeder's `queue`: it stops waiting, and runs everything, as soon as it gets
+ * `queue:hold`, turns back into a draft or gets another head.
  * @param {{ pull: number, sha: string, api: (path: string) => Promise<any>, run?: number, repo?: string, settle?: () => Promise<void>, polls?: number }} pr
  *   `pull` is the pull request's number, `run` this run's id; without `run` it does not wait
  * @returns {Promise<{ behind: number, line: number[] } | null>}
  */
 export async function queuedBehind({ pull, sha, api, run, repo, settle = () => new Promise((r) => setTimeout(r, SETTLE_MS)), polls = QUEUE_POLLS }) {
   let pr = await api(`pulls/${pull}`);
+  if (repo !== undefined && pr.head?.repo?.full_name !== repo) return null;
   const has = (name) => pr.labels?.some((l) => l.name === name);
   const waits = () => !has(HOLD) && !pr.draft && pr.head?.sha === sha;
   if (!has(QUEUE) && !(run && waits())) return null;
