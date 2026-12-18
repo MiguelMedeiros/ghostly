@@ -38,6 +38,19 @@ export function registerServiceWorker(): void {
   else addEventListener("load", register, { once: true });
 }
 
+/**
+ * Names this page's language (`language`, read when it is said) to the worker that controls it: now, or when the first
+ * worker takes it. The install keeps the browser's language only, and a language picked meanwhile was fetched by a page
+ * the worker did not control, so it never reached its cache: offline the app opened in English. Said once a page.
+ */
+export function keepLanguageOffline(language: () => string): void {
+  const workers = container();
+  if (!workers) return;
+  const say = () => tell(workers.controller, { type: "keep-language", language: language() });
+  if (workers.controller) say();
+  else workers.addEventListener("controllerchange", say, { once: true });
+}
+
 /** A deploy was found (`/version.json`): the browser fetches the new worker now, so it is ready when Reload is pressed. */
 export function prepareUpdate(): void {
   void container()?.getRegistration().then((registration) => registration?.update()).catch(() => {});

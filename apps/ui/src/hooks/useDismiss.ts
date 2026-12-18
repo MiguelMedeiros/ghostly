@@ -109,8 +109,27 @@ const topModal = (): ModalLayer | undefined => {
   return undefined;
 };
 
+/** The dialogs that were open as a dialog was raised over them (`raiseDialog`): those are under it, not over it. */
+const dialogsUnder = new WeakMap<Element, Element[]>();
+
+/**
+ * Opens `dialog` modal over every dialog open now (a ringing call's card over Add a device), which stay open, inert
+ * under it: what it holds keeps Tab, as a modal of its own over the page does.
+ */
+export function raiseDialog(dialog: HTMLDialogElement) {
+  dialogsUnder.set(dialog, [...document.querySelectorAll("dialog[open]")].filter((open) => open !== dialog));
+  dialog.showModal();
+}
+
+/** Whether a dialog open as `dialog` was raised over it (`raiseDialog`) is open still. */
+export const raisedOver = (dialog: Element) => (dialogsUnder.get(dialog) ?? []).some((under) => (under as HTMLDialogElement).open);
+
 /** Whether a <dialog> (the app shows them modal only) is open over `panel` rather than holding it. */
-const dialogOver = (panel: HTMLElement | null) => [...document.querySelectorAll("dialog[open]")].some((dialog) => !dialog.contains(panel));
+const dialogOver = (panel: HTMLElement | null) => {
+  const own = panel?.closest("dialog");
+  const under = (own && dialogsUnder.get(own)) || [];
+  return [...document.querySelectorAll("dialog[open]")].some((dialog) => !dialog.contains(panel) && !under.includes(dialog));
+};
 
 /** What Tab can reach inside `root`, in order: enabled, shown, not taken out with tabindex="-1". */
 export function tabbables(root: HTMLElement): HTMLElement[] {

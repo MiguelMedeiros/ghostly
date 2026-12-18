@@ -76,6 +76,14 @@ export function appsListed<T extends AppVersion>(listings: T[], revoked: readonl
   return listings.filter((l) => !appRevocationFor(l, byApp.get(l.ref) ?? []));
 }
 
+/**
+ * The revocations of a list that name this app, in the list's order. Each list is read by app once (`indexed`): a store's
+ * `revoked` reaches 4096 entries, almost all naming other apps, and every installed app asks it at each update check.
+ */
+export function appRevocationsNaming(list: readonly SignedAppRevocation[], ref: string): readonly SignedAppRevocation[] {
+  return list.length ? indexed(list, (r) => r.statement.app).get(ref) ?? [] : [];
+}
+
 /** A store the person added, as the run check needs it. */
 export interface AppStoreView { key: string; name: string; kind: AppStoreKind; removed: readonly AppRemoval[]; revoked: readonly SignedAppRevocation[] }
 

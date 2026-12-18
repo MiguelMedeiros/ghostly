@@ -37,7 +37,7 @@ describe("the Chess bundle", () => {
     expect(notice).toContain("chess.js 1.4.0 (BSD-2-Clause)");
     expect(notice).toContain("Copyright (c) 2025, Jeff Hlywa");
     expect(notice).toContain("Redistributions of source code must retain the above copyright notice");
-    expect(notice).toContain("@noble/hashes 2.4.0 (MIT)");
+    expect(notice).toContain("@noble/hashes 2.5.0 (MIT)");
     expect(notice).toContain("Copyright (c) 2022 Paul Miller");
   });
 

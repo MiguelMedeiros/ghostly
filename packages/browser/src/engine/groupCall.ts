@@ -267,7 +267,6 @@ export type GroupCallOccupancyResult =
   | ({ ok: true } & GroupCallOccupancy)
   | { ok: false; code: "not_member" | "hidden" | "unsupported" | "refused" | "no_answer" | "bad_reply" }
   | { ok: false; code: "rate_limited"; retryAfter: number | null };
-export type GroupCallOccupancyCode = Extract<GroupCallOccupancyResult, { ok: false }>["code"];
 
 export interface GroupCallOccupancyAsk {
   sfu: string;

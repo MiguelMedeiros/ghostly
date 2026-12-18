@@ -69,10 +69,11 @@ test("an audio call from the other side, declined, leaves neither on a call", { 
   for (const p of [alice, bob]) await expect(chat(p).getByText("Audio call declined")).toBeVisible();
 });
 
-test("a call that rings over an open dialog can be answered: the dialog makes way and the card takes the keys", { tag: ["@feature:calls.paired", "@feature:calls.audio"] }, async ({ peer }) => {
+test("a call that rings over an open dialog can be answered: the card opens over it, and the dialog stays as it was", { tag: ["@feature:calls.paired", "@feature:calls.audio"] }, async ({ peer }) => {
   const [alice, bob] = await Promise.all([peer("over-dialog-alice"), peer("over-dialog-bob")]);
   await pair(alice, bob);
-  // A modal <dialog> makes everything outside it inert: the ringing card under it took no click and no focus.
+  // A modal <dialog> makes everything outside it inert: the card is a modal dialog of its own, over it, and a ring is no
+  // Close of the dialog under it.
   await alice.page.getByTestId("chat-options").click();
   await alice.page.getByTestId("chat-options-menu").getByRole("button", { name: "Delete chat" }).click();
   const asking = alice.page.getByRole("dialog", { name: "Delete chat?" });
@@ -81,11 +82,40 @@ test("a call that rings over an open dialog can be answered: the dialog makes wa
   await bob.page.getByTestId("call-audio").click();
   const card = alice.page.getByTestId("incoming-call");
   await expect(card).toBeFocused();
-  await expect(asking).toHaveCount(0);
+  await expect(asking).toHaveCount(1);
+  // Escape, twice (a dialog can refuse only one close request), closes neither; Tab stays in the card.
+  for (let i = 0; i < 2; i++) await alice.page.keyboard.press("Escape");
+  await expect(card).toBeVisible();
+  await expect(asking).toHaveCount(1);
+  for (let i = 0; i < 4; i++) await alice.page.keyboard.press("Tab");
+  expect(await card.evaluate((box) => box.contains(document.activeElement))).toBe(true);
   await card.getByTitle("Accept audio call").click({ timeout: 5_000 });
   for (const p of [alice, bob]) await expect(p.page.getByText(clock).first()).toBeVisible();
+  // Back in the question, on its Cancel, with nothing pressed: the chat is there, and Cancel keeps it.
+  await expect(asking.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await asking.getByRole("button", { name: "Cancel" }).click();
+  await expect(asking).toHaveCount(0);
+  await expect(alice.page.getByTestId("chat-row")).toHaveCount(1);
   await bob.page.getByTitle("End call").click();
   for (const p of [alice, bob]) await expect(p.page.getByTitle("End call")).toHaveCount(0);
+});
+
+test("a call declined over an open dialog leaves it open, the focus back in it", { tag: ["@feature:calls.paired", "@feature:calls.decline"] }, async ({ peer }) => {
+  const [alice, bob] = await Promise.all([peer("decline-over-dialog-alice"), peer("decline-over-dialog-bob")]);
+  await pair(alice, bob);
+  await alice.page.getByTestId("chat-options").click();
+  await alice.page.getByTestId("chat-options-menu").getByRole("button", { name: "Delete chat" }).click();
+  const asking = alice.page.getByRole("dialog", { name: "Delete chat?" });
+  await expect(asking.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await expect(bob.page.getByTestId("call-audio")).toBeEnabled();
+  await bob.page.getByTestId("call-audio").click();
+  const card = alice.page.getByTestId("incoming-call");
+  await expect(card).toBeFocused();
+  await card.getByRole("button", { name: "Decline" }).click();
+  await expect(card).toHaveCount(0);
+  await expect(asking.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await expect(alice.page.getByTestId("chat-row")).toHaveCount(1);
+  for (const p of [alice, bob]) await expect(chat(p).getByText("Audio call declined")).toBeVisible();
 });
 
 test("Delete chat on the ringing card asks first, then declines the call and deletes the chat", { tag: ["@feature:calls.paired", "@feature:calls.decline", "@feature:chats.list.delete"] }, async ({ peer }) => {

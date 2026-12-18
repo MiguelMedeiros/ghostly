@@ -123,6 +123,29 @@ describe("paying with Breez: nothing spent vs unknown", () => {
     expect(wallet.balance).toBe(895);
   });
 
+  it("pays the prepared payment for a minute after its fee was shown, whether the device clock was set back or forward meanwhile", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    try {
+      const { provider, wallet } = await connect(phrase(), 1_000);
+      const prepares = () => wallet.calls.filter((c) => c === "prepareSendPayment").length;
+      // Set back an hour: the quote is a minute old all the same, and is prepared again.
+      const older = await invoiceOf(100);
+      await provider.estimateFee(older, 100);
+      vi.setSystemTime(Date.now() - 3_600_000);
+      vi.advanceTimersByTime(60_000);
+      let before = prepares();
+      expect(await provider.payInvoice(older, 10)).toMatchObject({ state: "paid" });
+      expect(prepares(), "a quote a minute old is prepared again").toBe(before + 1);
+      // Set forward an hour: the quote made just now is the one paid.
+      const fresh = await invoiceOf(100);
+      await provider.estimateFee(fresh, 100);
+      vi.setSystemTime(Date.now() + 3_600_000);
+      before = prepares();
+      expect(await provider.payInvoice(fresh, 10)).toMatchObject({ state: "paid" });
+      expect(prepares(), "a quote made just now is paid as it was prepared").toBe(before);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("refuses before sending when the wallet cannot cover amount and fee, or Breez cannot prepare", async () => {
     const { provider, wallet } = await connect(phrase(), 101);
     await expect(provider.payInvoice(await invoiceOf(100), 10)).rejects.toThrow(/Not enough sats/);

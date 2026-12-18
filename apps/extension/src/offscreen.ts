@@ -71,6 +71,8 @@ const server = new Promise<PeerServer>((resolve, reject) => {
       if (engine) engine.unheardAttention = (event) => void import("./attentionNotices").then(({ noticeUnheard }) => noticeUnheard(event, (linkId) => engine.node.chatView(linkId))).catch(() => {});
       // And a contact's call ringing then, until its ring ends.
       if (engine) engine.unheardCall = (linkId, signal) => void import("./attentionNotices").then(({ noticeUnheardCall }) => noticeUnheardCall(linkId, signal, (id) => engine.node.chatView(id))).catch(() => {});
+      // And the Missed call line of one missed then, which only a tab wrote.
+      if (engine) engine.unheardMissed = (linkId, offer) => void import("./attentionNotices").then(({ keepUnheardMissedCall }) => keepUnheardMissedCall(linkId, offer, (id) => engine.node.chatView(id))).catch(() => {});
       // Only in `vite build --mode e2e` (test/attacks.mjs plays a malicious peer through it); gone from real builds.
       if (import.meta.env.MODE === "e2e") Object.assign(globalThis, { __ghostly: running });
       // Heard before any `ping` waits on it, so a ping that comes once it failed knows.
