@@ -31,7 +31,7 @@ function fakeCall(now: GroupCallStatus): GroupCall {
   const had = made.get(now);
   if (had) return had;
   const call: GroupCall = {
-    participants: [], activeSpeaker: null, status: now, error: null, removedByAdmin: false, joinedElsewhere: false, joinAsking: false, micTrack: null,
+    participants: [], activeSpeaker: null, status: now, reconnecting: false, error: null, removedByAdmin: false, joinedElsewhere: false, joinAsking: false, micTrack: null,
     local: { identity: ME, name: "Me", mic: true, camera: false, screen: false, speaking: false, tracks: {} },
     toggleMic: async () => {}, toggleCamera: async () => {}, toggleScreen: async () => {}, switchMicrophone: async () => {}, switchCamera: async () => {}, leave: left,
   };
