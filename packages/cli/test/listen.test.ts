@@ -526,8 +526,10 @@ describe("hooks", () => {
       handle(first);
       await handle.idle();
       expect(readCursor(cursor)).toBe(first.seq);
-      // The file stops taking writes (the cursor is written in place: a folder that takes no new file no longer stops it).
+      // Neither the file nor its folder takes a write (as on a full disk): the cursor is written in place, and a file it
+      // may not write is replaced by a new one, so only both refusing leave it with no way to be kept.
       chmodSync(cursor, 0o400);
+      chmodSync(dir, 0o500);
       handle(second);
       handle(third);
       await handle.idle();
@@ -538,6 +540,7 @@ describe("hooks", () => {
       expect(stderr).not.toHaveBeenCalled();
       expect(readCursor(cursor)).toBe(first.seq);
     } finally {
+      chmodSync(dir, 0o700);
       chmodSync(cursor, 0o600);
       stderr.mockRestore();
     }

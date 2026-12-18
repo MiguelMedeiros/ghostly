@@ -410,23 +410,26 @@ const NO_FOLLOW = constants.O_NOFOLLOW === undefined ? undefined : constants.O_N
  * first, so on a busy disk each event could hold the listener (the daemon, when listen is it) for seconds.
  * The 20 bytes sit in the file's first block and go in one write at the same width, so a crash leaves the old number or
  * the new one, never a mix of both nor a stale tail. Anything else where the cursor goes (no file yet, an older build's
- * shorter number, a file edited by hand, a link) is replaced whole as before, by a new file renamed over it, once: a
- * crash never leaves it empty or half-written, and a link is replaced, never written through. A pipe or another
- * non-file is refused, never waited on.
+ * shorter number, a file edited by hand, a link, a second name of another file, a file this user may not write) is
+ * replaced whole as before, by a new file renamed over it, once: a crash never leaves it empty or half-written, and a
+ * link or another name is replaced, never written through. A pipe or another non-file is refused, never waited on.
  */
 function writeCursor(path: string, seq: number): void {
   const line = Buffer.from(String(seq).padStart(CURSOR_BYTES - 1, "0") + "\n");
   let fd: number | undefined;
   try { if (NO_FOLLOW !== undefined) fd = openSync(path, constants.O_WRONLY | NO_FOLLOW); } catch (error) {
-    // Not there, or a link (`O_NOFOLLOW`): made new below.
+    // Not there, a link (`O_NOFOLLOW`), or a file this user may not write (another user's, or made read-only): made
+    // new below, as before, when the folder takes it.
     const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "ENOENT" && code !== "ELOOP") throw error;
+    if (code !== "ENOENT" && code !== "ELOOP" && code !== "EACCES" && code !== "EPERM") throw error;
   }
   if (fd !== undefined) {
     try {
       const stat = fstatSync(fd);
       if (!stat.isFile()) throw new CliError("bad_request", `${path} is not a file: name a file`);
-      if (stat.size === CURSOR_BYTES) {
+      // One name only: a hard link is a second name of another file (`O_NOFOLLOW` stops symlinks alone), which an
+      // in-place write would change; the rename gives the cursor its own file and leaves the other one as it was.
+      if (stat.size === CURSOR_BYTES && stat.nlink === 1) {
         for (let at = 0; at < line.length;) at += writeSync(fd, line, at, line.length - at, at);
         return;
       }

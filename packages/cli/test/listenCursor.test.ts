@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -105,6 +105,44 @@ describe("listen --cursor", () => {
       expect(readCursor(path), path).toBe(next.seq);
       expect(statSync(path).mode & 0o777).toBe(0o600);
     }
+  });
+
+  it("a hard link where the cursor goes is replaced by a file of its own: the other name keeps its bytes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ghostly-cursor-"));
+    const other = join(dir, "other.txt"), cursor = join(dir, "bot.cursor");
+    // 20 bytes, the width of a cursor: a second name of it must still not be written in place.
+    writeFileSync(other, "ABCDEFGHIJKLMNOPQRS\n");
+    linkSync(other, cursor);
+    const next = event();
+    await handled(cursor, [next]);
+    expect(readFileSync(other, "utf8")).toBe("ABCDEFGHIJKLMNOPQRS\n");
+    expect(statSync(other).nlink).toBe(1);
+    expect(statSync(cursor).ino).not.toBe(statSync(other).ino);
+    expect(readFileSync(cursor, "utf8")).toBe(padded(next.seq));
+    expect(statSync(cursor).mode & 0o777).toBe(0o600);
+  });
+
+  // A cursor once made by another user (a one-off run under sudo) or made read-only by hand, in a folder the listener
+  // can write to: replaced by a new file, as before, never a stop at the first event. (Windows: always the rename; root
+  // writes any file.)
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a cursor the listener may not write is replaced by the padded one, the listener going on", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ghostly-cursor-"));
+    const old = join(dir, "old.cursor"), kept = join(dir, "kept.cursor");
+    writeFileSync(old, "42\n");
+    // One this version wrote (20 bytes), then made read-only.
+    writeFileSync(kept, padded(42));
+    chmodSync(old, 0o400);
+    chmodSync(kept, 0o400);
+    const failed: unknown[] = [];
+    const next = event();
+    await handled(old, [next], [], (error) => failed.push(error));
+    await handled(kept, [next], [], (error) => failed.push(error));
+    expect(failed).toEqual([]);
+    for (const path of [old, kept]) {
+      expect(readFileSync(path, "utf8"), path).toBe(padded(next.seq));
+      expect(statSync(path).mode & 0o777, path).toBe(0o600);
+    }
+    expect(readdirSync(dir).sort()).toEqual(["kept.cursor", "old.cursor"]);
   });
 
   it.skipIf(process.platform === "win32")("a pipe where the cursor goes is refused, never waited on", async () => {
