@@ -926,14 +926,18 @@ describe("RelayPushSubscriber live WebSocket and SSE integration", () => {
     activeCleanups.push(() => sub.close());
     const alice = createIdentity();
     sub.watch(alice.pubKeyZ32, () => {});
-    await waitFor(() => relay.wsClients.size === 1 && [...relay.wsClients][0].keys.size === 1);
+    // Pushed first, so that not pushed after the drop means this side read the close: the relay forgets its client at
+    // once, and a return before the close arrives keeps the socket (a ping), then backs off the full wait when it closes.
+    await waitFor(() => relay.wsClients.size === 1 && [...relay.wsClients][0].keys.size === 1 && sub.isPushed(alice.pubKeyZ32));
     const upgrades = relay.wsUpgrades.length;
     relay.dropAllConnections(1001);
     await waitFor(() => !sub.isPushed(alice.pubKeyZ32) && relay.wsClients.size === 0);
 
+    // Well under the 60 s wait between attempts, so only a reconnect held for that wait fails; a loaded runner can take
+    // over a second to reopen the socket.
     sub.networkChanged({ returned: true });
-    await waitFor(() => relay.wsUpgrades.length === upgrades + 1 && sub.isPushed(alice.pubKeyZ32), 1_000);
-  });
+    await waitFor(() => relay.wsUpgrades.length === upgrades + 1 && sub.isPushed(alice.pubKeyZ32), 10_000);
+  }, 20_000);
 
   it("adapts when a relay enforces a smaller server-side max_keys_per_connection", async () => {
     const relay = await startMockPushRelay({ maxKeysPerConnection: 2 });

@@ -1473,9 +1473,11 @@ describe("the engine passthrough", () => {
   it("a call that deletes chats or groups asks for yes, as the commands made for it do", async () => {
     const { ctx, node } = fake();
     const calls = { clearProfileData: vi.fn(), removeLink: vi.fn(), leaveGroup: vi.fn(async () => ({})), forgetGroup: vi.fn(), switchGroup: vi.fn(), deviceRemove: vi.fn() };
+    // What each takes: a call given less is told that first, and asks for nothing (the test below).
+    const given: Record<string, Record<string, string>> = { clearProfileData: {}, removeLink: { linkId: "chat-one" }, leaveGroup: { groupId: "g1" }, forgetGroup: { groupId: "g1" }, switchGroup: { groupId: "g1", to: "chat-one" }, deviceRemove: { key: "k" } };
     Object.assign(node, calls, { removalsPending: () => [] });
     for (const [method, call] of Object.entries(calls)) {
-      await expect(callApi(ctx, "engine.call", { method, params: {} }), method).rejects.toMatchObject({ code: "confirm", message: expect.stringContaining("--yes") });
+      await expect(callApi(ctx, "engine.call", { method, params: given[method] }), method).rejects.toMatchObject({ code: "confirm", message: expect.stringContaining("--yes") });
       expect(call, method).not.toHaveBeenCalled();
     }
     expect(ctx.calls.forgetChat).not.toHaveBeenCalled();
@@ -1516,6 +1518,10 @@ describe("the engine passthrough", () => {
     expect(await call("renameLink", {})).toMatchObject(takes("renameLink", "linkId, label missing"));
     expect(await call("renameLink", { linkId: "c" })).toMatchObject(takes("renameLink", "label missing"));
     expect(await call("updateSettings", { nick: "x" })).toMatchObject(takes("updateSettings", "settings missing"));
+    // Said before --yes is asked, over the socket too: a call that cannot run asked to confirm a deletion (confirm) first.
+    expect(await call("switchGroup")).toMatchObject(takes("switchGroup", "no parameters given"));
+    expect(await call("removeLink", {})).toMatchObject(takes("removeLink", "linkId missing"));
+    expect(await call("removeLink", { linkId: "c" })).toMatchObject({ code: "confirm", message: expect.stringContaining("--yes") });
     expect(renameLink).not.toHaveBeenCalled();
     expect(updateSettings).not.toHaveBeenCalled();
     // A number for the text: the engine's words behind it.
@@ -1827,6 +1833,10 @@ describe("settings", () => {
     // A usable one next to a bad one: the engine kept the usable one and dropped the rest unsaid (exit 0), while
     // irohRelays and the app's Settings refuse the list. A blank entry is no relay, as a blank line in the app.
     await expect(callApi(ctx, "settings.set", { relays: ["https://relay.example.org", "garbage"] })).rejects.toMatchObject({ code: "bad_request", message: "relays: not a relay address: garbage" });
+    expect(node.updateSettings).not.toHaveBeenCalled();
+    // One with a user and password in it: the engine kept it without them, unsaid (exit 0), so a relay that needs them
+    // was asked without them. Refused as the app's Settings refuses it, and named without them.
+    await expect(callApi(ctx, "settings.set", { relays: ["https://relay.example.org", "https://alice:s3cret@relay.lan"] })).rejects.toMatchObject({ code: "bad_request", message: "relays: leave the user and password out of the address: https://relay.lan" });
     expect(node.updateSettings).not.toHaveBeenCalled();
     await callApi(ctx, "settings.set", { relays: ["https://relay.example.org", " "] });
     expect(node.updateSettings).toHaveBeenLastCalledWith({ settings: { relays: ["https://relay.example.org", " "] } });
