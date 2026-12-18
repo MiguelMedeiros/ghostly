@@ -18,7 +18,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 ghostly-transports = { path = "../../native/transports" }
-iroh = "=1.5.0"
+iroh = "=1.7.0"
 # `macos-proxy`: the sandbox spike's proxy that goes nowhere (src/app_sandbox.rs, test driver only).
 tauri = { version = "2", features = ["macos-proxy"] }
 tauri-plugin-process = "2"
@@ -27,12 +27,13 @@ serde_json = "1"
 pkarr = "9"
 # The turn record's conditional put (WISP 06): `put_mutable` with a `cas`, which pkarr's DHT client does not offer.
 mainline = "8"
-simple-dns = "0.12"
 rand = "0.10"
 base64 = "0.23"
 crypto_secretbox = "0.1"
 reqwest = { version = "0.13", default-features = false }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# `aws_lc_rs`: the LND client's TLS (src/lnd.rs). rustls deprecated its ring provider, which has no post-quantum key
+# exchange; iroh already builds rustls with aws-lc-rs on every target, so this adds nothing to the build.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 url = "2"
 cookie = "0.18"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
@@ -54,7 +55,9 @@ icu_properties = "2"
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
+# The test TURN server's long-term key (src/native_call/turn_lab.rs): the MD5 the call engine's TURN client already brings.
+md-5 = "0.10"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "net", "test-util"] }
 
 # Desktop only (Android and iOS have neither): the updater plugin, and the system clipboard.

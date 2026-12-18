@@ -210,8 +210,16 @@ export function PlsEscrowStudio({
   const amountField = useAmountText(draft.amountSatsInput, (amountSatsInput) => patchDraft({ amountSatsInput }), language, 0, t);
   const bondField = useAmountText(draft.sellerBondSatsInput, (sellerBondSatsInput) => patchDraft({ sellerBondSatsInput }), language, 0, t);
   const feeField = useAmountText(draft.arbitratorFeeInput, (arbitratorFeeInput) => patchDraft({ arbitratorFeeInput }), language, 0, t);
+  // The timelock and the confirmations are whole counts read the same way: "1.000" blocks in Portuguese is a thousand,
+  // never a 1-block timelock.
+  const timelockField = useAmountText(draft.timelockBlocksInput, (timelockBlocksInput) => patchDraft({ timelockBlocksInput }), language, 0, t);
+  const confsField = useAmountText(draft.minConfirmationsInput, (minConfirmationsInput) => patchDraft({ minConfirmationsInput }), language, 0, t);
   const unclearSats =
-    amountField.problem !== null || (draft.collateralType === "taproot-v0" && bondField.problem !== null) || feeField.problem !== null;
+    amountField.problem !== null ||
+    (draft.collateralType === "taproot-v0" && bondField.problem !== null) ||
+    feeField.problem !== null ||
+    (draft.collateralType === "taproot-csv-v1" && timelockField.problem !== null) ||
+    confsField.problem !== null;
 
   const handleSelectTemplate = useCallback((id: StudioTemplateId) => {
     const preset = STUDIO_TEMPLATES.find((item) => item.id === id);
@@ -283,9 +291,9 @@ export function PlsEscrowStudio({
 
     // Check payout addresses upfront so Mainnet (`bc1...`, `1...`, `3...`) surfaces with field name immediately.
     const addrChecks: [string, string][] = [
-      [draft.buyerPayoutAddress, s("builder.buyerAddressLabel")],
-      [draft.sellerPayoutAddress, s("builder.sellerAddressLabel")],
-      [draft.arbitratorPayoutAddress, s("builder.arbitratorAddressLabel")],
+      [draft.buyerPayoutAddress, s("builder.buyerAddressName")],
+      [draft.sellerPayoutAddress, s("builder.sellerAddressName")],
+      [draft.arbitratorPayoutAddress, s("builder.arbitratorAddressName")],
     ];
     for (const [val, fieldLabel] of addrChecks) {
       const checked = validateStudioPayoutInput(val, draft.network);
@@ -311,7 +319,7 @@ export function PlsEscrowStudio({
     }
 
     if (unclearSats) {
-      return { ok: false, code: "amount_out_of_range", reason: "A sats field is unclear", unclearSats: true, termsHash };
+      return { ok: false, code: "amount_out_of_range", reason: "A number field is unclear", unclearSats: true, termsHash };
     }
 
     const amountSats = Number(draft.amountSatsInput.trim());
@@ -693,7 +701,7 @@ export function PlsEscrowStudio({
                 void sendToChat(txt);
               }}
               onOpenInspector={() => showTab("inspector")}
-              satsFields={{ amount: amountField, bond: bondField, fee: feeField }}
+              satsFields={{ amount: amountField, bond: bondField, fee: feeField, timelock: timelockField, confs: confsField }}
               s={s}
               language={language}
             />

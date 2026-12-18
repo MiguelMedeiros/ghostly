@@ -1,5 +1,5 @@
 import {
-  APP_BUNDLE_LIMITS, APP_BUNDLE_MAGIC, APP_ICON_PATH, APP_STATEMENT_LIMITS, APP_STORE_LIMITS, appDigest, appViewOf, appFingerprint, appRef, appRefPublisher, appRevocationFor, appsListed, appStoreDecision,
+  APP_BUNDLE_LIMITS, APP_BUNDLE_MAGIC, APP_ICON_PATH, APP_STATEMENT_LIMITS, APP_STORE_LIMITS, appDigest, appViewOf, appFingerprint, appRef, appRefPublisher, appRevocationFor, appRevocationsNaming, appsListed, appStoreDecision,
   addedAppPermissions, appUpdateDecision, canonicalJson, canonicalJsonBytes, checkAppBeforeRun, isAppHash, isAppKey, isAppRef, planAppUpdate, readAppBundleAsync, readAppRevocation, readAppRevocationShape,
   appRevocationsFileEntries,
   pacer, readAppStoreSteps, readCanonicalJson, sha256Paced, toBase64Url, utf8Decode, utf8Encode, verifyAppRevocation,
@@ -578,7 +578,9 @@ function keptOf(all: ReadonlyMap<string, unknown[]>, ref: string, checked: AppRe
 /**
  * Queues, on the settings store of an open transaction, these revocations of each app (by reference) kept with the others
  * (each once): one read and one write for them all, as two calls in one transaction would each read the value before
- * either wrote, and the second would drop the first's. `written`: as the changed value is put.
+ * either wrote, and the second would drop the first's. The ones added go last, kept already or not: past
+ * `REVOCATIONS_KEPT.each`, the others are dropped first, those kept longest ago first. `written`: as the changed value
+ * is put.
  */
 function keepRevocations(settings: IDBObjectStore, adds: ReadonlyMap<string, readonly SignedAppRevocation[]>, checked: AppRevocationsChecked, written: () => void): void {
   if (![...adds.values()].some((add) => add.length)) return;
@@ -589,7 +591,11 @@ function keepRevocations(settings: IDBObjectStore, adds: ReadonlyMap<string, rea
     for (const [ref, add] of adds) {
       const before = keptOf(kept, ref, checked);
       const merged = new Map(before.map((r) => [canonicalJson(r), r]));
-      for (const r of add) if (r.statement.app === ref) merged.set(canonicalJson(r), r);
+      for (const r of add) {
+        if (r.statement.app !== ref) continue;
+        merged.delete(canonicalJson(r));
+        merged.set(canonicalJson(r), r);
+      }
       if (merged.size === before.length) continue;
       kept.delete(ref);
       kept.set(ref, [...merged.values()].slice(-REVOCATIONS_KEPT.each));
@@ -721,6 +727,14 @@ function formerSourcesOf(installed: InstalledApp | undefined): string[] | undefi
 /** Of these revocations, the ones that stop one of these versions. */
 function stopping(versions: readonly AppVersion[], revocations: readonly SignedAppRevocation[]): SignedAppRevocation[] {
   return revocations.filter((r) => versions.some((v) => appRevocationFor(v, [r])));
+}
+
+/**
+ * Of these stores' indexes, the revocations that name this app: each store's `revoked` (up to 4096 entries, almost all of
+ * other apps) is read by app once (`appRevocationsNaming`), not tried whole against every installed app.
+ */
+function storesRevoking(stores: Iterable<AddedAppStore>, ref: string): SignedAppRevocation[] {
+  return [...stores].flatMap((s) => appRevocationsNaming(s.index?.revoked ?? [], ref));
 }
 
 /**
@@ -1298,11 +1312,11 @@ export class Apps {
       }
       const had = new Set((was?.revocations ?? []).map((r) => canonicalJson(r)));
       app = withRevocations(app, (now?.revocations ?? []).filter((r) => !had.has(canonicalJson(r))));
-      const revoked = [...stores.values()].flatMap((s) => (s.removed ? [] : s.index?.revoked ?? []));
+      const revoked = storesRevoking([...stores.values()].filter((s) => !s.removed), app.ref);
       app = withRevocations(app, stopping(this.versionsOf(app), [...revoked, ...keptRevocations(kept.result, app.ref, this.checkedRevocations).mine]));
       // Those of its other versions are kept with the profile's, as `keepStoreRevocations` does for an app installed when
       // the index was read: one installed after it, the store's next index without them, would install a version revoked.
-      keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, revoked.filter((r) => r.statement.app === app.ref)]]), this.checkedRevocations, this.keptWritten);
+      keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, revoked]]), this.checkedRevocations, this.keptWritten);
       const { store: pin, ...unpinned } = app;
       tx.objectStore(STORES.apps).put(pin !== undefined && stores.get(pin)?.removed ? unpinned : app);
       put = true;
@@ -1361,10 +1375,10 @@ export class Apps {
     if (!revoked.length) return;
     const reread = async (ref: string) => wrap<InstalledApp | undefined>((await store(STORES.apps, "readonly")).get(ref));
     const installed = await this.installed();
-    const mine = new Map(installed.map((app) => [app.ref, revoked.filter((r) => r.statement.app === app.ref)] as const).filter(([, r]) => r.length));
+    const mine = new Map(installed.map((app) => [app.ref, [...appRevocationsNaming(revoked, app.ref)]] as const).filter(([, r]) => r.length));
     for (const { bundle } of this.staged.values()) {
       const version = versionOf(bundle.manifest, bundle.digest);
-      const stops = stopping([version], revoked);
+      const stops = stopping([version], appRevocationsNaming(revoked, version.ref));
       if (stops.length) mine.set(version.ref, [...(mine.get(version.ref) ?? []), ...stops]);
     }
     if (mine.size) {
@@ -1375,7 +1389,7 @@ export class Apps {
     for (const first of installed) {
       // A record changed meanwhile (the update check wrote it) is read again: the revocation is not dropped.
       for (let app: InstalledApp | undefined = first; app; app = await reread(first.ref)) {
-        const next = withRevocations(app, stopping(this.versionsOf(app), revoked));
+        const next = withRevocations(app, stopping(this.versionsOf(app), appRevocationsNaming(revoked, app.ref)));
         // With the store the record has at the write, as `keepOnRecord`.
         if ((next.revocations?.length ?? 0) <= (app.revocations?.length ?? 0) || await this.putAppIfUnchanged(next, app, "kept")) break;
       }
@@ -2229,7 +2243,7 @@ export class Apps {
     const [installed, stores] = await Promise.all([this.app(version.ref), this.stores()]);
     // What a store's index revokes of it is kept too (the person is shown it revoked): the store removed, or its next index
     // without it, does not let this version install, as `keepStoreRevocations` does for an installed app.
-    await this.keepStopping(version, stores.flatMap((s) => s.index?.revoked ?? []));
+    await this.keepStopping(version, storesRevoking(stores, version.ref));
     // What Install will answer: a clash with the update waiting is one too.
     const decision = installDecision(installed, version);
     const install = decision === "other-app" ? "new" : decision;
@@ -2421,7 +2435,7 @@ export class Apps {
     // Refused for good: it goes now, as the check drops it (the store's revocations that stop it kept, as there). Kept,
     // its Update was offered and refused the same way at every press until that check.
     if (run.status !== "ok") {
-      const stops = stopping([version], stores.flatMap((s) => s.index?.revoked ?? []));
+      const stops = stopping([version], storesRevoking(stores, version.ref));
       await this.keepStopping(version, stops);
       // Read again: what was kept on the record changed it. One changed otherwise meanwhile is left as it is.
       const now = await this.app(ref);
@@ -2485,22 +2499,23 @@ export class Apps {
     if (this.checking && this.checkingSome && !refs) return this.checking.catch(() => {}).then(() => this.check(null));
     if (this.checking) return this.checking;
     this.checkingSome = refs !== null;
-    this.checking = this.checkNow(refs).then((results) => {
+    this.checking = this.checkNow(refs).then((checked) => {
       // No app installed: nothing was read, and nothing told (each Apps page visit asks for a check, and every page
       // would read its installed apps again for nothing).
-      if (!results) return [];
+      if (!checked) return [];
       // A version found removed or revoked stops where it runs: the pages hear of every check, the scheduled one too.
-      try { this.host.checked?.(results, true); } catch { /* a page's listener */ }
-      return results;
+      // The stores only when one was read: a check of link-only apps leaves every page's stores as they were.
+      try { this.host.checked?.(checked.results, checked.stores); } catch { /* a page's listener */ }
+      return checked.results;
     }).finally(() => { this.checking = null; });
     return this.checking;
   }
 
   /**
-   * The check's results, or null when no app is installed (nothing read). Of only `refs`: only the stores those apps'
-   * updates come from are read again, and what the other apps' checks keep is kept.
+   * The check's results, and whether any store was read again, or null when no app is installed (nothing read). Of only
+   * `refs`: only the stores those apps' updates come from are read again, and what the other apps' checks keep is kept.
    */
-  private async checkNow(refs: Set<string> | null = null): Promise<AppCheckResult[] | null> {
+  private async checkNow(refs: Set<string> | null = null): Promise<{ results: AppCheckResult[]; stores: boolean } | null> {
     const installed = await this.installed();
     const apps = refs ? installed.filter((a) => refs.has(a.ref)) : installed;
     if (!apps.length) {
@@ -2508,8 +2523,8 @@ export class Apps {
       this.unreachedRefs.clear();
       return null;
     }
-    if (refs) await this.readStores((await this.stores()).filter((s) => apps.some((a) => a.store === s.key)));
-    else await this.refreshStores();
+    const toRead = (await this.stores()).filter((s) => !refs || apps.some((a) => a.store === s.key));
+    await this.readStores(toRead);
     const stores = await this.stores();
     // A store not reached (the host's own trouble) may have removed an app or carry a revocation: no app is checked.
     const storesUnreached = stores.some((s) => this.unreachedStores.has(s.key));
@@ -2540,7 +2555,8 @@ export class Apps {
       // Each one judged with the revocations this profile kept as they are now, read once for every app (up to 1024 of
       // every app: once per app, a check read them again for each one).
       const kept = out.length ? await this.keptValue() : null;
-      return await Promise.all(out.map(async ({ app, outcome }) => ({ ref: app.ref, outcome, run: await this.runCheckOf(app, stores, kept) })));
+      const results = await Promise.all(out.map(async ({ app, outcome }) => ({ ref: app.ref, outcome, run: await this.runCheckOf(app, stores, kept) })));
+      return { results, stores: toRead.length > 0 };
     } finally {
       this.revocationSplits = null;
       this.revocationReads = null;
@@ -2637,7 +2653,8 @@ export class Apps {
     const judge = (version: AppVersion) => this.runStatus(version, this.storeViews(stores), [...held(), ...kept]);
     // A waiting update its publisher revoked, or a store of the person's removed, goes too: Accept would refuse it.
     if (app.pending && judge(versionOf(app.pending.manifest, app.pending.digest)).status !== "ok") {
-      const stops = stopping([versionOf(app.pending.manifest, app.pending.digest)], [...held(), ...stores.flatMap((s) => s.index?.revoked ?? [])]);
+      const waiting = versionOf(app.pending.manifest, app.pending.digest);
+      const stops = stopping([waiting], [...held(), ...storesRevoking(stores, waiting.ref)]);
       if (stops.length) {
         const tx = await this.writing(STORES.settings);
         keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, stops]]), this.checkedRevocations, this.keptWritten);
@@ -2748,17 +2765,25 @@ export class Apps {
     // version not found yet): a file that changes does not pile up.
     const revocations = before || after ? [...(before ?? []), ...(after ?? [])] : null;
     // Each one read is kept beside the record too (`APP_REVOCATIONS_KEY`): the record keeps only those that stop one of
-    // these versions, and a file read later without one (moved, or serving part of the list) drops it from there.
-    const keptAlready = new Set(kept.map((r) => canonicalJson(r)));
-    if (revocations?.some((r) => !keptAlready.has(canonicalJson(r)))) {
-      const tx = await this.writing(STORES.settings);
-      keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, revocations]]), this.checkedRevocations, this.keptWritten);
-      await done(tx);
+    // these versions, and a file read later without one (moved, or serving part of the list) drops it from there. At
+    // most `REVOCATIONS_KEPT.each` of one app are kept, so of more read only the last ones are, those that stop one of
+    // these versions (read now or kept before) taken last: a file serving more is written once, not at every check with
+    // its kept ones turned over, and one its publisher adds later that stops what runs is still kept.
+    const versions = this.versionsOf(app);
+    if (revocations) {
+      const read = new Map(revocations.map((r) => [canonicalJson(r), r]));
+      const stops = new Map(stopping(versions, [...kept, ...read.values()]).map((r) => [canonicalJson(r), r]));
+      const keep = [...[...read].flatMap(([id, r]) => stops.has(id) ? [] : [r]), ...stops.values()].slice(-REVOCATIONS_KEPT.each);
+      const keptIds = new Set(kept.map((r) => canonicalJson(r)));
+      if (keep.some((r) => !keptIds.has(canonicalJson(r)))) {
+        const tx = await this.writing(STORES.settings);
+        keepRevocations(tx.objectStore(STORES.settings), new Map([[app.ref, keep]]), this.checkedRevocations, this.keptWritten);
+        await done(tx);
+      }
     }
     // A store's index carries some too: those that stop one of these are kept, as a store may drop them or be removed.
-    const versions = this.versionsOf(app);
     const stays = revocations ? stopping(versions, app.revocations ?? []) : app.revocations ?? [];
-    const carried = stopping(versions, stores.flatMap((s) => s.index?.revoked ?? []));
+    const carried = stopping(versions, storesRevoking(stores, app.ref));
     const merged = new Map([...stays, ...stopping(versions, revocations ?? []), ...carried].map((r) => [canonicalJson(r), r]));
     // Removed meanwhile: not put back, and the files this check fetched go too. Pinned, moved or unpinned meanwhile: the
     // record keeps the store it has at the write.
