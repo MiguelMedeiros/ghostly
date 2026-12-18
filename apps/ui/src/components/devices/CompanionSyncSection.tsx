@@ -70,7 +70,8 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
   const [codeOrKey, setCodeOrKey] = useState("");
   const [sharedSecret, setSharedSecret] = useState("");
   const [peerName, setPeerName] = useState("");
-  // While a confirm step is open the fields are read-only: its answer is for the code it asked about.
+  // While a confirm step is open, or the password step it led to, the fields are read-only: its answer is for the code it
+  // asked about.
   const [pairConfirm, setPairConfirm] = useState<PairConfirm | null>(null);
   const pairFlags = useRef<PairFlags>({});
   const [busy, setBusy] = useState(false);
@@ -102,6 +103,9 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
   });
 
   const needsPassword = Boolean(passwordHash && unlockedForHash !== passwordHash);
+  // The lock-password step waiting to pair keeps the form as confirmed: the password pairs the code that was asked about.
+  const pairWaiting = pendingAction === "pair";
+  const pairFrozen = pairConfirm !== null || pairWaiting;
 
   // The error a 5 s background refresh put up: the next one that works takes it away. An error an action put up
   // (pair, sync, toggle, ...) is another object and stays until the person does something else.
@@ -183,6 +187,11 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
     setPeerName("");
     setPairConfirm(null);
     pairFlags.current = {};
+    if (pairWaiting) {
+      setPendingAction(null);
+      setLockPassword("");
+      setLockError(null);
+    }
   };
 
   const executePair = async () => {
@@ -240,7 +249,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
 
   const submitPair = (e: React.FormEvent) => {
     e.preventDefault();
-    if (busy) return;
+    if (busy || pairWaiting) return;
     if (!codeOrKey.trim()) return;
     pairFlags.current = {};
     setError(null);
@@ -592,7 +601,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
                 ref={codeInputRef}
                 id="companion-code-field"
                 data-testid="companion-input-code"
-                readOnly={pairConfirm !== null}
+                readOnly={pairFrozen}
                 className={`${input} w-full`}
                 placeholder={t("devices.companion.codePlaceholder")}
                 aria-invalid={refusal?.at === "code" ? true : undefined}
@@ -622,7 +631,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
                   id="companion-secret-field"
                   type="password"
                   data-testid="companion-input-secret"
-                  readOnly={pairConfirm !== null}
+                  readOnly={pairFrozen}
                   className={`${input} w-full`}
                   placeholder={t("devices.companion.secretPlaceholder")}
                   aria-invalid={refusal?.at === "secret" ? true : undefined}
@@ -647,7 +656,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
                 <input
                   id="companion-name-field"
                   data-testid="companion-input-name"
-                  readOnly={pairConfirm !== null}
+                  readOnly={pairFrozen}
                   className={`${input} w-full`}
                   placeholder={t("devices.companion.namePlaceholder")}
                   value={peerName}
@@ -712,7 +721,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
                   type="submit"
                   variant="primary"
                   data-testid="companion-pair-submit"
-                  disabled={busy || !codeOrKey.trim()}
+                  disabled={busy || pairWaiting || !codeOrKey.trim()}
                 >
                   {t("devices.companion.pairSubmit")}
                 </Button>
