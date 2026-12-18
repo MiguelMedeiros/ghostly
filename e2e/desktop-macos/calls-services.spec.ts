@@ -151,7 +151,7 @@ const REMOTE_SHOWN = `
 /** The share button's state, or null when it is not there. */
 const SHARE_BUTTON = `
   const b = document.querySelector('[data-testid="share-screen"]');
-  return b && { disabled: b.disabled, title: b.title };`;
+  return b && { disabled: b.disabled || b.getAttribute("aria-disabled") === "true", title: b.title };`;
 
 /** The stand-in screen's size; the camera's is 320x240, or less when WebRTC scales it down. */
 const SCREEN = "640x360";
