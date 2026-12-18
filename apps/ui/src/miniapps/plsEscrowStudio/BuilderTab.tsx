@@ -60,7 +60,7 @@ export interface DerivedContractFailure {
   reason: string;
   mainnetField?: string;
   missingRoleKeys?: boolean;
-  /** A sats field's text means nothing clear: its own hint says why, under it. */
+  /** A sats, blocks or confirmations field's text means nothing clear: its own hint says why, under it. */
   unclearSats?: boolean;
   termsHash: string;
 }
@@ -98,8 +98,8 @@ export function BuilderTab({
   onCopyContractJson: (text: string) => Promise<boolean>;
   onSendBlockToChat: (text: string) => void;
   onOpenInspector: () => void;
-  /** The amount, seller bond and arbitrator fee fields, read where the draft is (PlsEscrowStudio). */
-  satsFields: { amount: SatsField; bond: SatsField; fee: SatsField };
+  /** The amount, seller bond, arbitrator fee, timelock and confirmations fields, read where the draft is (PlsEscrowStudio). */
+  satsFields: { amount: SatsField; bond: SatsField; fee: SatsField; timelock: SatsField; confs: SatsField };
   s: StudioTranslate;
   language: Language;
 }) {
@@ -224,18 +224,7 @@ export function BuilderTab({
               <label htmlFor={`${idPrefix}-timelock`} className="block text-xs font-medium text-text-secondary [overflow-wrap:anywhere]">
                 {s("builder.timelockBlocksLabel", { max: formatAmount(ESCROW_LIMITS.maxTimelockBlocks, language) })}
               </label>
-              <input
-                id={`${idPrefix}-timelock`}
-                data-testid="pls-input-timelock"
-                type="number"
-                inputMode="numeric"
-                dir="ltr"
-                min={1}
-                max={ESCROW_LIMITS.maxTimelockBlocks}
-                value={draft.timelockBlocksInput}
-                onChange={(e) => onPatch({ timelockBlocksInput: e.target.value })}
-                className={input}
-              />
+              <SatsInput id={`${idPrefix}-timelock`} testId="pls-input-timelock" field={satsFields.timelock} />
             </div>
           )}
 
@@ -243,18 +232,7 @@ export function BuilderTab({
             <label htmlFor={`${idPrefix}-confs`} className="block text-xs font-medium text-text-secondary [overflow-wrap:anywhere]">
               {s("builder.minConfirmationsLabel")}
             </label>
-            <input
-              id={`${idPrefix}-confs`}
-              data-testid="pls-input-confs"
-              type="number"
-              inputMode="numeric"
-              dir="ltr"
-              min={ESCROW_LIMITS.minMinConfirmations}
-              max={ESCROW_LIMITS.maxMinConfirmations}
-              value={draft.minConfirmationsInput}
-              onChange={(e) => onPatch({ minConfirmationsInput: e.target.value })}
-              className={input}
-            />
+            <SatsInput id={`${idPrefix}-confs`} testId="pls-input-confs" field={satsFields.confs} />
           </div>
         </div>
 
