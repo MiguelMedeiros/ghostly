@@ -187,6 +187,13 @@
     "payoutPlaceholder": "tb1p...",
     "payoutPlaceholderMainnet": "bc1p..."
   },
+  "labels": {
+    "disputeFileId": "ID file",
+    "disputeFileName": "Nome file",
+    "disputeHash": "Impronta SHA-256",
+    "disputeStatement": "Dichiarazione",
+    "removeEvidence": "Rimuovi {{name}}"
+  },
   "network": {
     "bitcoin": "Bitcoin (Mainnet Beta)",
     "mutinynet": "Mutinynet",

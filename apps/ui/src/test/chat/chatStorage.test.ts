@@ -142,6 +142,35 @@ describe("a contact who rings and hangs up over and over", () => {
     again.addMessage("chat", { id: "peer_new", text: "there?", sender: "peer", timestamp: NOW + N + (CALLS + 1) * 10 });
     expect(again.getUnreadCount(again.loadSession("chat")!)).toBe(2);
   });
+
+  /*
+   * With every tab closed, the extension's peer keeps a call it rang and that was missed (attentionNotices.ts
+   * `keepUnheardMissedCall`): it holds the chat's stored record alone, not the engine's rows, which it counts nothing by.
+   */
+  it("missed with no tab open, the burst is one line, which the tab that opens next shows last and unread", async () => {
+    vi.resetModules();
+    const lib = await storage();
+    const messages: ChatMessage[] = Array.from({ length: N }, (_, i) => ({ id: `peer_${i}`, text: `message ${i}`, sender: "peer", timestamp: NOW + i }));
+    lib.setEngineMessages("chat", new Set(messages.map((m) => m.id)));
+    lib.saveSession({ id: "chat", profile: "paired-chat/1", mySeedB64: "seed", peerPubKeyB64: "p".repeat(52), encKeyB64: "enc", messages, createdAt: NOW });
+    lib.markSessionAsRead("chat");
+    expect(storedRows()).toEqual([]);
+
+    vi.resetModules();
+    const peer = await storage();
+    const missed = (at: number): ChatMessage => ({ id: `system_call_call_missed_${at}`, text: "Missed audio call", sender: "system", timestamp: at + 1, callEvent: { type: "call_missed", hasVideo: false } });
+    for (const at of [NOW + N, NOW + N + 30_000]) peer.addMissedCall("chat", missed(at), { recordOnly: { newestAt: NOW + N - 1 } });
+    expect(storedRows().map((m) => [m.text, m.callEvent?.count])).toEqual([["2 missed audio calls", 2]]);
+
+    vi.resetModules();
+    const tab = await storage();
+    tab.setEngineMessages("chat", new Set(messages.map((m) => m.id)));
+    tab.addMessages("chat", messages, true);
+    const shown = tab.loadSession("chat")!;
+    expect(shown.messages).toHaveLength(N + 1);
+    expect(shown.messages[N]!.text).toBe("2 missed audio calls");
+    expect(tab.getUnreadCount(shown)).toBe(2);
+  });
 });
 
 // covers: chat.paired.storage

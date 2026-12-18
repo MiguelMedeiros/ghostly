@@ -149,14 +149,18 @@ export const WEBSITE_INPUTS = [
   "packages/core/src/didDht.ts",
   "packages/core/src/pkarr.ts",
   // group-calls.test.mjs checks the site's text against the group header's call button, the Linux Desktop's refusal
-  // and the CLI's group commands, and the chat guide's group section with it.
+  // and the CLI's group commands, and the chat guide's group section and the features list with it.
   "apps/ui/src/pages/GroupChat.tsx",
   "apps/ui/src/desktop/groupCallSupport.ts",
   "packages/cli/src/commands/groups.ts",
   "docs/CHAT.md",
+  "docs/FEATURES.md",
   // companion-sync.test.mjs checks WISP 07's header against the CLI's companion commands and Profile's section.
   "packages/cli/src/commands/general.ts",
   "apps/ui/src/pages/Profile.tsx",
+  // availability-apps.test.mjs checks /developers' Apps row against the feature flag and the app's platform rule.
+  "packages/browser/src/shared/features.ts",
+  "apps/ui/src/lib/apps/flag.ts",
   // The jobs themselves, and the Node setup both install with.
   ".github/workflows/ci.yml",
   ".github/actions/node-npm/",

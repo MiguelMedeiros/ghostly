@@ -10,7 +10,7 @@ import { childEnv, dropSecretEnv } from "./childEnv";
 import { COMMANDS, idSlot, noMoreThan, numberSlot, positionals, takesText, TEXT_COMMANDS } from "./commands";
 import { callRef } from "./commands/calls";
 import { fileHere, here, inRange,INPUT_BYTES, listAtMost, localStat, noteTerminalRead, readInput, since as sinceOf, STDIN_TOO_BIG, timeout, translate } from "./commands/shared";
-import { ENGINE_METHODS, ENGINE_PARAMS, ENGINE_READS, READ_PARAMS, SECRET_RESULTS, hideSecretFields } from "./engineMethods";
+import { ENGINE_METHODS, ENGINE_PARAMS, ENGINE_READS, READ_PARAMS, SECRET_RESULTS, engineParamsProblem, engineTakesLine, hideSecretFields } from "./engineMethods";
 import { asCliError, CliError, type ErrorCode, EXIT, localFileError, secretFileError, SINGLE_DEVICE } from "./errors";
 import type { GhostlyEvent } from "./events";
 import type { Host } from "./host";
@@ -215,8 +215,9 @@ function chatOrGroup(method: string, params: Record<string, unknown>): boolean {
   // it comes over the group's edges only, and with the groups unstarted the wait ran out with no byte here.
   if (method.startsWith("file.") && typeof params.file === "string" && params.file.startsWith("group-")) return true;
   // And `pin`'s and `forward --to`'s: a group's pin or forwarded copy goes over the same edges (the pin never went,
-  // and a forward's wait could only time out).
-  return method === "chat.pin" || method === "chat.forward";
+  // and a forward's wait could only time out). So does `file send`'s: a group's file is announced over them (its
+  // message never left the device, and the answer, exit 0, said nothing of it).
+  return method === "chat.pin" || method === "chat.forward" || method === "file.send";
 }
 
 /**
@@ -411,7 +412,7 @@ const LIVE_ONLY: ReadonlySet<string> = new Set(["chat.typing", "group.typing"]);
  * refuses them whatever the network says. Online, it said "start `ghostly daemon --detach`" only once its leave packet
  * was taken: 3.4 s with a relay that takes 1.5 s, 10 s with one that does not answer. A one-shot answers no call, queues
  * no audio to flush and has no service open to close: those said "not found" after 6-12 s online. `call hangup` stays
- * online: a call may ring while a one-shot runs, and be declined.
+ * online: a call may ring while a one-shot runs, and be declined (with none, it names the daemon too).
  */
 const DAEMON_ONLY: ReadonlySet<string> = new Set(["call.start", "call.answer", "call.flush", "identity.complete", "service.open", "service.close", "app.open", "app.close", "app.send"]);
 
@@ -677,15 +678,12 @@ function interruptible(s: Session): { run<T>(work: (s: Session) => Promise<T>): 
 }
 
 /**
- * A one-shot join waits up to 60 s for the inviter. Its answer says whether the chat paired and at what stage it is; one
- * not paired yet comes with the next step, since nothing pairs once the command has left.
+ * A one-shot join waits up to 60 s for the inviter (api.ts `invite.join`, which answers whether the chat paired and at
+ * what stage it is). One not paired yet comes with the next step, since nothing pairs once the command has left.
  */
 export async function oneShotJoinWait(s: Pick<Session, "call">, result: Record<string, unknown>, label?: string): Promise<{ answer: Record<string, unknown>; note?: string }> {
-  const view = await s.call("chat.wait", { chat: result.chat, until: "paired", timeout: 60 }).then((v) => ({ paired: true, chat: v }), () => null)
-    ?? await s.call("chat.get", { chat: result.chat }).then((v) => ({ paired: false, chat: v }), () => ({ paired: false, chat: null }));
-  const stage = (view.chat as { stage?: unknown } | null)?.stage ?? null;
-  const answer = { ...result, paired: view.paired, stage };
-  if (view.paired) return { answer };
+  const answer = { ...result, paired: result.paired === true, stage: result.stage ?? null };
+  if (answer.paired) return { answer };
   // The label only when a shell reads it as typed: `O'Brien` waited for a closing quote, `$work` named no chat. And only
   // when it names this chat alone: a second join with the same `--label` was told a name that names two chats.
   const typed = label?.trim();
@@ -747,7 +745,8 @@ export const SPECIAL: [usage: string, summary: string, options?: Record<string, 
   ["settings get [--show-secret]", "The profile's settings: each key settings set takes with its value in effect (unset: the default)", { "show-secret": o("boolean", "Show credentials too") }],
   ["settings set <key> <json-value> [--force]", "Change one: relays, irohRelays, hyperdhtRelay, iceServers, publicProfiles, online, shareProfile, sendTyping, autoDownloads, serveFiles, daemonPresence, nick, escrowAutoApproveSats, escrowOwnerChat, escrowMainnetBeta. daemonPresence true: contacts see this profile online while a daemon runs it (off by default). hyperdhtRelay is kept for the apps: this CLI's own HyperDHT does not dial through it. <json-value> - (or none, piped) reads it from stdin: a TURN password stays out of ps; pipe it, a terminal is refused", { force: o("boolean", "Set a nick even if it looks like a seed, a key or ecash") }],
   ["engine <method> [json-params | -] [--confirm-real] [--show-secret] [--yes] [--force]", "Any call of the app's engine, with its own parameters (engine --list --verbose names them)", { "confirm-real": o("boolean", "Confirm a Mainnet (real money) spend"), "show-secret": o("boolean", "Print a call's secrets"), yes: o("boolean", "Confirm a call that deletes chats or groups"), force: o("boolean", "Send a text that looks like a secret, or remove a chat (or clear the profile) while a delete for everyone has not reached the contact") }],
-  ["engine --list [--verbose]", "The engine's calls", { verbose: o("boolean", "With what each call takes: { linkId, label }, ? for an optional one") }],
+  // --list names the row, in its usage: no text, so it is no line of the Options.
+  ["engine --list [--verbose]", "The engine's calls", { list: o("boolean", ""), verbose: o("boolean", "With what each call takes: { linkId, label }, ? for an optional one") }],
   ["call pipe [<chat|call>]", "A call's audio on stdin/stdout: raw s16le mono PCM at the call's rate (e.g. with sox or ffmpeg)"],
   ["identity add <provider> [subject] [--signer id] [--field name=value]... [--stdin] [--days n] [--timeout s]", "Make an identity proof (a tool's or a published one finishes with identity complete)", {
     signer: o("string", "Which signer makes the proof (identity providers lists them)"), field: o("list", "A field of the provider's form, name=value"),
@@ -1053,8 +1052,6 @@ async function profileCommand(sub: string | undefined, argv: string[]): Promise<
       const params = passphrase === undefined ? { path, noPassphrase: true, ...light } : { path, passphrase, ...light };
       const made = await withSession(g, (s) => s.call("profile.backup", params), { offline: true });
       if (unsealed) process.stderr.write("ghostly: Not encrypted: this file holds the profile's keys, chats and wallet secrets in the clear. Anyone who gets it gets everything in it, including any money in its wallets.\n");
-      const lines = passphrase === undefined ? undefined : passphraseLines(passphrase, parsed.options["passphrase-file"]);
-      if (lines) process.stderr.write(`ghostly: ${lines}\n`);
       print(made);
       return;
     }
@@ -1156,33 +1153,24 @@ const END_NAMES: Record<string, string> = { " ": "a space", "\t": "a tab", "\r":
 const endName = (char: string) => END_NAMES[char] ?? `U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")} (a space)`;
 
 /**
- * A new backup's passphrase, refused when it starts or ends with whitespace or a byte order mark, or holds a NUL (a
- * file saved as UTF-16): only the one line break at a file's end is left out, so the same passphrase typed, pasted or
- * held by a password manager would open nothing ("Wrong passphrase"). Restore takes any passphrase: old backups open.
+ * A new backup's passphrase, refused when it starts or ends with whitespace or a byte order mark, holds a NUL (a file
+ * saved as UTF-16), or holds a line break inside (`pass show x | ...`: the password, then notes on the next lines):
+ * only the one line break at a file's end is left out, so the same passphrase typed, pasted or held by a password
+ * manager would open nothing ("Wrong passphrase"). Restore takes any passphrase: old backups open.
  */
 function cleanEnds(passphrase: string, file: unknown): string {
   const source = typeof file !== "string" ? "GHOSTLY_BACKUP_PASSPHRASE" : file === "-" ? "stdin" : file;
   if (passphrase.includes("\0")) throw new CliError("bad_request", `${source} holds a NUL: a file saved as UTF-16? Save the passphrase as UTF-8 text`);
   const trimmed = passphrase.trim();
-  if (trimmed === passphrase) return passphrase;
-  const at = trimmed && passphrase.startsWith(trimmed) ? "ends" : "starts";
-  const char = at === "ends" ? passphrase.at(-1)! : passphrase[0]!;
-  const fileRule = typeof file === "string" ? " (one line break at its end is left out already)" : "";
-  throw new CliError("bad_request", `The passphrase in ${source} ${at} with ${endName(char)}${fileRule}: the same passphrase typed or pasted would not open the backup. Take it out`);
-}
-
-/**
- * A new backup's passphrase with a line break inside (`pass show x | ...`: the password, then notes on the next lines):
- * every line seals the backup, so the first alone would not open it ("Wrong passphrase"). Said on stderr, the backup
- * still made.
- */
-function passphraseLines(passphrase: string, file: unknown): string | undefined {
+  if (trimmed !== passphrase) {
+    const at = trimmed && passphrase.startsWith(trimmed) ? "ends" : "starts";
+    const char = at === "ends" ? passphrase.at(-1)! : passphrase[0]!;
+    const fileRule = typeof file === "string" ? " (one line break at its end is left out already)" : "";
+    throw new CliError("bad_request", `The passphrase in ${source} ${at} with ${endName(char)}${fileRule}: the same passphrase typed or pasted would not open the backup. Take it out`);
+  }
   const lines = passphrase.split(/\r\n|\r|\n/).length;
-  if (lines < 2) return undefined;
-  const [source, fix] = typeof file !== "string" ? ["GHOSTLY_BACKUP_PASSPHRASE", "Set it to one line."]
-    : file === "-" ? ["the passphrase on stdin", "Pipe in one line (e.g. pass show x | head -1)."]
-    : [`the passphrase file ${file}`, "Use a one-line file (e.g. pass show x | head -1)."];
-  return `${source} has ${lines} lines; all ${lines} are the passphrase. A restore needs all of them. ${fix}`;
+  if (lines > 1) throw new CliError("bad_request", `The passphrase in ${source} has ${lines} lines: a restore would need all ${lines}, and the first line alone would not open the backup. Keep it to one line (e.g. pass show x | head -1)`);
+  return passphrase;
 }
 
 /** Set on `startDetached`'s child: its parent waits for the profile and starts it again, so the child does not wait too. */
@@ -1841,10 +1829,15 @@ async function engineCommand(argv: string[]): Promise<void> {
       throw new CliError("usage", `The parameters must be JSON (an object), not ${kind}`);
     }
   }
+  // What the call takes is the command line's to get right, so it is said here, before the profile opens and before
+  // --yes or --confirm-real is asked: before, `engine switchGroup` asked for --yes (exit 5), and only then said its
+  // parameters were missing (bad_request, exit 1).
+  const problem = engineParamsProblem(method, params as Record<string, unknown> | undefined);
+  if (problem) throw new CliError("usage", engineTakesLine(method, problem), { takes: ENGINE_PARAMS[method] ?? READ_PARAMS[method] });
   const confirmReal = parsed.options["confirm-real"] === true;
   if (confirmReal && params && typeof params === "object") (params as Record<string, unknown>).confirmedReal = true;
   const yes = parsed.options.yes === true;
-  let result = await withSession(g, (s) => s.call("engine.call", { method, params, confirmReal, yes, force: parsed.options.force === true }), { offline: ENGINE_READS.includes(method) });
+  let result = await withSession(g, (s) => s.call("engine.call", { method, params, confirmReal, yes, showSecret, force: parsed.options.force === true }), { offline: ENGINE_READS.includes(method) });
   if (method === "getState" && !showSecret && result && typeof result === "object") {
     const { hideStateSecrets } = await engineApi();
     result = hideStateSecrets(result as Parameters<typeof hideStateSecrets>[0]);
@@ -2053,6 +2046,8 @@ async function tableCommand(name: string, argv: string[]): Promise<void> {
   } else if ((command.method === "escrow.dispute" || command.method === "escrow.cancel") && params.stdin) {
     if (params.reason !== undefined) throw new CliError("usage", "Give --reason or --stdin, not both");
     params.reason = (await readStdin()).trim();
+    // A dispute needs its reason: nothing on stdin was the API's "reason is required" (exit 1) after the profile opened.
+    if (!params.reason && command.method === "escrow.dispute") throw new CliError("usage", `Missing --reason: nothing came on stdin; give the reason there (… | ghostly escrow dispute ${String(params.escrow)} --stdin) or as --reason <text>`);
     delete params.stdin;
   } else if (command.method === "escrow.market.post" && params.stdin) {
     if (params.description !== undefined) throw new CliError("usage", "Give --description or --stdin, not both");
@@ -2182,7 +2177,8 @@ async function callPipeCommand(argv: string[]): Promise<void> {
  * The command's words when the line asks for help (`help <words>`, or `--help`/`--help=true`/`-h` before any `--`), else
  * null. `--help=false` asks for none: the command runs. A `-h` or `--help` that is an option's value, as the parser
  * reads it (`profile set --name --help`, `edit … --text "$NEW"`), asks for none either: it printed the help with exit 0
- * and changed nothing.
+ * and changed nothing. A `help` line takes the global options and its topic's own: any other option, or a global one
+ * with no value or an empty one, is a usage error (thrown).
  */
 function helpAsked(argv: readonly string[]): string[] | null {
   const end = argv.indexOf("--");
@@ -2196,7 +2192,41 @@ function helpAsked(argv: readonly string[]): string[] | null {
       if (!option) rest.push(head[i]);
       else if (option.type !== "boolean" && !head[i].includes("=")) i++;
     }
-    return words(rest);
+    const topic = words(rest);
+    // The rest of the line is parsed as every command's is: a global option with no value (`help -p`) or an unknown
+    // one (`help --jsn chat`) is a usage error, not the whole command list. The topic's own options stay its words:
+    // `help send --wait` is send's help, as `send --wait --help` is, and they name the option an unknown one meant.
+    const own = Object.fromEntries(Object.entries(optionsOf(topic)).filter(([name]) => !Object.hasOwn(GLOBAL_OPTIONS, name)));
+    const ownOption = (word: string) => {
+      if (globalOption(word)) return false;
+      if (/^-[^-]$/.test(word)) return Object.values(own).some((o) => o.short === word[1]);
+      const name = word.startsWith("--") ? word.slice(2).split("=")[0] : undefined;
+      return name !== undefined && (Object.hasOwn(own, name) || (name.startsWith("no-") && own[name.slice(3)]?.type === "boolean"));
+    };
+    // An own option's value is left out with it, taken as is even when it starts with `-` (`help send --reply -p` is
+    // send's help, as `send --reply -p --help` is), as the branch below skips it. A global option keeps its value the
+    // same way, as the topic loop above reads it: `help send -p --wait` is send's help for profile `--wait`.
+    const line: string[] = [];
+    for (let i = 1; i < head.length; i++) {
+      const word = head[i];
+      const global = globalOption(word);
+      if (global) {
+        line.push(word);
+        if (global.type !== "boolean" && !word.includes("=") && i + 1 < head.length) line.push(head[++i]);
+        continue;
+      }
+      if (!ownOption(word)) { line.push(word); continue; }
+      const option = word.startsWith("--") ? own[word.slice(2)] : Object.values(own).find((o) => o.short === word[1]);
+      if (!option || option.type === "boolean") continue;
+      if (option.optionalValue && !(i + 1 < head.length && head[i + 1] !== "" && Number.isFinite(Number(head[i + 1])))) continue;
+      i++;
+    }
+    const { options } = parseArgs(line, own, undefined, { command: "help" });
+    // An empty one (`--profile="$P"`, P unset) too, in the words every command refuses it with (`globals`): help
+    // answered with exit 0.
+    if (options.home === "") ghostlyHome("");
+    if (options.profile === "") currentProfile("", "");
+    return topic;
   }
   const options = optionsOf(words(head));
   for (let i = 0; i < head.length; i++) {
@@ -2210,12 +2240,16 @@ function helpAsked(argv: readonly string[]): string[] | null {
   return null;
 }
 
-/** The options of the command `words` name (its longest command), with the global ones: what takes a value on its line. */
+/**
+ * The options of the command `words` name (its longest command), with the global ones: what takes a value on its line.
+ * Every row with those words counts: `engine --list [--verbose]` is a row of its own beside `engine <method>`, and
+ * `help engine --list --verbose` blamed --list.
+ */
 function optionsOf(words: readonly string[]): Record<string, OptionSpec> {
   for (let n = words.length; n > 0; n--) {
     const asked = words.slice(0, n).join(" ");
-    const row = helpRows().find((r) => commandWords(r.usage).join(" ") === asked);
-    if (row) return { ...GLOBAL_OPTIONS, ...row.options };
+    const rows = helpRows().filter((r) => commandWords(r.usage).join(" ") === asked);
+    if (rows.length) return Object.assign({ ...GLOBAL_OPTIONS }, ...rows.map((row) => row.options));
   }
   return GLOBAL_OPTIONS;
 }

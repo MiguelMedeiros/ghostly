@@ -81,6 +81,20 @@ describe("GroupMembersDialog", () => {
     expect(within(screen.getByTestId("group-members-dialog")).getByRole("button", { name: "Close" })).toHaveClass("touch:h-[44px]", "touch:w-[44px]", "place-items-center");
   });
 
+  // A phone at 200 % text: the name's room for 16 characters was 8.5rem, 272 px, in a row of about 200, so every row ran
+  // past the dialog, which scrolled sideways; and the hub choice, as wide as the row at most, read "Hub if alw…".
+  // happy-dom lays nothing out: the name's minimum is the row's width at most, and the choice's label wraps.
+  it("at a large text size on a phone, keeps a member's row inside the dialog and says the whole hub choice", () => {
+    const many = Array.from({ length: 16 }, (_, i) => member({ key: `m${i}`.padEnd(52, "y"), nick: "Ana Beatriz Figueiredo", online: true }));
+    members_(groupView({ status: "active", isAdmin: true, hubs: { hub: false }, members: [members[0], ...many] }));
+    const name = within(row(many[0].key)).getByTestId("group-member-name").parentElement!.parentElement!;
+    expect(name).toHaveClass("min-w-[min(8.5rem,100%)]");
+    expect(name).not.toHaveClass("min-w-[8.5rem]");
+    const label = within(within(row(many[0].key)).getByTestId("group-member-hub-role")).getByText("Hub if always on");
+    expect(label).toHaveClass("break-words");
+    expect(label).not.toHaveClass("truncate");
+  });
+
   // On a phone on its side it reached under the camera cutout and onto the home bar.
   it("keeps the dialog inside the screen's safe area", () => {
     members_(groupView({ status: "active", isAdmin: true, members }));

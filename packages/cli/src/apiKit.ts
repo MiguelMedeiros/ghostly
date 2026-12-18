@@ -90,6 +90,16 @@ export function str(params: Params, name: string, required = false): string | un
   if (typeof value !== "string") throw new CliError("bad_request", `${name} must be a string`);
   return value;
 }
+/**
+ * An optional choice or filter whose absence means the widest default (every device, every chat, every type, a new
+ * secret): `undefined` when left out. Given as "" or blank (an unset variable in a script), it is refused naming the
+ * key, as the command line refuses the empty flag: `str` reads "" as left out, so the call went on with that default.
+ */
+export function optStr(params: Params, name: string): string | undefined {
+  const value = params[name];
+  if (typeof value === "string" && !value.trim()) throw new CliError("bad_request", `${name} is empty: give one, or leave ${name} out`);
+  return str(params, name);
+}
 /** A number in `[min, max]`; `whole` takes only whole ones (a count of messages), as the engine needs them. */
 export function num(params: Params, name: string, fallback: number, { min = 0, max = Number.MAX_SAFE_INTEGER, whole = false } = {}): number {
   const value = params[name];
@@ -255,14 +265,29 @@ export function findChat(links: readonly LinkView[], ref: string, groups: readon
  * command takes one by its id" named none, and `group auto on --from` takes chats.
  */
 function noChat(ref: string, groups: readonly GroupView[], onlyChat?: string): CliError {
-  // A name two groups share is still a group's: it read `No chat "Crew"`, as if nothing had it.
-  // Their ids too, as `findGroup`'s refusal carries them, for a script that reads them.
+  // A name two groups share is still a group's: it read `No chat "Crew"`, as if nothing had it. Their ids too, as
+  // `findGroup`'s refusal carries them, for a script that reads them. `bad_request` (exit 1), as `findGroup` refuses it
+  // for every group command: a name to make precise, not a thing missing (docs/CLI.md).
   const shared = groupsSharing(ref, groups);
-  if (shared) return new CliError("not_found", `${shownValue(ref)} names more than one group, not a chat${onlyChat ? `: ${onlyChat}` : ""} (ghostly chat list)`, { matches: shared });
+  if (shared) {
+    const refusal = new CliError("bad_request", `${shownValue(ref)} names more than one group, not a chat${onlyChat ? `: ${onlyChat}` : ""} (ghostly chat list)`, { matches: shared });
+    sharedNameRefusals.add(refusal);
+    return refusal;
+  }
   const group = groupNamed(ref, groups);
   if (group) return new CliError("not_found", `${shownValue(ref)} is a group, not a chat (ghostly chat list)`, { group: group.id });
   return new CliError("not_found", `No chat ${shownValue(ref)} (ghostly chat list)`);
 }
+
+/**
+ * `noChat`'s refusals of a name more than one group has. A name more than one chat has is refused with the same code
+ * and a `details.matches` too (`chatBy`, with the chats' ids), so a chat command with a group twin (`notAGroup`) tells
+ * the two apart here, and answers only the first with its twin.
+ */
+const sharedNameRefusals = new WeakSet<CliError>();
+
+/** Whether `error` is `noChat`'s refusal of a name more than one group has (no chat has it). */
+export const groupsNotChat = (error: unknown): boolean => error instanceof CliError && sharedNameRefusals.has(error);
 
 /** A chat or group ref as a next step shows it: as given, quoted only when it holds more than a word (see `shellWord`). */
 const shownRef = (place: RefPlace) => shellWord(place.ref, place.group ? "<group>" : "<chat>");
@@ -659,11 +684,16 @@ export const groupCalled = (group: GroupView) => group.name || "this group";
 export function notInYet(group: GroupView, ref: string, decline = false): string | undefined {
   if (group.status || !group.invitation) return undefined;
   const shown = shellWord(ref, group.id);
-  const { accepted, viaLink, takenBack } = group.invitation;
+  const { accepted, viaLink, takenBack, stage, unanswered } = group.invitation;
   if (takenBack && !decline) return `Its invitation to ${groupCalled(group)} was taken back: ghostly group decline ${shown} drops it`;
+  if (viaLink && stage === "replaced" && !decline) {
+    return `This link to ${groupCalled(group)} was replaced or turned off: ask someone in the group for the current link, then ghostly group join <link>, or ghostly group decline ${shown} drops it`;
+  }
   const why = decline ? `ghostly group decline ${shown} turns it down`
     : !accepted ? `ghostly group accept ${shown} joins it`
-    : viaLink ? "you opened its link, and no member's app has let you in"
+    : viaLink ? (unanswered
+      ? `you opened its link, and nobody let you in (ghostly group accept ${shown} knocks again)`
+      : "you opened its link, and no member's app has let you in")
     : "you accepted its invitation, and its admin has not let you in";
   return `You are not in ${groupCalled(group)} yet: ${why}`;
 }

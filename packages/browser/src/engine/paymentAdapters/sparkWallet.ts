@@ -1,3 +1,4 @@
+import { buildBreezKey, breezKey } from "./breezKey";
 import { generateMnemonic, validateMnemonic } from "@scure/bip39";
 import { awayFrom, refuseAway, requireTurn } from "./away";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
@@ -66,7 +67,7 @@ export class SparkWallet {
   constructor(readonly network: WalletNetwork, private changed: (viewChanged?: boolean) => void, private sdk: () => Promise<BreezSdkModule> = loadBreezSdk) { this.key = walletKey("sparkWallet", network); }
   private serial<T>(run: () => Promise<T>): Promise<T> { const next = this.queue.then(run, run); this.queue = next.catch(() => {}); return next; }
   private idle(saved?: StoredSpark): SparkWalletView {
-    const needsKey = !saved && this.network === "mainnet";
+    const needsKey = !saved && this.network === "mainnet" && !buildBreezKey();
     return { configured: !!saved, locked: true, balance: 0, network: saved?.network ?? sparkNetworkFor(this.network), ...(needsKey ? { needsKey, unavailable: SPARK_MAINNET_NEEDS_KEY } : {}) };
   }
   async start() { this.saved = await wrap<StoredSpark | undefined>((await store(STORES.settings, "readonly")).get(this.key)); this.view = this.idle(this.saved); }
@@ -106,7 +107,7 @@ export class SparkWallet {
     if (!SPARK_NETWORKS.includes(params.network)) throw new Error("Unsupported Spark network");
     if (sparkMode(params.network) !== this.network) throw new WrongNetworkError(sparkMode(params.network), `${params.network === "bitcoin" ? "Bitcoin" : params.network} is a ${networkLabel(sparkMode(params.network))} network: this is the ${networkLabel(this.network)} Spark wallet`);
     const apiKey = params.apiKey?.trim() || undefined;
-    if (params.network === "bitcoin" && !apiKey) throw new Error(SPARK_MAINNET_NEEDS_KEY);
+    if (params.network === "bitcoin" && !breezKey(params.network, apiKey)) throw new Error(SPARK_MAINNET_NEEDS_KEY);
     const mnemonic = params.mnemonic?.trim().toLowerCase().split(/\s+/).join(" ") || generateMnemonic(wordlist);
     if (!validateMnemonic(mnemonic, wordlist)) throw new Error("Invalid recovery phrase");
     const replaced = this.saved && await this.retirable("This Spark wallet already has funds or payments; it will not be replaced");
@@ -134,7 +135,7 @@ export class SparkWallet {
   /** The SDK's error comes back with the phrase and the key blanked out, as a Breez Lightning card's does: it is shown and stored. */
   private connect(network: SparkNetwork, mnemonic: string, apiKey?: string) {
     return this.gate.within(SparkAdapter.connect({ network, mnemonic, apiKey }, this.sdk), (a) => a.close())
-      .catch((error: unknown) => { throw error instanceof ModeChanged ? error : new Error(redact(error, { mnemonic, apiKey: apiKey ?? "" })); });
+      .catch((error: unknown) => { throw error instanceof ModeChanged ? error : new Error(redact(error, { mnemonic, apiKey: breezKey(network, apiKey) ?? "" })); });
   }
   private async secrets() {
     const saved = this.saved!;
@@ -234,7 +235,7 @@ export class SparkWallet {
     if (sparkMode(payload.network) !== this.network) throw new WrongNetworkError(sparkMode(payload.network), `This backup is a ${networkLabel(sparkMode(payload.network))} Spark wallet`);
     if (payload.intents.some((i) => i.review.method !== "spark" || i.review.network !== payload.network)) throw new Error("Backup payments do not match its wallet");
     const key = apiKey?.trim() || (this.saved?.apiKey ? await unsealSeed(this.saved.apiKey, this.saved.deviceKey) : undefined);
-    if (payload.network === "bitcoin" && !key) throw new Error(SPARK_MAINNET_NEEDS_KEY);
+    if (payload.network === "bitcoin" && !breezKey(payload.network, key)) throw new Error(SPARK_MAINNET_NEEDS_KEY);
     const replaced = this.saved && await this.retirable("Restore into a fresh profile or an unused wallet; this wallet will not be replaced");
     const deviceKey = newDeviceKey();
     const saved: StoredSpark = { network: payload.network, seed: await sealSeed(payload.mnemonic, deviceKey), deviceKey, apiKey: key ? await sealSeed(key, deviceKey) : undefined, createdAt: Date.now() };

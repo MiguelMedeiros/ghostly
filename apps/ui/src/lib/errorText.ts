@@ -85,6 +85,10 @@ function behindNames(text: string, t: Translate): string {
 const TRANSPORT_WORDS: Record<string, string> = { "webrtc/1": "WebRTC", "iroh/1": "Iroh", "hyperdht/1": "HyperDHT" };
 const transportWord = (transport: string) => TRANSPORT_WORDS[transport] ?? transport;
 
+/** How far a clock is off, as the engine words it ("6 minutes", "3 hours", "2 days"), in the app's durations. */
+const DURATIONS: Record<string, TranslationKey> = { minutes: "connection.duration.minutes", hours: "connection.duration.hours", days: "connection.duration.days" };
+const clockOff = ({ n, unit }: Record<string, string>, t: Translate): Params => ({ off: t(DURATIONS[unit]!, { n: Number(n) }) });
+
 /** A copy the app could not save where the person chose (Android's document picker, apps/desktop android.rs). */
 export const SAVE_REFUSED = /^(?:The file could not be saved there|Unreadable file path)$/;
 /**
@@ -245,7 +249,8 @@ const RULES: readonly Rule[] = [
   exact("Native adapter could not start. Reopen this chat to retry.", "errors.transport.adapterFailed"),
   // A chat's or group's transport choice the engine refuses (packages/browser/src/engine/transportOps.ts): one this app
   // does not run, or one whose listener is not up (Iroh's relay out of reach). It showed in English in every language.
-  exact("Transport unavailable", "errors.transport.unavailable", "errors.transport.unavailableNext"),
+  // The chat's link refuses one in longer words (packages/core ghostlink.ts `setTransportPreference`): the same refusal.
+  { match: /^Transport unavailable(?: in this runtime)?$/, key: "errors.transport.unavailable", next: "errors.transport.unavailableNext" },
   // A chat's dial (packages/core ghostlink.ts), the connection panel's line: no transport in common, or none that
   // connected, or a contact whose app cannot switch. The engine's sentence stays behind the ⓘ.
   { match: /^No transport both apps allow is available yet$/, key: "errors.transport.noneInCommon", next: "errors.transport.allowAnotherNext", detail: true },
@@ -290,6 +295,8 @@ const RULES: readonly Rule[] = [
   exact("Calls are not available in this app", "calls.unavailableHere"),
   // engine/node.ts `viewOf`: a blocked contact's chat (`setContactBlocked`).
   exact("You blocked this contact. Unblock them to call", "calls.contactBlocked", "calls.contactBlockedNext"),
+  // engine/fileDesk.ts `BLOCKED_FILE`: Ask again, Resume or Accept on a file still coming from a blocked contact.
+  exact("You blocked this contact. Unblock them to receive it", "calls.contactBlocked", "chat.file.blockedNext"),
   // In a call: why a screen share failed (packages/react useWebRTC.ts `screenShareErrorMessage`), the call window's
   // alert, and why the share button is off (`screenShareUnavailable`; apps/ui/src/desktop/nativeCalls.ts on Linux).
   exact("Screen sharing is blocked. Allow screen recording for this app in your system's privacy settings.", "calls.share.blocked", "calls.share.blockedNext"),
@@ -658,6 +665,14 @@ const RULES: readonly Rule[] = [
   exact("companion-bad-name: Device name must be 64 characters or fewer.", "errors.devices.companionLongName"),
   exact("companion-self-key: Cannot pair this device with its own companion key.", "errors.devices.companionSelfKey", "errors.devices.companionBadKeyNext"),
   { match: /^companion-roster-full: A companion roster holds at most (?<max>\d+) devices\.$/, key: "errors.devices.companionFull", next: "errors.devices.companionFullNext" },
+  // Its other codes (engine/companionPeer.ts): the saved settings and a device no longer paired; any code not read here
+  // goes behind the ⓘ, not shown as thrown.
+  { match: /^companion-not-initialized: /, key: "errors.devices.companionNotSetUp", next: "errors.devices.companionNotSetUpNext" },
+  { match: /^companion-(?:not-found|deviceRevoked): /, key: "errors.devices.companionNotPaired" },
+  { match: /^companion-(?:storeUnavailable|notLoaded): /, key: "errors.devices.companionStoreUnread", next: "errors.devices.companionStoreUnreadNext" },
+  { match: /^companion-corrupt: /, key: "errors.devices.companionStoreDamaged", detail: true },
+  { match: /^companion-unsupportedVersion: /, key: "errors.devices.companionStoreNewer", next: "errors.devices.companionStoreNewerNext" },
+  { match: /^companion-[A-Za-z-]+: /, key: "errors.devices.companionRefused", detail: true },
   exact("Give the profile a name", "errors.profile.giveName"),
   exact("That profile already exists", "errors.profile.exists"),
   { match: /^The first profile cannot be (?:removed|deleted)$/, key: "errors.profile.firstStays" },
@@ -926,6 +941,10 @@ const RULES: readonly Rule[] = [
   exact("Your server did not let Ghostly write its record. Choose \"Your server, full access\" to try again.", "errors.proof.atprotoWrite", "errors.proof.atprotoWriteNext"),
   exact("Your server did not let Ghostly delete its record.", "errors.proof.atprotoDelete"),
   { match: /^Provider keys (?:could not be fetched: [\s\S]+|unavailable \(\d{3}\))$/, key: "errors.proof.oidcKeys", next: "errors.proof.laterNext", detail: true },
+  // The person's own sign-in refused for its time while this device's clock is that far off (providers/oidc.ts
+  // clockOff): by about how much, in the app's own durations, and to set the clock right.
+  { match: /^This device's clock is about (?<n>\d+) (?<unit>minutes|hours|days) fast\. Set its date and time right, then sign in again\.$/, key: "errors.proof.oidcClockFast", next: "errors.proof.oidcClockNext", params: clockOff },
+  { match: /^This device's clock is about (?<n>\d+) (?<unit>minutes|hours|days) slow\. Set its date and time right, then sign in again\.$/, key: "errors.proof.oidcClockSlow", next: "errors.proof.oidcClockNext", params: clockOff },
   // Add's sign-in and signer steps (proofs/atproto/oauth.ts, atproto/popup.ts, oidc/popup.ts, oidc/flow.ts, nostr.ts,
   // pubky.ts) and the public DID's listing (engine/did.ts): a blocked pop-up, another account signed in, a mistyped
   // bunker:// link. They read in English in every language until 2026-12. A cancel is the person's own and never shown.
@@ -973,6 +992,8 @@ const RULES: readonly Rule[] = [
   exact("Use a wss:// relay address", "errors.relays.useWss"),
   exact("Leave the user and password out of the address", "errors.relays.noLogin"),
   exact("Use at most five Iroh relays", "errors.relays.irohAtMost"),
+  // More Pkarr relays than the device record's copy of the settings holds (`MAX_PKARR_RELAYS`).
+  { match: /^Use at most (?<max>\d+) Pkarr relays$/, key: "errors.relays.pkarrAtMost" },
   exact("Enter the TURN server address", "errors.turn.enterAddress"),
   { match: /^“(?<address>\S+)” is not a TURN or STUN address \(turn:host:port\)$/, key: "errors.turn.notAddress" },
   exact("A TURN server needs its username and credential", "errors.turn.needsLogin"),
