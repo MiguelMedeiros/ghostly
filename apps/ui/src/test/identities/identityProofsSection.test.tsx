@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import { IDENTITY_PROVIDERS } from "@ghostly/browser/proofs/registry";
 import { IdentityProofsSection } from "../../components/identities/IdentityProofsSection";
 import { date } from "../../lib/identities";
+import { saveSession } from "../../lib/storage";
+import type { ChatSession } from "../../lib/types";
 import { linkView } from "../fakeEngine";
 import { LANGUAGES, lookup } from "../i18n/locales";
 import { renderApp as render } from "../render";
@@ -149,6 +151,30 @@ describe("IdentityProofsSection", () => {
     expect(chats[0]).toHaveTextContent("Shared · verified by your contact");
     await user.click(within(chats[0]).getByTestId("identity-shared-stop"));
     expect(engine.callsTo("withdrawIdentityProof")).toEqual([{ linkId: "link-1", id: "a" }]);
+  });
+
+  it("says which contact each chat's Open chat and Stop sharing act on, keeping the visible words as their names", async () => {
+    saveSession({ id: "chat-ana", mySeedB64: "seed", peerPubKeyB64: "ana-key", encKeyB64: "key", messages: [], createdAt: 0, label: "Ana" } as ChatSession);
+    saveSession({ id: "chat-bruno", mySeedB64: "seed", peerPubKeyB64: "bruno-key", encKeyB64: "key", messages: [], createdAt: 0, label: "Bruno" } as ChatSession);
+    const { user, engine } = renderApp(<IdentityProofsSection />);
+    engine.on("withdrawIdentityProof", () => undefined);
+    const shared = identitiesView({ shared: [sharedView({ id: "a", status: "accepted" })] });
+    act(() => engine.update({
+      identityProofs: [proofView({ id: "a", sharedWith: 2 })],
+      links: [linkView({ id: "link-ana", peerPubKeyZ32: "ana-key", identities: shared }), linkView({ id: "link-bruno", peerPubKeyZ32: "bruno-key", identities: shared })],
+    }));
+    const sharing = screen.getByTestId("identity-panel-sharing");
+    // Two buttons each named by what they show, as a voice control user says them, and described by whose chat it is.
+    const stops = within(sharing).getAllByRole("button", { name: "Stop sharing" });
+    expect(stops.map(b => b.getAttribute("aria-describedby"))).not.toContain(null);
+    expect(new Set(stops.map(b => b.getAttribute("aria-describedby"))).size).toBe(2);
+    expect(within(sharing).getByRole("button", { name: "Stop sharing", description: "Ana" })).toBe(stops[0]);
+    expect(within(sharing).getByRole("button", { name: "Stop sharing", description: "Bruno" })).toBe(stops[1]);
+    expect(within(sharing).getByRole("button", { name: "Open chat", description: "Ana" })).toBeInTheDocument();
+    expect(within(sharing).getByRole("button", { name: "Open chat", description: "Bruno" })).toBeInTheDocument();
+    // The one described as Bruno's stops sharing with Bruno.
+    await user.click(within(sharing).getByRole("button", { name: "Stop sharing", description: "Bruno" }));
+    expect(engine.callsTo("withdrawIdentityProof")).toEqual([{ linkId: "link-bruno", id: "a" }]);
   });
 
   it("a proof not shared yet points at the + in a chat, the only place that shares it, in every language", () => {
@@ -300,6 +326,24 @@ describe("IdentityProofsSection", () => {
       run.mockRestore();
     });
 
+    it("says the record's take-down out loud, in a status line there before it starts", async () => {
+      const { user, engine } = renderApp(<IdentityProofsSection />);
+      engine.on("removeIdentityProof", () => undefined);
+      let progress!: (line: string) => void;
+      const run = vi.spyOn(atproto.unpublish!, "run").mockImplementation((_proof, ctx) => { progress = ctx.onProgress; return new Promise<void>(() => {}); });
+      act(() => engine.update({ identityProofs: [bluesky()] }));
+      await user.click(cards()[0]);
+      await user.click(screen.getByTestId("identity-proof-remove"));
+      const live = screen.getByTestId("identity-proof-remove-live");
+      expect(live).toHaveAttribute("role", "status");
+      expect(live).toHaveTextContent(/^$/);
+      await user.click(screen.getByTestId("identity-proof-remove-confirm"));
+      act(() => progress("Deleting the record on pds.example.com…"));
+      expect(live).toHaveTextContent("Deleting the record on pds.example.com…");
+      expect(screen.getByTestId("identity-proof-remove-live")).toBe(live);
+      run.mockRestore();
+    });
+
     it("when the record cannot be deleted, says so and can remove the proof without it", async () => {
       const { user, engine } = renderApp(<IdentityProofsSection />);
       engine.on("removeIdentityProof", () => undefined);
@@ -381,5 +425,14 @@ describe("IdentityProofsSection", () => {
     expect([...line.querySelectorAll("bdi")].map(bdi => bdi.textContent)).toEqual(["Nostr signature (NIP-01, BIP-340)", "accounts.google.com (OIDC)", "accounts.google.com (OIDC)"]);
     expect(line.textContent).toMatch(/^Nostr signature \(NIP-01, BIP-340\)\. يقول accounts\.google\.com \(OIDC\) إن/);
     expect(line.textContent).not.toContain("{{");
+  });
+
+  it("says how a Nostr proof was checked in the app's language, still in its own direction", () => {
+    const npub = "a".repeat(64);
+    const { engine } = renderApp(<IdentityProofsSection />, { language: "ar" });
+    act(() => engine.update({ identityProofs: [proofView({ id: "n", provider: "nostr", subject: npub, verified: { subject: npub, source: "Nostr signature (NIP-01, BIP-340)" } })] }));
+    const how = within(panel()).getByText((_, el) => el?.tagName === "BDI" && !!el.textContent?.startsWith("توقيع Nostr"));
+    expect(how).toHaveTextContent("توقيع Nostr (NIP-01, BIP-340)");
+    expect(how.parentElement!.textContent).not.toContain("signature");
   });
 });

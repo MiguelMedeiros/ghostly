@@ -2,26 +2,31 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { formatVideoDuration, sanitizeFileName } from "@ghostly/core";
 import { useChosenSpeaker } from "../../hooks/useChosenSpeaker";
 import { useTabTrap } from "../../hooks/useDismiss";
+import { useFileActions } from "../../hooks/useFileActions";
 import { useFocusKept } from "../../hooks/useFocusKept";
 import { useTransfer } from "../../hooks/useServicesPlatform";
 import { downloadFile } from "../../lib/fileDownload";
 import { formatFileSize } from "../../lib/format";
 import { canRetryFile, failedReason, fileHeld, fileStatus, groupFileHint, isGroupFile, sentWhole, stalledAction, statusSize } from "../../lib/fileStatus";
-import type { FileAction } from "../../lib/platform";
 import { onCallWindowShown, windowFilled } from "../../lib/serviceWindows";
 import type { ChatFile } from "../../lib/types";
 import { claimPlayback, registerVoicePlayer, releasePlayback } from "../../lib/voicePlayback";
 import { openStoredMedia, type StoredMedia } from "../../lib/storedMedia";
 import { canPlayVideo, videoBox, videoFormat as formatOf } from "../../lib/videoPlayer";
 import { localPoster, posterUrl } from "../../lib/videoPoster";
-import { RoundRetry, WhyButton, WhyText } from "../chat/RoundRetry";
+import { FORCED_EDGE, RefusalSaid, RoundRetry, WhyButton, WhyText } from "../chat/RoundRetry";
 import { useT } from "../../contexts/I18nContext";
+import { useIsLocked } from "../../contexts/LockScreenContext";
+import { NAME, withName } from "../apps/aroundName";
 import { problemLine, saveProblemLine } from "../../lib/problemText";
+import { FilesStillComing } from "../chat/FilesStillComing";
+import { ownDirection } from "../../lib/ownDirection";
 
 type Phase = "poster" | "loading" | "playing";
 type Problem = "unsupported" | "too-large" | "no-room" | "missing" | "left-out" | "not-yet";
 
-const linkButton = "text-xs px-2.5 py-0.5 max-md:min-h-11 max-md:px-4 rounded-full bg-black/20 hover:bg-black/30 border-none text-inherit cursor-pointer transition-colors";
+// A thumb's 44 px on any touch screen (`touch:`): a phone on its side and a tablet are 768 px or wider.
+const linkButton = `text-xs px-2.5 py-0.5 touch:min-h-11 touch:px-4 rounded-full bg-black/20 hover:bg-black/30 border-none ${FORCED_EDGE} text-inherit cursor-pointer transition-colors`;
 
 /** How long a playing video may be out of view before it stops: longer than a rotation's new layout takes to settle. */
 const OUT_OF_VIEW_MS = 1500;
@@ -59,7 +64,8 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
    */
   const [theater, setTheater] = useState(false);
   const canTheater = typeof document !== "undefined" && !document.fullscreenEnabled && !!platform?.fullscreenWindow;
-  const [actionError, setActionError] = useState("");
+  // Accept refused for the files still coming (`heldRoom`): which ones, from which chat, show under the offer (FileBubble).
+  const { act, actionError, setActionError, heldRoom, acceptRef } = useFileActions(platform, file.id);
   /** A resend or a request asked for, until the transfer answers by moving on. */
   const [busy, setBusy] = useState(false);
   const [why, setWhy] = useState(false);
@@ -67,7 +73,8 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
 
   const rootRef = useRef<HTMLDivElement>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
-  useFocusKept(bubbleRef);
+  // A Cancel in the list of files still coming, or the ⓘ, gone with the refusal: the focus goes to Accept.
+  useFocusKept(bubbleRef, () => acceptRef.current);
   // Filling the window, it is over everything: Tab goes round its own controls, not to the chat under it.
   useTabTrap(rootRef, theater);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -83,6 +90,9 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
   const mounted = useRef(false);
   /** A play started by a tap: the element gets the keyboard once it is there. */
   const focusOnStart = useRef(false);
+  const locked = useIsLocked();
+  const lockedRef = useRef(locked);
+  lockedRef.current = locked;
 
   const meta = file.video;
   const width = meta?.width ?? local?.width;
@@ -104,9 +114,9 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
   // No poster from the sender: one made here from the first frame, once the file is in.
   useEffect(() => {
     if (meta?.poster || !ready || !playable || !visible || !platform) return;
-    let cancelled = false;
-    void localPoster(file.id, () => platform.getFile(file.id)).then((made) => { if (!cancelled && made) setLocal(made); });
-    return () => { cancelled = true; };
+    const left = new AbortController();
+    void localPoster(file.id, () => platform.getFile(file.id), left.signal).then((made) => { if (!left.signal.aborted && made) setLocal(made); });
+    return () => left.abort();
   }, [meta?.poster, ready, playable, visible, platform, file.id]);
 
   const unload = useCallback(() => {
@@ -127,8 +137,13 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
     const fullscreen = theater ? platform?.fullscreenWindow : null;
     if (!fullscreen) return;
     void fullscreen(true).catch(() => {});
-    // Spent: a notice at the top that also answers Escape stays.
-    const onKey = (event: globalThis.KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); setTheater(false); } };
+    // Spent: a notice at the top that also answers Escape stays. Not one from a menu over it (a call's Devices): the menu
+    // closes, and the video stays as it is.
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || (event.target instanceof Element && event.target.closest("[data-menu]"))) return;
+      event.preventDefault();
+      setTheater(false);
+    };
     document.addEventListener("keydown", onKey);
     // A call that rings or starts is drawn under it: it makes way, as a contact's app drawn over the app does.
     const stop = onCallWindowShown(() => setTheater(false));
@@ -153,6 +168,8 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
     // plays from what the page holds where nothing streams it.
     const source = await openStoredMedia(platform, file.id, file.mime, { bytes: fellBack.current || (!ready && sender !== "me") });
     if (!mounted.current) { if (source !== "no-room") source?.release(); return; }
+    // Locked while it opened: no player under the lock (see below).
+    if (lockedRef.current) { if (source !== "no-room") source?.release(); releasePlayback(file.id); setPhase("poster"); return; }
     // No room on the disk for the copy the player makes of it (Linux): it is offered to save instead.
     if (source === "no-room") { releasePlayback(file.id); setPhase("poster"); setProblem("no-room"); return; }
     if (!source) {
@@ -210,6 +227,11 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
     if (left && videoRef.current && document.activeElement === videoRef.current) (fullRef.current ?? rootRef.current)?.focus({ preventScroll: true });
   }, [theater]);
 
+  // The app locks: the player goes, paused too (the lock's pause stops only the one playing). A browser's own
+  // picture-in-picture window, which the page cannot close (Firefox's), closes with its element, and would otherwise
+  // stay over the lock with a play button. At the unlock it is offered again, from where it was.
+  useEffect(() => { if (locked && srcRef.current) unload(); }, [locked, unload]);
+
   // Another video or voice message starts: this one stops and lets go of its bytes, so only one is ever held.
   useEffect(() => registerVoicePlayer(file.id, { play: () => void play(), pause: () => { if (srcRef.current) unload(); } }), [file.id, play, unload]);
 
@@ -238,10 +260,6 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
   // Sent now: "It plays once it has been sent" is over, and the play button is back.
   useEffect(() => { if (ready) setProblem((was) => (was === "not-yet" ? null : was)); }, [ready]);
 
-  const act =(action: FileAction) => {
-    setActionError("");
-    void platform?.fileAction?.(file.id, action).catch((error: Error) => setActionError(problemLine(error, t)));
-  };
   const save = () => {
     if (!platform) return;
     setActionError("");
@@ -267,9 +285,9 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
   const controls = moving && !!transfer.direction && !!platform?.fileAction;
   const offered = controls && transfer.direction === "in" && transfer.stage === "asking";
   const noRoom = offered && typeof transfer.room === "number" && transfer.room < file.size;
-  const pausedHere = moving && transfer.stage === "paused" && transfer.pausedBy !== "peer";
-  // Sent whole: too late to pause or cancel, the contact keeps it.
-  const canPause = controls && !offered && !pausedHere && transfer.stage !== "verifying" && transfer.stage !== "preparing" && transfer.stage !== "asking" && !sentWhole(transfer);
+  const pausedHere = moving && transfer.stage === "paused" && transfer.pausedBy !== "peer" && !transfer.blocked;
+  // Sent whole: too late to pause or cancel, the contact keeps it. Held for a blocked contact: nothing to pause or resume.
+  const canPause = controls && !offered && !pausedHere && !transfer.blocked && transfer.stage !== "verifying" && transfer.stage !== "preparing" && transfer.stage !== "asking" && !sentWhole(transfer);
   const canCancel = controls && !sentWhole(transfer);
   const canRetry = canRetryFile(file, transfer, platform);
   const stuck = platform?.fileAction ? stalledAction(transfer, t) : null;
@@ -299,6 +317,8 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
 
   return (
     <div ref={bubbleRef} className="max-w-full rounded-[4px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" data-testid="video-bubble" data-stage={transfer?.stage ?? transfer?.state ?? (restoring ? "restoring" : "done")} data-phase={phase} data-playable={playable ? "true" : "false"}>
+      {/* Without a status line the refusal is on screen as an alert (at the foot), said already. */}
+      <RefusalSaid text={status ? actionError : ""} testId="video-refusal-said" />
       <div
         ref={rootRef}
         tabIndex={phase === "playing" ? 0 : -1}
@@ -339,8 +359,8 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
                 type="button"
                 data-testid="video-fullscreen"
                 aria-label={theater ? t("chat.video.exitFullScreen") : t("chat.video.fullScreen")}
+                // Named for what it does next, so it is no toggle: "Exit full screen, pressed" read as left already.
                 title={theater ? t("chat.video.exitFullScreen") : t("chat.video.fullScreen")}
-                aria-pressed={theater}
                 onClick={() => setTheater(!theater)}
                 className="absolute top-[6px] end-[6px] w-8 h-8 rounded-full bg-black/50 hover:bg-black/70 text-white flex items-center justify-center border-none cursor-pointer"
               >
@@ -359,24 +379,31 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
             ) : (
               <div className="w-full h-full bg-gradient-to-br from-black/80 to-black/40" data-testid="video-blank" />
             )}
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/10">
+            {/* No gap on a touch screen: Decline's 44 px box keeps its word clear of Download, and both (88 px) fit the
+                shortest frame (videoBox's 96 px, less the bubble's edge). */}
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 touch:gap-0 bg-black/10">
               {offered ? (
                 <>
+                  {/* Not turned off by a room shown less than its size: that room may be old, and the engine reads it again. */}
                   <button
+                    ref={acceptRef}
                     type="button"
                     data-testid="video-accept"
-                    disabled={noRoom}
                     onClick={() => act("accept")}
-                    className="flex items-center gap-2 max-w-[calc(100%-8px)] px-3 py-2 rounded-full bg-black/60 hover:bg-black/75 text-white text-[14px] font-medium border-none cursor-pointer disabled:opacity-50 disabled:cursor-default"
+                    className={`flex items-center gap-2 max-w-[calc(100%-8px)] px-3 py-2 touch:min-h-11 rounded-full bg-black/60 hover:bg-black/75 text-white text-[14px] font-medium border-none ${FORCED_EDGE} cursor-pointer disabled:opacity-50 disabled:cursor-default`}
                   >
                     <DownloadIcon size={18} />
                     {t("chat.media.downloadSize", { size: statusSize(file.size, t) })}
                   </button>
-                  {/* A group's video (WISP 503) is downloaded or not: nothing to decline. */}
-                  {!group && <button type="button" data-testid="video-decline" onClick={() => act("decline")} className="text-[12px] text-white/90 underline bg-transparent border-none cursor-pointer">{t("chat.file.decline")}</button>}
+                  {/* A group's video (WISP 503) is downloaded or not: nothing to decline. On a phone 44 px tall, as a file's
+                      Decline: a bare word took taps on 16 px. */}
+                  {!group && <button type="button" data-testid="video-decline" onClick={() => act("decline")} className="touch:min-h-11 touch:px-3text-[12px] text-white/90 underline bg-transparent border-none cursor-pointer">{t("chat.file.decline")}</button>}
                 </>
               ) : showRing ? (
-                <ProgressRing percent={percent} paused={transfer?.stage === "paused" || transfer?.stage === "waiting" || !!transfer?.stalled} />
+                <ProgressRing percent={percent} paused={transfer?.stage === "paused" || transfer?.stage === "waiting" || !!transfer?.stalled} name={file.name}
+                  // Read as the status says it: on its way ("Sending" for one of mine), or what it waits for ("Paused · …").
+                  said={transfer.stage || transfer.stalled ? status ?? ""
+                    : t(sender === "me" ? "chat.video.sendingOf" : "chat.video.arrivingOf", { progress: t("chat.file.of", { done: `${percent}%`, size: statusSize(file.size, t) }) })} />
               ) : canPlay && !problem ? (
                 <button
                   type="button"
@@ -397,13 +424,14 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
               {durationMs ? formatVideoDuration(durationMs) : formatFileSize(file.size, t)}
             </span>
             {ready && (
+              // On a phone a tap lands on 44 × 44 px around it (.tap-target), all inside the video: 6 px from its corner.
               <button
                 type="button"
                 data-testid="video-save"
                 title={t("common.save")}
                 aria-label={t("chat.video.save")}
                 onClick={save}
-                className="absolute top-[6px] end-[6px] w-8 h-8 rounded-full bg-black/50 hover:bg-black/70 text-white flex items-center justify-center border-none cursor-pointer"
+                className="tap-target absolute top-[6px] end-[6px] w-8 h-8 rounded-full bg-black/50 hover:bg-black/70 text-white flex items-center justify-center border-none cursor-pointer"
               >
                 <DownloadIcon size={16} />
               </button>
@@ -412,10 +440,11 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
         )}
       </div>
       {offered && typeof transfer.room === "number" && (
-        <p className={`text-[11px] m-0 mt-1 px-1 ${noRoom ? "text-danger-ink" : "text-text-primary/65"}`} data-testid="video-room">
-          {noRoom ? t("chat.media.noRoom", { size: formatFileSize(transfer.room, t) }) : t("chat.media.wantsToSend", { name: peerName, size: formatFileSize(transfer.room, t) })}
+        <p className={`chat-text-media-meta m-0 mt-1 px-1 ${noRoom ? "text-danger-ink" : "text-text-primary/75"}`} data-testid="video-room">
+          {noRoom ? t("chat.media.noRoom", { size: formatFileSize(transfer.room, t) }) : withName(t("chat.media.wantsToSend", { name: NAME, size: formatFileSize(transfer.room, t) }), peerName)}
         </p>
       )}
+      {offered && !group && (heldRoom || noRoom) && <div className="px-1"><FilesStillComing except={file.id} open={heldRoom} accept={acceptRef} /></div>}
       {(status || canRetry || stuck) && (!offered || reason) && (
         <div className="flex items-center gap-2 mt-1 px-1">
           {canRetry ? (
@@ -426,7 +455,7 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
               onClick={() => again(() => platform!.fileAction!(file.id, stuck.action))} />
           ) : null}
           {status && (
-            <p className={`flex items-center gap-1 min-w-0 text-[11px] m-0 ${failed ? "text-danger-ink" : "text-text-primary/65"}`}>
+            <p className={`flex items-center gap-1 min-w-0 chat-text-media-meta m-0 ${failed ? "text-danger-ink" : "text-text-primary/75"}`}>
               {/* Wraps, as a file's line: cut, it lost its speed and time left. */}
               <span className="min-w-0 [overflow-wrap:anywhere]" data-testid="video-status">{status}</span>
               {(reason || hint) && <WhyButton open={why} onToggle={() => setWhy(!why)} controls={whyId} testId="video-why" danger={!!reason} />}
@@ -435,22 +464,23 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
         </div>
       )}
       {controls && !offered && !group && (canPause || pausedHere || canCancel) && (
-        <div className="flex gap-1.5 mt-1 px-1">
-          {canPause && <button type="button" className={linkButton} data-testid="video-pause-transfer" onClick={() => act("pause")}>{t("chat.file.pause")}</button>}
-          {pausedHere && <button type="button" className={linkButton} data-testid="video-resume-transfer" onClick={() => act("resume")}>{t("chat.file.resume")}</button>}
+        <div className="flex flex-wrap gap-1.5 mt-1 px-1">
+          {/* One button that turns from Pause to Resume and back: two, the focus on the one pressed went with it. */}
+          {(canPause || pausedHere) && <button type="button" className={linkButton} data-testid={pausedHere ? "video-resume-transfer" : "video-pause-transfer"}
+            onClick={() => act(pausedHere ? "resume" : "pause")}>{t(pausedHere ? "chat.file.resume" : "chat.file.pause")}</button>}
           {canCancel && <button type="button" className={linkButton} data-testid="video-cancel" onClick={() => act("cancel")}>{t("common.cancel")}</button>}
         </div>
       )}
       {(reason || hint) && why && <WhyText id={whyId} testId="video-why-text" english={reason?.english}>{reason?.text ?? hint}</WhyText>}
       {problemText && (
-        <p className={`text-[12px] m-0 mt-1 px-1 ${problem === "not-yet" ? "text-text-primary/65" : "text-danger-ink"}`} role={problem === "not-yet" ? undefined : "alert"} data-testid="video-problem">
+        <p className={`chat-text-media-line m-0 mt-1 px-1 ${problem === "not-yet" ? "text-text-primary/75" : "text-danger-ink"}`} role={problem === "not-yet" ? undefined : "alert"} data-testid="video-problem">
           {problemText}{" "}
           {(problem === "unsupported" || problem === "too-large" || problem === "no-room" || (!playable && ready)) && (
-            <button type="button" data-testid="video-download" onClick={save} className="underline text-inherit bg-transparent border-none p-0 cursor-pointer text-[12px]">{t("chat.message.download")}</button>
+            <button type="button" data-testid="video-download" onClick={save} className="tap-target underline text-inherit bg-transparent border-none p-0 cursor-pointer">{t("chat.message.download")}</button>
           )}
         </p>
       )}
-      {actionError && !status && <p className="text-xs text-danger-ink px-1 m-0" role="alert">{actionError}</p>}
+      {actionError && !status && <p className="chat-text-media-line text-danger-ink px-1 m-0" role="alert" dir={ownDirection(actionError)}>{actionError}</p>}
     </div>
   );
 }
@@ -473,12 +503,11 @@ function Spinner() {
   );
 }
 
-/** How much of it is here, around its percentage. */
-function ProgressRing({ percent, paused }: { percent: number; paused: boolean }) {
-  const t = useT();
+/** How much of it is here, around its percentage. Named by its file, as a file's bar; `said` is its value read out. */
+function ProgressRing({ percent, paused, name, said }: { percent: number; paused: boolean; name: string; said: string }) {
   const radius = 22, circumference = 2 * Math.PI * radius;
   return (
-    <div className="relative w-14 h-14 rounded-full bg-black/55 text-white flex items-center justify-center" data-testid="video-progress" role="progressbar" aria-label={t("chat.video.arriving")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+    <div className="relative w-14 h-14 rounded-full bg-black/55 text-white flex items-center justify-center" data-testid="video-progress" role="progressbar" aria-label={name} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-valuetext={said}>
       <svg width="56" height="56" viewBox="0 0 56 56" className="absolute inset-0 -rotate-90" aria-hidden="true">
         <circle cx="28" cy="28" r={radius} fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="3" />
         <circle cx="28" cy="28" r={radius} fill="none" stroke="currentColor" strokeOpacity={paused ? 0.5 : 1} strokeWidth="3" strokeLinecap="round"

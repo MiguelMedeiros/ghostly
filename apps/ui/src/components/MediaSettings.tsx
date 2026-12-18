@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { voiceLevel } from "@ghostly/core";
 import { useI18n } from "../contexts/I18nContext";
+import { useIsLocked } from "../contexts/LockScreenContext";
+import { NAME, withName } from "./apps/aroundName";
 import { openAppSettings } from "../desktop/androidCameraRefusal";
 import { useMediaDevices } from "../hooks/useMediaDevices";
 import { applySpeaker, canPickSpeaker, captureCamera, chooseDevice, deviceSource, isMediaDenied, mediaDeniedText, resolveDevice, type DeviceKind, type DeviceList } from "../lib/mediaDevices";
@@ -41,6 +43,9 @@ export function MediaSettings() {
   const { t } = useI18n();
   const { supported, list, choices, allowNames, denied } = useMediaDevices();
   const [preview, setPreview] = useState(false);
+  // The lock stops the preview, the camera let go: the page stays mounted under it, the camera's light lit.
+  const locked = useIsLocked();
+  if (locked && preview) setPreview(false);
   if (!supported) return null;
 
   // Where a speaker can be picked, its row is there from the start, "System default" until the list arrives, as the
@@ -57,7 +62,7 @@ export function MediaSettings() {
           while its list is on the way and then goes, moving everything under it. */}
       {!source && !list.named && (
         <Row label={t("settings.media.names")} testId="settings-media-names"
-          hint={denied ? <span role="alert" data-testid="settings-media-denied" className="text-danger">{t(deniedText())}</span> : t("settings.media.namesHint")}>
+          hint={denied ? <span role="alert" data-testid="settings-media-denied" className="text-danger-ink">{t(deniedText())}</span> : t("settings.media.namesHint")}>
           <Button data-testid="settings-media-allow" onClick={() => void allowNames()}>{t("settings.media.allow")}</Button>
           {denied && <OpenSettings />}
         </Row>
@@ -68,7 +73,8 @@ export function MediaSettings() {
       <DeviceRow kind="videoinput" list={list} choices={choices} info={t("settings.media.cameraInfo")}
         below={preview ? (id, fail) => <CameraPreview id={id} fail={(failure) => { fail(failure); if (failure) setPreview(false); }} /> : undefined}>
         {() => (
-          <Button data-testid="settings-camera-preview" aria-pressed={preview} onClick={() => setPreview(!preview)}>
+          // Named for what it does next (Preview, Stop), so it is no toggle: "Stop, pressed" read as stopped.
+          <Button data-testid="settings-camera-preview" onClick={() => setPreview(!preview)}>
             {preview ? t("settings.media.stop") : t("settings.media.preview")}
           </Button>
         )}
@@ -95,7 +101,14 @@ function DeviceRow({ kind, list, choices, info, children, below }: {
   const { t } = useI18n();
   const name = t(NAME_KEY[kind]);
   const { id, missing } = resolveDevice(kind, list, choices);
+  // "Could not open it" is the device it was tried on: another one picked is not tried yet. A refusal is said for
+  // every device of the kind, as the browser or system refuses them all.
   const [failed, setFailed] = useState<Failure>(false);
+  const [triedOn, setTriedOn] = useState(id);
+  if (triedOn !== id) {
+    setTriedOn(id);
+    if (failed === "failed") setFailed(false);
+  }
   const chosen = choices[kind];
   const options: SelectOption[] = [
     { value: "", label: t("settings.media.systemDefault"), description: list.defaults[kind] },
@@ -112,8 +125,8 @@ function DeviceRow({ kind, list, choices, info, children, below }: {
   return (
     <div>
       <Row label={name} info={info} testId={`${TEST_ID[kind]}-row`}
-        hint={missing ? <span role="status" data-testid={`${TEST_ID[kind]}-missing`}>{t("settings.media.missing", { name: missing })}</span>
-          : failed ? <span role="alert" data-testid={`${TEST_ID[kind]}-failed`} data-failure={failed} className="text-danger">{t(failed === "denied" ? deniedText() : "settings.media.failed")}</span> : undefined}>
+        hint={missing ? <span role="status" data-testid={`${TEST_ID[kind]}-missing`}>{withName(t("settings.media.missing", { name: NAME }), missing)}</span>
+          : failed ? <span role="alert" data-testid={`${TEST_ID[kind]}-failed`} data-failure={failed} className="text-danger-ink">{t(failed === "denied" ? deniedText() : "settings.media.failed")}</span> : undefined}>
         <Select fit aria-label={name} data-testid={TEST_ID[kind]} value={id ?? ""} options={options} onChange={pick} />
         {children(id, setFailed)}
         {failed === "denied" && <OpenSettings />}
@@ -153,6 +166,9 @@ function MicrophoneTest({ id, fail }: { id: string | undefined; fail: (failure: 
   const { t } = useI18n();
   const [on, setOn] = useState(false);
   const [level, setLevel] = useState(0);
+  // The lock stops the test, the microphone let go, as it does the camera's preview.
+  const locked = useIsLocked();
+  if (locked && on) setOn(false);
 
   useEffect(() => {
     if (!on) return;
@@ -176,10 +192,13 @@ function MicrophoneTest({ id, fail }: { id: string | undefined; fail: (failure: 
     {on && (
       <div role="meter" aria-label={t("settings.media.level")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(level * 100)}
         data-testid="settings-microphone-level" className="w-20 h-2 rounded-full bg-surface-alt overflow-hidden">
-        <div className="h-full bg-accent transition-[width] duration-75" style={{ width: `${Math.round(level * 100)}%` }} />
+        {/* Each reading drawn as it comes: a transition to it laid out and painted the page's frames between readings,
+            most of the meter's cost on the Linux Desktop. */}
+        <div className="h-full bg-accent" style={{ width: `${Math.round(level * 100)}%` }} />
       </div>
     )}
-    <Button data-testid="settings-microphone-test" aria-pressed={on} onClick={() => setOn(!on)}>
+    {/* Named for what it does next (Test, Stop), as the camera's Preview. */}
+    <Button data-testid="settings-microphone-test" onClick={() => setOn(!on)}>
       {on ? t("settings.media.stop") : t("settings.media.test")}
     </Button>
   </>;
@@ -216,14 +235,20 @@ function CameraPreview({ id, fail }: { id: string | undefined; fail: (failure: F
 /** A short sound on the chosen speaker: the page's own, or the device source's. */
 function SpeakerTest({ id, fail }: { id: string | undefined; fail: (failure: Failure) => void }) {
   const { t } = useI18n();
+  // A test still on its way (the Linux Desktop's waits up to 5 s for the tone's end) when another speaker is picked,
+  // or the test pressed again, says nothing: what it found is not the new one's.
+  const tries = useRef(0);
+  useEffect(() => () => { tries.current++; }, [id]);
   const play = async () => {
+    const mine = ++tries.current;
+    const said = (failure: Failure) => { if (tries.current === mine) fail(failure); };
     const source = deviceSource();
     if (source?.testSpeaker) {
       try {
         await source.testSpeaker(id);
-        fail(false);
+        said(false);
       } catch {
-        fail("failed");
+        said("failed");
       }
       return;
     }
@@ -233,9 +258,9 @@ function SpeakerTest({ id, fail }: { id: string | undefined; fail: (failure: Fai
     try {
       await applySpeaker(audio, id);
       await audio.play();
-      fail(false);
+      said(false);
     } catch {
-      fail("failed");
+      said("failed");
     }
   };
   return (

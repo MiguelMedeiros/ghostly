@@ -6,6 +6,7 @@ import { parseArgs } from "../src/args";
 import { COMMANDS, idSlot, positionals } from "../src/commands";
 import { chatOnly } from "../src/main";
 import { CliError, EXIT } from "../src/errors";
+import { chatViewOf } from "./support/chatView";
 // covers: headless.usage
 
 /** `usage send` (WISP 405 § Usage) against an engine that keeps what it is sent. */
@@ -17,7 +18,7 @@ function fake() {
   let n = 0;
   const card = (raw: unknown) => { const checked = checkStatusCard(raw); if ("error" in checked) throw new Error(checked.error); return checked.card; };
   const node = {
-    getState: () => ({
+    chatView: chatViewOf, getState: () => ({
       links: [link("chat-one", { label: "Miguel" }), link("chat-two", { label: "Ana" }), link("old-chat", { label: "Old", profile: undefined }), link("invite", { peerPubKeyZ32: "" })],
       groups: [], settings: {}, transport: {},
     }) as unknown as EngineState,
@@ -66,6 +67,9 @@ describe("usage send", () => {
     expect(() => params(["Miguel", "--resets", "soon"])).toThrow(/--resets takes a time/);
     expect(() => params(["Miguel", "--left", "50", "--resets", "1791849403"])).toThrow(expect.objectContaining({ code: "usage", message: "--resets takes milliseconds, not seconds: 1791849403000" }));
     expect(() => params(["Miguel", "--left", "50", "--also", "week=80@1791849403"])).toThrow(/--also takes milliseconds, not seconds/);
+    // A year alone or a date without its dashes: a card dated January 1970 went out.
+    expect(() => params(["Miguel", "--left", "50", "--resets", "2027"])).toThrow(expect.objectContaining({ code: "usage", message: expect.stringMatching(/^--resets takes a time in milliseconds or a date: 2026-09-30 .*, not "2027"$/) }));
+    expect(() => params(["Miguel", "--left", "50", "--also", "week=80@20261225"])).toThrow(expect.objectContaining({ code: "usage", message: expect.stringMatching(/^--also takes a time .*, not "20261225"$/) }));
   });
 
   it("reads --resets and --also's time with no zone as local time, a bare date as local midnight (agents#2355)", () => {
@@ -86,6 +90,14 @@ describe("usage send", () => {
   it("refuses a day the month does not have in --resets and --also, where the card showed the next month's first day", () => {
     expect(() => params(["Miguel", "--left", "40", "--resets", "2026-04-31"])).toThrow(expect.objectContaining({ code: "usage", message: "--resets takes a day the month has (2026-04 has 30), not \"2026-04-31\"" }));
     expect(() => params(["Miguel", "--left", "40", "--also", "week=80@2026-02-30"])).toThrow(expect.objectContaining({ code: "usage", message: "--also takes a day the month has (2026-02 has 28), not \"2026-02-30\"" }));
+  });
+
+  it("refuses a --resets or --also date with no year or milliseconds before 2000, where the card said 2001 or 1970", () => {
+    const refused = (argv: string[], flag: string, value: string) => expect(() => params(["Miguel", "--left", "40", ...argv])).toThrow(expect.objectContaining({ code: "usage", message: expect.stringMatching(new RegExp(`^--${flag} takes a date with its year, or milliseconds from 2000: .*, not ${JSON.stringify(value)}$`)) }));
+    refused(["--resets", "Nov 8"], "resets", "Nov 8");
+    refused(["--resets", "100000000000"], "resets", "100000000000");
+    refused(["--also", "week=80@Dec 25 10:00"], "also", "Dec 25 10:00");
+    refused(["--also", "week=80@-5"], "also", "-5");
   });
 
   it("refuses a --resets or --also time more than a year ahead as a usage error (exit 2) that names the flag and the last time it takes", () => {

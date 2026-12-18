@@ -57,9 +57,14 @@ const LINK_OR_MARKUP = /[a-z][a-z0-9+.-]*:\/\/|\bwww\.|\b(?:mailto|javascript|da
  * holds a link or markup (it is plain text, never a way to put a link on the contact's screen).
  */
 export function sanitizeTypingStatus(value: unknown): string | undefined {
+  return plainStatusLine(value, TYPING_STATUS_MAX);
+}
+
+/** A contact's line of plain text by the typing status's rules, at most `max` characters (a set status uses it too). */
+export function plainStatusLine(value: unknown, max: number): string | undefined {
   if (typeof value !== "string") return undefined;
-  const oneLine = value.slice(0, 4 * TYPING_STATUS_MAX).replace(/\s+/g, " ");
-  const clean = sanitizeDisplayText(oneLine, TYPING_STATUS_MAX);
+  const oneLine = value.slice(0, 4 * max).replace(/\s+/g, " ");
+  const clean = sanitizeDisplayText(oneLine, max);
   if (!clean || LINK_OR_MARKUP.test(clean)) return undefined;
   return clean;
 }
@@ -96,6 +101,13 @@ export function parseTypingActivity(frame: Record<string, unknown>): TypingActiv
 }
 
 const sameActivity = (a: TypingActivity | null, b: TypingActivity | null) => a?.kind === b?.kind && a?.status === b?.status;
+
+/**
+ * The times of a rate window still in it. One "ahead" of `now` (the device's clock was set back since) counts as now: it
+ * holds the window for one window at most, not for the length of the step, and lets no burst past the limit either.
+ */
+const inWindow = (recent: readonly number[], now: number) =>
+  recent.map(at => Math.min(at, now)).filter(at => now - at < TYPING_RATE_WINDOW_MS);
 
 /**
  * This side's word: when to say `start` again, and whether a `stop` is owed. One per chat; what was said is per session
@@ -145,8 +157,10 @@ export class TypingSender {
   }
 
   private say(word: TypingActivity, now: number): TypingFrame | null {
+    // A start said "after" now (the clock was set back since) was said now: the next refresh is one refresh away.
+    if (this.startedAt > now) this.startedAt = now;
     if (this.startedAt && now - this.startedAt < TYPING_REFRESH_MS && sameActivity(this.standing, word)) return null;
-    this.recent = this.recent.filter(at => now - at < TYPING_RATE_WINDOW_MS);
+    this.recent = inWindow(this.recent, now);
     if (this.recent.length >= TYPING_SEND_LIMIT) return null;
     this.recent.push(now);
     this.startedAt = now;
@@ -196,7 +210,7 @@ export class TypingReceiver {
    */
   receive(frame: Record<string, unknown>): boolean {
     const now = this.now();
-    this.recent = this.recent.filter(at => now - at < TYPING_RATE_WINDOW_MS);
+    this.recent = inWindow(this.recent, now);
     if (this.recent.length >= TYPING_RATE_LIMIT) return false;
     this.recent.push(now);
     const state = parseTypingFrame(frame);

@@ -18,14 +18,26 @@ export const hostErrorShown = (headers: readonly (readonly [string, string])[], 
   shown((t) => hostErrorText(headers, app, t) ?? t("services.window.failed"));
 
 /**
+ * A contact's app refused because Hide my IP from contacts is on in the peer (offscreen.ts), whatever the page that
+ * opened the tab believed: said as the app says it when it opens no tab (errorText.ts `errors.relayOnly.appInExtension`).
+ */
+export const relayOnlyShown = (): Promise<ShownError> => shown((t) => t("errors.relayOnly.appInExtension"));
+
+/**
  * In the profile's language, as its pages keep it (settings.ts `settingsKey`, under the storage profile the peer set).
  * Read only: a profile with no settings yet is its first page's to set up, so English meanwhile.
  */
 async function shown(say: (t: Translate) => string): Promise<ShownError> {
+  const { language, t } = await profileWords();
+  return { text: say(t), lang: languageTag(language), dir: textDirection(language) };
+}
+
+/** The profile's language, and its words loaded (see `shown`). */
+export async function profileWords(): Promise<{ language: Language; t: Translate }> {
   let language: Language = "en";
   try {
     language = (JSON.parse(localStorage.getItem(`${getPrefix()}app_settings`) ?? "{}") as { language?: Language }).language ?? "en";
   } catch { /* unreadable: English */ }
   await loadLocale(language);
-  return { text: say(translatorFor(language)), lang: languageTag(language), dir: textDirection(language) };
+  return { language, t: translatorFor(language) };
 }

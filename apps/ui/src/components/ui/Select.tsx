@@ -25,6 +25,11 @@ export interface SelectProps<V extends string = string> {
   /** Submits the value with a form, through a hidden input. */
   name?: string;
   disabled?: boolean;
+  /**
+   * Working on a choice just made: it opens no list and takes no keys but Tab, yet keeps the focus. `disabled` would drop
+   * a keyboard's focus to the page.
+   */
+  busy?: boolean;
   /** `sm` for tight places (a chat bubble). */
   size?: "md" | "sm";
   /** As wide as its value (up to the line) instead of the whole line: for a `Row`'s control. */
@@ -54,7 +59,7 @@ type Place = { left: number; width: number; maxHeight: number } & ({ top: number
  * Enter/Space to choose, Escape to close without choosing, Tab to choose and move on).
  */
 export function Select<V extends string = string>({
-  value, options, onChange, placeholder = "", id, name, disabled = false, size = "md", fit = false,
+  value, options, onChange, placeholder = "", id, name, disabled = false, busy = false, size = "md", fit = false,
   "aria-label": ariaLabel, "aria-labelledby": labelledBy, "aria-describedby": describedBy, "data-testid": testId, ref,
 }: SelectProps<V>) {
   const uid = useId();
@@ -89,7 +94,9 @@ export function Select<V extends string = string>({
   const start = () => (selected >= 0 ? selected : first());
 
   const show = (at: number) => {
-    if (disabled || !options.length) return;
+    if (disabled || busy || !options.length) return;
+    // WebKit does not focus <button> on tap or click: take focus so an active phone field blurs and keys reach the list.
+    trigger.current?.focus({ preventScroll: true });
     setHost(trigger.current?.closest("dialog") ?? document.body);
     setPlace(null);
     setActive(at);
@@ -120,7 +127,7 @@ export function Select<V extends string = string>({
   const printable = (e: KeyboardEvent) => e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey;
 
   const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
-    if (disabled) return;
+    if (disabled || busy) return;
     const handled = () => { e.preventDefault(); e.stopPropagation(); };
     if (!open) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter" || e.key === " ") { handled(); show(start()); }
@@ -156,21 +163,27 @@ export function Select<V extends string = string>({
       const button = trigger.current;
       if (!button || !list.current) return;
       const r = button.getBoundingClientRect();
-      const vw = window.visualViewport?.width ?? window.innerWidth;
-      const vh = window.visualViewport?.height ?? window.innerHeight;
+      const viewport = window.visualViewport;
+      const vLeft = viewport?.offsetLeft ?? 0;
+      const vTop = viewport?.offsetTop ?? 0;
+      const vw = viewport?.width ?? window.innerWidth;
+      const vh = viewport?.height ?? window.innerHeight;
       // Clear of a phone's notch, status bar and home indicator too (the keyboard, when up, covers the last).
       const inset = safeAreaInsets();
-      const minX = inset.left + EDGE, maxX = vw - inset.right - EDGE;
-      const minY = inset.top + EDGE, maxY = vh - Math.max(0, inset.bottom - (window.innerHeight - vh)) - EDGE;
-      const width = Math.min(Math.max(r.width, MIN_WIDTH), maxX - minX);
+      const minX = vLeft + inset.left + EDGE, maxX = vLeft + vw - inset.right - EDGE;
+      const coveredBottom = document.documentElement.dataset.keyboard === "true"
+        ? inset.bottom
+        : Math.max(0, window.innerHeight - (vTop + vh));
+      const minY = vTop + inset.top + EDGE, maxY = vTop + vh - Math.max(0, inset.bottom - coveredBottom) - EDGE;
+      const width = Math.max(0, Math.min(Math.max(r.width, MIN_WIDTH), maxX - minX));
       const rtl = getComputedStyle(button).direction === "rtl";
-      const left = Math.min(Math.max(rtl ? r.right - width : r.left, minX), maxX - width);
+      const left = Math.min(Math.max(rtl ? r.right - width : r.left, minX), Math.max(minX, maxX - width));
       const below = maxY - r.bottom - 4;
       const above = r.top - minY - 4;
       const wanted = Math.min(list.current.scrollHeight, MAX_HEIGHT);
       setPlace(below >= wanted || below >= above
         ? { left, width, top: r.bottom + 4, maxHeight: Math.max(Math.min(MAX_HEIGHT, below), 0) }
-        : { left, width, bottom: vh - r.top + 4, maxHeight: Math.min(MAX_HEIGHT, above) });
+        : { left, width, bottom: window.innerHeight - r.top + 4, maxHeight: Math.max(Math.min(MAX_HEIGHT, above), 0) });
     };
     measure();
     let frame = 0;
@@ -179,11 +192,13 @@ export function Select<V extends string = string>({
     const scrolled = (e: Event) => { if (!list.current?.contains(e.target as Node)) later(); };
     window.addEventListener("resize", later);
     window.visualViewport?.addEventListener("resize", later);
+    window.visualViewport?.addEventListener("scroll", later);
     document.addEventListener("scroll", scrolled, true);
     return () => {
       cancelAnimationFrame(frame);
       window.removeEventListener("resize", later);
       window.visualViewport?.removeEventListener("resize", later);
+      window.visualViewport?.removeEventListener("scroll", later);
       document.removeEventListener("scroll", scrolled, true);
     };
   }, [open, host]);
@@ -234,12 +249,21 @@ export function Select<V extends string = string>({
         data-testid={testId}
         data-value={value}
         disabled={disabled}
+        aria-disabled={busy || undefined}
+        aria-busy={busy || undefined}
         title={current ? [current.label, current.description].filter(Boolean).join(" — ") : undefined}
-        onClick={() => (open ? setOpen(false) : show(start()))}
+        onClick={() => {
+          if (open) {
+            setOpen(false);
+            trigger.current?.focus({ preventScroll: true });
+          } else {
+            show(start());
+          }
+        }}
         onKeyDown={onKeyDown}
         // Space would click the button again on release in some browsers, reopening what Space just closed.
         onKeyUp={e => { if (e.key === " ") e.preventDefault(); }}
-        className={`${fit ? "inline-flex w-auto" : "flex w-full"} min-w-0 max-w-full items-center gap-2 rounded-lg border border-border bg-input-bg text-start text-text-primary transition-colors hover:border-border-bright focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:border-border ${open ? "border-border-bright" : ""} ${small ? "min-h-8 px-2 py-1 text-xs max-md:min-h-11" : "min-h-10 px-3 py-2 text-sm max-md:min-h-11"}`}
+        className={`${fit ? "inline-flex w-auto" : "flex w-full"} min-w-0 max-w-full items-center gap-2 rounded-lg border border-border bg-input-bg text-start text-text-primary transition-colors hover:border-border-bright focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:border-border aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${open ? "border-border-bright" : ""} ${small ? "min-h-8 px-2 py-1 text-xs touch:min-h-11" : "min-h-10 px-3 py-2 text-sm touch:min-h-11"}`}
       >
         {current?.icon && <span aria-hidden="true" className="flex shrink-0 items-center">{current.icon}</span>}
         {/* A label is often not the app's words (a microphone's, a mint's, a card's name): laid out by its own letters, so
@@ -283,7 +307,7 @@ export function Select<V extends string = string>({
               data-active={i === active || undefined}
               onMouseMove={() => { if (usable(i) && i !== active) setActive(i); }}
               onClick={() => { if (usable(i)) choose(i); }}
-              className="flex min-h-10 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 data-[active]:bg-surface-hover aria-disabled:cursor-not-allowed aria-disabled:opacity-40 max-md:min-h-11"
+              className="flex min-h-10 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 data-[active]:bg-surface-hover forced-colors:data-[active]:outline-2 forced-colors:data-[active]:-outline-offset-2 forced-colors:data-[active]:outline-[color:Highlight] aria-disabled:cursor-not-allowed aria-disabled:opacity-40 touch:min-h-11"
             >
               {o.icon && <span aria-hidden="true" className="flex shrink-0 items-center">{o.icon}</span>}
               <span className="flex min-w-0 flex-1 flex-col items-start">

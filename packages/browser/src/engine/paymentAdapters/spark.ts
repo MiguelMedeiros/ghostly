@@ -1,3 +1,4 @@
+import { breezKey } from "./breezKey";
 import type { Payment, PrepareSendPaymentResponse } from "@breeztech/breez-sdk-spark/web";
 import { PaymentPreflightError, SPARK_NETWORKS, SPARK_PROVIDER, assertWholeSats, sparkAddressKind, validatePaymentTarget, type PaymentAdapter, type PaymentExecution, type PaymentReview, type PaymentTarget, type SparkNetwork } from "@ghostly/core";
 import { loadBreezSdk, openBreez, type BreezSdkModule, type BreezWallet } from "./providers/breezSdk";
@@ -45,7 +46,7 @@ export class SparkAdapter implements PaymentAdapter<SparkPrepared> {
 
   static async connect(params: { network: SparkNetwork; mnemonic: string; apiKey?: string }, sdk: () => Promise<BreezSdkModule> = loadBreezSdk): Promise<SparkAdapter> {
     if (!SPARK_NETWORKS.includes(params.network)) throw new Error("Unsupported Spark network");
-    if (params.network === "bitcoin" && !params.apiKey) throw new Error("Spark on Mainnet needs a Breez API key");
+    if (params.network === "bitcoin" && !breezKey(params.network, params.apiKey)) throw new Error("Spark on Mainnet needs a Breez API key");
     const { wallet, release, storage } = await openBreez(params, sdk);
     return new SparkAdapter(params.network, wallet, release, storage);
   }
@@ -64,7 +65,7 @@ export class SparkAdapter implements PaymentAdapter<SparkPrepared> {
    */
   async invoice(amount: number, memo: string | undefined, expiresAt: number): Promise<string> {
     assertWholeSats(amount);
-    const { paymentRequest } = await this.wallet.receivePayment({ paymentMethod: { type: "sparkInvoice", amount: String(amount), description: memo?.slice(0, 140) || undefined, expiryTime: Math.floor(expiresAt / 1000) } });
+    const { paymentRequest } = await this.wallet.receivePayment({ paymentMethod: { type: "sparkInvoice", amount: BigInt(amount), description: memo?.slice(0, 140) || undefined, expiryTime: Math.floor(expiresAt / 1000) } });
     if (sparkAddressKind(paymentRequest, this.network) !== "invoice") throw new Error("Spark returned an invoice of another network");
     return paymentRequest;
   }

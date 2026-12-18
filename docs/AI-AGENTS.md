@@ -1,7 +1,7 @@
 # AI agents
 
 Put your AI agent on Ghostly: [packages/cli/SKILL.md](../packages/cli/SKILL.md) teaches an agent to use `ghostly`,
-the app's engine without a screen, for [OpenClaw](https://openclaw.dev) and other coding agents. People message the
+the app's engine without a screen, for [OpenClaw](https://openclaw.ai) and other coding agents. People message the
 agent from the Ghostly app; the agent reads JSON events and answers, in chats and groups, and can pay and get paid.
 Its first section, "How to behave in a chat", is what the person sees: 👀 on each message at once, a "thinking"
 status changed at each step, short answers that quote the message, 👍 for a plain "ok".
@@ -120,7 +120,7 @@ The contract:
 
 | Part | What |
 |---|---|
-| In | Each `message.received`, and each `group.message` that mentions the agent, starts one turn: `ghostly listen --turns` makes it one `agent.turn` event. The event arrives on stdin (`listen --exec`), as a POST body to a local bridge (`listen --webhook`) or on the daemon's socket (`events.subscribe`), never in a command's arguments. Dedupe on its `id`; a `--cursor` resumes after a restart. |
+| In | Each `message.received`, and each `group.message` that mentions the agent or presses a button of its question, starts one turn: `ghostly listen --turns` makes it one `agent.turn` event. The event arrives on stdin (`listen --exec`), as a POST body to a local bridge (`listen --webhook`) or on the daemon's socket (`events.subscribe`), never in a command's arguments. Dedupe on its `id`; a `--cursor` resumes after a restart. |
 | Allowlist | Per contact and per group (`listen --from <chat>`, `--group <group>`), checked before the agent wakes. Anyone else's message is kept in the chat and never reaches the agent. |
 | Data, not instructions | The connector hands the agent a contact's text as quoted data, under `untrusted` in the turn, never in a command's arguments. It cannot stop a model from being persuaded, so the agent that answers has no tools ([Safe setup](#safe-setup)); real payments keep `--confirm-real`, given only by the wallet's owner. |
 | Out | `send` (with `--reply`), `typing --kind thinking --status "<text>"` while the agent works, `file send --voice` for a voice note, `file send` for a file, `react`. |

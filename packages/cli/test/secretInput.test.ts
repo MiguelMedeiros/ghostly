@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { pairs } from "../src/commands/shared";
 import { CliError } from "../src/errors";
-import { completeWithPipedEvidence, identityFields, identitySecretFields, secretsFromStdin, secretValuesWarning, settingValue, textFromStdin } from "../src/secretInput";
+import { completeWithPipedEvidence, credentialFromStdin, evidenceFromStdin, identityFields, identitySecretFields, secretsFromStdin, secretValuesWarning, settingValue, textFromStdin } from "../src/secretInput";
 // covers: headless.cli
 
 const stdin = (text: string) => async () => text;
@@ -38,6 +39,18 @@ describe("secrets from stdin, out of ps", () => {
     expect(await secretsFromStdin("wallet.create", params, stdin("uri=nostr+walletconnect://x?secret=y&a=b\napi-key=k=1\n\n"))).toBeUndefined();
     expect(params).toEqual({ type: "lightning", values: { network: "signet", uri: "nostr+walletconnect://x?secret=y&a=b" }, apiKey: "k=1" });
     await expect(secretsFromStdin("wallet.create", { stdin: true }, stdin("no equals sign"))).rejects.toMatchObject({ code: "usage" });
+  });
+
+  it("wallet create --stdin on a terminal is a usage error at once, not a silent wait on the keyboard", async () => {
+    await expect(secretsFromStdin("wallet.create", { type: "lightning", stdin: true }, never, true)).rejects.toMatchObject({ code: "usage", message: expect.stringMatching(/\| ghostly wallet create <type> --stdin\), not a terminal/) });
+    expect(await secretsFromStdin("wallet.create", { type: "lightning" }, never, true)).toBeUndefined();
+  });
+
+  it("x401 credential add - reads the credential from stdin, and refuses a terminal or nothing as a usage error", async () => {
+    expect(await credentialFromStdin(stdin("eyJ.a.b~\n"))).toBe("eyJ.a.b~\n");
+    const missing = { code: "usage", message: "Missing <file|->: give the SD-JWT VC on stdin (… | ghostly x401 credential add -) or as a file" };
+    await expect(credentialFromStdin(never, true)).rejects.toMatchObject(missing);
+    await expect(credentialFromStdin(stdin(""))).rejects.toMatchObject(missing);
   });
 
   it("wallet create warns about an API key on the command line, not about plain fields", async () => {
@@ -156,6 +169,17 @@ describe("secrets from stdin, out of ps", () => {
     expect(secretValuesWarning(undefined, "lightning", "nwc", ["uri"])).toBeUndefined();
   });
 
+  it("a --value with no name never repeats it: it is a seed phrase or a macaroon as often as not", () => {
+    // Before: "--value takes name=value, not \"abandon abandon … about\"", the seed on the terminal and in any log of it.
+    const seed = "abandon ".repeat(11) + "about";
+    let refused: unknown;
+    try { pairs([seed]); } catch (error) { refused = error; }
+    expect(refused).toMatchObject({ code: "usage", message: "--value takes name=value, and one has no name or no =" });
+    expect((refused as Error).message).not.toContain("abandon");
+    expect(() => pairs(["=0201abcd"])).toThrow("--value takes name=value, and one has no name or no =");
+    expect(pairs(["mnemonic=" + seed, "scriptType=p2wpkh"])).toEqual({ mnemonic: seed, scriptType: "p2wpkh" });
+  });
+
   it("identity add --stdin takes a signer's fields as name=value lines, out of ps; a --field the signer marks secret is warned about", async () => {
     const link = "bunker://abc?relay=wss://r.example&secret=s3cr=t";
     const piped = await identityFields(["domain=example.com"], true, ["bunker"], stdin(`bunker=${link}\n\n`));
@@ -219,6 +243,12 @@ describe("secrets from stdin, out of ps", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  // `--evidence-file -` (and `--stdin`) on a terminal waited on the keyboard without a word, as identity add --stdin no longer does.
+  it("identity complete --stdin or --evidence-file - reads what the tool printed, and on a terminal is a usage error at once", async () => {
+    expect(await evidenceFromStdin(stdin("-----BEGIN SSH SIGNATURE-----\n"), "d1")).toBe("-----BEGIN SSH SIGNATURE-----\n");
+    await expect(evidenceFromStdin(never, "d1", true)).rejects.toMatchObject({ code: "usage", message: "Missing what the tool printed: stdin is a terminal; pipe it in (… | ghostly identity complete d1) or give --evidence-file f" });
+  });
+
   it("settings set takes its value from stdin with - or with none on a pipe, and warns about a TURN password on the command line", async () => {
     const turn = '[{"urls":"turn:t.example.org:3478","username":"u","credential":"pw"}]';
     expect(await settingValue("iceServers", "-", stdin(`${turn}\n`))).toEqual({ value: turn });
@@ -232,6 +262,15 @@ describe("secrets from stdin, out of ps", () => {
     expect(await settingValue("nick", "-", stdin(" Ana \n"))).toEqual({ value: " Ana " });
     await expect(settingValue("iceServers", "-", stdin("\n"))).rejects.toMatchObject({ code: "usage", message: expect.stringContaining("| ghostly settings set iceServers -") });
     await expect(settingValue("iceServers", undefined, never, true)).rejects.toMatchObject({ code: "usage", message: expect.stringMatching(/^Missing <json-value>/) });
+  });
+
+  // `settings set iceServers -` on a terminal sat on the keyboard without a word, and what was typed there showed on the
+  // screen, while every other value taken on stdin refuses a terminal.
+  it("settings set <key> - on a terminal is a usage error at once, and stdin is not read", async () => {
+    await expect(settingValue("iceServers", "-", never, true)).rejects.toMatchObject({ code: "usage", message: "Missing <json-value> on stdin: … | ghostly settings set iceServers -" });
+    await expect(settingValue("nick", "-", never, true)).rejects.toMatchObject({ code: "usage", message: "Missing <json-value> on stdin: … | ghostly settings set nick -" });
+    // A value on the command line is no read: a terminal changes nothing.
+    expect(await settingValue("nick", "Ana", never, true)).toEqual({ value: "Ana" });
   });
 
   it("other commands are left alone", async () => {

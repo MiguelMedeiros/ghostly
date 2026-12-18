@@ -23,6 +23,17 @@
   white-space: normal;
 }
 :root[data-theme="light"] .rich-codeblock { background: rgb(0 0 0 / 0.05); }
+/* On a touch screen its Copy's 44px hit area (.tap-target, index.css) grows past the block: nothing inside draws a
+   background of its own to clip at the corners, and a touch screen's scrollbars float over the code. A coarse pointer
+   too, as .tap-target: a phone on its side and a tablet are 768px or wider. */
+@media (width < 768px), (pointer: coarse) {
+  .rich-codeblock { overflow: visible; }
+  /* A text line's controls sit at a fraction of a pixel (the text size's line heights): 44px there took 43 whole ones. */
+  .rich-action.tap-target::after { min-width: 46px; min-height: 46px; }
+  /* The block's own Copy: its hit area starts at the block's top edge (the bar's 3px padding above the button) and grows
+     down over the bar and the code, never up over the line above, whose controls (a key's Copy, a link) it took. */
+  .rich-codeblock-bar .rich-action.tap-target::after { top: -3px; transform: translateX(-50%); }
+}
 .rich-codeblock-bar {
   display: flex;
   align-items: center;
@@ -51,15 +62,16 @@
 .rich-codeblock pre {
   margin: 0;
   padding: 6px 8px 8px;
-  font-size: 12.5px;
-  line-height: 17px;
+  /* 12.5px and 17px at the default text size, larger or smaller with Settings → Text size (index.css). */
+  font-size: calc(12.5rem / 16 * var(--chat-text-scale));
+  line-height: calc(17rem / 16 * var(--chat-text-scale));
   white-space: pre;
   overflow-x: auto;
   text-align: left;
 }
 
 .rich-action {
-  font-size: 12px;
+  font-size: calc(12rem / 16 * var(--chat-text-scale));
   color: var(--color-link);
   cursor: pointer;
   padding: 0 2px;
@@ -77,28 +89,43 @@
 }
 .rich-spoiler * { color: transparent !important; background: transparent !important; text-decoration-color: transparent !important; }
 .rich-spoiler:hover { background: var(--color-text-secondary); }
-.rich-spoiler:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
+.rich-spoiler:focus-visible,
+.rich-spoiler-shown:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
 .rich-spoiler-shown {
   border-radius: 3px;
   background: rgb(127 127 127 / 0.18);
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
 }
+/* Forced colors (Windows Contrast themes) replace the cover's background with the page's and its transparent text with
+   the theme's text colour, so the hidden words showed in plain view. The cover keeps its own colours there, drawn in the
+   theme's text colour (a muted one on hover); its words stay transparent, inherited by everything inside. */
+@media (forced-colors: active) {
+  .rich-spoiler { forced-color-adjust: none; background: CanvasText; }
+  .rich-spoiler:hover { background: GrayText; }
+}
 
-/* A long blob: one line with its actions, or all of it wrapped anywhere. */
+/* A long blob: one line with its actions, or all of it wrapped anywhere. A line of the message's own, but inline: as a
+   block, the line break typed after it started one more, empty, line in the message's pre-wrap text. */
 .rich-blob {
-  display: flex;
+  display: inline-flex;
   align-items: baseline;
   gap: 8px;
+  width: 100%;
   max-width: 100%;
   white-space: nowrap;
+}
+/* On a touch screen Show all and Copy reach 13px past the key's line (46px hit areas, above, under the same query): the
+   next line, right under it, must not carry the message's time over their lower edge. */
+@media (width < 768px), (pointer: coarse) {
+  .rich-blob { margin-block-end: 14px; }
 }
 .rich-blob-text {
   min-width: 0;
   flex: 1 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: 12.5px;
+  font-size: calc(12.5rem / 16 * var(--chat-text-scale));
 }
 .rich-blob-actions { flex: none; display: inline-flex; gap: 6px; }
 .rich-blob-open { flex-direction: column; gap: 2px; white-space: normal; }

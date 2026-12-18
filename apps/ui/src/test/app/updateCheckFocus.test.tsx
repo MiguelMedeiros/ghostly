@@ -1,11 +1,12 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it } from "vitest";
 import type { BrowserHost } from "@ghostly/browser/host";
 import type { ProfileOpenFailure } from "@ghostly/browser/shared/idb";
 import { ProfileGate } from "../../components/ProfileUnavailable";
+import { UpdateBanner } from "../../components/UpdateBanner";
 import { LockScreenProvider } from "../../contexts/LockScreenContext";
-import { UpdateProvider } from "../../contexts/UpdateContext";
+import { UpdateProvider, useUpdate } from "../../contexts/UpdateContext";
 import type { FoundUpdate } from "../../lib/updates";
 import { loadSettings, saveSettings } from "../../lib/settings";
 import { Settings } from "../../pages/Settings";
@@ -86,6 +87,86 @@ describe("Settings → Updates, from the keyboard", () => {
     browserDropsFocus();
     expect(restart).toHaveFocus();
     installed();
+  });
+
+  it("an update this client only links to (a Linux .deb or .rpm): the focus is on Download", async () => {
+    const { answer } = host();
+    const { user } = renderSettings();
+    screen.getByRole("button", { name: "Check now" }).focus();
+    await user.keyboard("{Enter}");
+    browserDropsFocus();
+    await answer(MANUAL);
+    expect(screen.getByRole("link", { name: /Download/ })).toHaveFocus();
+  });
+
+  it("the focus on a failed check's ⓘ, a check on its own finds a restart update: the next Enter does not install", async () => {
+    const { answer } = host();
+    const updates = (fakeEngine as BrowserHost).updates!;
+    const pending = updates.check;
+    let installs = 0;
+    updates.install = () => { installs++; return Promise.resolve(); };
+    updates.check = () => Promise.reject(new Error("error sending request for url (https://github.com/x)"));
+    let checkOnItsOwn: () => Promise<void> = async () => {};
+    function OnItsOwn() { checkOnItsOwn = useUpdate().check; return null; }
+    const { user } = renderApp(
+      <LockScreenProvider>
+        <UpdateProvider>
+          <OnItsOwn />
+          <Routes><Route path="/settings" element={<Settings />} /></Routes>
+        </UpdateProvider>
+      </LockScreenProvider>,
+      { route: "/settings" },
+    );
+    await user.click(screen.getByRole("button", { name: "Check now" }));
+    const status = await screen.findByText("Could not check for updates");
+    const row = status.parentElement!.parentElement!.parentElement!;
+    const why = within(row).getByTestId("row-info");
+    why.focus();
+    await user.keyboard("{Enter}");
+    updates.check = pending;
+    act(() => { void checkOnItsOwn(); });
+    await answer(RESTART);
+    expect(document.activeElement).not.toBeInstanceOf(HTMLButtonElement);
+    await user.keyboard("{Enter}");
+    expect(installs).toBe(0);
+  });
+});
+
+describe("the update banner above the list, from the keyboard and a screen reader", () => {
+  /** The banner over the list's search field, the app checking on its own. `before` runs while the check is out. */
+  async function renderBanner(found: FoundUpdate, before?: () => void) {
+    const { answer, installed } = host();
+    saveSettings({ ...loadSettings(), checkForUpdates: true });
+    const view = renderApp(<UpdateProvider><UpdateBanner /><input type="search" aria-label="Search" /></UpdateProvider>);
+    before?.();
+    await answer(found);
+    await screen.findByTestId("update-banner");
+    return { ...view, installed };
+  }
+
+  it("is said politely when it comes, from a line in the page before it", async () => {
+    await renderBanner(RESTART, () => expect(screen.getByRole("status")).toBeEmptyDOMElement());
+    expect(screen.getByRole("status")).toHaveTextContent("Ghostly 9.9.9 is available");
+  });
+
+  it("Update and restart keeps the focus while it installs", async () => {
+    const { user, installed } = await renderBanner(RESTART);
+    const restart = screen.getByRole("button", { name: /Update and restart/ });
+    restart.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.getByTestId("update-banner")).toHaveTextContent("Updating"));
+    browserDropsFocus();
+    expect(restart).toHaveFocus();
+    expect(restart).toHaveAttribute("aria-busy", "true");
+    installed();
+  });
+
+  it("Later hands the focus on to what comes next, not to the page", async () => {
+    const { user } = await renderBanner(RESTART);
+    screen.getByRole("button", { name: "Later" }).focus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByTestId("update-banner")).toBeNull();
+    expect(screen.getByRole("searchbox", { name: "Search" })).toHaveFocus();
   });
 });
 

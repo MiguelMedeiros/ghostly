@@ -123,6 +123,16 @@ export interface GroupFilesHost {
   sendData?(linkId: string, id: string, offset: number, data: Uint8Array): boolean;
   /** Resolves once the edge's session can take another data frame. */
   writable?(linkId: string): Promise<void> | undefined;
+  /**
+   * Bytes still to come of the files the 1:1 chats took here (`FileDesk.chatsComing`), with `room` left: a group file
+   * is fetched only where it fits beside them too. Absent: none.
+   */
+  chatsComing?(room: number): number;
+  /**
+   * The group files still coming changed: one is asked for, or ends (`GroupFileDesk.stillComing`). A 1:1 offer waiting
+   * for the person shows the room left beside them (`FileDesk.comingChanged`). Absent: nothing told.
+   */
+  comingChanged?(): void;
 }
 
 /** Me in a group I am active in, and who could read one of its messages. */
@@ -157,9 +167,16 @@ export interface GroupFileDeps extends GroupFilesHost {
   out?(groupId: string): string | undefined;
   /** An application frame to everyone in a community. */
   sendApp(groupId: string, frame: Record<string, unknown>): Promise<void>;
-  changed(): void;
+  /** A row changed: the pages get a state. `delayMs`: how long it may wait (the engine's own wait when not given). */
+  changed(delayMs?: number): void;
   now(): number;
 }
+
+/**
+ * Time gone by, on the monotonic clock: how long a want waited for an offer, a transfer's pace and how long it held its place, which a device clock set
+ * ahead or back (`deps.now()`, the wall clock) would cut short or stretch. Stored times and the day stay on the wall clock.
+ */
+const elapsed = (): number => performance.now();
 
 /** A group file this device knows of: one it announced, or one a member announced. */
 interface Kept {
@@ -225,22 +242,25 @@ interface Want {
   /** The holder asked now and the edge it was asked on; none while nobody reachable has it. */
   holder?: string;
   linkId?: string;
+  /** When it was asked of its holder, or found nobody to ask (on the monotonic clock). */
   at: number;
   /**
-   * When this round began: once `wantWaitMs` went by and nobody is asked, a new round asks every holder again, the one
-   * left too. Asks that find nobody, or a member that says it holds the file and answers `gone`, do not put it off.
+   * When this round began (on the monotonic clock): once `wantWaitMs` went by and nobody is asked, a new round asks
+   * every holder again, the one left too. Asks that find nobody, or a member that says it holds the file and answers
+   * `gone`, do not put it off.
    */
   round: number;
   /** Holders asked in this round that had nothing to give: the next ask goes to another. */
   tried: Set<string>;
   /**
    * The holder's transfer, once it offered: its id on the edge, and the bytes stored when it last moved by
-   * `wantMoveBytes` and when (-1 until its first change: a resumed transfer starts at what was stored before).
+   * `wantMoveBytes` and when, on the monotonic clock (-1 until its first change: a resumed transfer starts at what was
+   * stored before).
    */
   wire?: string;
   moved: number;
   movedAt: number;
-  /** When the holder offered, and the bytes stored here then: its pace is what moved since. */
+  /** When the holder offered (on the monotonic clock), and the bytes stored here then: its pace is what moved since. */
   offeredAt?: number;
   offeredBytes?: number;
   /**
@@ -273,7 +293,7 @@ interface Edge {
   /**
    * Of each transfer served: the bytes the asker confirmed, when that last moved, and when it was offered; once accepted,
    * what was confirmed at a mark at least `servePaceMs` old (`mark`, the first at the offer) and at the next (`next`),
-   * as [bytes, when].
+   * as [bytes, when]. Its times are on the monotonic clock.
    */
   servedMoved: Map<string, { confirmed: number; at: number; from: number; mark?: [number, number]; next?: [number, number] }>;
   /** Files this side served its member that lost their place for their pace (`makeRoom`): not again. */
@@ -295,12 +315,14 @@ interface Edge {
   wantPaced?: boolean;
   wantTaken: RateWindow;
   /**
-   * Message ids its member asked for while this device served all it serves at once, and when: said in a `group-have`
-   * once a slot frees.
+   * Message ids its member asked for while this device served all it serves at once, and when (`elapsed`): said in a
+   * `group-have` once a slot frees.
    */
   busy: Map<string, number>;
   /** Message ids its member said it does not hold (`gone`): not asked of it again until it says it does, or the edge's session closes or opens. */
   gone: Set<string>;
+  /** The wants waiting for a holder were asked again for this edge since its session opened (`edgeUp`). */
+  swept?: boolean;
 }
 
 /**
@@ -323,26 +345,57 @@ const DAMAGED = "Every copy of this file arrived damaged and was deleted. Ask fo
 /** Why a want stopped, or a Download was refused: this device has no room for the file. */
 const NO_ROOM = "Not enough space on this device for this file";
 
+/** The files this device fetches, by local id: `changed` runs when one is asked for or ends, as what still comes does. */
+class Wants extends Map<string, Want> {
+  constructor(private readonly changed: () => void) { super(); }
+
+  override set(id: string, want: Want): this {
+    const added = !this.has(id);
+    super.set(id, want);
+    if (added) this.changed();
+    return this;
+  }
+
+  override delete(id: string): boolean {
+    const gone = super.delete(id);
+    if (gone) this.changed();
+    return gone;
+  }
+}
+
 export class GroupFileDesk {
   private readonly kept = new Map<string, Kept>();
+  /**
+   * The same files by group, in the order they were kept: an edge coming up and a file announced read their own group's.
+   * Walking every group's for them took 4.4 ms an edge at 100,000 files, 3.3 s for the 750 edges of 50 groups at start.
+   */
+  private readonly keptIn = new Map<string, Map<string, Kept>>();
   /** `<group>\n<message id>` → local id. */
   private readonly byMessage = new Map<string, string>();
-  private readonly wants = new Map<string, Want>();
+  /** A file starting or ending changes the room a 1:1 offer waiting shows (`GroupFilesHost.comingChanged`). */
+  private readonly wants = new Wants(() => this.deps.comingChanged?.());
+  /** Files just chosen to be fetched by themselves, before their want counts them: the room they will take (`reserve`). */
+  private readonly reserved = new Set<{ size: number }>();
   /**
    * The want last asked on each edge (by link id), and its file: whether a file is asked of an edge's member is read here,
    * not by going through every want each time (`askedOf`). An entry the want has moved on from is dropped when read.
    */
   private readonly askedOn = new Map<string, { id: string; want: Want }>();
   private readonly edgesById = new Map<string, Edge>();
-  /** My file about to be announced, by `<group>\n<digest>`: the message that announces it takes this local id. */
-  private readonly own = new Map<string, string>();
+  /**
+   * My files about to be announced, by `<group>\n<digest>`, in the order they were handed over: the message that
+   * announces one takes the first one's local id. A list, not one id: the same bytes sent twice at once (two picks, two
+   * CLI sends) are two files, each its own message's. A group's sends are announced one after another in the order they
+   * were made, so the first waiting is this message's (agents#3772).
+   */
+  private readonly own = new Map<string, { fileId: string; meta: GroupFileMeta }[]>();
   /** Announcements sent per group, and taken per member of a group (WISP 503 § Rules for both, Pace). */
   private readonly sentPace = new Map<string, RateWindow>();
   private readonly sentTaken = new Map<string, RateWindow>();
   private readonly takenPace = new Map<string, RateWindow>();
   /** `<group>\n<message id>` a `group-have` named before its message came → its holders, newest first. */
   private readonly ahead = new Map<string, string[]>();
-  /** A community's ids for its next `group-have`, and when one last went. */
+  /** A community's ids for its next `group-have`, and when one last went (`elapsed`, so a clock step neither holds nor hurries it). */
   private readonly communityHave = new Map<string, { ids: Set<string>; at: number }>();
   /** Bytes served today, and the day (UTC days since the epoch). */
   private served = { day: 0, bytes: 0 };
@@ -382,7 +435,11 @@ export class GroupFileDesk {
           kept.stored = await this.keptBytes(kept.id);
           this.show(kept, { state: "transferring", stage: "paused", pausedBy: "me", transferred: kept.stored, size, direction: "in" });
         }
-        else if (kept.asked || (kept.auto && this.deps.settings().autoDownloads)) this.wants.set(kept.id, this.newWant());
+        else if (kept.asked || (kept.auto && this.deps.settings().autoDownloads)) {
+          // Still coming: with the bytes that came (what the next holder goes on from), not 0 until a holder serves it.
+          kept.stored = await this.keptBytes(kept.id);
+          this.wants.set(kept.id, this.newWant());
+        }
         else if (kept.auto) await this.stop(kept, false);
         // Waiting for a Download: no transfer either. Its record says it is not here (`waitingGroupFile`).
       }
@@ -426,6 +483,7 @@ export class GroupFileDesk {
     if (!kept) return;
     await this.stop(kept, false).catch(() => {});
     this.kept.delete(kept.id);
+    this.keptIn.get(groupId)?.delete(kept.id);
     this.byMessage.delete(key);
     this.wants.delete(kept.id);
     this.deps.transfers.delete(kept.id);
@@ -485,10 +543,33 @@ export class GroupFileDesk {
 
   /** My file, stored under `fileId` with the author's digest, is about to be announced in the group: its message takes it. */
   outgoing(groupId: string, fileId: string, meta: GroupFileMeta): void {
-    this.own.set(`${groupId}\n${meta.d}`, fileId);
+    const key = `${groupId}\n${meta.d}`;
+    this.own.set(key, [...this.own.get(key) ?? [], { fileId, meta }]);
   }
-  /** The announcement did not go: the file is not this group's after all. */
-  notSent(groupId: string, meta: GroupFileMeta): void { this.own.delete(`${groupId}\n${meta.d}`); }
+  /**
+   * The announcement did not go: the file is not this group's after all. `meta` is the one handed to `outgoing`, which
+   * tells it from another send of the same bytes still on its way (its caller deletes this one's local id).
+   */
+  notSent(groupId: string, meta: GroupFileMeta): void {
+    const key = `${groupId}\n${meta.d}`, waiting = this.own.get(key) ?? [];
+    const at = waiting.findIndex(entry => entry.meta === meta);
+    const left = waiting.filter((_, i) => i !== (at < 0 ? 0 : at));
+    if (left.length) this.own.set(key, left); else this.own.delete(key);
+  }
+
+  /**
+   * The local id of my file a message of mine announces, taken from those waiting: the first whose record is still
+   * here. One whose send failed past its caller's notice (its record deleted) is passed over, not given to this message.
+   */
+  private async takeOwn(groupId: string, digest: string): Promise<string | undefined> {
+    const key = `${groupId}\n${digest}`;
+    for (let waiting = this.own.get(key); waiting?.length; waiting = this.own.get(key)) {
+      const [{ fileId }, ...rest] = waiting;
+      if (rest.length) this.own.set(key, rest); else this.own.delete(key);
+      if (await this.deps.store.get(fileId).then(record => !!record, () => true)) return fileId;
+    }
+    return undefined;
+  }
 
   /**
    * A message of the group announces a file (mine, or a member's): the file its row shows. A member's is kept here
@@ -498,9 +579,9 @@ export class GroupFileDesk {
   async announced(groupId: string, m: { id: string; sender: string; epoch?: number; file: GroupFileMeta }, me: string): Promise<MessageFile | undefined> {
     const known = this.byMessage.get(`${groupId}\n${m.id}`);
     if (known) { this.arrivedAgain(groupId, m.id, m.epoch); return messageFile(this.kept.get(known)!); }
-    const ownId = m.sender === me ? this.own.get(`${groupId}\n${m.file.d}`) : undefined;
+    // Only a send of mine waits on the store here: any other message is known at once (below), before a copy of it comes.
+    const ownId = m.sender === me && this.own.has(`${groupId}\n${m.file.d}`) ? await this.takeOwn(groupId, m.file.d) : undefined;
     if (ownId) {
-      this.own.delete(`${groupId}\n${m.file.d}`);
       for (const pace of this.sentPaces(groupId)) pace.take();
       const kept: Kept = { id: ownId, groupId, message: m.id, author: me, meta: m.file, mine: true, auto: false, asked: false, held: true, holders: [], damaged: new Set() };
       this.add(kept);
@@ -514,8 +595,10 @@ export class GroupFileDesk {
     // Pace). Counted as they come, so a catch-up of files sent over hours is one burst: none of them is lost to it.
     const paced = this.pace(this.takenPace, `${groupId}\n${m.sender}`, GROUP_FILE_LIMITS.announceTaken, GROUP_FILE_LIMITS.announceWindowMs).take();
     const id = groupFileId(groupId, "in");
-    // No room here for it: it waits for a Download, which says so, rather than be asked for and refused here.
-    const auto = paced && this.deps.settings().autoDownloads && fetchesByItself(m.file, this.keptAutomatically(groupId)) && await this.hasRoom(m.file.size);
+    // No room here for it beside what is still to come: it waits for a Download, which says so, rather than be asked for
+    // and refused here. The room it fits in is held for it from now (`reserve`): announcements at once each see the others.
+    const reserved = paced && this.deps.settings().autoDownloads && fetchesByItself(m.file, this.keptAutomatically(groupId)) ? await this.reserve(m.file.size) : undefined;
+    const auto = !!reserved;
     const holders = this.ahead.get(`${groupId}\n${m.id}`) ?? [];
     this.ahead.delete(`${groupId}\n${m.id}`);
     const arrived = laterEpoch(m.id, m.epoch);
@@ -523,10 +606,15 @@ export class GroupFileDesk {
     const { name, size, mime, voice, video, image } = m.file;
     // Known at once: the same message coming again meanwhile (another copy of it) is this file.
     this.add(kept);
-    // No bytes yet: where they go is decided when they come (`GroupFileStore.write`).
-    await this.deps.store.put({ id, linkId: `group:${groupId}`, direction: "in", digest: m.file.d, createdAt: this.deps.now(),
-      metadata: { name, size, mime, timestamp: this.deps.now(), voice, video, image },
-      transfer: { state: "transferring", transferred: 0, size }, group: { message: m.id, author: m.sender, ...(arrived !== undefined && { arrived }), ...(auto && { auto: true }) } });
+    try {
+      // No bytes yet: where they go is decided when they come (`GroupFileStore.write`).
+      await this.deps.store.put({ id, linkId: `group:${groupId}`, direction: "in", digest: m.file.d, createdAt: this.deps.now(),
+        metadata: { name, size, mime, timestamp: this.deps.now(), voice, video, image },
+        transfer: { state: "transferring", transferred: 0, size }, group: { message: m.id, author: m.sender, ...(arrived !== undefined && { arrived }), ...(auto && { auto: true }) } });
+    } finally {
+      // Its want counts it from here on.
+      if (reserved) this.reserved.delete(reserved);
+    }
     if (auto) { this.wants.set(id, this.newWant()); this.ask(kept); }
     else this.waiting(kept);
     return messageFile(kept);
@@ -551,7 +639,9 @@ export class GroupFileDesk {
     if (kept.held) return;
     const out = this.deps.out?.(kept.groupId);
     if (out) throw new Error(out);
-    if (!await this.hasRoom(kept.meta.size)) throw new Error(NO_ROOM);
+    // What it still needs (what came of it before is stored already, unless it starts fresh), as `decide` checks it.
+    const need = kept.fresh ? kept.meta.size : Math.max(0, kept.meta.size - (kept.stored ?? 0));
+    if (!await this.hasRoom(need, kept.id)) throw new Error(NO_ROOM);
     if (!kept.asked || kept.paused) {
       kept.asked = true; kept.paused = false;
       await this.deps.store.patch(kept.id, { group: this.groupField(kept) }).catch(() => {});
@@ -564,14 +654,15 @@ export class GroupFileDesk {
     }
     const want = this.wants.get(kept.id);
     if (!want) this.wants.set(kept.id, this.newWant());
-    else if (!want.wire) { want.tried.clear(); want.why = want.busy = undefined; want.round = this.deps.now(); }
+    else if (!want.wire) { want.tried.clear(); want.why = want.busy = undefined; want.round = elapsed(); }
     this.ask(kept);
   }
 
   /** The group is gone from this device: its files go too. */
   async drop(groupId: string): Promise<void> {
-    for (const kept of [...this.kept.values()].filter(k => k.groupId === groupId)) {
+    for (const kept of [...this.keptIn.get(groupId)?.values() ?? []]) {
       this.kept.delete(kept.id);
+      this.keptIn.get(groupId)?.delete(kept.id);
       this.byMessage.delete(`${groupId}\n${kept.message}`);
       this.wants.delete(kept.id);
       this.deps.transfers.delete(kept.id);
@@ -579,6 +670,7 @@ export class GroupFileDesk {
       await kept.writing?.catch(() => {});
       await this.deps.store.remove(kept.id).catch(() => {});
     }
+    if (!this.keptIn.get(groupId)?.size) this.keptIn.delete(groupId);
     for (const [linkId, edge] of this.edgesById) if (edge.groupId === groupId) { edge.files.detach(); this.edgesById.delete(linkId); }
     for (const key of [...this.ahead.keys()]) if (key.startsWith(`${groupId}\n`)) this.ahead.delete(key);
     this.communityHave.delete(groupId);
@@ -587,13 +679,19 @@ export class GroupFileDesk {
 
   // -- edges ---------------------------------------------------------------------------------------------------
 
+  /** The app stops: no edge's files are swept any more (`ChatFiles.stop`). */
+  stopSweeps(): void {
+    for (const edge of this.edgesById.values()) edge.files.stop();
+  }
+
   /** An edge's files/3 session opened (both sides agreed it) or closed. */
   session(groupId: string, peer: string, linkId: string, open: boolean): void {
     const edge = this.edge(groupId, peer, linkId);
     if (open) edge.files.attach(); else edge.files.detach();
     // Another session, or none: its member may have fetched since what it did not hold, and is asked again.
     edge.gone.clear();
-    if (open) this.retry(groupId);
+    edge.swept = false;
+    if (open) this.edgeUp(edge);
   }
 
   /** An edge came up and both sides said where they are: what this device holds goes to it, and wants waiting for a holder go. */
@@ -601,10 +699,20 @@ export class GroupFileDesk {
     if (!this.deps.ready(linkId)) return;
     const edge = this.edge(groupId, peer, linkId);
     if (this.deps.settings().serveFiles) {
-      const held = [...this.kept.values()].filter(k => k.groupId === groupId && k.held).map(k => k.message).slice(-GROUP_FILE_LIMITS.haveIds);
+      const held = [...this.keptIn.get(groupId)?.values() ?? []].filter(k => k.held).map(k => k.message).slice(-GROUP_FILE_LIMITS.haveIds);
       if (held.length) this.sendHave(edge, held);
     }
-    this.retry(groupId);
+    this.edgeUp(edge);
+  }
+
+  /**
+   * The edge is up with its files/3 session open: wants waiting for a holder are asked again, once for the two (the
+   * session opening and the edge coming up), and only those its member could serve (`retry`'s `up`).
+   */
+  private edgeUp(edge: Edge): void {
+    if (edge.swept || !this.deps.ready(edge.linkId) || !edge.files.live) return;
+    edge.swept = true;
+    this.retry(edge.groupId, undefined, edge);
   }
 
   /** A `group-want`, `group-want-no` or `group-have` on an edge, from the member it is pinned to. */
@@ -649,7 +757,7 @@ export class GroupFileDesk {
       want.wire = frame.id;
       want.why = undefined;
       want.moved = -1;
-      want.movedAt = want.offeredAt = this.deps.now();
+      want.movedAt = want.offeredAt = elapsed();
       want.offeredBytes = kept.stored ?? 0;
       want.free = undefined;
       want.knownAtOffer = new Set(kept.holders);
@@ -659,12 +767,11 @@ export class GroupFileDesk {
 
   /** Wants that waited too long for an offer, or for bytes, go to the next holder; `group-have`s gathered go. */
   tick(): void {
-    const now = this.deps.now();
     for (const [id, want] of this.wants) {
       const kept = this.kept.get(id);
       if (!kept) { this.wants.delete(id); continue; }
       if (this.leaveSlow(kept, want) || this.leaveGone(kept, want)) continue;
-      if (now - (want.wire ? want.movedAt : want.holder ? want.at : want.round) < GROUP_FILE_LIMITS.wantWaitMs) continue;
+      if (elapsed() - (want.wire ? want.movedAt : want.holder ? want.at : want.round) < GROUP_FILE_LIMITS.wantWaitMs) continue;
       if (want.wire) {
         // A holder that stalls, or sends too little to count (`wantMoveBytes`), is left: the transfer ends here, and the
         // next holder is asked (`transferChanged`).
@@ -675,7 +782,7 @@ export class GroupFileDesk {
       }
       if (want.holder) want.tried.add(want.holder);
       // Everyone asked in turn: a new round, as holders come and go.
-      else { want.tried.clear(); want.why = want.busy = undefined; want.round = now; }
+      else { want.tried.clear(); want.why = want.busy = undefined; want.round = elapsed(); }
       this.ask(kept);
     }
     this.letGo();
@@ -687,6 +794,7 @@ export class GroupFileDesk {
     for (const edge of this.edgesById.values()) {
       if (edge.have.size && this.deps.ready(edge.linkId)) this.sendHave(edge, [...edge.have]);
     }
+    const now = elapsed();
     for (const [groupId, have] of this.communityHave) {
       if (!have.ids.size || now - have.at < GROUP_FILE_LIMITS.communityHaveEveryMs) continue;
       const ids = [...have.ids].slice(-GROUP_FILE_LIMITS.haveIds);
@@ -698,7 +806,7 @@ export class GroupFileDesk {
 
   // -- asking --------------------------------------------------------------------------------------------------
 
-  private newWant(): Want { return { at: this.deps.now(), round: this.deps.now(), tried: new Set(), moved: 0, movedAt: 0 }; }
+  private newWant(): Want { return { at: elapsed(), round: elapsed(), tried: new Set(), moved: 0, movedAt: 0 }; }
 
   /**
    * Wants of this group that wait for a holder: asked now (an edge came up or freed, or a member said it holds
@@ -707,13 +815,25 @@ export class GroupFileDesk {
    * only queue again. So a file that ends asks the few wants it frees an edge for, not every want waiting (a member back
    * from away with hundreds of files to fetch asked each of them once per file, more so with a member in the group that
    * holds none of them, or serves none).
+   * `freed`, the edge a file ended or was refused on: a want waiting with nobody to ask is asked again only when that is
+   * its author's edge, whose turn it may wait for (`waitForKnown`). A free edge does nothing else for it: one up and
+   * live to a member it could ask would have queued it, not left it waiting. What may (an edge up, a session open, a
+   * member saying it holds the file, a new round) asks it then.
+   * `up`, the edge that came up: a want waiting with nobody to ask is asked again only when its member could serve it
+   * (`couldServe`). The others it cannot help: a member back in a busy group, with hundreds of files waiting for authors
+   * away, asked each of them again at every edge that came up, to members that joined after them.
    */
-  private retry(groupId: string): void {
+  private retry(groupId: string, freed?: string, up?: Edge): void {
     let free: [string, string][] | undefined;
+    const peer = freed === undefined ? undefined : this.edgesById.get(freed)?.peer;
+    const membership = up && this.deps.membership(groupId);
     for (const [id, want] of this.wants) {
       const kept = this.kept.get(id);
       if (kept?.groupId !== groupId || want.holder) continue;
-      if (this.deps.transfers.get(id)?.stage === "queued" && !this.freeFor(kept, want, free ??= this.freeEdges(groupId))) continue;
+      const stage = this.deps.transfers.get(id)?.stage;
+      if (freed !== undefined && stage === "waiting" && kept.author !== peer) continue;
+      if (up && stage === "waiting" && !this.couldServe(kept, want, up, membership)) continue;
+      if (stage === "queued" && !this.freeFor(kept, want, free ??= this.freeEdges(groupId))) continue;
       this.ask(kept);
       // That ask may have taken a free edge.
       free = undefined;
@@ -732,6 +852,7 @@ export class GroupFileDesk {
 
   /** One of these free edges (member key, link id) is one `ask` would ask this want on: asked now, it would not only queue again. */
   private freeFor(kept: Kept, want: Want, free: [string, string][]): boolean {
+    if (!free.length) return false;
     const membership = this.deps.membership(kept.groupId);
     if (!membership) return false;
     const known = this.knownHolders(kept, membership);
@@ -739,6 +860,17 @@ export class GroupFileDesk {
     const others = !this.waitForKnown(kept, want, known, this.deps.edges(kept.groupId));
     return free.some(([key, linkId]) => this.mayAsk(kept, want, key, linkId)
       && (known.includes(key) || (others && key !== membership.me && membership.couldRead(key, kept.message, kept.arrived))));
+  }
+
+  /**
+   * The member at the other end of this edge is one `ask` could ask this want of: a known holder, or one that could read
+   * its message, not asked yet this round and that did not say it is gone. With no membership, `ask` decides.
+   */
+  private couldServe(kept: Kept, want: Want, edge: Edge, membership: GroupFileMembership | undefined): boolean {
+    if (!membership) return true;
+    const key = edge.peer;
+    return this.mayAsk(kept, want, key, edge.linkId)
+      && (this.knownHolders(kept, membership).includes(key) || (key !== membership.me && membership.couldRead(key, kept.message, kept.arrived)));
   }
 
   /** The members known to hold the file (its author first), in the group's roster, but this device. */
@@ -801,14 +933,14 @@ export class GroupFileDesk {
       // Its wants go at their pace (§ Bounds): past it, this one waits its turn too, asked once the window frees (`tick`).
       if (this.paced(linkId)) { this.edgesById.get(linkId)!.wantPaced = true; behind = true; continue; }
       // Asked of it before the frame goes: its answer is this want's, however soon it comes.
-      Object.assign(want, { holder: key, linkId, at: this.deps.now() });
+      Object.assign(want, { holder: key, linkId, at: elapsed() });
       this.askedOn.set(linkId, { id: kept.id, want });
       this.edgesById.get(linkId)!.wantSent.take();
       if (!this.deps.send(linkId, { t: GROUP_WANT_FRAME, g: kept.groupId, id: kept.message })) { want.tried.add(key); continue; }
       if (want.holder === key) this.show(kept, { state: "transferring", stage: "queued", transferred: kept.stored ?? 0, size: kept.meta.size, direction: "in" });
       return;
     }
-    Object.assign(want, { holder: undefined, linkId: undefined, at: this.deps.now() });
+    Object.assign(want, { holder: undefined, linkId: undefined, at: elapsed() });
     if (behind) { this.show(kept, { state: "transferring", stage: "queued", transferred: kept.stored ?? 0, size: kept.meta.size, direction: "in" }); return; }
     // Why it waits: a holder busy, bytes that came damaged (its person can ask again), or nobody in reach has it. On
     // hubs, a file only its author is known to hold, the author with no edge here, comes only once a hub holds it: said
@@ -844,9 +976,9 @@ export class GroupFileDesk {
     const edge = want.linkId ? this.edgesById.get(want.linkId) : undefined;
     const record = edge?.files.get("in", want.wire);
     if (!edge || !record || transferEnded(record) || record.state === "verifying") return false;
-    const elapsed = this.deps.now() - want.offeredAt;
-    if (elapsed < GROUP_FILE_LIMITS.slowAfterMs) return false;
-    const stored = Math.max(want.moved, kept.stored ?? 0, want.offeredBytes ?? 0), pace = (stored - (want.offeredBytes ?? 0)) / elapsed;
+    const served = elapsed() - want.offeredAt;
+    if (served < GROUP_FILE_LIMITS.slowAfterMs) return false;
+    const stored = Math.max(want.moved, kept.stored ?? 0, want.offeredBytes ?? 0), pace = (stored - (want.offeredBytes ?? 0)) / served;
     if (pace > 0 && (kept.meta.size - stored) / pace <= GROUP_FILE_LIMITS.wantWaitMs) return false;
     const edges = this.deps.edges(kept.groupId);
     const known = this.knownHolders(kept, this.deps.membership(kept.groupId)).filter(key => want.knownAtOffer?.has(key));
@@ -903,7 +1035,7 @@ export class GroupFileDesk {
     want.holder = want.linkId = undefined;
     this.ask(kept);
     // The edge is free for a file waiting its turn there.
-    this.retry(groupId);
+    this.retry(groupId, linkId);
   }
 
   /** A member says it holds these files: remembered as a holder of each (newest first), and asked when a want waits. */
@@ -951,7 +1083,8 @@ export class GroupFileDesk {
     if (why || !kept) { this.deps.send(edge.linkId, { t: GROUP_WANT_NO_FRAME, g: edge.groupId, id: messageId, why: why ?? "gone" }); return; }
     const wire = toBase64Url(randomBytes(12));
     edge.serving.set(wire, kept.id);
-    edge.servedMoved.set(wire, { confirmed: 0, at: this.deps.now(), from: this.deps.now() });
+    const at = elapsed();
+    edge.servedMoved.set(wire, { confirmed: 0, at, from: at });
     const { name, mime, size, voice, video, image } = kept.meta;
     const file: FileInfo = { id: wire, name, mime, size, timestamp: this.deps.now(), ...(voice && { voice }), ...(video && { video }), ...(image && { image }) };
     edge.files.offer(file, kept.meta.d);
@@ -972,11 +1105,11 @@ export class GroupFileDesk {
     // One place per member, whatever it confirms. One that has all its bytes, lately, waits only for the member's word
     // that its check passed, which may come after this want: that one alone is not its place.
     const theirs = active.filter(a => a.peer === edge.peer);
-    const placed = theirs.length > 1 || theirs.some(a => a.sending || this.deps.now() - a.since >= GROUP_FILE_LIMITS.doneWaitMs);
+    const placed = theirs.length > 1 || theirs.some(a => a.sending || elapsed() - a.since >= GROUP_FILE_LIMITS.doneWaitMs);
     // All places taken: a member holding none gets the one held longest past `servePlaceMs`, or the slowest, if there is one.
     const full = active.length >= GROUP_FILE_LIMITS.serveAtOnce;
     const room = full && !placed ? this.roomFor() : undefined;
-    if (full && !room) { edge.busy.set(messageId, this.deps.now()); return "busy"; }
+    if (full && !room) { edge.busy.set(messageId, elapsed()); return "busy"; }
     if (placed) return "busy";
     const today = Math.floor(this.deps.now() / 86_400_000);
     if (this.served.day !== today) this.served = { day: today, bytes: 0 };
@@ -995,7 +1128,7 @@ export class GroupFileDesk {
    * first). With its share of the day (as in `servingNow`) and what it sent.
    */
   private roomFor(): { edge: Edge; wire: string; size: number; sent: number; paced: boolean } | undefined {
-    const now = this.deps.now();
+    const now = elapsed();
     let oldest: { edge: Edge; wire: string; from: number } | undefined;
     let slowest: { edge: Edge; wire: string; pace: number } | undefined;
     for (const edge of this.edgesById.values()) for (const [wire, id] of edge.serving) {
@@ -1032,7 +1165,7 @@ export class GroupFileDesk {
    */
   private makeRoomForWaiting(): void {
     if (!this.deps.settings().serveFiles) return;
-    const active = this.servingNow(), now = this.deps.now();
+    const active = this.servingNow(), now = elapsed();
     if (active.length < GROUP_FILE_LIMITS.serveAtOnce) return;
     const waits = [...this.edgesById.values()].some(edge => edge.files.live && !active.some(a => a.peer === edge.peer)
       && [...edge.busy.values()].some(at => now - at < GROUP_FILE_LIMITS.wantWaitMs));
@@ -1049,7 +1182,7 @@ export class GroupFileDesk {
       const record = edge.files.get("out", wire);
       if (record && !transferEnded(record)) {
         active.push({ peer: edge.peer, size: Math.max(record.file.size, edge.files.sent(wire)), sending: record.confirmed < record.file.size,
-          since: edge.servedMoved.get(wire)?.at ?? this.deps.now() });
+          since: edge.servedMoved.get(wire)?.at ?? elapsed() });
       }
     }
     return active;
@@ -1072,7 +1205,7 @@ export class GroupFileDesk {
    * overtaken its word for `doneWaitMs`.
    */
   private letGo(): void {
-    const now = this.deps.now();
+    const now = elapsed();
     const theirs = new Map<string, number>();
     for (const a of this.servingNow()) theirs.set(a.peer, (theirs.get(a.peer) ?? 0) + 1);
     for (const edge of this.edgesById.values()) for (const wire of [...edge.serving.keys()]) {
@@ -1114,7 +1247,7 @@ export class GroupFileDesk {
     if (!this.deps.settings().serveFiles) return;
     if (this.deps.membership(kept.groupId)?.community) {
       let have = this.communityHave.get(kept.groupId);
-      if (!have) this.communityHave.set(kept.groupId, (have = { ids: new Set(), at: 0 }));
+      if (!have) this.communityHave.set(kept.groupId, (have = { ids: new Set(), at: -Infinity }));
       have.ids.add(kept.message);
       return;
     }
@@ -1159,19 +1292,74 @@ export class GroupFileDesk {
     const kept = this.kept.get(edge.taking.get(file.id) ?? ""), want = kept && this.wants.get(kept.id);
     if (!kept || kept.held || want?.linkId !== edge.linkId || want.wire !== file.id || file.size !== kept.meta.size) return { refuse: "invalid" };
     const room = await this.deps.store.room().catch(() => null);
-    if (room === null || file.size <= room) return "accept";    // A refused offer makes no transfer here, so nothing else ends the want.
+    // What it still needs (what came of it before is stored already), beside the group files asked for before it and
+    // the files the chats took, still to come: each counts only the ones before it, so the first of those that fit only
+    // one at a time is taken.
+    const need = file.size - (kept.stored ?? 0);
+    if (room === null || need + this.due(room, kept.id) <= room) return "accept";    // A refused offer makes no transfer here, so nothing else ends the want.
     edge.taking.delete(file.id);
     if (this.wants.get(kept.id) === want && want.wire === file.id) {
-      this.stopFailed(kept, NO_ROOM);
-      this.retry(kept.groupId);
+      // Larger than the room, or asked for by its person: it stops and says so. Fetched by itself and fitting only without
+      // the others, it waits for a Download, as one that did not fit when it came (`announced`).
+      if (need > room || kept.asked) this.stopFailed(kept, NO_ROOM);
+      else this.postpone(kept);
+      this.retry(kept.groupId, edge.linkId);
     }
     return { refuse: "no-room", room };
   }
 
-  /** This device has room for a file of this size, or does not say. */
-  private async hasRoom(size: number): Promise<boolean> {
+  /** This device has room for a file of this size beside what is still to come before `before` (`due`), or does not say. */
+  private async hasRoom(size: number, before?: string): Promise<boolean> {
     const room = await this.deps.store.room().catch(() => null);
-    return room === null || size <= room;
+    return room === null || size + this.due(room, before) <= room;
+  }
+
+  /**
+   * Room for a file to be fetched by itself, beside what is still to come here, held for it from now until its want
+   * counts it: announcements decided at once each see the ones before. Undefined when it does not fit.
+   */
+  private async reserve(size: number): Promise<{ size: number } | undefined> {
+    const room = await this.deps.store.room().catch(() => null);
+    if (room !== null && size + this.due(room) > room) return undefined;
+    const held = { size };
+    this.reserved.add(held);
+    return held;
+  }
+
+  /** Bytes still to come here beside a file (`coming`): the group files' and the 1:1 chats', with `room` left. */
+  private due(room: number, before?: string): number {
+    return this.coming(before) + (this.deps.chatsComing?.(room) ?? 0);
+  }
+
+  /**
+   * Bytes still to come of the group files this device fetches (each asked for, less what it stored) and of those just
+   * chosen to be (`reserved`): the room they will take. With `before`, only the files asked for before that one.
+   */
+  private coming(before?: string): number {
+    let due = 0;
+    for (const [id] of this.wants) {
+      if (id === before) return due;
+      const kept = this.kept.get(id);
+      if (kept && !kept.held) due += Math.max(0, kept.meta.size - (kept.stored ?? 0));
+    }
+    for (const held of this.reserved) due += held.size;
+    return due;
+  }
+
+  /** Bytes still to come of the group files this device fetches: what a 1:1 chat's offer is decided beside (`FileDesk`). */
+  stillComing(): number {
+    return this.coming();
+  }
+
+  /**
+   * A file fetched by itself that no longer fits beside what is still to come here: it is asked for no more and waits
+   * for a Download. What came of it stays, for the transfer that Download starts to go on from.
+   */
+  private postpone(kept: Kept): void {
+    this.wants.delete(kept.id);
+    kept.auto = false;
+    void this.deps.store.patch(kept.id, { group: this.groupField(kept) }).catch(() => {});
+    this.waiting(kept);
   }
 
   private async openTarget(edge: Edge, record: FileTransferRecord): Promise<IncomingTarget> {
@@ -1245,7 +1433,7 @@ export class GroupFileDesk {
       // Its pace is measured from the offer, from the bytes the asker had (where it accepted from).
       if (moved && !moved.mark && record.state === "active") moved.mark = moved.next = [record.confirmed, moved.from];
       if (moved && record.confirmed > moved.confirmed && (record.confirmed - moved.confirmed >= GROUP_FILE_LIMITS.serveMoveBytes || record.confirmed === record.file.size)) {
-        edge.servedMoved.set(record.id, { ...moved, confirmed: record.confirmed, at: this.deps.now() });
+        edge.servedMoved.set(record.id, { ...moved, confirmed: record.confirmed, at: elapsed() });
       }
       if (transferEnded(record) && edge.serving.has(record.id)) {
         // What was sent to a member counts toward the day's serving, done or not, and whatever it confirmed.
@@ -1269,7 +1457,7 @@ export class GroupFileDesk {
     if (!kept || !want || want.wire !== record.id || want.linkId !== edge.linkId) return;
     // Moving: `wantMoveBytes` more since it last moved (or the rest of the file), not any byte.
     if (want.moved < 0) want.moved = transferred;
-    else if (transferred - want.moved >= Math.min(GROUP_FILE_LIMITS.wantMoveBytes, kept.meta.size - want.moved)) { want.moved = transferred; want.movedAt = this.deps.now(); }
+    else if (transferred - want.moved >= Math.min(GROUP_FILE_LIMITS.wantMoveBytes, kept.meta.size - want.moved)) { want.moved = transferred; want.movedAt = elapsed(); }
     if (record.state !== "failed" && record.state !== "declined" && record.state !== "cancelled") kept.stored = transferred;
     const { size } = kept.meta;
     switch (record.state) {
@@ -1281,7 +1469,7 @@ export class GroupFileDesk {
         this.finished(kept, "in");
         this.queueHave(kept);
         // The holder is free for the next file this device waits for.
-        this.retry(kept.groupId);
+        this.retry(kept.groupId, edge.linkId);
         return;
       }
       case "failed": case "declined": case "cancelled":
@@ -1292,13 +1480,15 @@ export class GroupFileDesk {
         kept.unclear = false;
         Object.assign(want, { wire: undefined, holder: undefined, linkId: undefined, moved: 0 });
         this.ask(kept);
-        this.retry(kept.groupId);
+        this.retry(kept.groupId, edge.linkId);
         return;
       case "verifying":
         this.show(kept, { state: "transferring", stage: "verifying", transferred, size, direction: "in" });
         return;
       default:
-        this.show(kept, { state: "transferring", transferred, size, direction: "in" });
+        // Progress waits 250 ms for its state, as a 1:1 file's does (`FileDesk`): within 50 ms of each part, a 64 MiB
+        // file sent the pages 77 states, where the same file in a 1:1 chat sent 18.
+        this.show(kept, { state: "transferring", transferred, size, direction: "in" }, 250);
     }
   }
 
@@ -1306,13 +1496,16 @@ export class GroupFileDesk {
 
   private add(kept: Kept): void {
     this.kept.set(kept.id, kept);
+    let group = this.keptIn.get(kept.groupId);
+    if (!group) this.keptIn.set(kept.groupId, group = new Map());
+    group.set(kept.id, kept);
     this.byMessage.set(`${kept.groupId}\n${kept.message}`, kept.id);
   }
 
   /** Bytes this device fetched by itself from the group and keeps (or is fetching): what `autoBytesPerGroup` bounds. */
   private keptAutomatically(groupId: string): number {
     let sum = 0;
-    for (const kept of this.kept.values()) if (kept.groupId === groupId && kept.auto && !kept.mine) sum += kept.meta.size;
+    for (const kept of this.keptIn.get(groupId)?.values() ?? []) if (kept.auto && !kept.mine) sum += kept.meta.size;
     return sum;
   }
 
@@ -1360,10 +1553,10 @@ export class GroupFileDesk {
   }
 
   /** A file's row shows `view`; the engine hears of it only when that is not what the row shows already. */
-  private show(kept: Kept, view: FileTransferView): void {
+  private show(kept: Kept, view: FileTransferView, delayMs?: number): void {
     if (sameView(this.deps.transfers.get(kept.id), view)) return;
     this.deps.transfers.set(kept.id, view);
-    this.deps.changed();
+    this.deps.changed(delayMs);
   }
 }
 

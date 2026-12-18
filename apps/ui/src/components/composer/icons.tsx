@@ -29,6 +29,7 @@ export const SearchIcon = () => <Line size={16} width={2}><circle cx="11" cy="11
 
 /* The + menu's rows: solid glyphs, coloured by composer.css. */
 export const PaymentGlyph = () => <Solid><path d="M13.4 2.3a.6.6 0 0 1 1 .5l-1.3 7.2h6.3a.6.6 0 0 1 .5 1L10.6 21.7a.6.6 0 0 1-1-.5l1.3-7.2H4.6a.6.6 0 0 1-.5-1z" /></Solid>;
+export const EscrowGlyph = () => <Solid><path fillRule="evenodd" d="M12 2.2c.3 0 .6.1.8.2l6.5 2.7c.5.2.9.7.9 1.3v5.1c0 4.8-3.2 8.7-7.7 10.2a1.7 1.7 0 0 1-1 0C7 20.2 3.8 16.3 3.8 11.5V6.4c0-.6.4-1.1.9-1.3L11.2 2.4c.2-.1.5-.2.8-.2zm-2.3 8.3V9.3a2.3 2.3 0 1 1 4.6 0v1.2h.4c.7 0 1.3.6 1.3 1.3v3.5c0 .7-.6 1.3-1.3 1.3H9.3c-.7 0-1.3-.6-1.3-1.3v-3.5c0-.7.6-1.3 1.3-1.3zm1.3 0h2V9.3a1 1 0 1 0-2 0z" /></Solid>;
 export const IdentityGlyph = () => <Solid><path fillRule="evenodd" d="M4.5 4.5h15A2.5 2.5 0 0 1 22 7v10a2.5 2.5 0 0 1-2.5 2.5h-15A2.5 2.5 0 0 1 2 17V7a2.5 2.5 0 0 1 2.5-2.5zM8.5 8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4zm-3.4 8.3h6.8c-.4-1.7-1.8-2.8-3.4-2.8s-3 1.1-3.4 2.8zM14 9.2a.8.8 0 0 0 0 1.6h4.5a.8.8 0 0 0 0-1.6zm0 3.5a.8.8 0 0 0 0 1.6h3.2a.8.8 0 0 0 0-1.6z" /></Solid>;
 /* Four tiles, one being added: the mini-apps (WISP 1200) installed here, opened with this contact. */
 export const AppsGlyph = () => <Solid><path d="M5 3h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm10 0h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM5 13h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2zm11.2 0h1.6v3.2H21v1.6h-3.2V21h-1.6v-3.2H13v-1.6h3.2z" /></Solid>;

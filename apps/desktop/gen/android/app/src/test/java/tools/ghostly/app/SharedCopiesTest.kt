@@ -43,13 +43,15 @@ class SharedCopiesTest {
   @Test
   fun aCopyOntoAFullDiskIsNoRoomNotUnread() {
     // A full disk as the JVM and Android say it, also when wrapped.
-    val full = try {
-      java.io.FileOutputStream("/dev/full").use { it.write(ByteArray(1)); it.flush() }
-      null
-    } catch (e: java.io.IOException) {
-      e
+    // Linux has a device that always fails writes. On macOS opening that path fails for a different reason.
+    val full = File("/dev/full")
+    if (full.exists()) {
+      val error = org.junit.Assert.assertThrows(java.io.IOException::class.java) {
+        java.io.FileOutputStream(full).use { it.write(ByteArray(1)); it.flush() }
+      }
+      assertEquals(true, SharedCopies.noRoom(error))
     }
-    if (full != null) assertEquals(true, SharedCopies.noRoom(full))
+    assertEquals(true, SharedCopies.noRoom(java.io.IOException("No space left on device")))
     assertEquals(true, SharedCopies.noRoom(java.io.IOException("write failed: ENOSPC (No space left on device)")))
     assertEquals(true, SharedCopies.noRoom(RuntimeException("copy", java.io.IOException("write failed: EDQUOT (Disk quota exceeded)"))))
     // What the other app's stream did: not read, as before.
@@ -82,12 +84,15 @@ class SharedCopiesTest {
   @Test
   fun aStartLeavesOnlySharesTakenSinceIt() {
     val root = temp.newFolder("shared")
-    for (share in listOf("900", "1000", "1001", "junk")) copy(root, share, 0, "f")
+    // 5000: an earlier run's, numbered after this start as the clock was set back since.
+    for (share in listOf("900", "1000", "1001", "5000", "junk")) copy(root, share, 0, "f")
     File(root, "stray.bin").writeText("x")
+    val turns = ShareTurns<String>(1000) {}
+    turns.arrive()
     assertEquals(
-      setOf("900", "1000", "junk", "stray.bin"),
-      SharedCopies.stale(root, 1000).map { it.name }.toSet(),
+      setOf("900", "1000", "5000", "junk", "stray.bin"),
+      SharedCopies.stale(root, turns::taken).map { it.name }.toSet(),
     )
-    assertEquals(emptyList<File>(), SharedCopies.stale(File(root, "missing"), 1000))
+    assertEquals(emptyList<File>(), SharedCopies.stale(File(root, "missing"), turns::taken))
   }
 }

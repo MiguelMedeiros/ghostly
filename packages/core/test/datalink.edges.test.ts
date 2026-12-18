@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { ANSWER_REFUSED_REDIALS, DataLink, GATHER_ATTEMPTS, GATHER_STALL_MS, REANSWERS, STALLED_EVIDENCE_MS, type DataLinkOptions, type DataLinkState } from "../src/datalink";
+import { ANSWER_DTLS_STALL_MS, ANSWER_REFUSED_REDIALS, DataLink, GATHER_ATTEMPTS, GATHER_STALL_MS, REANSWERS, STALLED_EVIDENCE_MS, type DataLinkOptions, type DataLinkState } from "../src/datalink";
 import { DATA_CHANNEL_ID, DATA_CHANNEL_LABEL, RTC_SIGNAL_FUTURE_MS, RTC_SIGNAL_MAX_AGE_MS, offerIsFresh, parseRtcSignal, type RtcSignal, type SignalSight } from "../src/signal";
 import { LIMITS, type FrameChannel } from "../src/frames";
 
@@ -52,6 +52,7 @@ class FakePeerConnection extends EventTarget {
   localDescription: RTCSessionDescriptionInit | null = null;
   remoteDescription: RTCSessionDescriptionInit | null = null;
   iceGatheringState: RTCIceGatheringState = "complete";
+  iceConnectionState: RTCIceConnectionState = "new";
   connectionState: RTCPeerConnectionState = "new";
   closed = false;
   channel!: FakeDataChannel;
@@ -86,6 +87,10 @@ class FakePeerConnection extends EventTarget {
   setConnectionState(state: RTCPeerConnectionState) {
     this.connectionState = state;
     this.dispatchEvent(new Event("connectionstatechange"));
+  }
+  setIceConnectionState(state: RTCIceConnectionState) {
+    this.iceConnectionState = state;
+    this.dispatchEvent(new Event("iceconnectionstatechange"));
   }
 }
 
@@ -1022,6 +1027,48 @@ describe("DataLink says what each attempt showed about direct connections (direc
     expect(onAnswerReplaced).toHaveBeenCalledOnce();
   });
 
+  // Chromium's pre-answer DTLS race: an answerer answers this side's offer and sends its early `ClientHello`, then
+  // reloads before this side reads that answer and answers the standing offer again. ICE connects at once, while the
+  // DTLS server stays stuck on the first `ClientHello` for a minute without failing the connection.
+  it("an answered offer whose ICE is connected while DTLS never opens offers again at once without blaming the network", async () => {
+    const onDirect = vi.fn(), onAnswerReplaced = vi.fn();
+    const a = link("aaaa", "bbbb", () => {}, { onDirect, onAnswerReplaced });
+
+    // ICE already connected before the second answer goes in (the first answerer's STUN checks), or right after it.
+    await a.dl.connect();
+    a.pc().setIceConnectionState("connected");
+    await a.dl.handleSignal(answerTo(parseRtcSignal(a.lastSignal())!));
+    expect(a.dl.state).toBe("connecting");
+    vi.advanceTimersByTime(ANSWER_DTLS_STALL_MS - 1);
+    expect(a.dl.state).toBe("connecting");
+    vi.advanceTimersByTime(1);
+    expect(a.dl.state).toBe("idle");
+    expect(a.pcs[0].closed).toBe(true);
+    expect(onDirect).not.toHaveBeenCalled();
+    expect(onAnswerReplaced).toHaveBeenCalledOnce();
+
+    // ICE connecting after the answer is applied, then dropping out before the stall window ends, cancels the timer.
+    await a.dl.connect();
+    const second = parseRtcSignal(a.lastSignal())!;
+    await a.dl.handleSignal(JSON.stringify({ ...offerFrom({ t: "a", ts: Date.now() + 1_000, s: "active" }), o: second.ts }));
+    expect(a.dl.state).toBe("connecting");
+    a.pc().setIceConnectionState("connected");
+    vi.advanceTimersByTime(ANSWER_DTLS_STALL_MS - 1);
+    a.pc().setIceConnectionState("disconnected");
+    vi.advanceTimersByTime(10_000);
+    expect(a.dl.state).toBe("connecting");
+    expect(onAnswerReplaced).toHaveBeenCalledOnce();
+
+    // Reconnecting ICE and opening the channel in time keeps the connection open.
+    a.pc().setIceConnectionState("completed");
+    vi.advanceTimersByTime(ANSWER_DTLS_STALL_MS - 1);
+    a.pc().channel.open();
+    vi.advanceTimersByTime(ANSWER_DTLS_STALL_MS * 2);
+    expect(a.dl.state).toBe("open");
+    expect(onAnswerReplaced).toHaveBeenCalledOnce();
+    expect(onDirect.mock.calls).toEqual([["open"]]);
+  });
+
   it("an answer to an offer the offerer gave up meanwhile says nothing of the network when its connection fails", async () => {
     let standing = true;
     const onDirect = vi.fn();
@@ -1067,5 +1114,90 @@ describe("DataLink says what each attempt showed about direct connections (direc
     await vi.advanceTimersByTimeAsync(GATHER_ATTEMPTS * GATHER_STALL_MS);
     await connecting;
     expect(onDirect.mock.calls).toEqual([["no-public"]]);
+  });
+
+  // A browser on a network that blocks direct connections gathers nothing, and its chat went live over Iroh while its
+  // third connection was still gathering: the attempt said nothing, and the note waited on a later one (e2e, 2026-11-13).
+  it("a gathering that found nothing but on its last connection says no public candidate when another transport takes over", async () => {
+    const stalling = (pc: FakePeerConnection) => { pc.stalls = true; pc.iceGatheringState = "gathering"; };
+    const onDirect = vi.fn();
+    const a = link("aaaa", "bbbb", stalling, { onDirect });
+    void a.dl.connect();
+    await vi.advanceTimersByTimeAsync((GATHER_ATTEMPTS - 1) * GATHER_STALL_MS);
+    expect(a.pcs).toHaveLength(GATHER_ATTEMPTS);
+    a.dl.close();
+    expect(onDirect.mock.calls).toEqual([["no-public"]]);
+    expect(a.dl.state).toBe("idle");
+
+    // One that has stalled once may be Chromium under load: nothing yet. Nor is anything said later for it.
+    const once = vi.fn();
+    const b = link("aaaa", "bbbb", stalling, { onDirect: once });
+    void b.dl.connect();
+    await vi.advanceTimersByTimeAsync(GATHER_STALL_MS);
+    b.dl.close();
+    await vi.advanceTimersByTimeAsync(GATHER_ATTEMPTS * GATHER_STALL_MS);
+    expect(once).not.toHaveBeenCalled();
+  });
+
+  it("a gathering that found nothing but on its last connection says no public candidate when the contact's offer takes its place", async () => {
+    const onDirect = vi.fn();
+    const b = link("bbbb", "aaaa", pc => { pc.stalls = true; pc.iceGatheringState = "gathering"; }, { onDirect });
+    void b.dl.connect();
+    await vi.advanceTimersByTimeAsync((GATHER_ATTEMPTS - 1) * GATHER_STALL_MS);
+    // The lower key's offer wins the glare: this side answers it, on a gathering of its own.
+    void b.dl.handleSignal(JSON.stringify(offerFrom({ ts: Date.now() })));
+    expect(onDirect.mock.calls).toEqual([["no-public"]]);
+    expect(b.dl.state).toBe("answering");
+  });
+});
+
+describe("DataLink.answerAgain: an answer or a crossing offer that never went out", () => {
+  const stalling = (pc: FakePeerConnection) => { pc.stalls = true; pc.iceGatheringState = "gathering"; };
+  const published = (side: ReturnType<typeof link>) => side.options.publishSignal.mock.calls.map(([s]) => s).filter((s): s is string => s !== null);
+  const gatherOut = () => vi.advanceTimersByTimeAsync(GATHER_STALL_MS * GATHER_ATTEMPTS);
+
+  it("makes an answer that found no candidate again while the offer stands, at most REANSWERS times", async () => {
+    const b = link("bbbb", "aaaa", stalling, { offerStanding: () => true });
+    const answering = b.dl.handleSignal(JSON.stringify(offerFrom()), seen(NOW - 1_000));
+    await gatherOut(); await answering;
+    expect(b.dl.state).toBe("idle");
+    for (let i = 1; i <= REANSWERS; i++) {
+      expect(b.dl.answerAgain()).toBe(true);
+      expect(b.dl.state).toBe("answering");
+      await gatherOut();
+      expect(b.dl.state).toBe("idle");
+    }
+    expect(b.dl.answerAgain()).toBe(false);
+    expect(b.pcs).toHaveLength(GATHER_ATTEMPTS * (REANSWERS + 1));
+    expect(published(b)).toEqual([]);
+  });
+
+  it("does not answer again an offer the peer withdrew, nor one too close to the end of its attempt", async () => {
+    let standing = false;
+    const b = link("bbbb", "aaaa", stalling, { offerStanding: () => standing });
+    const answering = b.dl.handleSignal(JSON.stringify(offerFrom()), seen(NOW - 1_000));
+    await gatherOut(); await answering;
+    expect(b.dl.answerAgain()).toBe(false);
+    standing = true;
+    await vi.advanceTimersByTimeAsync(CONNECT_TIMEOUT_MS - 15_000 - GATHER_STALL_MS * GATHER_ATTEMPTS);
+    expect(b.dl.answerAgain()).toBe(false);
+    expect(b.pcs).toHaveLength(GATHER_ATTEMPTS);
+  });
+
+  it("the lower key answers the crossing offer it set aside once its own offer never went out", async () => {
+    const offer = offerFrom({ ts: NOW + 1 });
+    let made = 0;
+    const a = link("aaaa", "bbbb", pc => { if (++made <= GATHER_ATTEMPTS) stalling(pc); }, { offerStanding: ts => ts === offer.ts });
+    const connecting = a.dl.connect();
+    await vi.advanceTimersByTimeAsync(1);
+    await a.dl.handleSignal(JSON.stringify(offer), seen(NOW));
+    expect(a.dl.state).toBe("offering");
+    await gatherOut(); await connecting;
+    expect(a.dl.state).toBe("idle");
+    expect(published(a)).toEqual([]);
+    expect(a.dl.answerAgain()).toBe(true);
+    await vi.advanceTimersByTimeAsync(GATHER_STALL_MS);
+    expect(a.dl.state).toBe("connecting");
+    expect(parseRtcSignal(a.lastSignal())).toMatchObject({ t: "a", o: offer.ts });
   });
 });

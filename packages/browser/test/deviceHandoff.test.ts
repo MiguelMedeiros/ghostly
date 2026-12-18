@@ -2,13 +2,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import {
-  HANDOFF_ATTEMPTS, HANDOFF_PIECE_BYTES, HANDOFF_TIMINGS, fromBase64Url, handoffDigest, randomBytes, readHandoffHave, readHandoffManifest, readTurnPacket, seedSigner,
+  HANDOFF_ATTEMPTS, HANDOFF_PIECE_BYTES, HANDOFF_TIMINGS, fromBase64Url, handoffAttemptAllowed, handoffDigest, handoffCancelFrame, handoffHelloFrame, randomBytes, readHandoffHave, readHandoffManifest, readTurnPacket, seedSigner,
   toBase64Url, turnReleaseMessage, verify, type DeviceFrame, type HandoffPart, type TurnRelease,
 } from "@ghostly/core";
 import { amend, firstRecord, transition, type DevicePatch, type DeviceRecord, type StoredDeviceState } from "../src/devices/state";
 import {
-  HandoffGiver, HandoffTaker, MAX_HELD_FILES, STOPPED_STEP, WOKEN_CONNECT_MS, type GiverPorts, type HandoffFile, type HandoffLinks, type HandoffRecords, type HandoffSelf, type HandoffSource,
-  type BusyReport, type HandoffStaging, type HandoffStagingHost, type HandoffStay, type HandoffView, type LocalBusy, type TakerPorts,
+  HANDOFF_LIST_MAX_ENTRIES, HandoffGiver, HandoffTaker, MAX_HELD_FILES, STOPPED_STEP, WOKEN_CONNECT_MS, type GiverPorts, type HandoffFile, type HandoffLinks, type HandoffRecords, type HandoffSelf, type HandoffSource,
+  type BusyReport, type HandoffStaging, type HandoffStagingHost, type HandoffStay, type HandoffView, type LocalBusy, type QuiesceCancel, type TakerPorts,
 } from "../src/devices/handoff";
 import { makeHandoffVerifier, type HandoffVerifier } from "../src/devices/handoffPake";
 import type { TurnOutcome } from "../src/devices/turn";
@@ -135,6 +135,8 @@ class Storage implements HandoffStagingHost {
   room: number | null = null;
   /** Called as the rest is restored, before it is written. */
   restoring: (() => void) | null = null;
+  /** How many files each `begin` took. */
+  begun: number[] = [];
   private next = 0;
   async open(database?: string): Promise<HandoffStaging> {
     const name = database ?? `ghostly_stage${++this.next}`;
@@ -143,7 +145,7 @@ class Storage implements HandoffStagingHost {
     return {
       database: name,
       held: async () => [...space.held.values()],
-      begin: async (id) => { space.files.set(id, new Uint8Array()); space.held.delete(id); },
+      begin: async (ids) => { this.begun.push(ids.length); for (const id of ids) { space.files.set(id, new Uint8Array()); space.held.delete(id); } },
       append: async (id, offset, bytes) => {
         const was = space.files.get(id) ?? new Uint8Array();
         if (offset !== was.length) throw new Error(`append at ${offset}, stored ${was.length}`);
@@ -178,13 +180,24 @@ interface World {
   giverRecords: Records; takerRecords: Records;
   giver: HandoffGiver; taker: HandoffTaker;
   busy: { why: LocalBusy | BusyReport | null };
+  /** The device set is changing on the giver (a device being added, a move of the set). */
+  setChanging: boolean;
   /** Who the giver said would take, at each check of its wallets, and at quiesce. */
   asked: (HandoffTakerFacts | undefined)[]; quiescedFor: (HandoffTakerFacts | undefined)[];
   /** What the engine adds to the record at quiesce (the Breez databases of wallets that move), and what stays here. */
   quiesceExtra: DevicePatch; stays: HandoffStay[];
+  /** Why the engine stops nothing at quiesce, found after the giver's last check (a call that came meanwhile). */
+  quiesceRefusal: BusyReport | null;
   /** The databases the giver deleted once on standby. */
   droppedDatabases: string[][];
   quiesced: DevicePatch[]; reloads: number; activeAgain: number;
+  /**
+   * Quiesce as the engine runs it, held where a test says: the wallet reads before the stop, then the stop (which takes
+   * the device links down), then the write of `releasing`. With none, it writes at once.
+   */
+  quiesceSteps?: { reads?: Promise<void>; stop?(): void; write?: Promise<void> };
+  /** The engine's reloads into the gate after quiesce, and the device record's state at each. */
+  gateReloads: StoredDeviceState[];
   takes: { release: TurnRelease; turn: number }[];
   takeOutcome: () => TurnOutcome | null;
   giverSelf: Partial<HandoffSelf>; takerSelf: Partial<HandoffSelf>;
@@ -198,7 +211,7 @@ function world(options: { verifier?: boolean } = {}): World {
   const w = {
     link: new Link(), profile: new Profile(), storage: new Storage(),
     giverRecords: new Records(recordFor("ghostly_a", 0, "active")), takerRecords: new Records(recordFor("ghostly", 1, "standby")),
-    busy: { why: null }, asked: [], quiescedFor: [], quiesceExtra: {}, stays: [], droppedDatabases: [], quiesced: [], reloads: 0, activeAgain: 0, takes: [], giverSelf: {}, takerSelf: {},
+    busy: { why: null }, setChanging: false, asked: [], quiescedFor: [], quiesceExtra: {}, quiesceRefusal: null, stays: [], droppedDatabases: [], quiesced: [], reloads: 0, activeAgain: 0, gateReloads: [], takes: [], giverSelf: {}, takerSelf: {},
     takeOutcome: () => ({ kind: "start", read: { result: "mine", good: true, seen: 0n, invalid: [], unsigned: [], conditions: {}, record: { sequence: (N + 1) * 2 ** 20 + 1 } } }) as unknown as TurnOutcome,
   } as unknown as World;
   w.makeGiver = (phase) => {
@@ -207,8 +220,26 @@ function world(options: { verifier?: boolean } = {}): World {
       self: async () => self(w.giverSelf), source: w.profile,
       verifier: async () => (options.verifier === false || phase === "gated" ? null : verifier()),
       busy: async (taker) => { w.asked.push(taker); return w.busy.why; },
+      setChanging: () => w.setChanging,
       staying: async () => w.stays,
-      ...(phase === "active" ? { quiesce: async (patch: DevicePatch, taker?: HandoffTakerFacts) => { w.quiesced.push(patch); w.quiescedFor.push(taker); await w.giverRecords.move("releasing", { ...patch, ...w.quiesceExtra }); } } : {}),
+      ...(phase === "active" ? {
+        // As the engine does (`quiesceForHandoff`): reads, a Cancel asked meanwhile stops nothing; the stop, `releasing`,
+        // the undo of a Cancel pressed while it stopped, and the reload into the gate.
+        quiesce: async (patch: DevicePatch, taker?: HandoffTakerFacts, cancel?: QuiesceCancel) => {
+          if (w.quiesceRefusal) return w.quiesceRefusal;
+          const steps = w.quiesceSteps;
+          if (steps) {
+            await steps.reads;
+            if (cancel?.asked()) return null;
+            steps.stop?.();
+            await steps.write;
+          }
+          w.quiesced.push(patch); w.quiescedFor.push(taker);
+          await w.giverRecords.move("releasing", { ...patch, ...w.quiesceExtra });
+          await cancel?.undo().catch(() => {});
+          w.gateReloads.push(w.giverRecords.record.state);
+        },
+      } : {}),
       ...(phase === "gated" ? {
         // As device-link-only mode does (`handoffStandby.ts`): a copy that stopped leaves a note for the screen after the reload.
         backToActive: async (stopped) => {
@@ -323,6 +354,35 @@ describe("a pull with the right password", () => {
     await until(() => w.link.count("handoff-done", B) === 1);
     await settle();
     expect(w.giverRecords.record.handoff).toBeUndefined();
+  });
+
+  it("after its reload the giver still names the device it moves to: in pass 2, once released, and after a restart", async () => {
+    const w = world();
+    w.profile.add("chat-in", bytesOf(1_000));
+    await w.taker.pull(PASSWORD);
+    await until(() => w.quiesced.length === 1);
+    expect(w.giver.view()).toMatchObject({ step: "ready", device: "Phone" });
+    // Device-link-only mode after the freeze: pass 2's screen, then "Moving to Phone. Waiting for it to finish."
+    w.giver.stop(); w.link.drop();
+    w.giver = w.makeGiver("gated");
+    await w.giver.resume();
+    expect(w.giver.view()).toMatchObject({ step: "rest", device: "Phone" });
+    w.link.reconnect();
+    await until(() => w.reloads === 1);
+    expect(w.giver.view()).toMatchObject({ step: "switching", device: "Phone" });
+    w.giver.stop();
+    w.giver = w.makeGiver("gated");
+    await w.giver.resume();
+    expect(w.giver.view()).toMatchObject({ step: "switching", device: "Phone" });
+  });
+
+  it("the files of a pass begin together: one call to the staging for the whole manifest, not one round trip per file", async () => {
+    const w = world();
+    for (let n = 0; n < 30; n++) w.profile.add(`chat-in-${String(n).padStart(3, "0")}`, bytesOf(100 + n));
+    await fullPull(w);
+    expect(w.storage.begun[0]).toBe(30);
+    expect(w.storage.begun.reduce((sum, files) => sum + files, 0)).toBe(30);
+    expect(w.storage.spaces.get(w.storage.pointer)!.held.size).toBe(30);
   });
 
   it("a pull right after this device released the profile to the giver: the taker counts the turn it released", async () => {
@@ -498,6 +558,20 @@ describe("the password proof and its limits", () => {
     expect(w.takerRecords.record.handoffAttempts?.[C]).toBeUndefined();
   });
 
+  it("a lock-out the giver counted while its clock ran days ahead lasts at most an hour on the device that takes the profile", async () => {
+    const w = world();
+    w.profile.add("f1", bytesOf(100));
+    const ahead = Date.now() + 2 * 24 * HANDOFF_ATTEMPTS.hourMs;
+    await w.giverRecords.amend({ handoffAttempts: { [C]: { recent: [ahead], total: 5, until: ahead + HANDOFF_ATTEMPTS.hourMs } } });
+    await fullPull(w);
+    const carried = w.takerRecords.record.handoffAttempts![C];
+    expect(carried.total).toBe(5);
+    expect(carried.until).toBeGreaterThan(Date.now());
+    expect(carried.until).toBeLessThanOrEqual(Date.now() + HANDOFF_ATTEMPTS.hourMs);
+    expect(handoffAttemptAllowed(carried, Date.now() + HANDOFF_ATTEMPTS.hourMs)).toBe("ok");
+    expect(carried.recent.every((at) => at <= Date.now())).toBe(true);
+  });
+
   it("a count the giver no longer holds (a right password cleared it) goes from the taker's old copy too", async () => {
     const w = world();
     w.profile.add("f1", bytesOf(100));
@@ -597,6 +671,82 @@ describe("a device that asks and never proves", () => {
     await w.taker.accept();
     await until(() => w.quiesced.length === 1);
   });
+
+  // The taker can check its password on the giver's second message alone: one that stops there (no third, its link closed
+  // or the minute out) has made a guess, and is said as a wrong password, like the one it sends (WISP 06 § Authorizing a
+  // handoff: "Every failure raises a notice on the active device").
+  const noticed = (w: World): string[] => {
+    const notices: string[] = [];
+    (w.giver as unknown as { ports: GiverPorts }).ports.notice = (kind, device) => notices.push(`${kind}:${device}`);
+    return notices;
+  };
+  const noThird = (w: World) => { w.link.meddle = (from, frame) => (from === B && frame.t === "handoff-pake" && frame.n === 3 ? null : frame); };
+
+  it("a wrong password the taker says: the notice, and the giver says it was a wrong password", async () => {
+    const w = world();
+    const notices = noticed(w);
+    await w.taker.pull("not the password");
+    await until(() => w.giver.view()?.failure === "password");
+    expect(notices).toEqual([`wrong-password:${w.giver.view()!.device}`]);
+  });
+
+  it("a taker that closes its link after the second message: the same notice, counted once, and not said as a dropped link", async () => {
+    const w = world();
+    const notices = noticed(w);
+    noThird(w);
+    await w.taker.pull("not the password");
+    await until(() => w.link.count("handoff-pake", A) === 1);
+    await settle();
+    w.link.drop();
+    await until(() => w.giver.view()?.step === "failed");
+    expect(w.giver.view()).toMatchObject({ step: "failed", failure: "password" });
+    expect(w.giver.view()?.refused).toBeUndefined();
+    expect(notices).toEqual([`wrong-password:${w.giver.view()!.device}`]);
+    expect(w.giverRecords.record.handoffAttempts?.[B]?.total).toBe(1);
+  });
+
+  it("a taker that waits out the minute after the second message: the same notice", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], shouldAdvanceTime: true });
+    const w = world();
+    const notices = noticed(w);
+    noThird(w);
+    await w.taker.pull("not the password");
+    await until(() => w.link.count("handoff-pake", A) === 1);
+    await settle();
+    await vi.advanceTimersByTimeAsync(HANDOFF_TIMINGS.idleMs + 1);
+    await until(() => w.giver.view()?.step === "failed");
+    expect(w.giver.view()).toMatchObject({ step: "failed", failure: "password" });
+    expect(notices).toEqual([`wrong-password:${w.giver.view()!.device}`]);
+    expect(w.giverRecords.record.handoffAttempts?.[B]?.total).toBe(1);
+  });
+
+  it("the fifteenth guess that stops after the second message leaves the device refused, and Let <device> try again is offered with it", async () => {
+    const w = world();
+    await w.giverRecords.amend({ handoffAttempts: { [B]: { recent: [], total: HANDOFF_ATTEMPTS.total - 1 } } });
+    const notices = noticed(w);
+    noThird(w);
+    await w.taker.pull("not the password");
+    await until(() => w.link.count("handoff-pake", A) === 1);
+    await settle();
+    w.link.drop();
+    await until(() => w.giver.view()?.step === "failed");
+    expect(w.giver.view()).toMatchObject({ failure: "password", refused: true });
+    expect(notices).toHaveLength(1);
+    expect(w.giverRecords.record.handoffAttempts?.[B]?.total).toBe(HANDOFF_ATTEMPTS.total);
+  });
+
+  it("a link that drops before the second message went out: the move stopped, no notice, and the try still counted", async () => {
+    const w = world();
+    const notices = noticed(w);
+    w.link.meddle = (from, frame) => (from === B && frame.t === "handoff-pake" ? null : frame);
+    await w.taker.pull(PASSWORD);
+    await until(() => w.giver.view()?.step === "authorizing");
+    w.link.drop();
+    await until(() => w.giver.view()?.step === "failed");
+    expect(w.giver.view()).toMatchObject({ step: "failed", failure: "dropped" });
+    expect(notices).toEqual([]);
+    expect(w.giverRecords.record.handoffAttempts?.[B]?.total).toBe(1);
+  });
 });
 
 describe("a giver that went back to active", () => {
@@ -614,6 +764,69 @@ describe("a giver that went back to active", () => {
     await until(() => w.taker.view()?.step === "failed");
     expect(w.taker.view()!.failure).toBe("cancelled");
     expect(w.takerRecords.record.state).toBe("standby");
+  });
+
+  it("a list of what the taker holds cut off as a move stopped is not read as part of the next move's list", async () => {
+    const w = world();
+    const file = w.profile.add("f1", bytesOf(1_000));
+    // The taker's own lists are held back: the giver waits in pass 1 for what it holds.
+    w.link.meddle = (from, frame) => (from === B && frame.t === "handoff-have" ? null : frame);
+    await w.taker.pull(PASSWORD);
+    await until(() => w.giver.view()?.pass === 1);
+    // The first frame of a long list says the file is there; the move stops before the list's last frame.
+    await w.giver.receive(B, { t: "handoff-have", d: [file.sha256], more: true });
+    await w.giver.cancel();
+    await until(() => w.taker.view()?.step === "failed");
+    // The next move: this taker holds nothing, so the file goes in pass 1.
+    w.link.meddle = undefined;
+    const before = w.link.sent.length;
+    await w.taker.pull(PASSWORD);
+    await until(() => w.quiesced.length === 1);
+    const manifests = w.link.sent.slice(before).filter((s) => s.frame.t === "handoff-manifest").map((s) => readHandoffManifest(s.frame)!);
+    expect(manifests.flatMap((m) => m.parts.map((p) => p[0]))).toContain(`file/${file.sha256}`);
+  });
+});
+
+describe("lists read across frames", () => {
+  // More frames of 300 than a list of `HANDOFF_LIST_MAX_ENTRIES` takes.
+  const FRAMES = Math.ceil(HANDOFF_LIST_MAX_ENTRIES / 300) + 2;
+  const digests = Array.from({ length: 300 }, (_, i) => toBase64Url(sha256(new TextEncoder().encode(`listed ${i}`))));
+
+  it("a list of what the taker holds that never ends: the giver stops it as damaged, still the active device", async () => {
+    const w = world();
+    w.profile.add("f1", bytesOf(1_000));
+    w.link.meddle = (from, frame) => (from === B && frame.t === "handoff-have" ? null : frame);
+    await w.taker.pull(PASSWORD);
+    await until(() => w.giver.view()?.pass === 1);
+    for (let i = 0; i < FRAMES && w.giver.view()?.failure === undefined; i++) await w.giver.receive(B, { t: "handoff-have", d: digests, more: true });
+    expect(w.giver.view()?.failure).toBe("damaged");
+    await until(() => w.taker.view()?.step === "failed");
+    expect(w.giverRecords.record.state).toBe("active");
+  });
+
+  it("a manifest that never ends: the taker stops it as damaged", async () => {
+    const w = world();
+    w.profile.add("f1", bytesOf(1_000));
+    w.link.meddle = (from, frame) => (from === A && frame.t === "handoff-manifest" ? null : frame);
+    await w.taker.pull(PASSWORD);
+    await until(() => w.link.sent.some((s) => s.from === A && s.frame.t === "handoff-manifest"));
+    const later = digests.map((digest): HandoffPart => [`file/${digest}`, 1, digest]);
+    for (let i = 0; i < FRAMES && w.taker.view()?.step !== "failed"; i++) await w.taker.receive(A, { t: "handoff-manifest", pass: 1, parts: [], later, ids: {}, more: true });
+    await until(() => w.taker.view()?.step === "failed");
+    expect(w.taker.view()!.failure).toBe("damaged");
+    expect(w.takerRecords.record.state).toBe("standby");
+  });
+
+  it("a manifest that lists one file id under two digests: the taker stops it as damaged before it writes either", async () => {
+    const w = world();
+    const one = w.profile.add("f1", bytesOf(1_000));
+    const two = w.profile.add("f2", bytesOf(2_000));
+    w.link.meddle = (from, frame) => (from === A && frame.t === "handoff-manifest" ? { ...frame, ids: { ...(frame.ids as object), [two.sha256]: [one.id] } } : frame);
+    await w.taker.pull(PASSWORD);
+    await until(() => w.taker.view()?.step === "failed");
+    expect(w.taker.view()!.failure).toBe("damaged");
+    expect(w.storage.begun).toHaveLength(0);
+    expect(w.link.sent.find((s) => s.from === B && s.frame.t === "handoff-cancel")?.frame).toMatchObject({ why: "damaged" });
   });
 });
 
@@ -636,7 +849,7 @@ describe("storage that refuses a write", () => {
   });
 
   it("a copy that stopped (pieces lost, no confirmation) goes on: the taker says what it holds again, and the file arrives whole", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], shouldAdvanceTime: true });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"], shouldAdvanceTime: true });
     const w = world();
     const file = w.profile.add("big", bytesOf(HANDOFF_PIECE_BYTES * 30));
     let pieces = 0;
@@ -653,7 +866,7 @@ describe("storage that refuses a write", () => {
 });
 
 describe("a copy that stops (WISP 06 § States and events)", () => {
-  const FAKE = { toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] as const, shouldAdvanceTime: true };
+  const FAKE = { toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"] as const, shouldAdvanceTime: true };
 
   it("nothing from the giver for 2 minutes, the link up: both fail as stalled, the giver stays active, and Try again goes on from the staged files", async () => {
     vi.useFakeTimers({ ...FAKE, toFake: [...FAKE.toFake] });
@@ -712,6 +925,69 @@ describe("a copy that stops (WISP 06 § States and events)", () => {
     expect(w.giver.view()!.failure).toBe("stalled");
     expect(w.giverRecords.record.state).toBe("active");
     expect(w.takerRecords.record.state).toBe("standby");
+  });
+
+  it("the device clock set back an hour while the link is up and no piece is confirmed: the giver still pauses after about a minute, not an hour later", async () => {
+    vi.useFakeTimers({ ...FAKE, toFake: [...FAKE.toFake] });
+    const w = world();
+    w.profile.add("big", bytesOf(HANDOFF_PIECE_BYTES * 40));
+    // After a few confirmations the taker's word no longer arrives (its "what I hold" too, which would start a new run);
+    // the link stays up.
+    let acks = 0, silent = false;
+    w.link.meddle = (from, frame) => {
+      if (from === B && frame.t === "handoff-ack" && ++acks > 3) silent = true;
+      return from === B && silent && (frame.t === "handoff-ack" || frame.t === "handoff-have") ? null : frame;
+    };
+    await w.taker.pull(PASSWORD);
+    await until(() => silent);
+    await settle();
+    expect(w.giver.view()?.step).toBe("copying");
+    // An NTP step, or a clock that ran ahead set right by hand: the device clock goes back an hour.
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    // The wait counts on the monotonic clock from the last confirmation (one check every `stallMs / 4`).
+    await vi.advanceTimersByTimeAsync(HANDOFF_TIMINGS.stallMs + HANDOFF_TIMINGS.stallMs / 2 + 5_000);
+    await settle();
+    expect(w.link.live).toBe(true);
+    expect(w.giver.view()?.step).toBe("paused");
+  });
+
+  it("the device clock set back an hour while the link is up and no piece arrives: the taker still says what it holds again after about a minute", async () => {
+    vi.useFakeTimers({ ...FAKE, toFake: [...FAKE.toFake] });
+    const w = world();
+    w.profile.add("big", bytesOf(HANDOFF_PIECE_BYTES * 40));
+    // After a few pieces none arrives any more; the link stays up.
+    let pieces = 0;
+    w.link.meddle = (from, frame) => (from === A && frame.t === "handoff-data" && ++pieces > 3 ? null : frame);
+    await w.taker.pull(PASSWORD);
+    await until(() => pieces > 3);
+    await settle();
+    const haves = w.link.count("handoff-have", B);
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    // The wait counts on the monotonic clock from the last piece (one check every `idleMs / 2`), and ends before `stuckMs`.
+    await vi.advanceTimersByTimeAsync(HANDOFF_TIMINGS.idleMs + HANDOFF_TIMINGS.idleMs / 2 + 10_000);
+    await settle();
+    expect(w.link.live).toBe(true);
+    expect(w.taker.view()?.step).toBe("copying");
+    expect(w.link.count("handoff-have", B)).toBeGreaterThan(haves);
+  });
+
+  it("the device clock set forward an hour while the link is up and pieces stop being confirmed: the giver does not pause at the next check", async () => {
+    vi.useFakeTimers({ ...FAKE, toFake: [...FAKE.toFake] });
+    const w = world();
+    w.profile.add("big", bytesOf(HANDOFF_PIECE_BYTES * 40));
+    let acks = 0, silent = false;
+    w.link.meddle = (from, frame) => {
+      if (from === B && frame.t === "handoff-ack" && ++acks > 3) silent = true;
+      return from === B && silent && (frame.t === "handoff-ack" || frame.t === "handoff-have") ? null : frame;
+    };
+    await w.taker.pull(PASSWORD);
+    await until(() => silent);
+    await settle();
+    expect(w.giver.view()?.step).toBe("copying");
+    vi.setSystemTime(Date.now() + 60 * 60_000);
+    await vi.advanceTimersByTimeAsync(HANDOFF_TIMINGS.stallMs / 4 + 1_000);
+    await settle();
+    expect(w.giver.view()?.step).toBe("copying");
   });
 
   /** A bundle as the app makes it: its head says when it was made, so no two are the same bytes. */
@@ -827,6 +1103,152 @@ describe("a copy that stops (WISP 06 § States and events)", () => {
     expect(w.giver.view()).toMatchObject({ role: "giver", step: "failed", failure: "stalled", key: B, device: "Phone" });
     expect(w.giverRecords.record.handoff).toBeUndefined();
   });
+
+  it("pass 2 cannot read the frozen profile: the giver cancels, goes back to active at once, and says failed after reload", async () => {
+    const w = world();
+    w.profile.add("f1", bytesOf(100));
+    await w.taker.pull(PASSWORD);
+    await until(() => w.quiesced.length === 1);
+    expect(w.giverRecords.record.state).toBe("releasing");
+    w.profile.bundle = async () => { throw new Error("The database could not be read"); };
+    await reloadGiver(w);
+    await until(() => w.activeAgain === 1 && w.taker.view()?.step === "failed");
+    expect(w.taker.view()!.failure).toBe("failed");
+    expect(w.link.sent.find((s) => s.from === A && s.frame.t === "handoff-cancel")?.frame).toMatchObject({ why: "failed" });
+    expect(w.giverRecords.record.state).toBe("active");
+    expect(w.takerRecords.record.state).toBe("standby");
+
+    w.giver.stop();
+    w.giver = w.makeGiver("active");
+    await w.giver.resume();
+    expect(w.giver.view()).toMatchObject({ role: "giver", step: "failed", failure: "failed", key: B, device: "Phone" });
+    expect(w.giverRecords.record.handoff).toBeUndefined();
+  });
+
+  it("pass 1 cannot read a file: the giver tells the taker at once instead of leaving it to time out", async () => {
+    const w = world();
+    w.profile.add("f1", bytesOf(1_000));
+    w.profile.read = async () => { throw new Error("The file could not be read"); };
+    await w.taker.pull(PASSWORD);
+    await until(() => w.giver.view()?.step === "failed" && w.taker.view()?.step === "failed");
+    expect(w.giver.view()!.failure).toBe("failed");
+    expect(w.taker.view()!.failure).toBe("failed");
+    expect(w.link.sent.find((s) => s.from === A && s.frame.t === "handoff-cancel")?.frame).toMatchObject({ why: "failed" });
+    expect(w.giverRecords.record.state).toBe("active");
+    expect(w.quiesced).toHaveLength(0);
+  });
+});
+
+describe("a staging namespace that is not installed (WISP 06 § Installing the staged state)", () => {
+  const FAKE = { toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"] as const, shouldAdvanceTime: true };
+
+  /** A pull that has staged some of the files, and goes on no further. */
+  async function partlyStaged(w: World): Promise<string> {
+    for (let i = 0; i < 4; i++) w.profile.add(`f${i}`, bytesOf(HANDOFF_PIECE_BYTES * 2 + i));
+    let pieces = 0;
+    w.link.meddle = (from, frame) => (from === A && frame.t === "handoff-data" && ++pieces > 4 ? null : frame);
+    await w.taker.pull(PASSWORD);
+    await until(() => [...w.storage.spaces.values()].some((space) => space.held.size > 0));
+    return w.takerRecords.record.handoff!.staging!;
+  }
+
+  it("Cancel during the copy: the whole staging goes, files and all, and the record names none", async () => {
+    const w = world();
+    const staged = await partlyStaged(w);
+    await w.taker.cancel();
+    expect(w.taker.view()).toMatchObject({ step: "failed", failure: "cancelled" });
+    expect(w.storage.dropped).toEqual([staged]);
+    expect(w.storage.spaces.has(staged)).toBe(false);
+    expect(w.takerRecords.record.handoff?.staging).toBeUndefined();
+    expect(w.takerRecords.record.state).toBe("standby");
+    // Try again starts a new staging and moves the profile.
+    w.link.meddle = undefined;
+    await w.taker.pull(PASSWORD);
+    await until(() => w.quiesced.length === 1);
+    expect(w.takerRecords.record.handoff!.staging).not.toBe(staged);
+  });
+
+  it("Cancel, and the staging's files could not all be removed: the record still names it, and the next start drops it", async () => {
+    const w = world();
+    const staged = await partlyStaged(w);
+    const drop = w.storage.drop.bind(w.storage);
+    w.storage.drop = async () => { throw new Error("The file is locked"); };
+    await w.taker.cancel();
+    expect(w.taker.view()).toMatchObject({ step: "failed", failure: "cancelled" });
+    expect(w.takerRecords.record.handoff).toMatchObject({ step: "stopped", staging: staged });
+    w.storage.drop = drop;
+    await w.takerRecords.amend({ handoff: { ...w.takerRecords.record.handoff!, at: Date.now() - HANDOFF_TIMINGS.stagingMs - 1 } });
+    await reloadTaker(w);
+    expect(w.storage.dropped).toEqual([staged]);
+    expect(w.takerRecords.record.handoff?.staging).toBeUndefined();
+  });
+
+  it("the giver's Cancel during the copy: the taker drops the whole staging too", async () => {
+    const w = world();
+    const staged = await partlyStaged(w);
+    await w.giver.cancel();
+    await until(() => w.taker.view()?.step === "failed");
+    expect(w.storage.dropped).toEqual([staged]);
+    expect(w.takerRecords.record.handoff?.staging).toBeUndefined();
+  });
+
+  it("a copy that stalled keeps its staged files for Try again", async () => {
+    vi.useFakeTimers({ ...FAKE, toFake: [...FAKE.toFake] });
+    const w = world();
+    const staged = await partlyStaged(w);
+    // Nothing from the giver reaches the taker any more.
+    w.link.meddle = (from, frame) => (from === A ? null : frame);
+    await vi.advanceTimersByTimeAsync(HANDOFF_TIMINGS.stuckMs + HANDOFF_TIMINGS.stuckMs / 4);
+    await until(() => w.taker.view()?.failure === "stalled");
+    expect(w.storage.dropped).toEqual([]);
+    expect(w.storage.spaces.get(staged)!.held.size).toBeGreaterThan(0);
+    expect(w.takerRecords.record.handoff).toMatchObject({ step: "stopped", staging: staged });
+  });
+
+  it("a forced takeover during the copy, or after it stalled: the pull ends and the whole staging goes before it writes", async () => {
+    const w = world();
+    const staged = await partlyStaged(w);
+    await w.taker.abandon();
+    expect(w.taker.view()).toMatchObject({ step: "failed", failure: "cancelled" });
+    expect(w.storage.dropped).toEqual([staged]);
+    expect(w.storage.spaces.has(staged)).toBe(false);
+    expect(w.takerRecords.record.handoff?.staging).toBeUndefined();
+
+    vi.useFakeTimers({ ...FAKE, toFake: [...FAKE.toFake] });
+    const v = world();
+    const kept = await partlyStaged(v);
+    v.link.meddle = (from, frame) => (from === A ? null : frame);
+    await vi.advanceTimersByTimeAsync(HANDOFF_TIMINGS.stuckMs + HANDOFF_TIMINGS.stuckMs / 4);
+    await until(() => v.taker.view()?.failure === "stalled");
+    await v.taker.abandon();
+    expect(v.storage.dropped).toEqual([kept]);
+    expect(v.takerRecords.record.handoff?.staging).toBeUndefined();
+  });
+
+  it("a stopped staging kept past 24 hours goes at the next start; a younger one stays", async () => {
+    const w = world();
+    const note = { role: "taking" as const, step: "stopped", id: "x".repeat(22), peer: A, from: N, old: "ghostly" };
+    await w.storage.open("ghostly_stage8");
+    await w.takerRecords.amend({ handoff: { ...note, staging: "ghostly_stage8", at: Date.now() - HANDOFF_TIMINGS.stagingMs + 60_000 } });
+    await reloadTaker(w);
+    expect(w.storage.dropped).toEqual([]);
+    expect(w.takerRecords.record.handoff?.staging).toBe("ghostly_stage8");
+
+    await w.takerRecords.amend({ handoff: { ...note, staging: "ghostly_stage8", at: Date.now() - HANDOFF_TIMINGS.stagingMs - 1 } });
+    await reloadTaker(w);
+    expect(w.storage.dropped).toEqual(["ghostly_stage8"]);
+    expect(w.takerRecords.record.handoff?.staging).toBeUndefined();
+    expect(w.taker.view()).toBeNull();
+  });
+
+  it("a note that stopped mid-copy and is over 24 hours old: given up at start, its staging with it", async () => {
+    const w = world();
+    await w.storage.open("ghostly_stage8");
+    await w.takerRecords.amend({ handoff: { role: "taking", step: "receiving", id: "x".repeat(22), peer: A, from: N, old: "ghostly", staging: "ghostly_stage8", secret: toBase64Url(randomBytes(32)), at: Date.now() - HANDOFF_TIMINGS.giveUpMs - 1 } });
+    await reloadTaker(w);
+    expect(w.storage.dropped).toEqual(["ghostly_stage8"]);
+    expect(w.takerRecords.record.handoff?.staging).toBeUndefined();
+  });
 });
 
 describe("a push", () => {
@@ -870,7 +1292,7 @@ describe("a push", () => {
 });
 
 describe("Try again on the active device after a move that stopped", () => {
-  const FAKE = { toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] as const, shouldAdvanceTime: true };
+  const FAKE = { toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"] as const, shouldAdvanceTime: true };
 
   it.each(["dropped", "silent"] as const)("a link cut during the copy (%s) until both say it stopped: Try again on the active device, Use here on the other, and the profile moves", { timeout: 30_000 }, async (how) => {
     vi.useFakeTimers({ ...FAKE, toFake: [...FAKE.toFake] });
@@ -1026,13 +1448,27 @@ describe("Try again on the active device after a move that stopped", () => {
     await fullPull(w);
     await settle();
     expect(w.giver.view()?.step).toBe("switching");
-    // Not the taker, or not past the turn the handoff started at: nothing changes.
-    await w.giver.turnTaken(C, N + 1);
-    await w.giver.turnTaken(B, N);
+    // Not past the turn the handoff started at: nothing changes.
+    await w.giver.turnTaken(N);
     expect(w.giver.view()?.step).toBe("switching");
-    await w.giver.turnTaken(B, N + 1);
+    await w.giver.turnTaken(N + 1);
     expect(w.giver.view()).toBeNull();
     expect(w.giverRecords.record.handoff).toBeUndefined();
+  });
+
+  it("a standby that released ends the release when a turn read names another device's record at the release's turn (a forced takeover won)", async () => {
+    const w = world();
+    w.profile.add("f1", bytesOf(100));
+    w.link.meddle = (_from, frame) => (frame.t === "handoff-done" ? null : frame);
+    await fullPull(w);
+    await settle();
+    expect(w.giver.view()?.step).toBe("switching");
+    await w.giver.turnTaken(N + 1);
+    expect(w.giver.view()).toBeNull();
+    expect(w.giverRecords.record.handoff).toBeUndefined();
+    // After a restart it is a plain standby too.
+    await w.giver.resume();
+    expect(w.giver.view()).toBeNull();
   });
 });
 
@@ -1061,6 +1497,18 @@ describe("refusals before a byte is copied", () => {
     expect(w.giverRecords.record.handoffAttempts).toBeUndefined();
   });
 
+  it("a call that came after the giver's last check, while the engine got ready to freeze: nothing is frozen, and the taker is told a call is on there", async () => {
+    const w = world();
+    w.quiesceRefusal = { why: "call" };
+    await w.taker.pull(PASSWORD);
+    await until(() => w.taker.view()?.step === "failed");
+    expect(w.link.sent.filter((s) => s.frame.t === "handoff-busy").map((s) => s.frame.why)).toEqual(["call"]);
+    expect(w.taker.view()!.failure).toBe("call-there");
+    expect(w.giver.view()).toMatchObject({ role: "giver", step: "failed", failure: "call" });
+    expect(w.quiesced).toEqual([]);
+    expect(w.giverRecords.record.state).toBe("active");
+  });
+
   it("a push from the active device that its wallets keep here is refused on the device itself, with the reason and the wallet", async () => {
     const w = world();
     w.busy.why = "wallet";
@@ -1086,6 +1534,25 @@ describe("refusals before a byte is copied", () => {
     expect(w.giver.view()).toMatchObject({ role: "giver", key: B, step: "failed", failure: "expiry", wallet: "bark", expiresAt: 1_800_000_000_000 });
     // The check knew the taker from its hello: its key, its kind and its wallet SDK pins.
     expect(w.asked.at(-1)).toEqual({ key: B, kind: "web", pins: { ark: "0.4.76" } });
+  });
+
+  it("a device being added or a move of the set on the giver: the pull is told it is busy, Move to is refused, and nothing is frozen", async () => {
+    const w = world();
+    w.setChanging = true;
+    await w.taker.pull(PASSWORD);
+    await until(() => w.taker.view()?.step === "failed");
+    expect(w.taker.view()!.failure).toBe("busy");
+    expect(w.link.sent.filter((s) => s.frame.t === "handoff-busy").map((s) => s.frame.why)).toEqual(["handoff"]);
+    expect(w.link.count("handoff-pake", A)).toBe(0);
+    expect(w.giverRecords.record.handoffAttempts).toBeUndefined();
+    expect(w.quiesced).toEqual([]);
+    expect(w.giverRecords.record.state).toBe("active");
+    await expect(w.giver.push(B)).rejects.toThrow("handoff-busy: Another move is in progress.");
+    expect(w.link.count("handoff-offer")).toBe(0);
+    // Once the set stops changing, the profile moves.
+    w.setChanging = false;
+    await w.taker.pull(PASSWORD);
+    await until(() => w.quiesced.length === 1);
   });
 
   it("a taker with an older database: Update Ghostly on this device first", async () => {
@@ -1370,6 +1837,81 @@ describe("pass 2 and the release", () => {
     expect(pass2.sort()).toEqual(["db/peer", `file/${late.sha256}`].sort());
   });
 
+  /** The profile's file `gone` is deleted (a chat or a message deleted, here or for everyone) as the first piece of `first` is read in pass 1. */
+  function deleteDuringPass1(w: World, first: string, gone: string): void {
+    const read = w.profile.read.bind(w.profile);
+    let deleted = false;
+    w.profile.read = async (id, offset, length) => {
+      if (id === first && !deleted) { deleted = true; w.profile.files_.delete(gone); }
+      return read(id, offset, length);
+    };
+  }
+
+  /** `fullPull`, said as soon as the giver fails instead of waiting out the pass. */
+  async function pullThrough(w: World): Promise<void> {
+    await w.taker.pull(PASSWORD);
+    await until(() => w.quiesced.length === 1 || w.giver.view()?.step === "failed");
+    expect(w.giver.view()?.failure).toBeUndefined();
+    await reloadGiver(w);
+    await until(() => w.reloads === 1);
+    await reloadTaker(w);
+    await until(() => w.reloads === 2);
+  }
+
+  it("a file deleted while pass 1 runs is left out, and the move goes on", async () => {
+    const w = world();
+    w.profile.add("a-first", bytesOf(HANDOFF_PIECE_BYTES * 3));
+    const gone = w.profile.add("b-deleted", bytesOf(2_000));
+    const kept = w.profile.add("c-kept", bytesOf(2_000));
+    deleteDuringPass1(w, "a-first", "b-deleted");
+    // It was "That file is not on this device" from the source: the giver failed at once and said nothing, and the taker
+    // was told the move was cancelled a minute later.
+    await pullThrough(w);
+    expect(w.link.count("handoff-cancel")).toBe(0);
+    expect(w.giverRecords.record.state).toBe("standby");
+    const restored = w.storage.spaces.get(w.takerRecords.record.profile!)!.restored!;
+    expect(restored.files.map((file) => file.id).sort()).toEqual(["a-first", "c-kept"]);
+    expect(restored.files.find((file) => file.id === "c-kept")!.sha256).toBe(kept.sha256);
+    // What was begun for it here is not kept in the staged profile.
+    expect(w.storage.spaces.get(w.takerRecords.record.profile!)!.files.has("b-deleted")).toBe(false);
+    // Pass 2 is made from the frozen profile, which no longer has it.
+    const pass2 = w.link.sent.filter((s) => s.frame.t === "handoff-manifest" && s.frame.pass === 2).flatMap((s) => readHandoffManifest(s.frame)!.parts.map((p) => p[0]));
+    expect(pass2).not.toContain(`file/${gone.sha256}`);
+  });
+
+  it("a file still in the profile that cannot be read fails the move, as before: it is not left out", async () => {
+    const w = world();
+    w.profile.add("a-first", bytesOf(2_000));
+    w.profile.read = async () => { throw new Error("The disk did not answer"); };
+    await w.taker.pull(PASSWORD);
+    await until(() => w.giver.view()?.step === "failed");
+    expect(w.giver.view()?.failure).toBe("failed");
+    expect(w.quiesced).toHaveLength(0);
+  });
+
+  it("a deleted record whose bytes another record still has is sent from that one", async () => {
+    const w = world();
+    w.profile.add("a-first", bytesOf(HANDOFF_PIECE_BYTES * 3));
+    // One file in two chats: its part is read under the last record of it, and that chat is deleted.
+    const bytes = bytesOf(5_000);
+    const twin = w.profile.add("b-twin-kept", bytes);
+    w.profile.add("c-twin-deleted", bytes);
+    deleteDuringPass1(w, "a-first", "c-twin-deleted");
+    const reads: string[] = [];
+    const read = w.profile.read.bind(w.profile);
+    w.profile.read = async (id, offset, length) => { reads.push(id); return read(id, offset, length); };
+    await pullThrough(w);
+    expect(reads).toContain("c-twin-deleted");
+    expect(w.link.count("handoff-cancel")).toBe(0);
+    const restored = w.storage.spaces.get(w.takerRecords.record.profile!)!.restored!;
+    expect(restored.files.map((file) => file.id).sort()).toEqual(["a-first", "b-twin-kept"]);
+    expect(w.storage.spaces.get(w.takerRecords.record.profile!)!.files.get("b-twin-kept")).toEqual(bytes);
+    expect(restored.files.find((file) => file.id === "b-twin-kept")!.sha256).toBe(twin.sha256);
+    // Whole by the end of pass 1: not sent again while the giver is frozen.
+    const pass2 = w.link.sent.filter((s) => s.frame.t === "handoff-manifest" && s.frame.pass === 2).flatMap((s) => readHandoffManifest(s.frame)!.parts.map((p) => p[0]));
+    expect(pass2).toEqual(["db/peer"]);
+  });
+
   it("a taker that heard no release asks again, and the giver on standby sends the same release", async () => {
     const w = world();
     w.profile.add("f1", bytesOf(100));
@@ -1388,22 +1930,38 @@ describe("pass 2 and the release", () => {
     expect(releases[0]).toBe(releases[1]);
   });
 
-  it("the giver cancels before the release: the taker drops the rest of pass 2, keeps its staged files and stays on standby", async () => {
+  it("the giver cancels before the release: the taker drops its whole staging and stays on standby", async () => {
     const w = world();
-    const file = w.profile.add("f1", bytesOf(5_000));
+    w.profile.add("f1", bytesOf(5_000));
+    w.link.meddle = (from, frame) => (frame.t === "handoff-verified" ? null : frame);
+    await w.taker.pull(PASSWORD);
+    await until(() => w.quiesced.length === 1);
+    await reloadGiver(w);
+    await until(() => w.takerRecords.record.handoff?.step === "verified");
+    const staged = w.takerRecords.record.handoff!.staging!;
+    await w.giver.cancel();
+    await until(() => w.taker.view()?.step === "failed");
+    expect(w.activeAgain).toBe(1);
+    expect(w.giverRecords.record.state).toBe("active");
+    expect(w.storage.dropped).toEqual([staged]);
+    expect(w.takerRecords.record.handoff?.staging).toBeUndefined();
+    expect(w.takerRecords.record.state).toBe("standby");
+  });
+
+  it("the giver's own Cancel in pass 2: after its reload the screen says the move was cancelled, not that the connection dropped", async () => {
+    const w = world();
+    w.profile.add("f1", bytesOf(5_000));
     w.link.meddle = (from, frame) => (frame.t === "handoff-verified" ? null : frame);
     await w.taker.pull(PASSWORD);
     await until(() => w.quiesced.length === 1);
     await reloadGiver(w);
     await until(() => w.takerRecords.record.handoff?.step === "verified");
     await w.giver.cancel();
-    await until(() => w.taker.view()?.step === "failed");
-    expect(w.activeAgain).toBe(1);
-    expect(w.giverRecords.record.state).toBe("active");
-    const space = w.storage.spaces.get(w.takerRecords.record.handoff!.staging!)!;
-    expect(space.restored).toBeNull();
-    expect([...space.held.values()].map((f) => f.sha256)).toEqual([file.sha256]);
-    expect(w.takerRecords.record.state).toBe("standby");
+    expect(w.giverRecords.record).toMatchObject({ state: "active", handoff: { step: `${STOPPED_STEP}cancelled` } });
+    w.giver.stop();
+    w.giver = w.makeGiver("active");
+    await w.giver.resume();
+    expect(w.giver.view()).toMatchObject({ role: "giver", step: "failed", failure: "cancelled", key: B });
   });
 
   it("no verified within ten minutes of the last part: the giver is the active device again", async () => {
@@ -1776,5 +2334,363 @@ describe("Use here on a replaced device (WISP 06 § States and events, supersede
     expect(w.takerRecords.record.forks).toEqual([...earlier, "ghostly"]);
     expect(w.takerRecords.record.forkKeptAt).toEqual({ ghostly_fork6: 1_000, ghostly_fork7: 2_000, ghostly: expect.any(Number) });
     expect(w.takerRecords.record.handoff).toBeUndefined();
+  });
+});
+
+/*
+ * Cancel on the giver's "Ready" step (WISP 06 § States and events): quiesce runs, holding the giver's queue while the
+ * engine reads the wallets, stops (its device links go with it) and writes `releasing` with the pass-2 note. A Cancel
+ * accepted there must leave the giver the active device: no pass 2 after the reload, and the taker ends cancelled. No
+ * release was signed, so the taker holds nothing that takes the turn.
+ */
+describe("Cancel on the giver at Ready, while quiesce runs", () => {
+  /** Pass 1 done and quiesce held: at the wallet reads before the stop, or at the write after it (the stop takes the device links down unless `linkUp`). */
+  async function atReady(w: World, at: "reads" | "write", linkUp = false): Promise<() => void> {
+    let open!: () => void;
+    const held = new Promise<void>((resolve) => { open = resolve; });
+    w.quiesceSteps = at === "reads" ? { reads: held } : { stop: () => { if (!linkUp) w.link.drop(); }, write: held };
+    w.profile.add("f1", bytesOf(5_000));
+    await w.taker.pull(PASSWORD);
+    await until(() => w.giver.view()?.step === "ready" && (at === "reads" || linkUp || !w.link.live));
+    return open;
+  }
+
+  /** The page starts again from the record: as the active device when the record is active, into the gate when not. */
+  async function restartGiver(w: World): Promise<void> {
+    w.giver.stop();
+    if (w.link.live) w.link.drop();
+    w.giver = w.makeGiver(w.giverRecords.record.state === "active" ? "active" : "gated");
+    await w.giver.resume();
+    w.link.reconnect();
+  }
+
+  /** How every case ends: A active with no handoff left, nothing of pass 2 sent, B cancelled and on standby, nothing taken. */
+  async function cancelledEverywhere(w: World): Promise<void> {
+    await until(() => w.taker.view()?.step === "failed" || w.reloads > 0).catch(() => {});
+    await settle();
+    expect(w.giverRecords.record.state).toBe("active");
+    expect(w.giverRecords.record.handoff).toBeUndefined();
+    expect(w.link.sent.filter((s) => s.frame.t === "handoff-manifest" && s.frame.pass === 2)).toHaveLength(0);
+    expect(w.taker.view()).toMatchObject({ step: "failed", failure: "cancelled" });
+    expect(w.takerRecords.record.state).toBe("standby");
+    expect(w.takes).toHaveLength(0);
+    expect(w.reloads).toBe(0);
+  }
+
+  it("pressed during the wallet reads before the stop: nothing stops or is written, and the taker is told", async () => {
+    const w = world();
+    const open = await atReady(w, "reads");
+    const cancelled = w.giver.cancel();
+    await settle();
+    open();
+    await cancelled;
+    expect(w.quiesced).toHaveLength(0);
+    expect(w.gateReloads).toEqual([]);
+    expect(w.giverRecords.writes.some((write) => write.to === "releasing")).toBe(false);
+    expect(w.giver.view()).toMatchObject({ step: "failed", failure: "cancelled" });
+    expect(w.link.count("handoff-cancel", A)).toBe(1);
+    // A later start of this device finds nothing to go on with.
+    await restartGiver(w);
+    await cancelledEverywhere(w);
+  });
+
+  for (const linkUp of [false, true]) {
+    it(`pressed after the stop (device link ${linkUp ? "still up" : "down"}): \`active\` again before the reload, no pass 2 after it, the taker ends cancelled`, async () => {
+      const w = world();
+      const open = await atReady(w, "write", linkUp);
+      const cancelled = w.giver.cancel();
+      await settle();
+      open();
+      await cancelled;
+      // The record is back before the pages start again, with the note that says why.
+      expect(w.gateReloads).toEqual(["active"]);
+      expect(w.giverRecords.record.handoff).toMatchObject({ role: "releasing", step: `${STOPPED_STEP}cancelled`, peer: B });
+      expect(w.giver.view()).toMatchObject({ step: "failed", failure: "cancelled" });
+      expect(w.link.count("handoff-cancel", A)).toBe(linkUp ? 1 : 0);
+      // The reload: the device starts as the active one, says the move was cancelled, and the note goes.
+      await restartGiver(w);
+      expect(w.giver.view()).toMatchObject({ step: "failed", failure: "cancelled", key: B });
+      await cancelledEverywhere(w);
+    });
+  }
+
+  it("pressed once quiesce wrote `releasing` and asked for the reload: the record goes back before the page is gone", async () => {
+    const w = world();
+    w.profile.add("f1", bytesOf(5_000));
+    await w.taker.pull(PASSWORD);
+    await until(() => w.gateReloads.length === 1);
+    expect(w.giverRecords.record.state).toBe("releasing");
+    // The engine's stop took the device links down.
+    w.link.drop();
+    await w.giver.cancel();
+    expect(w.giverRecords.record.state).toBe("active");
+    expect(w.giverRecords.record.handoff?.step).toBe(`${STOPPED_STEP}cancelled`);
+    await restartGiver(w);
+    await cancelledEverywhere(w);
+  });
+});
+
+/*
+ * Cancel on the taker at Ready ("Getting ready"), while the giver's quiesce holds its queue. The taker's cancel is heard
+ * at once, as the giver's own Cancel is: the giver stops nothing, or puts its record back before the reload, and ends
+ * cancelled with no wait. A giver that froze anyway (the cancel was lost) and went on with pass 2 after its reload is
+ * answered with the cancel again when it says hello for that handoff, so it is the active device at once.
+ */
+describe("the taker's Cancel at Ready, while the giver's quiesce runs", () => {
+  async function atReady(w: World, at: "reads" | "write", linkUp = false): Promise<() => void> {
+    let open!: () => void;
+    const held = new Promise<void>((resolve) => { open = resolve; });
+    w.quiesceSteps = at === "reads" ? { reads: held } : { stop: () => { if (!linkUp) w.link.drop(); }, write: held };
+    w.profile.add("f1", bytesOf(5_000));
+    await w.taker.pull(PASSWORD);
+    await until(() => w.giver.view()?.step === "ready" && (at === "reads" || linkUp || !w.link.live));
+    return open;
+  }
+
+  it("heard during the wallet reads before the stop: the giver stops nothing, writes nothing and ends cancelled", async () => {
+    const w = world();
+    const open = await atReady(w, "reads");
+    await w.taker.cancel();
+    await settle();
+    // Before the quiesce is let go: the cancel did not wait behind it.
+    open();
+    await until(() => w.giver.view()?.step === "failed");
+    expect(w.quiesced).toHaveLength(0);
+    expect(w.gateReloads).toEqual([]);
+    expect(w.giverRecords.writes.some((write) => write.to === "releasing")).toBe(false);
+    expect(w.giverRecords.record.state).toBe("active");
+    expect(w.giver.view()).toMatchObject({ step: "failed", failure: "cancelled", key: B });
+    // The taker cancelled: it is not told back.
+    expect(w.link.count("handoff-cancel", A)).toBe(0);
+    expect(w.taker.view()).toMatchObject({ step: "failed", failure: "cancelled" });
+    expect(w.takerRecords.record.state).toBe("standby");
+  });
+
+  it("a cancel from a device that is not this handoff's taker skips nothing: the quiesce goes on", async () => {
+    const w = world();
+    const open = await atReady(w, "reads");
+    await Promise.race([w.giver.receive(C, handoffCancelFrame("cancelled")), settle()]);
+    open();
+    await until(() => w.gateReloads.length === 1);
+    expect(w.gateReloads).toEqual(["releasing"]);
+    expect(w.quiesced).toHaveLength(1);
+  });
+
+  it("heard after the stop, before `releasing` is written: the record is `active` again before the reload, and the giver says cancelled", async () => {
+    const w = world();
+    const open = await atReady(w, "write", true);
+    await w.taker.cancel();
+    await settle();
+    open();
+    await until(() => w.gateReloads.length === 1);
+    await settle();
+    expect(w.gateReloads).toEqual(["active"]);
+    expect(w.giverRecords.record.handoff).toMatchObject({ role: "releasing", step: `${STOPPED_STEP}cancelled`, peer: B });
+    expect(w.giver.view()).toMatchObject({ step: "failed", failure: "cancelled" });
+    expect(w.link.count("handoff-cancel", A)).toBe(0);
+    // The reload: the device starts as the active one and says the move was cancelled; no pass 2 follows.
+    w.giver.stop();
+    w.giver = w.makeGiver("active");
+    await w.giver.resume();
+    expect(w.giver.view()).toMatchObject({ step: "failed", failure: "cancelled", key: B });
+    expect(w.giverRecords.record.state).toBe("active");
+    expect(w.link.sent.filter((s) => s.frame.t === "handoff-manifest" && s.frame.pass === 2)).toHaveLength(0);
+  });
+
+  it("lost with the link: the giver froze and says hello for pass 2, the taker answers with the cancel, and the giver is active at once", async () => {
+    const w = world();
+    const open = await atReady(w, "write");
+    // The link is down (the giver's stop took it): the taker's cancel goes nowhere.
+    await w.taker.cancel();
+    expect(w.link.count("handoff-cancel", B)).toBe(0);
+    open();
+    await until(() => w.gateReloads.length === 1);
+    expect(w.gateReloads).toEqual(["releasing"]);
+    await reloadGiver(w);
+    await until(() => w.giver.view()?.step === "failed", 3_000);
+    // Within `until`'s few seconds, far short of the giver's own wait for the taker (twice the idle minute).
+    expect(w.link.count("handoff-cancel", B)).toBe(1);
+    expect(w.activeAgain).toBe(1);
+    expect(w.giverRecords.record.state).toBe("active");
+    expect(w.giverRecords.record.handoff).toMatchObject({ step: `${STOPPED_STEP}cancelled`, peer: B });
+    expect(w.giver.view()).toMatchObject({ step: "failed", failure: "cancelled" });
+    expect(w.link.sent.filter((s) => s.frame.t === "handoff-manifest" && s.frame.pass === 2)).toHaveLength(0);
+    expect(w.taker.view()).toMatchObject({ step: "failed", failure: "cancelled" });
+    expect(w.takes).toHaveLength(0);
+  });
+
+  it("lost with the link, and the taker's page reloaded since: the record alone answers the giver's hello with the cancel", async () => {
+    const w = world();
+    const open = await atReady(w, "write");
+    await w.taker.cancel();
+    // The reload loses what the taker held in memory: its record still names the handoff, stopped.
+    await reloadTaker(w);
+    expect(w.takerRecords.record.handoff?.step).toBe("stopped");
+    open();
+    await until(() => w.gateReloads.length === 1);
+    await reloadGiver(w);
+    await until(() => w.giver.view()?.step === "failed", 3_000);
+    expect(w.link.sent.filter((s) => s.from === B && s.frame.t === "handoff-cancel").map((s) => s.frame.why)).toEqual(["cancelled"]);
+    expect(w.activeAgain).toBe(1);
+    expect(w.giverRecords.record.state).toBe("active");
+    expect(w.giver.view()).toMatchObject({ step: "failed", failure: "cancelled" });
+    expect(w.link.sent.filter((s) => s.frame.t === "handoff-manifest" && s.frame.pass === 2)).toHaveLength(0);
+    expect(w.takes).toHaveLength(0);
+  });
+
+  it("the taker answers only a hello for the handoff it gave up, from that giver, while its record holds no release", async () => {
+    const w = world();
+    await atReady(w, "reads");
+    // The taker gives up with the link down; the giver is out of the way (only hand-made hellos reach the taker).
+    w.link.drop();
+    await w.taker.cancel();
+    w.giver.stop();
+    w.link.reconnect();
+    await settle();
+    const id = w.takerRecords.record.handoff?.id;
+    expect(w.takerRecords.record.handoff?.step).toBe("stopped");
+    expect(id).toBeTruthy();
+    const hello = (helloId: string) => handoffHelloFrame({ ...self(), v: 1, e: toBase64Url(randomBytes(32)), id: helloId });
+    const cancels = () => w.link.sent.filter((s) => s.from === B && s.frame.t === "handoff-cancel");
+    // Another handoff's id (a different move), and one with no id: nothing.
+    await w.taker.receive(A, hello(toBase64Url(randomBytes(16))));
+    await w.taker.receive(A, { ...hello(id!), id: undefined } as DeviceFrame);
+    // The same id from a device that is not this handoff's giver: nothing.
+    await w.taker.receive(C, hello(id!));
+    await settle();
+    expect(cancels()).toHaveLength(0);
+    // A record that holds a release (the taker took it): never a cancel.
+    const kept = w.takerRecords.record;
+    w.takerRecords.record = { ...kept, handoff: { ...kept.handoff!, release: { turn: N + 1, to: B, h: D, s: "AAAA" } } };
+    await w.taker.receive(A, hello(id!));
+    await settle();
+    expect(cancels()).toHaveLength(0);
+    w.takerRecords.record = kept;
+    // The handoff it gave up, from its giver: the cancel, with its reason.
+    await w.taker.receive(A, hello(id!));
+    await settle();
+    expect(cancels().map((s) => s.frame.why)).toEqual(["cancelled"]);
+  });
+});
+
+/*
+ * The device clock steps during a move (an NTP step, a clock that ran ahead set right by hand). `Date` is the device
+ * clock; timers and `performance.now()` are the monotonic one, which a step does not move.
+ */
+describe("a move while the device clock steps", () => {
+  const STEPS = [["not at all", 0], ["back 10 minutes", -10 * 60_000], ["back an hour", -60 * 60_000], ["forward an hour", 60 * 60_000]] as const;
+  const fakeClocks = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"], shouldAdvanceTime: true });
+  const stepClock = (by: number) => vi.setSystemTime(Date.now() + by);
+
+  /** B, `taking` under the staged name with the release, as the page that starts after the install finds it. */
+  async function installedTaker(w: World): Promise<void> {
+    const release = { turn: N + 1, to: B, h: toBase64Url(randomBytes(32)), s: toBase64Url(randomBytes(64)) };
+    w.storage.pointer = "ghostly_stage9";
+    w.takerRecords.record = { ...w.takerRecords.record, profile: "ghostly_stage9" };
+    await w.takerRecords.move("taking", { handoff: { role: "taking", step: "installed", id: "x".repeat(22), peer: A, from: N, staging: "ghostly_stage9", old: "ghostly", release, at: Date.now() } });
+  }
+
+  it.each(STEPS)("set %s while a payment goes through at quiesce: the giver gives up after its 30 seconds", async (_, by) => {
+    fakeClocks();
+    const w = world();
+    w.profile.add("f1", bytesOf(5_000));
+    let checks = 0, startedAt = 0;
+    (w.giver as unknown as { ports: GiverPorts }).ports.busy = async (taker) => {
+      w.asked.push(taker);
+      // The pull's own check finds nothing; from quiesce on a payment is going through, and the clock steps at its
+      // second check.
+      if (++checks === 1) return null;
+      if (checks === 2) startedAt = performance.now();
+      if (checks === 3) stepClock(by);
+      return "payment";
+    };
+    await w.taker.pull(PASSWORD);
+    while (w.giver.view()?.step !== "failed" && performance.now() - startedAt < 5 * 60_000) await vi.advanceTimersByTimeAsync(1_000);
+    expect(w.giver.view()).toMatchObject({ step: "failed", failure: "payment" });
+    const waited = performance.now() - startedAt;
+    expect(waited).toBeGreaterThanOrEqual(HANDOFF_TIMINGS.paymentMs);
+    expect(waited).toBeLessThan(HANDOFF_TIMINGS.paymentMs + 3_000);
+    expect(w.quiesced).toHaveLength(0);
+  });
+
+  it.each(STEPS)("set %s while the taker settles: Can't check which device is active comes after its 2 minutes", async (_, by) => {
+    fakeClocks();
+    const w = world();
+    await installedTaker(w);
+    let startedAt = -1;
+    w.takeOutcome = () => {
+      if (startedAt < 0) { startedAt = performance.now(); stepClock(by); }
+      return ({ kind: "wait", read: {} }) as unknown as TurnOutcome;
+    };
+    await reloadTaker(w);
+    expect(startedAt).toBeGreaterThanOrEqual(0);
+    while (w.taker.view()?.failure !== "settle" && performance.now() - startedAt < 10 * 60_000) await vi.advanceTimersByTimeAsync(1_000);
+    expect(w.taker.view()).toMatchObject({ step: "failed", failure: "settle" });
+    const waited = performance.now() - startedAt;
+    expect(waited).toBeGreaterThanOrEqual(HANDOFF_TIMINGS.settleMs - 1_000);
+    expect(waited).toBeLessThan(HANDOFF_TIMINGS.settleMs + 3_000);
+    expect(w.takerRecords.record.state).toBe("taking");
+  });
+
+  it.each(STEPS)("set %s while the link is down in pass 1: both fail as stalled after the same 2 minutes, not at once", async (_, by) => {
+    fakeClocks();
+    const w = world();
+    w.profile.add("big", bytesOf(HANDOFF_PIECE_BYTES * 40));
+    let pieces = 0;
+    w.link.meddle = (from, frame) => {
+      if (frame.t === "handoff-data" && ++pieces === 6) queueMicrotask(() => w.link.drop());
+      return frame;
+    };
+    await w.taker.pull(PASSWORD);
+    await until(() => !w.link.live);
+    stepClock(by);
+    await vi.advanceTimersByTimeAsync(HANDOFF_TIMINGS.stuckMs / 2);
+    await settle();
+    expect([w.taker.view()?.step, w.giver.view()?.step]).not.toContain("failed");
+    await vi.advanceTimersByTimeAsync(HANDOFF_TIMINGS.stuckMs * 3 / 4);
+    await settle();
+    expect([w.taker.view()?.step, w.giver.view()?.step]).toEqual(["failed", "failed"]);
+    expect(w.taker.view()!.failure).toBe("stalled");
+    expect(w.giver.view()!.failure).toBe("stalled");
+    expect(w.giverRecords.record.state).toBe("active");
+  });
+
+  it.each(STEPS)("set %s: progress keeps coming on both sides, at most every 250 ms", async (_, by) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const w = world();
+    const shown = { giver: 0, taker: 0 };
+    const sides = [["giver", w.giver], ["taker", w.taker]] as const;
+    for (const [key, side] of sides) {
+      (side as unknown as { changed(): void }).changed();
+      (side as unknown as { ports: { onChange?: (view: unknown) => void } }).ports.onChange = () => { shown[key] += 1; };
+    }
+    const progress = () => { for (const [, side] of sides) (side as unknown as { changedSoon(): void }).changedSoon(); };
+    stepClock(by);
+    for (let i = 0; i < 20; i++) { stepClock(300); progress(); }
+    expect(shown).toEqual({ giver: 20, taker: 20 });
+    // Still spaced after the step.
+    stepClock(100);
+    progress();
+    expect(shown).toEqual({ giver: 20, taker: 20 });
+  });
+
+  it.each(STEPS)("set %s: the taker says again what it holds when asked, at most every 2 seconds", async (_, by) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const w = world();
+    const taker = w.taker as unknown as { sayAgain(): Promise<void>; sendHave(): Promise<void> };
+    let said = 0;
+    taker.sendHave = async () => { said += 1; };
+    await taker.sayAgain();
+    stepClock(2_000);
+    stepClock(by);
+    await taker.sayAgain();
+    expect(said).toBe(2);
+    await taker.sayAgain();
+    stepClock(1_000);
+    await taker.sayAgain();
+    expect(said).toBe(2);
+    stepClock(1_000);
+    await taker.sayAgain();
+    expect(said).toBe(3);
   });
 });

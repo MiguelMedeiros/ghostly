@@ -1,4 +1,5 @@
 import type { StoredMessage } from "../shared/types";
+import { NotSent } from "./notSent";
 
 /**
  * `queued`: sent at least once, not confirmed, and sent again by itself — under the same id — as soon as
@@ -42,7 +43,10 @@ export type ResendPolicy = typeof RESEND_POLICY;
 export interface Resender {
   /** The chat can carry this message now: a live link, or the DHT text path with nothing else awaiting its receipt. */
   ready(message: StoredMessage): boolean;
-  /** The path it would take now, recorded on the row so the receipt timeout and the bubble match it. */
+  /**
+   * The path it would take now, recorded on the row so the receipt timeout and the bubble match it. It depends on the
+   * chat, and on the message only through the path it has (`via`): a look asks once per path (`Outbox.mayGoAgain`).
+   */
   via?(message: StoredMessage): StoredMessage["via"];
   /** The contact is away and store-and-forward can take it: hands it over and says so. */
   divert?(message: StoredMessage): Promise<boolean>;
@@ -60,24 +64,44 @@ export interface Resender {
   sendFile?(message: StoredMessage, cancelled: () => boolean): Promise<void>;
 }
 
-/**
- * What a send hands back when the message did not leave this device: every relay refused it or was not asked, and it
- * was not out before (`PublishFailedError`). Nothing about it is unconfirmed: a message that had not gone before waits
- * again (`waiting`, so it can be cancelled), and the ones written after it wait behind it (`NotSent.REASON`).
- */
-export class NotSent {
-  /** What a message that waits again says, in its details. */
-  static readonly REASON = "No relay took it, so it has not left this device. It is sent by itself once one does.";
-  /** `error`: what the send said, kept as it was for a message queued already. */
-  constructor(readonly error: string) {}
-}
+export { NotSent };
 
 /** How long one turn of an outbox may hold the next one back: a send that never returns must not stop the chat. */
 const TURN_MS = 30_000;
 /** The newest messages deleted here an outbox keeps from going (`Outbox.cancel`); their rows are long gone by the oldest. */
 const KEPT_CANCELLED = 1_000;
+/**
+ * How far past a whole window ahead a stored deadline may be before it counts as set by a clock that went back since
+ * (`Outbox.pastDeadline`): the wall clock and the monotonic one drift apart a little in a session.
+ */
+const DEADLINE_SKEW_MS = 60_000;
+/** The longest delay a timer keeps: past it (about 24.8 days) `setTimeout` fires at once, in Node and in browsers. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+/**
+ * A clock in ms that keeps counting while the machine is suspended, where the platform has one apart from the wall
+ * clock: Linux's boot time (`os.uptime()` reads `CLOCK_BOOTTIME`) for Node on Linux. Node's monotonic clock there
+ * (`CLOCK_MONOTONIC`, what `performance.now()` reads) stands still in a suspend, so a session that slept and a wall
+ * clock set forward looked the same to `Outbox.clock`. On macOS Node's monotonic clock counts sleep already, and a
+ * browser or Android's WebView has no such clock: none there (`Outbox.clock` counts the time it ran).
+ */
+export function bootClock(): (() => number) | undefined {
+  const host = (globalThis as { process?: { platform?: string; getBuiltinModule?: (id: string) => unknown } }).process;
+  if (host?.platform !== "linux" || typeof host.getBuiltinModule !== "function") return undefined;
+  const os = host.getBuiltinModule("node:os") as { uptime?: () => number } | undefined;
+  const uptime = os?.uptime;
+  if (typeof uptime !== "function") return undefined;
+  return () => uptime() * 1000;
+}
+
 /** The most rows a new message's look reads one by one (`Outbox.look`), where the store cannot read them in one go. */
 const KNOWN_ROWS = 16;
+/**
+ * How many steps may run one after the other before the event loop gets a turn of its own (`Outbox.breathe`): a step is
+ * a turn begun with more asked for behind it, or a message handed to the link. A store that answers in a microtask (the
+ * CLI's SQLite) ran a bot's burst of texts, and the look that sent a few hundred of them once the contact had room, as
+ * one chain: a call on the same daemon went silent for its length, and so did the receipts and the other chats.
+ */
+const STEPS_PER_BREATH = 16;
 
 /**
  * A text of mine, not handed to store-and-forward, and still to go: queued, or waiting for the chat to carry it. (A
@@ -107,8 +131,18 @@ const oldestFirst = (a: StoredMessage, b: StoredMessage) => a.timestamp - b.time
 export class Outbox {
   /** Sent, awaiting a receipt. */
   private receipts = new Map<string, ReturnType<typeof setTimeout>>();
-  /** Queued: when it is looked at again, how far along the backoff, since when. */
-  private waiting = new Map<string, { timer?: ReturnType<typeof setTimeout>; at: number; step: number; since: number }>();
+  /**
+   * Queued: when it is looked at again, how far along the backoff, since when. `at` and `since` are on the monotonic
+   * clock (`monotonic`): they live only in this session, and a step of the device clock must not move them. Read by the
+   * wall clock, a clock set back an hour after a text was queued handed it to store-and-forward an hour late, not at
+   * its first check past a minute (`holdAfterMs`). `wallSince`: the same moment by the wall clock (`waitedOut`).
+   */
+  private waiting = new Map<string, { timer?: ReturnType<typeof setTimeout>; at: number; step: number; since: number; wallSince: number }>();
+  /**
+   * Stored deadlines (`resendUntil`) found further ahead than a whole window after the device clock went back, each
+   * with the deadline it is held to in this session: a window from when it was found so (`pastDeadline`).
+   */
+  private deadlines = new Map<string, { stored: number; until: number }>();
   private attempts = new Map<string, number>();
   private busy = new Set<string>();
   /**
@@ -130,6 +164,9 @@ export class Outbox {
   private reopenedWhileBusy = new Set<string>();
   /** The turns taken so far, one after the other (`turn`). */
   private line: Promise<void> = Promise.resolve();
+  /** Turns asked for that have not begun, and the steps run in a row since the event loop last had a turn (`breathe`). */
+  private asked = 0;
+  private inARow = 0;
   /** A bare look (`flush()`) waiting for its turn and not begun yet: it reads the chat as it is then, so another one asked meanwhile is the same. */
   private lookAhead?: Promise<void>;
   /** How many times the chat reopened, and the count each message last went out under: one sent since is on the new link. */
@@ -144,6 +181,17 @@ export class Outbox {
   private transmits = 0;
   /** Those sends' message ids, each with how many of them name it (a Retry may be asked for while it goes). */
   private onTheirWay = new Map<string, number>();
+  /**
+   * The time each of those was written at (its row's `timestamp`, which never changes), once a look read its row: a new
+   * message's look reads only the ones written before it (`look`). Each text of a bot's burst read every text asked
+   * for after it, about n² rows for n texts.
+   */
+  private stamps = new Map<string, number>();
+  /**
+   * Each message awaiting its receipt as it was handed to `send` (`track`): a look reads one again only when it may
+   * send it again (`mayGoAgain`). Each text of a burst read every text before it still awaiting its receipt.
+   */
+  private sentAs = new Map<string, StoredMessage>();
   /**
    * Rows of mine being stored by someone else (`storing`), and a count moved at each one's start and end: the last
    * look at the chat that found nothing of mine to go that this outbox did not know of was at `seen`.
@@ -165,14 +213,65 @@ export class Outbox {
   private readonly resender: Resender;
   private readonly policy: ResendPolicy;
   private readonly now: () => number;
+  private readonly monotonic: () => number;
+  /** A clock that counts a suspend (`bootClock`), where the platform has one. */
+  private readonly boot?: () => number;
+  /** The wall, monotonic and boot clocks when this outbox began: `clock` counts on from there. */
+  private readonly origin: { wall: number; monotonic: number; boot?: number };
   constructor(private store: OutboxStore,
     private send: (message: StoredMessage) => Promise<string | null | NotSent>,
     private timeoutMs: number | ((message: StoredMessage) => number) = 20_000,
     private pendingUntil?: (message: StoredMessage) => number | undefined,
-    options: { resender?: Resender; policy?: Partial<ResendPolicy>; now?: () => number } = {}) {
+    options: {
+      resender?: Resender; policy?: Partial<ResendPolicy>; now?: () => number; monotonic?: () => number;
+      /** Default `bootClock()`; null: none. */
+      boot?: (() => number) | null;
+    } = {}) {
     this.resender = options.resender ?? { ready: () => true };
     this.policy = { ...RESEND_POLICY, ...options.policy };
     this.now = options.now ?? Date.now;
+    this.monotonic = options.monotonic ?? (() => performance.now());
+    this.boot = options.boot === undefined ? bootClock() : options.boot ?? undefined;
+    this.origin = { wall: this.now(), monotonic: this.monotonic(), boot: this.boot?.() };
+  }
+
+  /**
+   * The time a stored deadline (`resendUntil`, set by the wall clock) is judged by: the wall clock, never ahead of the
+   * time that passed since this session began. A clock set forward 8 days failed every queued text at its next check,
+   * as not confirmed within 7 days, a few seconds after it was written. The time that passed counts a suspend where a
+   * clock says so (`bootClock`): a laptop asleep 9 days fails a text queued before at its first check after the wake,
+   * where it went on a week of the machine awake. Elsewhere it is the time the session ran.
+   */
+  private clock(): number {
+    let passed = this.monotonic() - this.origin.monotonic;
+    if (this.boot && this.origin.boot !== undefined) passed = Math.max(passed, this.boot() - this.origin.boot);
+    return Math.min(this.now(), this.origin.wall + passed);
+  }
+
+  /**
+   * Queued a minute (`holdAfterMs`), so it may be handed to store-and-forward: by the monotonic clock or by the wall
+   * clock, whichever counts more. A clock set back must not delay it (the monotonic clock counts), and a suspend must
+   * not either: on Linux and Android the monotonic clock stands still in one, and a text queued before a night asleep
+   * waited out its minute again after the wake. A clock set forward hands it over at its next check: harmless, a text to
+   * an away contact goes there anyway.
+   */
+  private waitedOut(wait: { since: number; wallSince: number }): boolean {
+    return Math.max(this.monotonic() - wait.since, this.now() - wait.wallSince) >= this.policy.holdAfterMs;
+  }
+
+  /**
+   * Its window to go is over (`resendUntil`, by `clock`). A deadline further ahead than a whole window was set before
+   * the device clock went back: it counts a window from the moment it is found so, as `DhtDelivery` bounds its times,
+   * not for as long as the clock went back. The row keeps what was stored.
+   */
+  private pastDeadline(message: StoredMessage): boolean {
+    const stored = message.resendUntil;
+    if (stored === undefined) return false;
+    const now = this.clock(), held = this.deadlines.get(message.id);
+    let until = held?.stored === stored ? held.until : stored;
+    if (until > now + this.policy.windowMs + DEADLINE_SKEW_MS) until = now + this.policy.windowMs;
+    if (until !== stored) this.deadlines.set(message.id, { stored, until }); else this.deadlines.delete(message.id);
+    return until <= now;
   }
 
   /** `messages`: the chat's history as the caller just read it (a start has), so it is not read a second time. */
@@ -187,8 +286,14 @@ export class Outbox {
       if (message.delivery !== "sending" && message.delivery !== "sent") continue;
       const until = this.pendingUntil?.(message);
       if (until && until > this.now()) {
-        await this.store.update(message.id, "sent");
-        this.track(message.id, until - this.now());
+        // A row already sent as it would be (a start finds them so while the contact is away) is not written again, as
+        // `queue` leaves a queued one: on the engine a write marks the chat's history changed, and the CLI host's start
+        // then read the chat whole.
+        if (message.delivery !== "sent" || message.deliveryError !== undefined) await this.store.update(message.id, "sent");
+        // The deadline was stamped by the clock as it was then. One further ahead than a receipt is ever awaited was set
+        // before the clock went back (an NTP step, a wrong date set right): it counts one window from now, as the DHT
+        // path counts its own copy (`DhtDelivery.clock()`), not for as long as the clock went back.
+        this.track(message.id, Math.min(until - this.now(), this.receiptWindow(message)), message);
       } else if (until !== undefined) await this.expired(message);
       else await this.queue(message, "Not confirmed before the app closed. It is sent again, under the same ID, once your contact is reachable.");
     }
@@ -205,7 +310,10 @@ export class Outbox {
    */
   private turn<T>(run: () => Promise<T>): Promise<T> {
     const before = this.line;
+    this.asked++;
     const result = before.then(async () => {
+      // Others wait behind this one: it is a step of a burst (`breathe`). None: the run of steps is over.
+      if (--this.asked) { const pause = this.breathe(); if (pause) await pause; } else this.inARow = 0;
       // A link that closed since: what was unconfirmed on it is queued again before anything else goes.
       if (this.dropped) { this.dropped = false; await this.requeueUnconfirmed(); }
       this.began = this.closed;
@@ -218,6 +326,16 @@ export class Outbox {
       void result.then(() => {}, () => {}).then(() => { clearTimeout(timer); next(); });
     }));
     return result;
+  }
+
+  /**
+   * Every few steps in a row (`STEPS_PER_BREATH`), the event loop runs before the next one: timers, receipts, the other
+   * chats. Undefined while it need not: nothing is awaited, so a step between two others keeps its place among them.
+   */
+  private breathe(): Promise<void> | undefined {
+    if (++this.inARow < STEPS_PER_BREATH) return undefined;
+    this.inARow = 0;
+    return new Promise<void>(resume => setTimeout(resume, 0));
   }
 
   /** The link has not closed since this turn began: what the turn sends goes on the link the turn looked at. */
@@ -251,8 +369,10 @@ export class Outbox {
 
   /** A new message a turn could not send (the link closed under it, or the ones before it still wait): it waits too. */
   private async waitsItsTurn(message: StoredMessage): Promise<void> {
-    await this.store.update(message.id, "waiting", "Waits for the messages before it to go.", { via: "datalink", resendUntil: message.resendUntil ?? this.now() + this.policy.windowMs });
+    await this.store.update(message.id, "waiting", NotSent.BEHIND, { via: "datalink", resendUntil: message.resendUntil ?? this.now() + this.policy.windowMs });
     this.schedule(message.id);
+    // Behind a text that has not left this device: a look while that one cannot go does not read it (`parkedBehind`).
+    if (this.unsent.size) await this.behindUnsent(message);
   }
 
   /**
@@ -267,7 +387,7 @@ export class Outbox {
     const over = () => {
       this.transmits--;
       const left = this.onTheirWay.get(id)! - 1;
-      if (left) this.onTheirWay.set(id, left); else this.onTheirWay.delete(id);
+      if (left) this.onTheirWay.set(id, left); else { this.onTheirWay.delete(id); this.stamps.delete(id); }
     };
     const go = () => this.turn(async () => {
       try { await this.transmitTurn(id, manual); } finally { over(); }
@@ -307,34 +427,79 @@ export class Outbox {
    * A text sent before the last one's receipt came, or while one waits for an away contact, read the chat's whole
    * history on the page's thread (20,000 rows per send at 20,000 messages), and so did each of the texts a bot asked
    * for at the same time. Read one by one, past `KNOWN_ROWS` the history costs less; read in one go (`getMany`), they
-   * are never more than the history.
+   * are never more than the history. Of those awaiting a receipt it reads only the ones it may send again
+   * (`mayGoAgain`), and a new message's look (`written`) only the sends on their way written before it (`stamps`).
    */
-  private async look(id?: string): Promise<StoredMessage[]> {
+  private async look(id?: string, { written, opened }: { written?: boolean; opened?: number } = {}): Promise<StoredMessage[]> {
     if (!this.store.get || !this.known) return this.store.read();
     const { skip, parked } = await this.parkedBehind();
     const waiting = [...this.waiting.keys()].filter(known => known === id || !skip.has(known) || this.receipts.has(known) || this.onTheirWay.has(known));
-    if (!this.store.getMany && waiting.length + this.receipts.size + this.onTheirWay.size > KNOWN_ROWS) return this.store.read();
+    // Awaiting a receipt, it is taken up only to go again: on a link opened since it went, or a path other than its own.
+    const paths = new Map<StoredMessage["via"], boolean>();
+    const awaiting = [...this.receipts.keys()].filter(known => opened !== undefined || this.mayGoAgain(known, paths));
+    // `written`: a new message's look, which takes up only what was written before it of the sends on their way. One
+    // whose time is not known yet is read (and its time kept); if the new message's own time is not known either,
+    // those known to be on their way are read once it is.
+    const own = written && id !== undefined ? this.stamps.get(id) : undefined, ways: string[] = [], later: string[] = [];
+    for (const way of this.onTheirWay.keys()) {
+      const at = written ? this.stamps.get(way) : undefined;
+      if (at === undefined || (own !== undefined && at <= own)) ways.push(way);
+      else if (own === undefined) later.push(way);
+    }
+    const ids = new Set([...(id === undefined ? [] : [id]), ...waiting, ...awaiting, ...ways]);
+    if (!this.store.getMany && ids.size + later.length > KNOWN_ROWS) return this.learn(await this.store.read());
     // Those it holds back stay where they are in this turn whatever the chat does meanwhile, so the ones behind them do too.
     if (waiting.length < this.waiting.size) for (const unsent of parked) this.parked.add(unsent);
-    const ids = new Set([...(id === undefined ? [] : [id]), ...waiting, ...this.receipts.keys(), ...this.onTheirWay.keys()]);
-    const rows = this.store.getMany ? await this.store.getMany([...ids]) : await Promise.all([...ids].map(known => this.store.get!(known)));
-    return rows.filter((row): row is StoredMessage => !!row);
+    const rows = await this.rows([...ids]);
+    if (later.length) {
+      const at = id === undefined ? undefined : this.stamps.get(id);
+      rows.push(...await this.rows(later.filter(way => at === undefined || !(this.stamps.get(way)! > at))));
+    }
+    return rows;
+  }
+
+  /** These rows of mine, by id, where there are. */
+  private async rows(ids: string[]): Promise<StoredMessage[]> {
+    if (!ids.length) return [];
+    const rows = this.store.getMany ? await this.store.getMany(ids) : await Promise.all(ids.map(known => this.store.get!(known)));
+    return this.learn(rows.filter((row): row is StoredMessage => !!row));
+  }
+
+  /** The time of each send on its way among these rows is kept (`stamps`). */
+  private learn(rows: StoredMessage[]): StoredMessage[] {
+    for (const row of rows) if (this.onTheirWay.has(row.id)) this.stamps.set(row.id, row.timestamp);
+    return rows;
   }
 
   /**
-   * The texts no relay took that cannot go in this turn: each waits for its own check to be published again (`attempt`),
-   * and is still to go, within its window. What waits behind one of them (`behind`) cannot go in this turn either.
+   * A message awaiting its receipt that a look with no new link may send again (`due`): the chat's path now is not the
+   * one it took. One not handed over by this outbox (no `sentAs`) is read whatever. `paths`: the answer for each path
+   * a message took, asked once per look (`Resender.via` depends on the chat and on that path alone).
+   */
+  private mayGoAgain(id: string, paths: Map<StoredMessage["via"], boolean>): boolean {
+    const sent = this.sentAs.get(id);
+    if (!sent) return true;
+    if (!this.resender.via) return false;
+    let other = paths.get(sent.via);
+    if (other === undefined) paths.set(sent.via, other = this.resender.via(sent) !== sent.via);
+    return other;
+  }
+
+  /**
+   * The texts no relay took, or that the chat cannot carry now (the contact's windows are full), that cannot go in this
+   * turn: each waits for its own check to be published again (`attempt`), or for the look made when the chat can carry
+   * it, and is still to go, within its window. What waits behind one of them (`behind`) cannot go in this turn either.
    */
   private async parkedBehind(): Promise<{ skip: Set<string>; parked: string[] }> {
     const skip = new Set<string>(), parked: string[] = [];
-    if (!this.behind.size || !this.resender.via) return { skip, parked };
+    if (!this.behind.size) return { skip, parked };
     let from = Infinity;
     for (const [id, timestamp] of this.unsent) {
       if (!this.waiting.get(id)?.timer || this.busy.has(id)) continue;
       const row = this.stillUnsent.get(id) ?? await this.one(id);
       if (!row || !toGo(row)) continue;
       this.stillUnsent.set(id, row);
-      if ((row.resendUntil ?? Infinity) <= this.now() || this.resender.via(row) !== "pkarr") continue;
+      if (this.pastDeadline(row) || (this.resender.via?.(row) !== "pkarr" && this.resender.ready(row))) continue;
       parked.push(id);
       from = Math.min(from, timestamp);
     }
@@ -349,11 +514,11 @@ export class Outbox {
    * receipt and nothing waiting read the chat's whole history for nothing, twice (the link says it is open in two
    * ways): 600 ms of a daemon's time per reconnect at 10,000 messages (agents#2468).
    */
-  private async held(): Promise<StoredMessage[]> {
+  private async held(id?: string, opened?: number): Promise<StoredMessage[]> {
     this.looks++;
     const at = this.writes ? undefined : this.stamp;
     try {
-      const messages = await this.look();
+      const messages = await this.look(id, { opened });
       if (at !== undefined && !messages.some(m => this.unknown(m))) this.seen = at;
       return messages;
     } finally { this.looked++; }
@@ -372,7 +537,7 @@ export class Outbox {
     // A look that began with no write of someone else's on its way, and found nothing of mine this outbox does not
     // know of: until the next such write, it says so for every send that comes alone.
     const at = this.writes ? undefined : this.stamp;
-    const messages = await this.look(id), message = messages.find(m => m.id === id);
+    const messages = await this.look(id, { written: true }), message = messages.find(m => m.id === id);
     if (at !== undefined && !messages.some(m => this.unknown(m, id))) this.seen = at;
     // Nothing before it waits: it goes as it was read, with no second look at the store.
     const before = message?.delivery === "sending" ? this.before(messages, message) : [];
@@ -411,8 +576,15 @@ export class Outbox {
 
   /** A waiting file is said on the link, after the older messages passed by that can go now. False: the link cannot carry it. */
   private async fileGoes(message: StoredMessage, passed?: StoredMessage[]): Promise<boolean> {
-    // Not yet: it is looked at again as a queued text is, so a file alone in the chat does not wait for the next link.
-    if (!this.resender.ready(message)) { if (!this.waiting.get(message.id)?.timer) this.schedule(message.id); return false; }
+    if (!this.resender.ready(message)) {
+      // Its offer is on the DHT floor already, or cannot go there: only the live link takes it, and the link's opening
+      // looks (`flush({ reopened })`). It is held with no check of its own: each one read the chat's whole history every
+      // five minutes for as long as the contact was away, and could not send it (60 reads an hour for 10 such files).
+      if (message.fileOnFloor) { this.holdUnchecked(message.id); return false; }
+      // Not yet: it is looked at again as a queued text is, so a file alone in the chat does not wait for the next link.
+      if (!this.waiting.get(message.id)?.timer) this.schedule(message.id);
+      return false;
+    }
     if (passed) await this.catchUp(passed);
     // The link closed under this look: it stays where it is, and keeps a check of its own (the one that brought it
     // here cleared its timer as it fired), so a link that comes back without a look at the chat does not leave it behind.
@@ -463,7 +635,7 @@ export class Outbox {
   private async transmitNow(id: string, { manual = false }: { manual?: boolean } = {}, read?: StoredMessage): Promise<void> {
     if (this.stopped || this.busy.has(id) || this.receipts.has(id) || this.cancelled.has(id)) return;
     this.busy.add(id);
-    let again: boolean;
+    let again: boolean, went = false;
     try {
       let message = read ?? await this.one(id);
       if (!message?.wireId || !message.delivery || message.delivery === "delivered") return;
@@ -486,17 +658,17 @@ export class Outbox {
       // Deleted here while it was marked: the last moment it can still be kept from going (`cancel`).
       if (this.cancelled.has(id)) return this.forget(id);
       // Install before send: a fast receipt must be able to cancel it.
-      this.track(id, typeof this.timeoutMs === "number" ? this.timeoutMs : this.timeoutMs(message));
+      this.track(id, typeof this.timeoutMs === "number" ? this.timeoutMs : this.timeoutMs(message), message);
       this.sentUnder.set(id, this.opened);
       this.handed.set(id, wasWaiting);
       let error: string | null | NotSent;
-      try { error = await this.send(message); } finally { this.handed.delete(id); }
+      try { error = await this.send(message); } finally { this.handed.delete(id); went = true; }
       // Deleted here while it went: its row is gone, or about to be, and nothing of it is written or retried.
       if (this.cancelled.has(id)) { this.clear(id); return this.forget(id); }
       if (!(error instanceof NotSent)) this.unsent.delete(id);
       if (error instanceof NotSent && unsentBefore) {
         this.clear(id);
-        await this.notSent(id);
+        await this.notSent(id, error.reason);
       } else if (error) {
         this.clear(id);
         await this.requeue(id, error instanceof NotSent ? error.error : error);
@@ -512,6 +684,8 @@ export class Outbox {
       const message = await this.one(id);
       if (message) await this.again(message);
     }
+    // Handed to the link: a step of a run of sends, as a look sends what waited for the contact (`breathe`).
+    if (went) { const pause = this.breathe(); if (pause) await pause; }
   }
 
   /**
@@ -564,7 +738,7 @@ export class Outbox {
       // A send still on its way goes again in this look, in its place: the look waits its turn behind it. One that
       // outlived its turn (`TURN_MS`) is not `sent` yet and this look passes it by: it goes again once it returns.
       if (reopened) for (const id of this.busy) this.reopenedWhileBusy.add(id);
-      await this.inOrder(this.due(await this.held(), opened));
+      await this.inOrder(this.due(await this.held(undefined, opened), opened));
     });
     if (reopened) return look;
     this.lookAhead = look;
@@ -587,9 +761,12 @@ export class Outbox {
     // (delivered, failed or handed over meanwhile) has nothing to check: a timer that fired during the look a contact
     // back to n queued texts began read the chat's whole history for each text that look had delivered.
     if (!this.waiting.has(id) || this.waiting.get(id)?.timer || this.receipts.has(id)) return;
-    const messages = await this.store.read(), message = messages.find(m => m.id === id);
+    // The rows this outbox holds, by id, where it knows them all (`held`): a text waiting for an away contact read the
+    // chat's whole history at each check and could not send it, 36 reads an hour for three texts (720,000 rows at
+    // 20,000 messages) for as long as the contact stayed away.
+    const messages = await this.held(id), message = messages.find(m => m.id === id);
     if (!message || !(toGo(message) || this.file(message))) { await this.attempt(id); return; }
-    const soon = this.now() + this.policy.backoffMs[0], taken: string[] = [];
+    const soon = this.monotonic() + this.policy.backoffMs[0], taken: string[] = [];
     let until = message.timestamp;
     for (const m of messages) {
       const wait = this.waiting.get(m.id);
@@ -614,8 +791,8 @@ export class Outbox {
   private waitsOn(message: StoredMessage): boolean {
     const wait = this.waiting.get(message.id);
     return !!wait && (message.delivery === "queued" || message.delivery === "waiting") && message.via !== "hold"
-      && (message.resendUntil ?? Infinity) > this.now() && !this.resender.ready(message)
-      && !(this.resender.divert && this.now() - wait.since >= this.policy.holdAfterMs);
+      && !this.pastDeadline(message) && !this.resender.ready(message)
+      && !(this.resender.divert && this.waitedOut(wait));
   }
 
   /**
@@ -647,9 +824,15 @@ export class Outbox {
   private async requeueUnconfirmed(): Promise<void> {
     // Nothing awaits a receipt: the chat's history is not read (a stop reads none for a chat that sent nothing).
     if (!this.receipts.size) return;
-    const messages = await this.store.read();
+    // Those rows by id: every stop and every closed link with a text still unconfirmed read the chat's whole history
+    // for them (0.8 s at 100,000 messages on the CLI's store, at the end of each one-shot `send`).
+    const asked = [...this.receipts.keys()];
+    const rows = this.store.getMany ? await this.store.getMany(asked)
+      : this.store.get && asked.length <= KNOWN_ROWS ? await Promise.all(asked.map(known => this.store.get!(known)))
+      : await this.store.read().then(messages => asked.map(known => messages.find(m => m.id === known)));
+    const read = new Map(asked.map((known, i) => [known, rows[i]]));
     for (const id of [...this.receipts.keys()]) {
-      if (messages.find(m => m.id === id)?.via === "pkarr") {
+      if ((read.has(id) ? read.get(id) : await this.one(id))?.via === "pkarr") {
         if (this.stopped) this.clear(id);
         continue;
       }
@@ -680,13 +863,13 @@ export class Outbox {
     // The chat can carry it but an older text has not left this device: it waits behind that one as read, where it
     // was read again, sent to `transmitNow`, read there again with the unsent one, for each text waiting at each look.
     if (read?.wireId && this.unsent.size && !this.unsent.has(id) && !this.receipts.has(id) && (read.delivery === "queued" || read.delivery === "waiting")
-      && read.via !== "hold" && (read.resendUntil ?? Infinity) > this.now() && this.resender.ready(read)) {
+      && read.via !== "hold" && !this.pastDeadline(read) && this.resender.ready(read)) {
       if (passed) await this.catchUp(passed);
       if (!this.busy.has(id) && await this.behindUnsent(read)) { await this.waitBehind(read); return true; }
     }
     const message = await this.one(id);
     if (!message || (message.delivery !== "queued" && message.delivery !== "waiting") || message.via === "hold") { this.forget(id); return true; }
-    if ((message.resendUntil ?? Infinity) <= this.now()) {
+    if (this.pastDeadline(message)) {
       if (message.delivery === "waiting") { this.forget(id); await this.store.update(id, "failed", `Your contact was not reachable within ${days(this.policy.windowMs)}. It was not sent; Retry sends it.`); }
       else await this.fail(id, `Not confirmed within ${days(this.policy.windowMs)}.`);
       return true;
@@ -700,7 +883,7 @@ export class Outbox {
     // The look in progress left the ones behind it unread (`parkedBehind`): it waits for its check even if the chat changed meanwhile.
     if (this.parked.has(id)) { if (!wait?.timer) this.schedule(id); return false; }
     if (this.resender.ready(message)) { if (passed) await this.catchUp(passed); await this.transmitNow(id); return true; }
-    if (this.resender.divert && wait && this.now() - wait.since >= this.policy.holdAfterMs && await this.resender.divert(message)) { this.forget(id); return true; }
+    if (this.resender.divert && wait && this.waitedOut(wait) && await this.resender.divert(message)) { this.forget(id); return true; }
     // A flush between two checks leaves the backoff where it was.
     if (!wait?.timer) this.schedule(id);
     return false;
@@ -710,13 +893,13 @@ export class Outbox {
    * A send that did not leave this device, of a message that had not gone before: it waits again, as it did, and counts
    * no attempt. It keeps the path a new message's turn gives it (`waitsItsTurn`): it goes the way the chat can carry it.
    */
-  private async notSent(id: string): Promise<void> {
+  private async notSent(id: string, reason: string): Promise<void> {
     const left = (this.attempts.get(id) ?? 1) - 1;
     if (left > 0) this.attempts.set(id, left); else this.attempts.delete(id);
     const message = await this.one(id);
     if (!message || message.delivery === "delivered") return;
     this.unsent.set(id, message.timestamp);
-    await this.store.update(id, "waiting", NotSent.REASON, { via: "datalink", resendUntil: message.resendUntil ?? this.now() + this.policy.windowMs });
+    await this.store.update(id, "waiting", reason, { via: "datalink", resendUntil: message.resendUntil ?? this.now() + this.policy.windowMs });
     if (!this.stopped) this.schedule(id);
   }
 
@@ -750,9 +933,9 @@ export class Outbox {
   }
 
   private async queue(message: StoredMessage, reason: string): Promise<void> {
-    const now = this.now(), until = message.resendUntil ?? now + this.policy.windowMs;
+    const until = message.resendUntil ?? this.now() + this.policy.windowMs;
     const sent = this.attempts.get(message.id) ?? 0;
-    if (until <= now) return this.fail(message.id, `${reason} Not confirmed within ${days(this.policy.windowMs)}.`);
+    if (this.pastDeadline({ ...message, resendUntil: until })) return this.fail(message.id, `${reason} Not confirmed within ${days(this.policy.windowMs)}.`);
     if (sent >= this.policy.maxAttempts) return this.fail(message.id, `${reason} Sent ${sent} times without a receipt.`);
     // A row already queued as it would be (a start finds them so) is not written again: on the engine a write marks
     // the chat's history changed, and the CLI host's start then read each such chat whole.
@@ -775,12 +958,20 @@ export class Outbox {
 
   private schedule(id: string): void {
     if (this.cancelled.has(id)) return;
-    const wait = this.waiting.get(id) ?? { step: 0, since: this.now(), at: 0 };
+    const wait = this.waiting.get(id) ?? { step: 0, since: this.monotonic(), wallSince: this.now(), at: 0 };
     if (wait.timer) clearTimeout(wait.timer);
     const delay = this.policy.backoffMs[Math.min(wait.step, this.policy.backoffMs.length - 1)];
-    wait.at = this.now() + delay;
+    wait.at = this.monotonic() + delay;
     wait.timer = setTimeout(() => { wait.timer = undefined; wait.step++; void this.turn(() => this.check(id)).catch(() => {}); }, delay);
     this.waiting.set(id, wait);
+  }
+
+  /** Held, so a look reads its row by id (`look`), with no timer: nothing but a look at the chat sends it. */
+  private holdUnchecked(id: string): void {
+    if (this.cancelled.has(id)) return;
+    const wait = this.waiting.get(id);
+    if (wait?.timer) { clearTimeout(wait.timer); wait.timer = undefined; }
+    if (!wait) this.waiting.set(id, { step: 0, since: this.monotonic(), wallSince: this.now(), at: 0 });
   }
 
   private forget(id: string): void {
@@ -789,11 +980,18 @@ export class Outbox {
     const wait = this.waiting.get(id);
     if (wait?.timer) clearTimeout(wait.timer);
     this.waiting.delete(id);
+    this.deadlines.delete(id);
     this.attempts.delete(id);
     this.sentUnder.delete(id);
   }
 
-  private track(id: string, duration: number): void {
+  /** How long a receipt is awaited for this message when it goes now. */
+  private receiptWindow(message: StoredMessage): number {
+    return typeof this.timeoutMs === "number" ? this.timeoutMs : this.timeoutMs(message);
+  }
+
+  /** `sent`: the message as it went (`sentAs`). */
+  private track(id: string, duration: number, sent: StoredMessage): void {
     this.clear(id);
     const timer = setTimeout(() => {
       // In a turn, and awaiting its receipt until then: a look in progress sends it again in its place, where it
@@ -801,14 +999,16 @@ export class Outbox {
       void this.turn(async () => {
         if (this.receipts.get(id) !== timer) return;
         this.receipts.delete(id);
+        this.sentAs.delete(id);
         const message = await this.one(id);
         if (message?.via === "pkarr") await this.expired(message);
         else await this.requeue(id, "No receipt received yet.");
       }).catch(() => {});
-    }, duration);
+    }, Math.min(Math.max(duration, 0), MAX_TIMER_MS));
     this.receipts.set(id, timer);
+    this.sentAs.set(id, sent);
   }
-  private clear(id: string): void { const timer = this.receipts.get(id); if (timer) clearTimeout(timer); this.receipts.delete(id); }
+  private clear(id: string): void { const timer = this.receipts.get(id); if (timer) clearTimeout(timer); this.receipts.delete(id); this.sentAs.delete(id); }
 }
 
 const days = (ms: number) => { const d = Math.round(ms / 86_400_000); return d >= 1 ? `${d} day${d === 1 ? "" : "s"}` : `${Math.round(ms / 60_000)} minutes`; };

@@ -1,7 +1,8 @@
 import type { BunkerPointer, BunkerSigner } from 'nostr-tools/nip46';
-import type { SimplePool } from 'nostr-tools/pool';
-import { generateSecretKey } from 'nostr-tools/pure';
+import type { AbstractSimplePool } from 'nostr-tools/pool';
+import { generateSecretKey, verifyEvent } from 'nostr-tools/pure';
 import type { NostrProofEvent } from '@ghostly/core';
+import { SignerTimeout } from './contract';
 
 export interface NostrSigner {
   getPublicKey(): Promise<string>;
@@ -27,37 +28,69 @@ export function parseProofBunker(input: string): BunkerPointer {
   return { pubkey: uri.hostname, relays, secret: uri.searchParams.get('secret') };
 }
 /**
+ * The WebSocket a bunker's relays are opened with, closed at most once. Node's WebSocket fires `error` again from a
+ * `close()` made while it still connects, and nostr-tools' relay closes from its `error` handler: a relay that refuses
+ * the connection recursed to "Maximum call stack size exceeded", thrown out of the event as an uncaught exception.
+ * A browser's WebSocket closes as before.
+ */
+let onceClosing: typeof WebSocket | undefined;
+function closingOnce(): typeof WebSocket {
+  return onceClosing ??= class extends WebSocket {
+    #closing = false;
+    override close(...args: Parameters<WebSocket['close']>): void {
+      if (this.#closing) return;
+      this.#closing = true;
+      super.close(...args);
+    }
+  };
+}
+/**
  * Runs `work` with the person's Nostr signer: the page's NIP-07 extension, or a NIP-46 bunker. `permissions`
  * is what the bunker is asked for (NIP-46 `connect`): the identity proof's `sign_event:30078` by default;
- * the social layer asks for the kinds it publishes.
+ * the social layer asks for the kinds it publishes. `timeoutMs`: how long the person has to approve, 2 minutes by default
+ * (the CLI waits its --timeout).
  */
-export async function withNostrSigner<T>(options: { bunker?: string; signal: AbortSignal; onAuth(url: string): void; permissions?: string; appName?: string }, work: (signer: NostrSigner) => Promise<T>): Promise<T> {
+export async function withNostrSigner<T>(options: { bunker?: string; signal: AbortSignal; onAuth(url: string): void; permissions?: string; appName?: string; timeoutMs?: number }, work: (signer: NostrSigner) => Promise<T>): Promise<T> {
   options.signal.throwIfAborted();
   let signer: BunkerSigner | undefined;
-  let pool: SimplePool | undefined;
+  let pool: AbstractSimplePool | undefined;
   let clientKey: Uint8Array | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let abort: (() => void) | undefined;
   let closed = false;
-  const guard: NostrSigner = {
-    getPublicKey: async () => { if (closed) throw new Error('Signer request cancelled'); const key = await active!.getPublicKey(); if (closed) throw new Error('Signer request cancelled'); return key; },
-    signEvent: async event => { if (closed) throw new Error('Signer request cancelled'); const signed = await active!.signEvent(event); if (closed) throw new Error('Signer request cancelled'); return signed; },
-  };
   let active: NostrSigner | undefined;
   try {
     const timeout = new Promise<never>((_, reject) => {
       abort = () => { closed = true; reject(new Error('Signing cancelled')); };
       options.signal.addEventListener('abort', abort, { once: true });
-      timer = setTimeout(() => { closed = true; reject(new Error('Signer timed out. Your Ghostly identity is unchanged.')); }, 120_000);
+      timer = setTimeout(() => { closed = true; reject(new SignerTimeout('Signer timed out. Your Ghostly identity is unchanged.')); }, options.timeoutMs ?? 120_000);
     });
-    const action = async () => {
+    // Ending once no signer step waits on it: nothing more to cut short.
+    timeout.catch(() => {});
+    /**
+     * Only the signer's own steps (connecting, its key, a signature) are ended by the two minutes or the cancel. What
+     * `work` does with an answer, such as the engine checking and saving the proof (a NIP-05 lookup takes up to 30 s),
+     * runs to its end: cut short, the person read "unchanged" of a proof that was saved (agents#6035).
+     */
+    const step = async <R>(asked: () => Promise<R>): Promise<R> => {
+      if (closed) throw new Error('Signer request cancelled');
+      return Promise.race([asked(), timeout]);
+    };
+    const guard: NostrSigner = {
+      getPublicKey: () => step(() => active!.getPublicKey()),
+      signEvent: event => step(() => active!.signEvent(event)),
+    };
+    const connect = async () => {
       if (options.bunker) {
         const bp = parseProofBunker(options.bunker);
         // Loaded here, not with the app: the NIP-46 signer and its relay pool are only for a bunker.
-        const [{ BunkerSigner }, { SimplePool }] = await Promise.all([import('nostr-tools/nip46'), import('nostr-tools/pool')]);
+        const [{ BunkerSigner }, { AbstractSimplePool }] = await Promise.all([import('nostr-tools/nip46'), import('nostr-tools/pool')]);
         if (closed) throw new Error('Signer request cancelled');
-        pool = new SimplePool(); clientKey = generateSecretKey();
-        signer = BunkerSigner.fromBunker(clientKey, bp, { pool, skipSwitchRelays: true, onauth: url => {
+        // SimplePool's own settings, with the WebSocket closed once (above).
+        pool = new AbstractSimplePool({ verifyEvent, websocketImplementation: closingOnce(), maxWaitForConnection: 3_000 }); clientKey = generateSecretKey();
+        // No timeout of nostr-tools' own (30 s since 2.26, 5 minutes once the signer sends an approval page): the person
+        // approves on their phone or that page, within the wait above (the CLI's --timeout, up to an hour).
+        signer = BunkerSigner.fromBunker(clientKey, bp, { pool, skipSwitchRelays: true, timeout: 0, authTimeout: 0, onauth: url => {
           try { const u = new URL(url); if (!closed && u.protocol === 'https:' && !u.username && !u.password) options.onAuth(u.href); } catch { /* Invalid signer URL: never navigate. */ }
         } });
         await signer.sendRequest('connect', [bp.pubkey, bp.secret ?? '', options.permissions ?? 'sign_event:30078', JSON.stringify({ name: options.appName ?? 'Ghostly — optional conversation proof' })]);
@@ -66,10 +99,10 @@ export async function withNostrSigner<T>(options: { bunker?: string; signal: Abo
         active = extensionSigner();
         if (!active) throw new Error('No NIP-07 signer in this window. Use a bunker connection from your Nostr signer.');
       }
-      if (closed) throw new Error('Signer request cancelled');
-      return work(guard);
     };
-    return await Promise.race([action(), timeout]);
+    await Promise.race([connect(), timeout]);
+    if (closed) throw new Error('Signer request cancelled');
+    return await work(guard);
   } finally {
     closed = true;
     if (timer) clearTimeout(timer);

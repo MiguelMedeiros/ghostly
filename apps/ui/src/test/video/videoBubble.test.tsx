@@ -162,6 +162,40 @@ describe("a video in the chat", () => {
     vi.unstubAllGlobals();
   });
 
+  it("with no poster from its sender, one scrolled past before its turn to have one made reads nothing; back on screen, it gets one", async () => {
+    const seen: ((entries: { isIntersecting: boolean }[]) => void)[] = [];
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(callback: (entries: { isIntersecting: boolean }[]) => void) { seen.push(callback); }
+      observe() {}
+      disconnect() {}
+    });
+    // The first one's read is held until the others have left the screen.
+    const reads: string[] = [];
+    let first: (blob: Blob | null) => void = () => {};
+    getFile.mockImplementation((id: string) => {
+      reads.push(id);
+      return reads.length === 1 ? new Promise<Blob | null>((resolve) => { first = resolve; }) : Promise.resolve(null);
+    });
+    const files = [1, 2, 3].map(() => video({ video: { duration: 12_000, width: 1280, height: 720 } }));
+    fakeEngine.update({ links: [linkView({ id: "chat1" })], transfers: {} });
+    renderApp(<div data-message-list>{files.map((file) => <VideoBubble key={file.id} file={file} sender="peer" peerName="Ana" />)}</div>);
+    act(() => { for (const callback of seen) callback([{ isIntersecting: true }]); });
+    await flush();
+    expect(reads).toEqual([files[0]!.id]);
+    // Flung past: the second and third leave the screen while the first is still being read.
+    act(() => { seen[1]!([{ isIntersecting: false }]); seen[2]!([{ isIntersecting: false }]); });
+    first(null);
+    await flush();
+    await flush();
+    expect(reads).toEqual([files[0]!.id]);
+    // Back on screen, the second one's poster is made after all.
+    act(() => seen[1]!([{ isIntersecting: true }]));
+    await flush();
+    await flush();
+    expect(reads).toEqual([files[0]!.id, files[1]!.id]);
+    vi.unstubAllGlobals();
+  });
+
   it("scrolled out of view it stops and lets go of its bytes; played again, it goes on from there", async () => {
     let seen: ((entries: { isIntersecting: boolean }[]) => void) | null = null;
     vi.stubGlobal("IntersectionObserver", class {
@@ -201,6 +235,13 @@ describe("a video in the chat", () => {
     expect(screen.getByTestId("video-problem")).toHaveTextContent("This device can't play this video (WebM). Download it to watch.");
     fireEvent.click(screen.getByTestId("video-download"));
     await waitFor(() => expect(saveFile).toHaveBeenCalledWith(file.id, "clip.webm"));
+  });
+
+  it("on a phone the Download after \"can't play\" takes taps on 44 × 44 px, not a 16 px word, and the sentence's line stays as it was", () => {
+    canPlay = (type) => (type === "video/webm" ? "" : "maybe");
+    show(video({ name: "clip.webm", mime: "video/webm" }));
+    expect(screen.getByTestId("video-download")).toHaveClass("tap-target");
+    expect(screen.getByTestId("video-download").className).not.toMatch(/min-h/);
   });
 
   it("a .mov is tried where an MP4 plays (Chromium says no to QuickTime, yet plays an H.264 one); with no MP4 either, Download", () => {
@@ -389,7 +430,8 @@ describe("a video in the chat", () => {
     };
     await enter();
     expect(fullscreenWindow).toHaveBeenLastCalledWith(true);
-    expect(screen.getByRole("button", { name: "Exit full screen" })).toHaveAttribute("aria-pressed", "true");
+    // Named for what it does next, never a toggle too: "Exit full screen, pressed" read as left already.
+    expect(screen.getByRole("button", { name: "Exit full screen" })).not.toHaveAttribute("aria-pressed");
     // Escape leaves it, the window with it; the video goes on. The Escape is spent (false: its default prevented), so
     // a notice at the top that also answers Escape stays.
     expect(fireEvent.keyDown(document, { key: "Escape" })).toBe(false);
@@ -453,6 +495,43 @@ describe("a video in the chat", () => {
     fireEvent.keyDown(document, { key: "Escape" });
     expect(frame).not.toHaveAttribute("data-theater");
     expect(z(screen.getByTestId("call-window"))).toBe(50);
+    callView.unmount();
+  });
+
+  // Hung on the page's body at the menus' usual height, the call's Devices menu opened under the video and the call:
+  // its rows out of sight, the keys in it.
+  it("filling the window (Desktop on Linux), the Devices menu of a call over it opens over it too", async () => {
+    fakeEngine.fullscreenWindow = vi.fn(async () => {});
+    const z = (element: Element) => Number(element.className.match(/\bz-\[?(\d+)\]?/)?.[1] ?? 0);
+    const devices = { list: { audioinput: [{ id: "usb", label: "USB mic" }], videoinput: [], audiooutput: [], defaults: {}, named: true },
+      current: { audioinput: "", videoinput: "", audiooutput: "" }, speaker: "", speakers: false, choose: vi.fn(), notice: null,
+      dismiss: vi.fn(), switchBack: vi.fn(), hold: vi.fn() };
+    const call = (pinned: boolean) => (
+      <CallOverlay callState="connected" pinned={pinned} localStream={null} remoteStream={null} isMuted={false} isVideoOff remoteHasVideo={false}
+        callStartedAt={Date.now()} peerName="Ana" onHangUp={vi.fn()} onToggleMute={vi.fn()} onToggleVideo={vi.fn()} devices={devices} />
+    );
+    const callView = renderApp(call(true));
+    show(video());
+    fireEvent.click(screen.getByTestId("video-play"));
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Full screen" }));
+    const frame = screen.getByTestId("video-frame");
+    expect(frame).toHaveAttribute("data-theater", "true");
+    for (const pinned of [true, false]) {
+      callView.rerender(call(pinned));
+      fireEvent.click(screen.getByTestId("call-devices"));
+      const menu = screen.getByTestId("call-devices-menu");
+      expect(z(menu)).toBeGreaterThan(z(frame));
+      expect(z(menu)).toBeGreaterThan(z(screen.getByTestId("call-window")));
+      fireEvent.keyDown(menu, { key: "Escape" });
+      expect(screen.queryByTestId("call-devices-menu")).toBeNull();
+      expect(frame).toHaveAttribute("data-theater", "true");
+    }
+    // Out of full screen, it is a menu like the others again.
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(frame).not.toHaveAttribute("data-theater");
+    fireEvent.click(screen.getByTestId("call-devices"));
+    expect(z(screen.getByTestId("call-devices-menu"))).toBe(50);
     callView.unmount();
   });
 
@@ -576,7 +655,7 @@ describe("a video not here yet", () => {
     const file = video();
     show(file, { state: "transferring", stage: "asking", direction: "in", transferred: 0, size: file.size, room: 12 * 1024 * MB });
     expect(screen.getByTestId("video-accept")).toHaveTextContent("Download 35.0 MB");
-    expect(screen.getByTestId("video-room")).toHaveTextContent("Ana wants to send it · 12.0 GB free");
+    expect(screen.getByTestId("video-room")).toHaveTextContent("Ana wants to send it · 12.0 GB left");
     expect(screen.queryByTestId("video-play")).toBeNull();
     // The poster and length are there before a byte is.
     expect(screen.getByTestId("video-poster")).toBeInTheDocument();
@@ -584,6 +663,16 @@ describe("a video not here yet", () => {
     await waitFor(() => expect(fakeEngine.callsTo("fileAction")).toEqual([{ linkId: "chat1", fileId: file.id, action: "accept" }]));
     fireEvent.click(screen.getByTestId("video-decline"));
     await waitFor(() => expect(last(fakeEngine.callsTo("fileAction"))?.action).toBe("decline"));
+  });
+
+  // Decline was a bare 12 px word: a phone's tap landed on 16 px of height, under a file's 44 px Decline.
+  it("Download and Decline take a thumb's tap on a phone, as a file's do", () => {
+    const file = video();
+    show(file, { state: "transferring", stage: "asking", direction: "in", transferred: 0, size: file.size });
+    expect(screen.getByTestId("video-accept")).toHaveClass("touch:min-h-11");
+    expect(screen.getByTestId("video-decline")).toHaveClass("touch:min-h-11");
+    // Both fit the shortest frame only with no gap between them on a touch screen.
+    expect(screen.getByTestId("video-accept").parentElement).toHaveClass("touch:gap-0");
   });
 
   it("Download keeps its size on one line, inside the frame", () => {
@@ -595,11 +684,12 @@ describe("a video not here yet", () => {
     expect(accept.className).toContain("max-w-[calc(100%-8px)]");
   });
 
-  it("an offer larger than the room here cannot be accepted", () => {
+  it("an offer larger than the room shown says so, and still takes Download: the engine reads the room again", async () => {
     const file = video();
     show(file, { state: "transferring", stage: "asking", direction: "in", transferred: 0, size: file.size, room: 10 * MB });
-    expect(screen.getByTestId("video-accept")).toBeDisabled();
-    expect(screen.getByTestId("video-room")).toHaveTextContent("Not enough space: 10.0 MB free");
+    expect(screen.getByTestId("video-room")).toHaveTextContent("Not enough space: 10.0 MB left");
+    fireEvent.click(screen.getByTestId("video-accept"));
+    await waitFor(() => expect(last(fakeEngine.callsTo("fileAction"))).toEqual({ linkId: "chat1", fileId: file.id, action: "accept" }));
   });
 
   it("while it arrives: the ring with how much is here, the status, and pause/cancel", async () => {

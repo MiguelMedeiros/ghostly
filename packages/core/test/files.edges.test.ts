@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { FileTransfers, type FileInfo, type FileSink } from "../src/files";
+import { FileTransfers, formatFileSize, type FileInfo, type FileSink } from "../src/files";
 import { CHUNK_KIND, LIMITS, decodeChunk, decodeControl, type FileFrame, type FrameChannel } from "../src/frames";
 
-// covers: files.legacy.send, files.size-limit
+// covers: files.legacy.send, files.size-limit, files.size-label
 
 afterEach(() => void vi.useRealTimers());
 
@@ -35,6 +35,13 @@ const info: FileInfo = { id: "file-0001", name: "a.txt", size: 3, mime: "text/pl
 async function* parts(...list: number[][]) {
   for (const part of list) yield Uint8Array.from(part);
 }
+
+it("a size that rounds up to 1024 of a unit is said in the next one", () => {
+  expect(formatFileSize(1_048_524)).toBe("1023.9 KB");
+  expect(formatFileSize(1_048_570)).toBe("1.0 MB");
+  expect(formatFileSize(1024 ** 3 - 1)).toBe("1.0 GB");
+  expect(formatFileSize(1024 ** 4 - 1)).toBe("1.0 TB");
+});
 
 describe("files: receiving", () => {
   it("ignores a second announcement on a stream already receiving", () => {
@@ -192,7 +199,40 @@ describe("files: sending", () => {
     await vi.waitFor(() => expect(release).toBeTypeOf("function"));
     t.files.closeAll();
     release();
+    // The link went away: the sender is told so, as a paired chat tells it, never that the peer refused the file.
+    await expect(sending).rejects.toThrow("Connection lost");
+    expect(t.events.onFailed).toHaveBeenCalledWith("file-0001", "Connection lost", "out");
+    expect(t.controls().filter((f) => f?.t === "rst")).toEqual([]);
+  });
+
+  it("says the connection was lost when the link closes while the file waits for room on it", async () => {
+    const t = transfers();
+    let drain!: () => void;
+    (t.channel as { bufferedAmount: number }).bufferedAmount = LIMITS.sendHighWaterMark + 1;
+    t.channel.drained = () => new Promise<void>((resolve) => (drain = resolve));
+    const sending = t.files.send(info, parts([1, 2, 3]));
+    await vi.waitFor(() => expect(drain).toBeTypeOf("function"));
+    expect(t.controls()).toEqual([announce()]);
+    t.files.closeAll();
+    drain();
+    await expect(sending).rejects.toThrow("Connection lost");
+    expect(t.events.onFailed).toHaveBeenCalledWith("file-0001", "Connection lost", "out");
+    expect(t.sent.filter((s) => typeof s !== "string")).toEqual([]);
+  });
+
+  it("a reset from the peer before the link closes stays a refusal", async () => {
+    const t = transfers();
+    let release!: () => void;
+    const sending = t.files.send(info, (async function* () {
+      await new Promise<void>((resolve) => (release = resolve));
+      yield Uint8Array.of(1, 2, 3);
+    })());
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    t.files.handleReset({ t: "rst", id: 1, d: "f", e: "refused" });
+    t.files.closeAll();
+    release();
     await expect(sending).rejects.toThrow("The peer refused the file");
+    expect(t.events.onFailed).toHaveBeenCalledWith("file-0001", "The peer refused the file", "out");
   });
 
   it("reports a failure when the channel is already closed", async () => {

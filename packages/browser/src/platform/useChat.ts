@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type * as Desktop from "../../../../apps/ui/src/hooks/useChat";
+import type { UseChatHook } from "../../../../apps/ui/src/hooks/useChat";
 import {
   addMessage,
   addMissedCall,
   deleteMessage as deleteStoredMessage,
   uncountMissedCall as uncountStoredMissedCall,
   getInviteCode,
+  getLastReadCount,
   hasAnnouncedJoin,
+  isSessionSyncActive,
   loadSession,
   loadShownSession,
   markJoinAnnounced,
@@ -24,9 +26,28 @@ const NO_MESSAGES: ChatMessage[] = [];
 const subscribe = (listener: () => void) => engine.subscribe(listener);
 const NO_RELAYS: string[] = [];
 
+/**
+ * What a chat shows of its link (`useChat`). The rest of it changes all the time with nothing of it on the page: each
+ * poll (polling, then the next one's time and the last sync), the contact typing, coming online or going away, the last
+ * message's time. Each of those drew the whole open chat again, its 100-odd message rows too; what shows them reads them.
+ */
+interface ChatLink {
+  id: string;
+  status: LinkView["status"];
+  dataLink: LinkView["dataLink"];
+  pairingReady: boolean;
+  myPubKeyZ32: string;
+  peerAck: number;
+  pollInterval: number;
+}
+const chatLink = (link: LinkView): ChatLink => ({
+  id: link.id, status: link.status, dataLink: link.dataLink, pairingReady: link.pairing?.status === "ready", myPubKeyZ32: link.myPubKeyZ32,
+  peerAck: link.peerAck, pollInterval: link.poll?.interval ?? 0,
+});
+
 /** What a chat shows of the engine's state (`useChat`). */
 interface ChatEngineView {
-  link: LinkView | undefined;
+  link: ChatLink | undefined;
   offline: boolean;
   protocol: string;
   relays: string[];
@@ -50,12 +71,10 @@ function landedRows(pending: ChatMessage[], history: ChatMessage[]): ReadonlySet
 }
 
 /**
- * Stands in for Desktop's `useChat`. Same contract towards the Chat page, but
- * the Pkarr loop it used to run lives in the peer (`LinkSession` in
- * `@ghostly/core`, a port of that very loop), so it keeps running when no
- * page is open. The session in localStorage is kept exactly as Desktop keeps it.
+ * Browser peer `useChat` implementation. The Pkarr loop runs in the peer
+ * (`LinkSession` in `@ghostly/core`) so it stays live when no page is open.
  */
-export const useChat: typeof Desktop.useChat = (params) => {
+export const useChat: UseChatHook = (params) => {
   const peerPubKey = params?.peerPubKeyB64;
   // Only what the chat shows of the engine's state, compared by content: the engine sends its whole state anew on every
   // change (up to 20 a second while a file moves), and the whole of it drew this chat on each, and every chat kept
@@ -63,8 +82,9 @@ export const useChat: typeof Desktop.useChat = (params) => {
   const shown = useRef<ChatEngineView | null>(null);
   const view = useSyncExternalStore(subscribe, () => {
     const state = engine.state;
+    const link = peerPubKey ? state?.links.find((l) => l.peerPubKeyZ32 === peerPubKey) : undefined;
     const next: ChatEngineView = {
-      link: peerPubKey ? state?.links.find((l) => l.peerPubKeyZ32 === peerPubKey) : undefined,
+      link: link && chatLink(link),
       offline: state?.settings.online === false,
       protocol: state?.transport.protocol ?? "",
       relays: state?.transport.relays ?? NO_RELAYS,
@@ -73,6 +93,8 @@ export const useChat: typeof Desktop.useChat = (params) => {
     return shown.current;
   });
   const [sessionMessages, setMessages] = useState<ChatMessage[]>([]);
+  /** The chat whose stored messages `sessionMessages` holds: until then it holds none of them, or another chat's. */
+  const [loadedFor, setLoadedFor] = useState<string | null>(null);
   /**
    * A paired chat's texts sent from this page that the engine's history has not brought back yet: shown at once as
    * sending, even while the engine is still reading every chat's history at start. The engine stores each under the
@@ -112,7 +134,9 @@ export const useChat: typeof Desktop.useChat = (params) => {
     // Read as the chat list and the sync read it: a chat that changed is parsed once for all of them. One that did not
     // is the same list (the page's cache, never changed in place), so a change in another chat draws nothing here: a new
     // copy on every `session-updated` drew the open chat and reran its whole-history work for each message elsewhere.
-    if (sessionId) setMessages(loadShownSession(sessionId)?.messages ?? NO_MESSAGES);
+    if (!sessionId) return;
+    setMessages(loadShownSession(sessionId)?.messages ?? NO_MESSAGES);
+    setLoadedFor(sessionId);
   }, [sessionId]);
 
   useEffect(() => setPending([]), [sessionId]);
@@ -173,6 +197,22 @@ export const useChat: typeof Desktop.useChat = (params) => {
     });
     return () => { off(); handled(); };
   }, [linkId]);
+
+  const [hydratedForLink, setHydratedForLink] = useState<string | null>(null);
+  useEffect(() => {
+    if (!linkId) return;
+    if (engine.messages?.has(linkId)) {
+      setHydratedForLink(linkId);
+      return;
+    }
+    // The rows are read again with it: the sync's `session-updated` for a whole history comes a moment later, and in
+    // between the chat was read (`loaded`) with none of them, so it said it had no messages.
+    return engine.onMessages?.((id) => {
+      if (id !== linkId) return;
+      reload();
+      setHydratedForLink(id);
+    });
+  }, [linkId, reload]);
 
   /**
    * `replyTo`: the id of the message of this chat the text answers; the engine keeps the reply with it (WISP 400 § Replies).
@@ -243,7 +283,7 @@ export const useChat: typeof Desktop.useChat = (params) => {
 
   // A paired chat cannot queue this in Pkarr the way a legacy one does, so it
   // waits for the session to open instead of announcing on mount and losing it.
-  const canAnnounce = !profile || (link?.dataLink === "open" && link?.pairing?.status === "ready");
+  const canAnnounce = !profile || (link?.dataLink === "open" && link.pairingReady);
 
   useEffect(() => {
     if (!canAnnounce || !linkId || !sessionId || getInviteCode(sessionId)) return;
@@ -303,6 +343,11 @@ export const useChat: typeof Desktop.useChat = (params) => {
     if (linkIdRef.current) await engine.call("setCallSignal", { linkId: linkIdRef.current, signal }).catch(() => {});
   }, []);
 
+  /** This page kept the contact's offer of `ts` as missed, with no ring: the engine does not count it as a call waiting. */
+  const callOfferHeld = useCallback((ts: number) => {
+    if (linkIdRef.current) void engine.call("callOfferHeld", { linkId: linkIdRef.current, ts }).catch(() => {});
+  }, []);
+
   const setChatFastPoll = useCallback((fast: boolean) => {
     if (linkIdRef.current) void engine.call("setFastPoll", { linkId: linkIdRef.current, fast }).catch(() => {});
   }, []);
@@ -356,7 +401,10 @@ export const useChat: typeof Desktop.useChat = (params) => {
     [sessionId],
   );
 
-  const poll = link?.poll;
+  // The poll and the last sync as of this draw: no draw comes for them (`ChatLink`). The page shows neither (its tech
+  // panel reads the last sync itself).
+  const linkNow = peerPubKey ? engine.state?.links.find((l) => l.peerPubKeyZ32 === peerPubKey) : undefined;
+  const poll = linkNow?.poll;
   const pollCountdown = {
     remaining: poll ? Math.max(0, poll.nextAt - Date.now()) : 0,
     total: poll?.interval || 1,
@@ -372,7 +420,7 @@ export const useChat: typeof Desktop.useChat = (params) => {
     myPubKey: link?.myPubKeyZ32 ?? "",
     peerPubKey: peerPubKey ?? "",
     encKeyPreview: encKeyB64 ? `${encKeyB64.slice(0, 8)}...${encKeyB64.slice(-4)}` : "",
-    currentPollInterval: poll?.interval ?? 0,
+    currentPollInterval: link?.pollInterval ?? 0,
     republishInterval: 4 * 60_000,
     messageTtl: 300,
     protocol: view.protocol,
@@ -383,10 +431,17 @@ export const useChat: typeof Desktop.useChat = (params) => {
     peerAck: link?.peerAck ?? 0,
   };
 
+  const historyReady = !isSessionSyncActive()
+    || sessionMessages.length > 0
+    || (linkId
+      ? hydratedForLink === linkId || !!engine.messages?.has(linkId) || (!linkNow?.lastMessageAt && getLastReadCount(sessionId) === 0 && !!getInviteCode(sessionId))
+      : engine.state !== null && getLastReadCount(sessionId) === 0);
+
   return {
     messages,
+    loaded: !!sessionId && loadedFor === sessionId && historyReady,
     status,
-    lastSync: link?.lastSyncAt || null,
+    lastSync: linkNow?.lastSyncAt || null,
     isSending,
     sendMessage,
     burn,
@@ -398,6 +453,7 @@ export const useChat: typeof Desktop.useChat = (params) => {
     incomingCallSignal,
     callHandledElsewhere,
     setCallSignal,
+    callOfferHeld,
     setChatFastPoll,
     addSystemMessage,
     addMissedCallMessage,

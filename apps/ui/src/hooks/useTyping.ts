@@ -15,14 +15,13 @@ export const TYPING_IDLE_MS = 5_000;
 /** The engine is told again at most this often while typing goes on (the wire is throttled there too). */
 const TELL_EVERY_MS = 1_000;
 
-/** The contact of this chat is typing now. */
-export function usePeerTyping(peerPubKey?: string): boolean {
-  return useSyncExternalStore(subscribe, () => !!(peerPubKey && engine.linkByPeer(peerPubKey)?.peerTyping));
-}
-
-/** What the contact of this chat is doing now (typing, recording, thinking, a bot's status), or null. */
+/**
+ * What the contact of this chat is doing now (typing, recording, thinking, a bot's status), or null. Null while the tab
+ * lost its peer (an extension tab, the Reconnecting notice): what it holds is the last it was told, and the peer that
+ * ends the typing after its timeout is the one gone.
+ */
 export function usePeerTypingActivity(peerPubKey?: string): TypingActivity | null {
-  const link = () => (peerPubKey ? engine.linkByPeer(peerPubKey) : undefined);
+  const link = () => (peerPubKey && !engine.reconnecting ? engine.linkByPeer(peerPubKey) : undefined);
   const typing = useSyncExternalStore(subscribe, () => !!link()?.peerTyping);
   const kind = useSyncExternalStore(subscribe, () => link()?.peerTypingKind ?? "typing");
   const status = useSyncExternalStore(subscribe, () => link()?.peerTypingStatus);
@@ -91,6 +90,9 @@ function useSender(say: ((typing: boolean, kind: TypingKind) => void) | undefine
       if (now.keep) { clearInterval(now.keep); now.keep = null; }
       now.idle = setTimeout(stop, TYPING_IDLE_MS);
     }
+    // Told "after" now (the clock was set back since): told now, so the engine hears again a second on, not once the
+    // clock caught up. Before, the contact's typing… went out after its 6 s for the whole step while this side typed.
+    if (now.toldAt > at) now.toldAt = at;
     if (now.typing && now.kind === kind && at - now.toldAt < TELL_EVERY_MS) return;
     tell(kind);
   }, [active, say, stop, tell]);

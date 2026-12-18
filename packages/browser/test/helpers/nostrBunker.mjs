@@ -7,7 +7,10 @@ import { WebSocketServer } from 'ws';
 import { generateSecretKey, getPublicKey, finalizeEvent, verifyEvent } from 'nostr-tools/pure';
 import { encrypt, decrypt, getConversationKey } from 'nostr-tools/nip44';
 
-export async function startTestBunker(port = 0) {
+// `hold`: what the signer waits for before it answers `sign_event` (a promise, from a function called each time), as a
+// person who approves on their phone later. `authUrl`: answered first to `sign_event` as an `auth_url` (NIP-46), as a
+// signer that has the person approve on its web page.
+export async function startTestBunker(port = 0, { hold, authUrl } = {}) {
   const signerKey = generateSecretKey(), userKey = generateSecretKey();
   const signerPub = getPublicKey(signerKey), userPub = getPublicKey(userKey);
   const subscriptions = new Map(); const methods = []; const sessions = new Set();
@@ -28,7 +31,7 @@ export async function startTestBunker(port = 0) {
   wss.on('connection',socket=>{
     const subs=new Map(); subscriptions.set(socket,subs);
     socket.on('close',()=>subscriptions.delete(socket));
-    socket.on('message',raw=>{
+    socket.on('message',async raw=>{
       try {
         const [op,id,value]=JSON.parse(raw.toString());
         if(op==='REQ') { subs.set(id,value); if(value.kinds?.includes(0) && value.authors?.includes(userPub)) socket.send(JSON.stringify(['EVENT',id,finalizeEvent({kind:0,tags:[],created_at:Math.floor(Date.now()/1000),content:JSON.stringify({name:'Ghostly test profile'})},userKey)])); socket.send(JSON.stringify(['EOSE',id])); return; }
@@ -41,15 +44,18 @@ export async function startTestBunker(port = 0) {
         const ck=getConversationKey(signerKey,event.pubkey), request=JSON.parse(decrypt(event.content,ck));
         let result, error;
         methods.push(request.method);
+        const answer = (body) => publish(finalizeEvent({kind:24133,created_at:Math.floor(Date.now()/1000),tags:[['p',event.pubkey]],content:encrypt(JSON.stringify({id:request.id,...body}),ck)},signerKey));
+        if(request.method==='sign_event' && authUrl && sessions.has(event.pubkey)) answer({result:'auth_url',error:authUrl});
         if(request.method==='connect' && request.params[0]===signerPub && request.params[1]==='isolated-test-only' && request.params[2]==='sign_event:30078') { sessions.add(event.pubkey); result='ack'; }
         else if(!sessions.has(event.pubkey)) error='Not authorized';
         else if(request.method==='get_public_key') result=userPub;
         else if(request.method==='sign_event') {
+          if(hold) await hold();
           const template=JSON.parse(request.params[0]);
           if(template.kind!==30078 || !(template.content.startsWith('["ghostly-peer-proof",1,') || template.content.startsWith('Ghostly identity proof v1: '))) error='Only Ghostly proof fixtures are allowed';
           else result=JSON.stringify(finalizeEvent(template,userKey));
         } else error='Unsupported method';
-        publish(finalizeEvent({kind:24133,created_at:Math.floor(Date.now()/1000),tags:[['p',event.pubkey]],content:encrypt(JSON.stringify({id:request.id,result,error}),ck)},signerKey));
+        answer({result,error});
       } catch { /* Reject malformed fixture traffic without logging payloads. */ }
     });
   });

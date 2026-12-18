@@ -1,7 +1,9 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { APP_BUNDLE_MAGIC, canonicalJsonBytes, toBase64Url, utf8Encode, type AppPermission, type SignedAppRevocation } from "@ghostly/core";
+import { APP_BUNDLE_MAGIC, canonicalJsonBytes, signAppRevocation, toBase64Url, utf8Encode, type AppPermission, type SignedAppRevocation } from "@ghostly/core";
+import { APP_REVOCATIONS_KEY } from "../src/engine/apps";
+import { boundedAppFetch } from "../src/engine/appFetch";
 import { fileBytes, resetFileBytes } from "../src/shared/fileBytes";
 import { STORES, openDb, wrap } from "../src/shared/idb";
 import {
@@ -102,10 +104,60 @@ describe("install", () => {
     await expect(store.preview({ card: { ref: v2.ref, url: "https://cdn.jsdelivr.net/gh/ana/chess@main/app.ghostlyapp" } })).rejects.toThrow(/^host/);
     expect(net.requests).toEqual([]);
     await expect(store.preview({ card: { ref: v2.ref, url: PINNED_URL, sequence: 3 } })).rejects.toThrow(/^rollback/);
-    await expect(store.preview({ card: { ref: v2.ref, url: PINNED_URL, sequence: 2, digest: "A".repeat(43) } })).rejects.toThrow(/^equivocation/);
+    await expect(store.preview({ card: { ref: v2.ref, url: PINNED_URL, sequence: 2, digest: "A".repeat(43) } })).rejects.toThrow(/^other-copy: /);
     await expect(store.preview({ card: { ref: `${keyOf(signer("other"))}/chess`, url: PINNED_URL } })).rejects.toThrow(/^other-app/);
     // An older card is fine: the bundle there is newer.
     expect(await store.preview({ card: { ref: v2.ref, url: PINNED_URL, sequence: 1 } })).toMatchObject({ digest: v2.digest, install: "new" });
+  });
+
+  it("a card's link holding another app, an older version or another build is refused from a peek, or at a commit from what it held: not read whole at each open", async () => {
+    const v1 = await bundle({ data: new Uint8Array(256 * 1024) });
+    net.put(BUNDLE_URL, v1.bytes);
+    net.put(PINNED_URL, v1.bytes);
+    const fetcher = boundedAppFetch({ fetcher: (input, init) => net.fetch(input, init) });
+    const reads: { url: string; peek: boolean }[] = [];
+    const store = apps(net, { fetch: (url, options) => { reads.push({ url, peek: !!options.peek }); return fetcher(url, options); } });
+    const refused = [
+      [{ ref: v1.ref, sequence: 2 }, /^rollback/],
+      [{ ref: v1.ref, sequence: 1, digest: "A".repeat(43) }, /^other-copy: /],
+      [{ ref: `${keyOf(signer("other"))}/chess` }, /^other-app/],
+    ] as const;
+    // Each card's install screen opened three times.
+    for (const url of [BUNDLE_URL, PINNED_URL]) {
+      for (const [card, code] of refused) for (let i = 0; i < 3; i++) await expect(store.preview({ card: { ...card, url } })).rejects.toThrow(code);
+    }
+    expect(reads.filter((r) => r.url === BUNDLE_URL), "a raw link only peeked").toEqual(Array(9).fill({ url: BUNDLE_URL, peek: true }));
+    expect(reads.filter((r) => r.url === PINNED_URL), "a link at a commit read whole once").toEqual([{ url: PINNED_URL, peek: false }]);
+    // The version it holds, named: taken from either.
+    for (const url of [BUNDLE_URL, PINNED_URL]) expect(await store.preview({ card: { ref: v1.ref, url, sequence: 1, digest: v1.digest } })).toMatchObject({ digest: v1.digest, from: url });
+  });
+
+  it("a raw link whose peek shows the version named but whose whole read holds another app or another build is refused by the whole read", async () => {
+    const v1 = await bundle();
+    const v1b = await bundle({ entry: "<!doctype html><title>rebuilt</title>" });
+    const other = await bundle({ name: "other" });
+    for (const [served, code] of [[other.bytes, /^other-app/], [v1b.bytes, /^other-copy/]] as const) {
+      const fetcher = boundedAppFetch({ fetcher: (input, init) => net.fetch(input, init) });
+      // The link moves on between the peek and the whole read.
+      const store = apps(net, { fetch: (url, options) => { net.put(url, options.peek ? v1.bytes : served); return fetcher(url, options); } });
+      await expect(store.preview({ card: { ref: v1.ref, url: BUNDLE_URL, sequence: 1, digest: v1.digest } })).rejects.toThrow(code);
+    }
+  });
+
+  it("remembers what at most 256 links at a commit held when refused, the oldest forgotten first", async () => {
+    const v1 = await bundle();
+    const pinned = (i: number) => `https://cdn.jsdelivr.net/gh/ana/chess@${i.toString(16).padStart(40, "0")}/app.ghostlyapp`;
+    const fetcher = boundedAppFetch({ fetcher: (input, init) => net.fetch(input, init) });
+    const reads: string[] = [];
+    const store = apps(net, { fetch: (url, options) => { reads.push(url); return fetcher(url, options); } });
+    for (let i = 0; i <= 256; i++) {
+      net.put(pinned(i), v1.bytes);
+      await expect(store.preview({ card: { ref: v1.ref, url: pinned(i), sequence: 2 } })).rejects.toThrow(/^rollback/);
+    }
+    reads.length = 0;
+    // The newest 256 refused again with no read; the first, forgotten, read whole again.
+    for (let i = 256; i >= 0; i--) await expect(store.preview({ card: { ref: v1.ref, url: pinned(i), sequence: 2 } })).rejects.toThrow(/^rollback/);
+    expect(reads).toEqual([pinned(0)]);
   });
 
   it("from a store's listing: its URLs in order, its digest held, and a curated store clears Unknown publisher", async () => {
@@ -123,6 +175,34 @@ describe("install", () => {
     const again = apps(net);
     await again.addStore({ url: STORE_URL });
     expect(await again.preview({ store: keyOf(STORE_KEY), ref: v1.ref })).toMatchObject({ unknownPublisher: true });
+  });
+
+  it("a curated store vouches only for the version it lists: another one, from a card, keeps Unknown publisher", async () => {
+    const v1 = await bundle();
+    const v2 = await bundle({ sequence: 2 });
+    net.put(PINNED_URL, v2.bytes);
+    await net.putStore(await storeFiles({ apps: [listing(v1, [BUNDLE_URL])] }));
+    const store = apps(net);
+    await store.addStore({ url: STORE_URL, key: keyOf(STORE_KEY) });
+    const preview = await store.preview({ card: { ref: v2.ref, url: PINNED_URL, sequence: 2, digest: v2.digest } });
+    expect(preview).toMatchObject({ digest: v2.digest, unknownPublisher: true, listedBy: [] });
+    expect(await store.install({ digest: v2.digest, grant: ["chat"] })).toMatchObject({ unknownPublisher: true, listedBy: [] });
+    expect((await store.list())[0]).toMatchObject({ digest: v2.digest, unknownPublisher: true, listedBy: [] });
+  });
+
+  it("an app installed from a store keeps that store's name while the store lists a newer version it waits for", async () => {
+    const v1 = await bundle();
+    net.put(BUNDLE_URL, v1.bytes);
+    await net.putStore(await storeFiles({ apps: [listing(v1)] }));
+    const store = apps(net);
+    await store.addStore({ url: STORE_URL, key: keyOf(STORE_KEY) });
+    await store.preview({ store: keyOf(STORE_KEY), ref: v1.ref });
+    await store.install({ digest: v1.digest, grant: ["chat"] });
+    const v2 = await bundle({ sequence: 2, permissions: ["chat", "name"] });
+    net.put(PINNED_URL, v2.bytes);
+    await net.putStore(await storeFiles({ sequence: 2, apps: [listing(v2, [PINNED_URL])] }));
+    expect((await store.checkUpdates())[0]!.outcome).toBe("ask");
+    expect((await store.list())[0]).toMatchObject({ digest: v1.digest, pending: { sequence: 2 }, unknownPublisher: false, listedBy: [{ key: keyOf(STORE_KEY) }] });
   });
 });
 
@@ -234,6 +314,51 @@ describe("updates", () => {
     await expect(store.acceptUpdate({ ref: v1.ref })).rejects.toThrow(/^permissions-changed/);
     expect((await store.list())[0]).toMatchObject({ sequence: 1, permissions: [], pending: { sequence: 2, added: ["internet", "chat"] } });
     expect(await store.acceptUpdate({ ref: v1.ref })).toMatchObject({ sequence: 2, permissions: ["internet", "chat"] });
+  });
+
+  async function waiting() {
+    const { store, v1 } = await installed({ permissions: [] });
+    const v2 = await bundle({ sequence: 2, permissions: ["chat"] });
+    net.put(PINNED_URL, v2.bytes);
+    await net.putStore(await storeFiles({ apps: [listing(v2, [PINNED_URL])] }));
+    await store.addStore({ url: STORE_URL });
+    expect((await store.checkUpdates())[0]!.outcome).toBe("ask");
+    return { store, v1, v2 };
+  }
+
+  it("Update pressed again on the screen of the update another tab installed: that version is installed, nothing refused", async () => {
+    const { store, v1, v2 } = await waiting();
+    const update = () => store.acceptUpdate({ ref: v1.ref, sequence: 2, added: ["chat"] });
+    expect(await update()).toMatchObject({ sequence: 2, digest: v2.digest });
+    const again = await update();
+    expect(again).toMatchObject({ sequence: 2, digest: v2.digest, permissions: ["chat"] });
+    expect(again.pending).toBeUndefined();
+    // Without the version its screen listed, or for another one, no update waits.
+    await expect(store.acceptUpdate({ ref: v1.ref })).rejects.toThrow(/^no-update/);
+    await expect(store.acceptUpdate({ ref: v1.ref, sequence: 3, added: [] })).rejects.toThrow(/^no-update/);
+  });
+
+  it.each([false, true])("Update and Uninstall at once, the update's files gone (Uninstall first: %s): the app stays uninstalled", async (first) => {
+    const { store, v1, v2 } = await waiting();
+    // A restored profile: the waiting update's files are not on this device.
+    await (await fileBytes()).remove(`app-${v2.digest}`);
+    const update = () => store.acceptUpdate({ ref: v1.ref, sequence: 2, added: ["chat"] }).catch((e: Error) => e.message);
+    const uninstall = () => store.uninstall({ ref: v1.ref }).then(() => "ok");
+    const [a, b] = await Promise.all(first ? [uninstall(), update()] : [update(), uninstall()]);
+    expect(first ? a : b).toBe("ok");
+    expect(await appRows(), "not written back after Uninstall answered").toEqual([]);
+  });
+
+  it.each([false, true])("Update and Uninstall at once, the update adding other permissions now (Uninstall first: %s): the app stays uninstalled", async (first) => {
+    const { store, v1 } = await waiting();
+    const [row] = await appRows() as { pending: { added: string[] } }[];
+    row!.pending.added = ["name"];
+    await wrap((await openDb()).transaction(STORES.apps, "readwrite").objectStore(STORES.apps).put(row));
+    const update = () => store.acceptUpdate({ ref: v1.ref, sequence: 2, added: ["name"] }).catch((e: Error) => e.message);
+    const uninstall = () => store.uninstall({ ref: v1.ref }).then(() => "ok");
+    const [a, b] = await Promise.all(first ? [uninstall(), update()] : [update(), uninstall()]);
+    expect(first ? a : b).toBe("ok");
+    expect(await appRows(), "not written back after Uninstall answered").toEqual([]);
   });
 
   it("Update of a screen drawn before the check found a newer update grants nothing it did not show, and the newer one is shown", async () => {
@@ -351,6 +476,25 @@ describe("updates", () => {
     spy.mockRestore();
     expect(await store.list(), "not back on the new version, with its data gone").toEqual([]);
     expect(await bundleIds()).toEqual([]);
+  });
+
+  it("a newer version the check installs while a waiting update's files are read is kept, not the version before it", async () => {
+    const { store, v1 } = await installed({ sources: [BUNDLE_URL] });
+    const v2 = await bundle({ sequence: 2, sources: [BUNDLE_URL], permissions: ["chat", "name"] });
+    net.put(BUNDLE_URL, v2.bytes);
+    expect((await store.checkUpdates())[0]!.outcome).toBe("ask");
+    // The publisher ships 3, which adds nothing; Update pressed on 2, and the check (another tab) installs 3 meanwhile.
+    const v3 = await bundle({ sequence: 3, sources: [BUNDLE_URL] });
+    net.put(BUNDLE_URL, v3.bytes);
+    const engine = store as unknown as { readBundleBytes: (...args: unknown[]) => Promise<unknown> };
+    const read = engine.readBundleBytes.bind(store);
+    vi.spyOn(engine, "readBundleBytes").mockImplementationOnce(async (...args: unknown[]) => {
+      expect((await store.checkUpdates())[0]!.outcome).toBe("updated");
+      return read(...args);
+    });
+    await expect(store.acceptUpdate({ ref: v1.ref, sequence: 2, added: ["name"] })).rejects.toThrow(/^no-update/);
+    expect((await store.list())[0], "not back on 1, whose files are gone").toMatchObject({ sequence: 3, digest: v3.digest, run: { status: "ok" } });
+    expect(await bundleIds()).toEqual([`app-${v3.digest}`]);
   });
 
   it("an app uninstalled while Install of another version of it stores the files stays uninstalled", async () => {
@@ -566,7 +710,7 @@ describe("updates", () => {
     expect(await bundleIds()).toEqual([`app-${v4.digest}`]);
   });
 
-  it("an update the person accepts while a check reads its publisher's revocation of it keeps its files", async () => {
+  it("an update the person accepts while a check reads its publisher's revocation of it is refused, and the version installed keeps its files", async () => {
     const v1 = await bundle({ sources: [BUNDLE_URL] });
     net.put(BUNDLE_URL, v1.bytes);
     const store = apps(net);
@@ -588,12 +732,16 @@ describe("updates", () => {
     });
     const check = store.checkUpdates();
     await started;
-    expect(await store.acceptUpdate({ ref: v1.ref })).toMatchObject({ sequence: 2, digest: v2.digest });
+    // Accept reads that file too (beside where the update waits): it is refused once the read answers.
+    const accepting = store.acceptUpdate({ ref: v1.ref });
     release();
+    await expect(accepting).rejects.toThrow(/^revoked/);
     await check;
     net.fetch.mockImplementation(answer);
-    expect((await store.list())[0], "the version accepted is the one installed").toMatchObject({ sequence: 2, digest: v2.digest });
-    expect(await bundleIds(), "it keeps the files it runs from").toEqual([`app-${v2.digest}`]);
+    expect((await store.list())[0], "the version installed stays").toMatchObject({ sequence: 1, digest: v1.digest, run: { status: "ok" } });
+    await store.checkUpdates();
+    expect((await store.list())[0]!.pending).toBeUndefined();
+    expect(await bundleIds(), "it keeps the files it runs from").toEqual([`app-${v1.digest}`]);
   });
 
   it("a lower sequence is never installed over a higher one", async () => {
@@ -673,8 +821,10 @@ describe("updates", () => {
     });
     const check = store.checkUpdates();
     await started;
-    expect(await store.acceptUpdate({ ref: v1.ref })).toMatchObject({ sequence: 2, digest: v2.digest });
+    // Accept reads the same file (beside where the update waits): it goes on once that read answers.
+    const accepting = store.acceptUpdate({ ref: v1.ref });
     release();
+    expect(await accepting).toMatchObject({ sequence: 2, digest: v2.digest });
     await check;
     const after = (await store.list())[0]!;
     expect(after, "the check does not put back the version it read").toMatchObject({ sequence: 2, digest: v2.digest, permissions: ["chat", "name"], run: { status: "ok" } });
@@ -700,14 +850,21 @@ describe("updates", () => {
     let reading!: () => void;
     const started = new Promise<void>((resolve) => { reading = resolve; });
     const answer = net.fetch.getMockImplementation()!;
+    // The check's read of v3 waits until Accept is done, so the check finds it only after the person's yes.
+    let found!: () => void;
+    const v3Held = new Promise<void>((resolve) => { found = resolve; });
     net.fetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith("/ghostly-revoke.json")) { reading(); await held; }
+      if (String(input) === v3Url) await v3Held;
       return answer(input, init);
     });
     const check = store.checkUpdates();
     await started;
-    expect(await store.acceptUpdate({ ref: v1.ref })).toMatchObject({ sequence: 2, digest: v2.digest });
+    // Accept reads the same file (beside where the update waits): it goes on once that read answers.
+    const accepting = store.acceptUpdate({ ref: v1.ref });
     release();
+    expect(await accepting).toMatchObject({ sequence: 2, digest: v2.digest });
+    found();
     await check;
     net.fetch.mockImplementation(answer);
     const after = (await store.list())[0]!;
@@ -879,6 +1036,23 @@ describe("an app installed from a store updates only to the version that store l
     expect(await pinnedTo()).toBeUndefined();
   });
 
+  // A listing URL peeked while the app was pinned held a newer version than the one listed: no miss for a pinned app.
+  // Once the pin goes, that newer version may be taken, as a new engine on the same profile takes it.
+  it("a listing URL skipped while the app was pinned is peeked again once its store is removed and added back", async () => {
+    const { store, v1 } = await fromStore();
+    const MIRROR = "https://raw.githubusercontent.com/mirror/chess/HEAD/app.ghostlyapp";
+    const v2 = await bundle({ sequence: 2, sources: [HEAD] });
+    const v3 = await bundle({ sequence: 3, sources: [HEAD] });
+    net.put(MIRROR, v3.bytes);
+    await net.putStore(await storeFiles({ sequence: 2, apps: [listing(v2, [MIRROR])] }));
+    expect((await store.checkUpdates())[0]!.outcome, "pinned: only the listed 2 is taken").toBe("none");
+    await store.removeStore({ key: keyOf(STORE_KEY) });
+    await store.addStore({ url: STORE_URL });
+    expect(await pinnedTo()).toBeUndefined();
+    expect((await store.checkUpdates())[0]!.outcome).toBe("updated");
+    expect((await store.list())[0]).toMatchObject({ ref: v1.ref, sequence: 3, digest: v3.digest, from: MIRROR });
+  });
+
   /** `removeStore` waits once it has read the installed apps, until `release` is called; `started` once it is reached. */
   function holdRemoveStore(store: object) {
     const engine = store as unknown as { installed: () => Promise<unknown> };
@@ -975,6 +1149,9 @@ describe("an app installed from a store updates only to the version that store l
     await store.refreshStores();
     await expect(store.acceptUpdate({ ref: v1.ref })).rejects.toThrow(/^unlisted/);
     expect((await store.list())[0]).toMatchObject({ sequence: 1, digest: v1.digest });
+    // It no longer waits: an Update offered for it again would fail the same way at every press.
+    expect((await store.list())[0]!.pending).toBeUndefined();
+    await expect(store.acceptUpdate({ ref: v1.ref })).rejects.toThrow(/^no-update/);
 
     // The next check drops 3 and installs 2, which adds no permission.
     expect((await store.checkUpdates())[0]!.outcome).toBe("updated");
@@ -1049,6 +1226,45 @@ describe("an app installed from a store updates only to the version that store l
     expect(await appRows()).toEqual([]);
   });
 
+  it("a link holding the named version rebuilt (same number, other bytes): a listing's is `unlisted`, a card's `other-copy`, never `equivocation`", async () => {
+    const v1 = await bundle({ sources: [HEAD] });
+    const rebuilt = await bundle({ entry: "<p>version 1 built again", sources: [HEAD] });
+    net.put(PINNED_URL, rebuilt.bytes);
+    net.put(HEAD, rebuilt.bytes);
+    // From the commit-pinned copy (read whole), and from a URL that may have moved on (peeked first).
+    for (const urls of [[PINNED_URL], [HEAD]]) {
+      await emptyProfile();
+      await net.putStore(await storeFiles({ apps: [listing(v1, urls)] }));
+      const store = apps(net);
+      await store.addStore({ url: STORE_URL });
+      await expect(store.preview({ store: keyOf(STORE_KEY), ref: v1.ref })).rejects.toThrow(/^unlisted: /);
+    }
+    const store = apps(net);
+    await expect(store.preview({ card: { ref: v1.ref, url: PINNED_URL, sequence: 1, digest: v1.digest } })).rejects.toThrow(/^other-copy: /);
+    // A card that names no digest, or the one the link holds, takes it.
+    expect(await store.preview({ card: { ref: v1.ref, url: PINNED_URL, sequence: 1 } })).toMatchObject({ digest: rebuilt.digest, install: "new" });
+    expect(await store.preview({ card: { ref: v1.ref, url: PINNED_URL, sequence: 1, digest: rebuilt.digest } })).toMatchObject({ digest: rebuilt.digest });
+    expect(await appRows()).toEqual([]);
+  });
+
+  it("installing from a store peeks a URL that may have moved on: one holding another version is not downloaded whole", async () => {
+    const v1 = await bundle({ sources: [HEAD] });
+    const v2 = await bundle({ sequence: 2, sources: [HEAD], data: new Uint8Array(256 * 1024) });
+    net.put(HEAD, v2.bytes);
+    await net.putStore(await storeFiles({ apps: [listing(v1, [PINNED_URL, HEAD])] }));
+    // The commit-pinned copy's host has trouble (a 503): HEAD is tried next, and holds a version the store does not list.
+    const fetcher = boundedAppFetch({ fetcher: async (input, init) => (String(input) === PINNED_URL ? new Response("busy", { status: 503 }) : net.fetch(input, init)) });
+    const reads: { url: string; peek: boolean }[] = [];
+    const store = apps(net, { fetch: (url, options) => { reads.push({ url, peek: !!options.peek }); return fetcher(url, options); } });
+    await store.addStore({ url: STORE_URL });
+    // Try again on the install screen (the pinned copy's trouble may pass) reads them again.
+    for (let i = 0; i < 2; i++) await expect(store.preview({ store: keyOf(STORE_KEY), ref: v1.ref })).rejects.toThrow(/^status/);
+    expect(reads.filter((r) => r.url === HEAD), "HEAD only peeked, never read whole").toEqual([{ url: HEAD, peek: true }, { url: HEAD, peek: true }]);
+    // HEAD back on the listed version: peeked, then read whole and offered.
+    net.put(HEAD, v1.bytes);
+    expect(await store.preview({ store: keyOf(STORE_KEY), ref: v1.ref })).toMatchObject({ digest: v1.digest, from: HEAD });
+  });
+
   it("an app added by URL or card is not pinned and keeps taking a newer version from its sources", async () => {
     const v1 = await bundle({ sources: [HEAD] });
     net.put(HEAD, v1.bytes);
@@ -1097,6 +1313,75 @@ describe("an app installed from a store updates only to the version that store l
     await expect(again.acceptUpdate({ ref: u2.ref })).rejects.toThrow(/^no-update/);
   });
 
+  it("a screen whose Install would end the pin names the store it leaves; one that keeps it names none", async () => {
+    const { store, v1 } = await fromStore();
+    const leaving = { leavesStore: { key: keyOf(STORE_KEY), name: "Test store" } };
+    // The same version by URL leaves the record as it is: still pinned.
+    expect(await store.preview({ url: HEAD })).not.toHaveProperty("leavesStore");
+    expect(await store.preview({ store: keyOf(STORE_KEY), ref: v1.ref })).not.toHaveProperty("leavesStore");
+    // A newer version by URL, or a contact's card of it: Install unpins the app, and the screen says from which store.
+    const v2 = await bundle({ sequence: 2, sources: [HEAD] });
+    net.put(HEAD, v2.bytes);
+    // From then on its updates come from the publisher's links: no store to go to.
+    const byLink = await store.preview({ url: HEAD });
+    expect(byLink).toMatchObject({ install: "update" });
+    expect(byLink.leavesStore).toEqual(leaving.leavesStore);
+    expect((await store.preview({ card: { ref: v2.ref, url: HEAD, sequence: 2, digest: v2.digest } })).leavesStore).toEqual(leaving.leavesStore);
+    // Another store's listing moves the pin to that store, the same version or a newer one: this one's review ends, and
+    // the screen names where the updates then wait.
+    const pinned1 = `https://cdn.jsdelivr.net/gh/ana/chess@${"b".repeat(40)}/app.ghostlyapp`;
+    const pinned2 = `https://cdn.jsdelivr.net/gh/ana/chess@${"c".repeat(40)}/app.ghostlyapp`;
+    net.put(pinned1, v1.bytes);
+    net.put(pinned2, v2.bytes);
+    await net.putStore(await storeFiles({ by: OTHER_STORE, name: "Other store", apps: [listing(v1, [pinned1])] }), OTHER_STORE_URL);
+    await store.addStore({ url: OTHER_STORE_URL });
+    const toOther = { ...leaving.leavesStore, to: keyOf(OTHER_STORE) };
+    const same = await store.preview({ store: keyOf(OTHER_STORE), ref: v1.ref });
+    expect([same.install, same.leavesStore]).toEqual(["same", toOther]);
+    await net.putStore(await storeFiles({ by: OTHER_STORE, name: "Other store", sequence: 2, apps: [listing(v2, [pinned2])] }), OTHER_STORE_URL);
+    await store.refreshStores();
+    const newer = await store.preview({ store: keyOf(OTHER_STORE), ref: v1.ref });
+    expect([newer.install, newer.leavesStore]).toEqual(["update", toOther]);
+    // Installed from the link's screen, as it said: no longer pinned.
+    const screen = await store.preview({ url: HEAD });
+    await store.install({ stage: screen.stage, digest: v2.digest, grant: ["chat"] });
+    expect(await pinnedTo()).toBeUndefined();
+    net.put(HEAD, (await bundle({ sequence: 3, sources: [HEAD] })).bytes);
+    expect(await store.preview({ url: HEAD }), "an app pinned to no store leaves none").not.toHaveProperty("leavesStore");
+  });
+
+  it("a screen drawn before the app was pinned to a store, which named no store, does not end that pin", async () => {
+    const v1 = await bundle({ sources: [HEAD] });
+    net.put(HEAD, v1.bytes);
+    net.put(PINNED_URL, v1.bytes);
+    await net.putStore(await storeFiles({ apps: [listing(v1, [PINNED_URL])] }));
+    const store = apps(net);
+    await store.addStore({ url: STORE_URL, key: keyOf(STORE_KEY) });
+    await store.preview({ url: HEAD });
+    await store.install({ digest: v1.digest, grant: ["chat"] });
+    // A newer version by link, its screen drawn while the app is pinned to no store: it names none.
+    const v2 = await bundle({ sequence: 2, sources: [HEAD] });
+    net.put(HEAD, v2.bytes);
+    const screen = await store.preview({ url: HEAD });
+    expect(screen).toMatchObject({ install: "update" });
+    expect(screen).not.toHaveProperty("leavesStore");
+    // Meanwhile (another tab) the version installed is taken again from the store's listing: pinned to it.
+    const listed = await store.preview({ store: keyOf(STORE_KEY), ref: v1.ref });
+    await store.install({ stage: listed.stage, digest: v1.digest, grant: ["chat"] });
+    expect(await pinnedTo()).toBe(keyOf(STORE_KEY));
+    // Install on the first screen would end that pin, which it never said: it is shown again first.
+    await expect(store.install({ stage: screen.stage, digest: v2.digest, grant: ["chat"] })).rejects.toThrow(/^store-changed: /);
+    expect(await pinnedTo()).toBe(keyOf(STORE_KEY));
+    expect((await store.list())[0]).toMatchObject({ sequence: 1, digest: v1.digest });
+    expect(await bundleIds()).toEqual([`app-${v1.digest}`]);
+    // Read again, the screen says so, and its Install ends the pin as said.
+    const again = await store.preview({ url: HEAD });
+    expect(again.leavesStore).toEqual({ key: keyOf(STORE_KEY), name: "Test store" });
+    await store.install({ stage: again.stage, digest: v2.digest, grant: ["chat"] });
+    expect(await pinnedTo()).toBeUndefined();
+    expect((await store.list())[0]).toMatchObject({ sequence: 2, digest: v2.digest });
+  });
+
   it("the version installed, taken again from a store's listing, pins it to that store", async () => {
     const u1 = await bundle({ sources: [HEAD] });
     net.put(HEAD, u1.bytes);
@@ -1138,7 +1423,7 @@ describe("before a run", () => {
     await expect(store.file({ ref: v1.ref, path: "index.html" })).rejects.toThrow(/^stopped/);
   });
 
-  it("the app's record keeps only revocations that can still apply, so a publisher's changing file does not pile up", async () => {
+  it("the app's record keeps only revocations of its versions, so a publisher's changing file does not pile up", async () => {
     const v1 = await bundle({ sources: [BUNDLE_URL] });
     const v2 = await bundle({ sequence: 2, sources: [BUNDLE_URL] });
     const v3 = await bundle({ sequence: 3, sources: [BUNDLE_URL] });
@@ -1148,18 +1433,23 @@ describe("before a run", () => {
     await store.install({ digest: v1.digest, grant: ["chat"] });
     const REVOKE = `${REPO}/ghostly-revoke.json`;
     const kept = async () => ((await appRows()) as { revocations?: SignedAppRevocation[] }[])[0]!.revocations?.map((r) => r.statement) ?? [];
+    // One that names a version not installed here is kept beside the record (`APP_REVOCATIONS_KEY`), not on it.
+    const beside = async () => (((await wrap((await openDb()).transaction(STORES.settings, "readonly").objectStore(STORES.settings).get(APP_REVOCATIONS_KEY))) ?? []) as [string, SignedAppRevocation[]][])
+      .find(([ref]) => ref === v1.ref)?.[1].map((r) => r.statement) ?? [];
     net.put(REVOKE, canonicalJsonBytes([await revocation(v1.ref, [v2.digest])]));
     await store.checkUpdates();
-    expect(await kept()).toEqual([expect.objectContaining({ digests: [v2.digest] })]);
-    // The file changes: what it no longer serves and names no version here goes.
+    expect(await kept()).toEqual([]);
+    expect(await beside()).toContainEqual(expect.objectContaining({ digests: [v2.digest] }));
+    // The file changes: the record still holds none.
     net.put(REVOKE, canonicalJsonBytes([await revocation(v1.ref, [v3.digest])]));
     await store.checkUpdates();
-    expect(await kept()).toEqual([expect.objectContaining({ digests: [v3.digest] })]);
-    // No file answers: what is kept stays, and still stops the version it names.
+    expect(await kept()).toEqual([]);
+    expect(await beside()).toContainEqual(expect.objectContaining({ digests: [v3.digest] }));
+    // No file answers: the one kept beside still stops the version it names.
     net.files.delete(REVOKE);
     net.put(BUNDLE_URL, v3.bytes);
     expect((await store.checkUpdates())[0]!.outcome).toBe("none");
-    expect(await kept()).toEqual([expect.objectContaining({ digests: [v3.digest] })]);
+    expect(await kept()).toEqual([]);
     // The installed version's stays when the file drops it.
     net.put(BUNDLE_URL, v1.bytes);
     net.put(REVOKE, canonicalJsonBytes([await revocation(v1.ref, [v1.digest])]));
@@ -1271,6 +1561,26 @@ describe("a restored profile (installed list, no bundle)", () => {
     expect(await bundleIds()).toEqual([`app-${v1.digest}`]);
   });
 
+  it("uninstalled between the files written and the record written: not put back, its files go", async () => {
+    const { v1, store } = await restored();
+    // Moved from a Desktop: the record names files kept natively, none of them here.
+    const [row] = await appRows() as { bytes: string }[];
+    row!.bytes = "native";
+    await wrap((await openDb()).transaction(STORES.apps, "readwrite").objectStore(STORES.apps).put(row));
+    const engine = store as unknown as { app(ref: string): Promise<unknown> };
+    const read = engine.app.bind(store);
+    let reads = 0;
+    vi.spyOn(engine, "app").mockImplementation(async (ref) => {
+      const now = await read(ref);
+      // The read after the files are written: Uninstall (another tab) commits before the record is written.
+      if (++reads === 2) await store.uninstall({ ref });
+      return now;
+    });
+    await expect(store.fetchFiles({ ref: v1.ref })).rejects.toThrow(/^not-installed/);
+    expect(await appRows()).toEqual([]);
+    expect(await bundleIds()).toEqual([]);
+  });
+
   it("takes only the installed digest: another version at the URL leaves it needing its files, never run unchecked", async () => {
     const { v1, store } = await restored();
     net.put(BUNDLE_URL, (await bundle({ sequence: 2 })).bytes);
@@ -1278,6 +1588,66 @@ describe("a restored profile (installed list, no bundle)", () => {
     await expect(store.entry({ ref: v1.ref })).rejects.toThrow(/^needs-files/);
     net.files.delete(BUNDLE_URL);
     await expect(store.entry({ ref: v1.ref })).rejects.toThrow(/^needs-files/);
+    expect(await bundleIds()).toEqual([]);
+  });
+
+  it("a restored record granting more than its bundle's manifest asks never runs", async () => {
+    const { v1, store } = await restored();
+    const [row] = await appRows() as { permissions: AppPermission[] }[];
+    row!.permissions = ["chat", "files", "internet", "name"];
+    await wrap((await openDb()).transaction(STORES.apps, "readwrite").objectStore(STORES.apps).put(row));
+    // Its files missing: the bundle fetched by digest is not taken for it.
+    await expect(store.entry({ ref: v1.ref })).rejects.toThrow(/^needs-files/);
+    expect(await bundleIds()).toEqual([]);
+    // Its files here: the bundle read back refuses the record.
+    await (await fileBytes()).append(`app-${v1.digest}`, 0, v1.bytes);
+    await (await fileBytes()).close(`app-${v1.digest}`);
+    await expect(apps(net).entry({ ref: v1.ref })).rejects.toThrow(/^damaged/);
+  });
+
+  it("a restored record claiming another sequence or manifest than its bundle's never runs, past a revocation of that version or not", async () => {
+    for (const forge of [
+      (row: { sequence: number }) => { row.sequence = 999_999; },
+      // As long as its own, so the bundle's length still matches the record's manifest.
+      (row: { manifest: { title: string } }) => { row.manifest.title = "Chase"; },
+    ] as ((row: never) => void)[]) {
+      await emptyProfile();
+      net = new FakeNet();
+      const { v1, store } = await restored();
+      const [row] = await appRows();
+      forge(row as never);
+      await wrap((await openDb()).transaction(STORES.apps, "readwrite").objectStore(STORES.apps).put(row));
+      // Its publisher revoked every version up to the one it is: the record's number must not lift it past that.
+      net.put(`${REPO}/ghostly-revoke.json`, canonicalJsonBytes([await signAppRevocation({ ghostlyRevoke: 1, app: v1.ref, upTo: 1 }, PUBLISHER)]));
+      // Its files missing: the bundle fetched by digest is not taken for it.
+      await expect(store.entry({ ref: v1.ref })).rejects.toThrow(/^needs-files/);
+      expect(await bundleIds()).toEqual([]);
+      // Its files here: the bundle read back refuses the record.
+      await (await fileBytes()).append(`app-${v1.digest}`, 0, v1.bytes);
+      await (await fileBytes()).close(`app-${v1.digest}`);
+      await expect(apps(net).entry({ ref: v1.ref })).rejects.toThrow(/^damaged/);
+    }
+  });
+
+  it("a restored record naming one app with another publisher's bundle never runs that bundle under its ref", async () => {
+    const other = await bundle({ by: signer("someone else"), permissions: [] });
+    const elsewhere = "https://raw.githubusercontent.com/eve/chess/HEAD/app.ghostlyapp";
+    net.put(elsewhere, other.bytes);
+    const first = apps(net);
+    await first.preview({ url: elsewhere });
+    await first.install({ digest: other.digest, grant: [] });
+    const [installed] = await appRows() as { ref: string; publisher: string; name: string }[];
+    const named = { ...installed!, ref: `${keyOf(PUBLISHER)}/chess`, publisher: keyOf(PUBLISHER), permissions: [] };
+    const db = await openDb();
+    const tx = db.transaction(STORES.apps, "readwrite");
+    tx.objectStore(STORES.apps).delete(installed!.ref);
+    tx.objectStore(STORES.apps).put(named);
+    await wrap(tx.objectStore(STORES.apps).count());
+    // Its files kept: read back, they are another app's.
+    await expect(apps(net).entry({ ref: named.ref })).rejects.toThrow(/^damaged/);
+    // Its files missing (a restored profile): the bundle fetched is not taken for it.
+    await (await fileBytes()).remove(`app-${other.digest}`);
+    await expect(apps(net).entry({ ref: named.ref })).rejects.toThrow(/^needs-files/);
     expect(await bundleIds()).toEqual([]);
   });
 
@@ -1342,6 +1712,65 @@ describe("a restored profile (installed list, no bundle)", () => {
     expect(net.requests.filter((url) => url === BUNDLE_URL), "peeked, then read whole, once").toEqual([BUNDLE_URL, BUNDLE_URL]);
     expect(digest, "the stored file read back and hashed once").toHaveBeenCalledTimes(1);
     expect(await bundleIds()).toEqual([`app-${v1.digest}`]);
+  });
+
+  describe("Open that waits for its files decides with the stores as they are once the files are here", () => {
+    /** Holds the write of the fetched files until `release`; `started` settles once the fetch reached it. */
+    function holdWrite(store: unknown) {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      let writing!: () => void;
+      const started = new Promise<void>((resolve) => { writing = resolve; });
+      const engine = store as { writeBundle: (...args: unknown[]) => Promise<unknown> };
+      const write = engine.writeBundle.bind(store);
+      const spy = vi.spyOn(engine, "writeBundle").mockImplementation(async (...args: unknown[]) => { writing(); await held; return write(...args); });
+      return { started, release, spy };
+    }
+    const removing = (v1: { ref: string; digest: string }) => storeFiles({ removed: [{ ref: v1.ref, digest: v1.digest, reason: "Malware", at: NOW_MS / 1000 }] });
+
+    it("a store added meanwhile that removes the version: refused, and Run anyway still runs it", async () => {
+      const { v1, store } = await restored();
+      const { started, release, spy } = holdWrite(store);
+      const entry = store.entry({ ref: v1.ref });
+      entry.catch(() => {});
+      await started;
+      await net.putStore(await removing(v1));
+      await store.addStore({ url: STORE_URL });
+      release();
+      await expect(entry).rejects.toThrow(/^removed: Removed by Test store: Malware/);
+      spy.mockRestore();
+      expect((await store.entry({ ref: v1.ref, runAnyway: true })).digest).toBe(v1.digest);
+    });
+
+    it("a store added meanwhile that carries the publisher's revocation: refused, Run anyway or not", async () => {
+      const { v1, store } = await restored();
+      const { started, release, spy } = holdWrite(store);
+      const entry = store.entry({ ref: v1.ref, runAnyway: true });
+      entry.catch(() => {});
+      await started;
+      await net.putStore(await storeFiles({ revoked: [await revocation(v1.ref, [v1.digest])] }));
+      await store.addStore({ url: STORE_URL });
+      release();
+      await expect(entry).rejects.toThrow(/^revoked/);
+      spy.mockRestore();
+    });
+
+    it("Open that joins the update check's fetch: the store added after that fetch began counts", async () => {
+      const { v1, store } = await restored();
+      const { started, release, spy } = holdWrite(store);
+      const check = store.checkUpdates();
+      await started;
+      await net.putStore(await removing(v1));
+      await store.addStore({ url: STORE_URL });
+      const entry = store.entry({ ref: v1.ref });
+      entry.catch(() => {});
+      for (let i = 0; i < 50; i++) await new Promise((resolve) => setImmediate(resolve));
+      release();
+      await expect(entry).rejects.toThrow(/^removed: /);
+      await check;
+      expect(spy, "one write").toHaveBeenCalledTimes(1);
+      spy.mockRestore();
+    });
   });
 
   // Each case three times, with files of many pieces: a collision of the two writes depends on how their pieces interleave.
@@ -1477,6 +1906,39 @@ describe("files only partly written back (the page went away while they were wri
     expect(await storageRows()).toEqual(data);
   });
 
+  it("files fetched back by an Open tell the pages, as files dropped do: every card and row then reads it as here", async () => {
+    const v1 = await bundle();
+    net.put(BUNDLE_URL, v1.bytes);
+    const first = apps(net);
+    await first.preview({ url: BUNDLE_URL });
+    await first.install({ digest: v1.digest, grant: ["chat"] });
+    await (await fileBytes()).remove(`app-${v1.digest}`);
+    const checked = vi.fn();
+    const store = apps(net, { checked });
+    net.files.delete(BUNDLE_URL);
+    await expect(store.entry({ ref: v1.ref })).rejects.toThrow(/^needs-files/);
+    expect(checked, "nothing came back: nothing to read again").not.toHaveBeenCalled();
+    net.put(BUNDLE_URL, v1.bytes);
+    expect((await store.entry({ ref: v1.ref })).digest).toBe(v1.digest);
+    expect(checked, "the pages read the list again: its files are here now").toHaveBeenCalledTimes(1);
+    expect(await store.fetchFiles({ ref: v1.ref })).toEqual({ status: "ok" });
+    expect(checked, "already here: nothing new").toHaveBeenCalledTimes(1);
+  });
+
+  it("files fetched back by the update check tell the pages once, with the check: not once more per app", async () => {
+    const v1 = await bundle();
+    net.put(BUNDLE_URL, v1.bytes);
+    const first = apps(net);
+    await first.preview({ url: BUNDLE_URL });
+    await first.install({ digest: v1.digest, grant: ["chat"] });
+    await (await fileBytes()).remove(`app-${v1.digest}`);
+    const checked = vi.fn();
+    const store = apps(net, { checked });
+    await store.checkUpdates();
+    expect(await bundleIds(), "its files are back").toEqual([`app-${v1.digest}`]);
+    expect(checked, "the check's own tell reads the list again, files and all").toHaveBeenCalledTimes(1);
+  });
+
   it("a whole file costs the list and the check before a run its size, no read and no hash", async () => {
     const v1 = await bundle({ data: big(2_500_000) });
     net.put(BUNDLE_URL, v1.bytes);
@@ -1547,6 +2009,47 @@ describe("while it runs (WISP 1200 § Takedowns: the app is stopped)", () => {
     await store.chatRunnable({ ref: v1.ref });
   });
 
+  it("Run anyway is for its run: a later normal run of that version is cut off when a store removes it again", async () => {
+    const { v1, store } = await running();
+    await net.putStore(await storeFiles({ removed: [{ ref: v1.ref, digest: v1.digest, reason: "Malware", at: NOW_MS / 1000 }] }));
+    await store.addStore({ url: STORE_URL });
+    await store.entry({ ref: v1.ref, runAnyway: true });
+    // The store lists it again, and the person opens it normally.
+    await net.putStore(await storeFiles({ sequence: 2 }));
+    await store.refreshStores();
+    expect((await store.runCheck({ ref: v1.ref })).status).toBe("ok");
+    await store.entry({ ref: v1.ref });
+    await net.putStore(await storeFiles({ sequence: 3, removed: [{ ref: v1.ref, digest: v1.digest, reason: "Malware again", at: NOW_MS / 1000 }] }));
+    await store.refreshStores();
+    await cutOff(store, v1.ref);
+  });
+
+  it("Run anyway is for its run: the removal going ends it, and so does Uninstall", async () => {
+    const removedBy = async (sequence: number, reason: string) => {
+      await net.putStore(await storeFiles({ sequence, removed: [{ ref: v1.ref, digest: v1.digest, reason, at: NOW_MS / 1000 }] }));
+      await store.refreshStores();
+    };
+    const { v1, store } = await running();
+    await net.putStore(await storeFiles({ removed: [{ ref: v1.ref, digest: v1.digest, reason: "Malware", at: NOW_MS / 1000 }] }));
+    await store.addStore({ url: STORE_URL });
+    await store.entry({ ref: v1.ref, runAnyway: true });
+    // Its removal goes, and a call of the run sees the version ok: a new removal is one the person never chose to run past.
+    await net.putStore(await storeFiles({ sequence: 2 }));
+    await store.refreshStores();
+    await store.storageGet({ ref: v1.ref, scope: "chat-1", key: "game" });
+    await removedBy(3, "Malware again");
+    await cutOff(store, v1.ref);
+    // Run anyway again, then Uninstall, and installed again once the store lists it: a frame of the new install gets no pass.
+    await store.entry({ ref: v1.ref, runAnyway: true });
+    await store.uninstall({ ref: v1.ref });
+    await net.putStore(await storeFiles({ sequence: 4 }));
+    await store.refreshStores();
+    await store.preview({ url: BUNDLE_URL });
+    await store.install({ digest: v1.digest, grant: ["chat"] });
+    await removedBy(5, "Malware once more");
+    await cutOff(store, v1.ref);
+  });
+
   it("a publisher's revocation cuts it off, Run anyway or not", async () => {
     const { v1, store } = await running();
     await net.putStore(await storeFiles({ removed: [{ ref: v1.ref, digest: v1.digest, reason: "Malware", at: NOW_MS / 1000 }] }));
@@ -1608,5 +2111,37 @@ describe("while it runs (WISP 1200 § Takedowns: the app is stopped)", () => {
     await store.install({ digest: v1.digest, grant: ["chat"] });
     await store.checkUpdates();
     expect(checked).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the record keeps the hash of each bundle's whole file, as written (a device move hands the file over by it)", () => {
+  const hashOf = (bytes: Uint8Array) => toBase64Url(sha256(bytes));
+  type Row = { sha256?: string; pending?: { sha256?: string } };
+  const row = async () => (await appRows())[0] as Row;
+
+  it("at install, for an update waiting and once accepted, and when a restored app's files are fetched again", async () => {
+    const v1 = await bundle();
+    net.put(BUNDLE_URL, v1.bytes);
+    const store = apps(net);
+    await store.preview({ url: BUNDLE_URL });
+    await store.install({ digest: v1.digest, grant: ["chat"] });
+    expect((await row()).sha256).toBe(hashOf(v1.bytes));
+
+    const v2 = await bundle({ sequence: 2, permissions: ["chat", "name"] });
+    net.put(PINNED_URL, v2.bytes);
+    await net.putStore(await storeFiles({ apps: [listing(v2, [PINNED_URL])] }));
+    await store.addStore({ url: STORE_URL });
+    expect((await store.checkUpdates())[0]!.outcome).toBe("ask");
+    expect(await row()).toMatchObject({ sha256: hashOf(v1.bytes), pending: { sha256: hashOf(v2.bytes) } });
+
+    await store.acceptUpdate({ ref: v1.ref });
+    expect((await row()).sha256).toBe(hashOf(v2.bytes));
+
+    // A record from before the hash was kept, its files gone (a restored profile): fetched again, it keeps it.
+    const { sha256: _kept, ...older } = await row();
+    await wrap((await openDb()).transaction(STORES.apps, "readwrite").objectStore(STORES.apps).put(older));
+    await (await fileBytes()).remove(`app-${v2.digest}`);
+    expect(await apps(net).fetchFiles({ ref: v1.ref })).toEqual({ status: "ok" });
+    expect((await row()).sha256).toBe(hashOf(v2.bytes));
   });
 });

@@ -1,6 +1,6 @@
 import { decodeBolt11, engineError, requestLnurlInvoice, resolveLightningDestination, type LnurlPayParams, type LnurlSuccessAction } from "@ghostly/core";
 import { STORES, store, transact, wrap } from "../../../shared/idb";
-import { BITCOIN_INVOICE_ON_TESTNET, type WalletMode } from "../../../shared/mints";
+import { BITCOIN_INVOICE_ON_TESTNET, checkInvoiceNetwork, type WalletMode } from "../../../shared/mints";
 import { CASHU_MINT_SOURCE, CashuMintLightning } from "./cashuMint";
 import type { LightningInvoice, LightningProvider, LightningProviderDescriptor } from "./lightning";
 import { ProviderSources, type SourceView } from "./sources";
@@ -186,7 +186,7 @@ export class LightningService {
       kind: "lightning", network, descriptors, host, defaultId, key: options.key,
       changed: () => { this.schedule(0); events.changed(); },
       refuseReplacing: (providerId, mode) => this.refusal(providerId, mode),
-      refresh: async (provider) => (provider.capabilities.balance ? { balance: (await provider.info()).balance } : {}),
+      refresh: async (provider) => (provider.capabilities.balance ? { balance: provider.readBalance ? await provider.readBalance() : (await provider.info()).balance } : {}),
     });
   }
 
@@ -215,7 +215,10 @@ export class LightningService {
     // Receiving needs looking up, as paying does: an invoice the source cannot be asked about would never be seen
     // paid nor expire, and its chat request would wait for good. A source that reports its own (the mints) is told.
     if (!provider.capabilities.lookup && !provider.settlesItself) throw new Error(`${descriptor.label} cannot look up its invoices, so a payment to it would never be seen: receive with another Lightning card, or connect it with invoice lookup allowed`);
-    const created = await provider.createInvoice(amount, context.memo ?? "Ghostly");
+    // The mints keep the chat request on their quote: the ecash minted is booked with its note, and a withdrawn
+    // request's quote is asked about at the closed pace. The journal op below keeps it for every source.
+    const memo = context.memo ?? "Ghostly";
+    const created = await (provider instanceof CashuMintLightning ? provider.createInvoice(amount, memo, context.paymentId) : provider.createInvoice(amount, memo));
     this.sources.answered(provider);
     const decoded = decodeBolt11(created.invoice);
     // What goes to a contact must be the invoice we asked for: this amount, this hash, the right chain.
@@ -334,6 +337,8 @@ export class LightningService {
     if (!quote) throw new Error("This quote is no longer valid: check the invoice again");
     if (this.sources.active !== quote.provider) { this.quotes.delete(quoteId); throw new Error("The Lightning source changed: check the invoice again"); }
     this.quotes.delete(quoteId);
+    // Expired while its quote was shown: refused before the source sees it, as the quote refuses one.
+    if ((decodeBolt11(quote.invoice)?.expiresAt ?? 0) * 1000 < Date.now()) throw engineError("invoiceExpired");
     const existing = await this.get("out", quote.paymentHash);
     if (existing && existing.state !== "failed") throw new Error(existing.state === "paid" ? "This invoice is already paid" : "This invoice is already being paid");
     let op: LightningOp = { direction: "out", providerId: quote.providerId, mode: this.mode, ...this.cardField(), paymentHash: quote.paymentHash, invoice: quote.invoice, amount: quote.amount, paymentId: context.paymentId, note: context.note?.slice(0, 140), expiresAt: 0, createdAt: Date.now(), selfSettled: !!quote.provider.settlesItself, state: "sending", maxFee: quote.maxFee, ref: quote.provider.paymentRef?.(quote.invoice) };
@@ -342,24 +347,37 @@ export class LightningService {
     paying += 1;
     try {
       const result = await quote.provider.payInvoice(quote.invoice, quote.maxFee, context.note);
-      // The source answered: a card that could not read its balance reads it now (the payment changed it).
-      this.sources.answered(quote.provider);
+      // The source answered: a card that could not read its balance reads it now; one paid reads it now anyway (it changed).
+      if (result.state === "paid") this.sources.balanceChanged(quote.provider); else this.sources.answered(quote.provider);
       op = result.state === "paid" ? { ...op, state: "paid", fee: result.fee, ref: result.ref ?? op.ref, settledAt: Date.now() } : { ...op, state: "pending", ref: result.ref ?? op.ref };
     } catch (error) {
-      if (isNothingSpentError(error)) { await this.put({ ...op, state: "failed", error: redact(error) }); throw error; }
+      if (isNothingSpentError(error)) { await this.put({ ...op, state: "failed", error: redact(error) }); await this.showRecent(); throw error; }
       // A source that cannot look payments up never settles this by itself: say so rather than "being checked".
       op = { ...op, state: "unknown", error: quote.provider.capabilities.lookup ? "No answer from the source. It is being checked; nothing is paid again." : "No answer from the source, and it cannot be asked: check this payment in the wallet itself. It is never paid again." };
     } finally { paying -= 1; }
     await this.put(op);
+    await this.showRecent();
     if (op.state !== "paid") this.schedule(OUT_POLL_MS);
     return op.state === "paid";
   }
 
-  /** The Cashu wallet settled a melt it had left pending. */
-  async reportPaymentResolved(invoice: string, paid: boolean, context: { paymentId?: string; mint?: string } = {}) {
+  /**
+   * A payment ended (paid, refused, or left to be checked): the recent list says so now. It was read again only by a
+   * later pass, which a balance that changed brought: one refused right after a paid one kept the paid one first. A
+   * read that fails leaves it to the next pass: the payment's own outcome is what the caller hears.
+   */
+  private async showRecent() { if (await this.loadRecent().catch(() => false)) this.events.changed(); }
+
+  /**
+   * The Cashu wallet settled a melt it had left pending. `fee`: what a failed one cost, kept by the mint. Written on the
+   * entry so the card that paid it says it; the Cashu balance already lost it (the wallet's own `fee` row), and nothing
+   * adds it up from here.
+   */
+  async reportPaymentResolved(invoice: string, paid: boolean, context: { paymentId?: string; mint?: string; fee?: number } = {}) {
     const hash = decodeBolt11(invoice)?.paymentHash;
     const op = hash ? await this.get("out", hash) : undefined;
-    if (op) await this.put({ ...op, state: paid ? "paid" : "failed", settledAt: Date.now() });
+    const fee = !paid && context.fee && context.fee > 0 ? { fee: context.fee } : {};
+    if (op) await this.put({ ...op, state: paid ? "paid" : "failed", ...fee, settledAt: Date.now() });
     this.events.resolved({ paymentId: op?.paymentId ?? context.paymentId, providerId: op?.providerId ?? CASHU_MINT_SOURCE, mint: context.mint, invoice }, paid);
     await this.loadRecent(); this.events.changed();
   }
@@ -427,6 +445,7 @@ export class LightningService {
             // Written only over the state that was asked about: the source's own report wins.
             if ((await this.get("out", op.paymentHash))?.state !== "unknown") continue;
             await this.put({ ...op, state: outcome, error: outcome === "failed" ? "The payment did not go through" : undefined, settledAt: Date.now() });
+            if (outcome === "paid") this.sources.balanceChanged(provider);
             this.events.resolved(op, outcome === "paid");
           } catch { missed(op); }
           continue;
@@ -451,8 +470,14 @@ export class LightningService {
             this.invoiceAsk.forget(op.paymentHash);
             this.sources.answered(provider);
             if (!(await unchanged())) continue;
-            if (status.state === "paid") { await this.put({ ...op, state: "paid", settledAt: Date.now() }); this.events.received(op); }
-            else if (status.state === "expired" || op.expiresAt + INVOICE_PACE.expiryGraceMs < Date.now()) await this.put({ ...op, state: "expired" });
+            if (status.state === "paid") { await this.put({ ...op, state: "paid", settledAt: Date.now() }); this.sources.balanceChanged(provider); this.events.received(op); }
+            // The source decides when its invoice is over. Its "open" holds whatever this device's clock reads: a clock
+            // ahead, even for a minute, made the invoice final here and a payment inside its real hour was never seen
+            // (the view still shows it expired past the expiry, `shownExpiredAt`, and it is asked about at its pace).
+            // A source says "expired" as soon as its clock passes the expiry: a payment settling at the boundary (an
+            // HTLC in flight, a node's clock behind) would never be seen. It counts past the grace, as the view's. One
+            // said before the expiry is the node's final word (LND CANCELED, NWC failed, Fedimint canceled): at once.
+            else if (status.state === "expired" && (op.expiresAt + INVOICE_PACE.expiryGraceMs < Date.now() || Date.now() < op.expiresAt)) await this.put({ ...op, state: "expired" });
             else invoiceDue = Math.min(invoiceDue, this.nextAsk(op, Date.now()));
           } else {
             const status = await provider.paymentStatus({ invoice: op.invoice, paymentHash: op.paymentHash, ref: op.ref });
@@ -462,6 +487,7 @@ export class LightningService {
             // Written only over the state that was asked about: anything newer wins.
             if (!(await unchanged())) continue;
             await this.put({ ...op, state: status.state, fee: status.fee ?? op.fee, error: status.state === "failed" ? "The payment did not go through" : undefined, settledAt: Date.now() });
+            if (status.state === "paid") this.sources.balanceChanged(provider);
             this.events.resolved(op, status.state === "paid");
           }
         } catch {
@@ -478,9 +504,12 @@ export class LightningService {
     }
   }
 
-  /** When the source is next asked about this open invoice of ours: at its pace, and not before the wait its silence earned. */
+  /**
+   * When the source is next asked about this open invoice of ours: at its pace, and not before the wait its silence
+   * earned (read through `due`, so a wait the device clock was set back across is over).
+   */
   private nextAsk(op: LightningOp, now: number): number {
-    return Math.max(this.invoiceAsk.at(op.paymentHash, 0), nextInvoiceAsk({
+    return Math.max(this.invoiceAsk.due(op.paymentHash, now) ? 0 : this.invoiceAsk.at(op.paymentHash, 0), nextInvoiceAsk({
       createdAt: op.createdAt,
       expiresAt: op.expiresAt,
       watchedUntil: this.watched.get(op.paymentHash),
@@ -508,7 +537,7 @@ export class LightningService {
 
   /** A Mainnet source refuses an invoice on a test chain. The reverse (test mints use lnbc) is `quote`'s to refuse. */
   private checkNetwork(network: string) {
-    if (this.mode === "mainnet" && network !== "bitcoin") throw new Error(`That invoice is for ${network}, a test network: pay it from a Testnet wallet`);
+    checkInvoiceNetwork(this.mode, network);
   }
 
   private async get(direction: LightningOp["direction"], hash: string) { return wrap<LightningOp | undefined>((await store(STORES.settings, "readonly")).get(opKey(direction, hash))); }

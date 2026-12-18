@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MessageInput } from "../../components/MessageInput";
 import { TranslateError } from "../../desktop/translate";
@@ -55,6 +55,22 @@ describe("the composer's Translate", () => {
     expect(onSend).toHaveBeenCalledWith("SEE YOU TOMORROW [en-it]", undefined, { translated: { to: "it", original: "see you tomorrow" } });
     expect(field).toHaveValue("");
     expect(screen.queryByTestId("translate-preview")).not.toBeInTheDocument();
+  });
+
+  it("Enter that confirms an input method's candidate in the preview sends nothing, in WebKit too", async () => {
+    const { user, field, onSend } = setup({ language: "ja", translate: capitals() });
+    await user.type(field, "see you tomorrow");
+    await user.click(screen.getByTestId("composer-translate"));
+    const shown = await screen.findByTestId("translate-text");
+    fireEvent.keyDown(shown, { key: "Enter", isComposing: true });
+    // WebKit: compositionend before the Enter that confirmed the candidate, which comes as 229, no longer composing.
+    fireEvent.compositionEnd(shown, { data: "明日" });
+    fireEvent.keyDown(shown, { key: "Enter", keyCode: 229 });
+    fireEvent.compositionEnd(shown, { data: "明日" });
+    fireEvent.keyDown(shown, { key: "Enter" });
+    fireEvent.keyDown(shown, { key: "Escape", isComposing: true });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(screen.getByTestId("translate-preview")).toBeInTheDocument();
   });
 
   it("sends the translation as edited in the preview", async () => {
@@ -151,6 +167,21 @@ describe("the composer's Translate", () => {
     expect(await screen.findByTestId("translate-text")).toHaveValue("fala com @Bob amanhã");
     await user.type(field, "{Enter}");
     expect(onSend).toHaveBeenCalledWith("fala com @Bob amanhã", [{ k: "bobkey", o: 9, l: 4 }], { translated: { to: "pt", original: "talk to @Bob tomorrow" } });
+  });
+
+  it("a translation refused comes back as the draft with the members it named", async () => {
+    const { user, field, onSend } = setup({ language: "pt", translate: async () => ["fala com", "amanhã"] },
+      { mentions: { candidates: [{ key: "bobkey", name: "Bob", tag: "bobk" }] } });
+    onSend.mockResolvedValueOnce("Too many messages" as never);
+    await user.type(field, "talk to @Bo");
+    await user.click(await screen.findByTestId("mention-option"));
+    await user.type(field, "tomorrow");
+    await user.click(screen.getByTestId("composer-translate"));
+    expect(await screen.findByTestId("translate-text")).toHaveValue("fala com @Bob amanhã");
+    await user.type(field, "{Enter}");
+    await waitFor(() => expect(field).toHaveValue("talk to @Bob tomorrow"));
+    await user.type(field, "{Enter}");
+    expect(onSend).toHaveBeenLastCalledWith("talk to @Bob tomorrow", [{ k: "bobkey", o: 8, l: 4 }]);
   });
 
   it("asks for the reverse model the first time, and translates once it is downloaded", async () => {

@@ -6,6 +6,7 @@ import type { HandoffView } from "@ghostly/browser/devices/handoff";
 import type { FileTransferView } from "@ghostly/browser/shared/types";
 import { DEVICE_SET_EVENT } from "./devices";
 import { useEngineValue } from "./engineState";
+import { keepAwakeHoldsDevices } from "../desktop/androidKeepAwake";
 
 /*
  * "Keep this computer awake" (WISP 06 § User experience, Profile, Devices): on a Desktop with a standby device, a switch
@@ -22,9 +23,14 @@ const CHECK_EVERY_MS = 5_000;
 
 const host = () => { try { return getBrowserHost(); } catch { return null; } };
 
-/** Whether this app can keep its computer awake (the desktop app). */
+/** Whether this app can keep its computer awake (the desktop app; the Android app, for files only). */
 export function keepAwakeSupported(): boolean {
   return typeof host()?.keepAwake === "function";
+}
+
+/** Whether the devices can hold it too (the switch, a handoff): the desktop app. Android holds nothing for them. */
+export function keepAwakeForDevices(): boolean {
+  return keepAwakeSupported() && keepAwakeHoldsDevices();
 }
 
 function readSetting(): boolean {
@@ -67,11 +73,13 @@ export function keepAwakeWanted(setting: boolean, set: DeviceSetView | null, han
  * Whether a file is on its way now, sent or received, in a chat or a group: being copied, moving, in line behind another
  * or checked. Not one that waits for a connection (the contact away), for a person's answer, or was paused, nor one that
  * stopped moving (`stalled`, it waits for its person's "Send again"): nothing would come of staying awake for those.
+ * Nor a sent one not offered yet (`unoffered`): the files ahead of it hold on their own while they move, and while
+ * they wait for answers it held for as long as nobody gave one.
  */
 export function filesMoving(transfers: Readonly<Record<string, FileTransferView>> | undefined): boolean {
   if (!transfers) return false;
   for (const transfer of Object.values(transfers)) {
-    if (transfer.state !== "transferring" || transfer.stalled) continue;
+    if (transfer.state !== "transferring" || transfer.stalled || transfer.unoffered) continue;
     if (transfer.stage !== "waiting" && transfer.stage !== "asking" && transfer.stage !== "paused") return true;
   }
   return false;
@@ -82,25 +90,31 @@ export const useFilesMoving = (): boolean => useEngineValue((state) => filesMovi
 
 /**
  * Holds the computer awake while `keepAwakeWanted` says so or a file is on its way, and lets go when neither is so or
- * the app goes away. Nothing where the app cannot (a web page, the extension). Mounted wherever the profile runs, the
- * standby screen too.
+ * the app goes away. Nothing where the app cannot (a web page, the extension), and files alone in the Android app: the
+ * device set and the handoff are not read there. Mounted wherever the profile runs, the standby screen too.
  */
 export function useComputerAwake(): void {
   const supported = keepAwakeSupported();
+  const forDevices = keepAwakeForDevices();
   const [setting] = useKeepAwakeSetting();
   const [devices, setWanted] = useState(false);
   const files = useFilesMoving();
   const wanted = devices || files;
   useEffect(() => {
-    if (!supported) return;
+    if (!forDevices) return;
     let live = true;
     let timer: ReturnType<typeof setInterval> | undefined;
     // The page read a device set since this started: an answer of `single` asked for before it is out of date.
     let hasSet = false;
+    // The set as last read. With the switch off only a handoff keeps the computer awake, so once the set is known it is
+    // not read again: each read is one of the device state (on Desktop, of its file too), every 5 s.
+    let known: DeviceSetView | null = null;
     const stop = () => { clearInterval(timer); timer = undefined; };
     const check = async () => {
-      const [set, handoff] = await Promise.all([engine.call("deviceSet").catch(() => null), engine.call("deviceHandoffView").catch(() => null)]);
+      const readSet = setting || !known;
+      const [set, handoff] = await Promise.all([readSet ? engine.call("deviceSet").catch(() => null) : known, engine.call("deviceHandoffView").catch(() => null)]);
       if (!live) return;
+      known = set;
       setWanted(keepAwakeWanted(setting, set, handoff));
       // A profile on this device only has no standby and no handoff: nothing is looked at again until it gets a device set.
       if (set?.state === "single" && !hasSet) stop();
@@ -119,7 +133,7 @@ export function useComputerAwake(): void {
     start();
     window.addEventListener(DEVICE_SET_EVENT, seen);
     return () => { live = false; stop(); window.removeEventListener(DEVICE_SET_EVENT, seen); };
-  }, [supported, setting]);
+  }, [forDevices, setting]);
   // Told again when files start or stop under a hold the devices keep: Android holds its "Sending files" service for
   // files alone.
   useEffect(() => {

@@ -3,9 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { APP_CHECK_TIMINGS } from "../src/engine/apps";
 import { APP_FETCH_HOSTS, APP_FETCH_LIMITS, AppFetchError, appPasteUrl, besideUrl, boundedAppFetch, isAppFetchUrl } from "../src/engine/appFetch";
 import { DEFAULT_APP_STORES, DEFAULT_STORE_KEY, DEFAULT_STORE_URL } from "../src/engine/appDefaults";
-import { isAppKey, readAppStoreSteps } from "@ghostly/core";
+import { canonicalJsonBytes, isAppKey, readAppStoreSteps } from "@ghostly/core";
 import {
-  BUNDLE_URL, FakeNet, NOW_MS, NOW_S, PINNED_URL, SIG_URL, STORE_KEY, STORE_URL, apps, bundle, emptyProfile, keyOf, listing, revocation, signer, storeFiles,
+  BUNDLE_URL, FakeNet, NOW_MS, NOW_S, PINNED_URL, REPO, SIG_URL, STORE_KEY, STORE_URL, apps, bundle, emptyProfile, keyOf, listing, revocation, signer, storeFiles,
 } from "./appsSupport";
 // covers: apps.engine.stores, apps.engine.network
 
@@ -237,10 +237,10 @@ describe("no request with nothing installed", () => {
     const defaults = [{ url: STORE_URL, key: keyOf(STORE_KEY) }];
     const store = apps(net, { defaults });
     await store.start();
-    store.stop();
     expect(await store.listStores()).toMatchObject([{ key: keyOf(STORE_KEY), url: STORE_URL, preloaded: true, apps: [] }]);
     expect(net.fetch).not.toHaveBeenCalled();
     await store.removeStore({ key: keyOf(STORE_KEY) });
+    store.stop();
     const later = apps(net, { defaults });
     await later.start();
     later.stop();
@@ -288,7 +288,7 @@ describe("no request with nothing installed", () => {
     store.stop();
   });
 
-  it("the scheduled check waits while the network is off", async () => {
+  it("the scheduled check waits while the network is off, and runs soon after it comes back, not a day later", async () => {
     const v1 = await bundle({ sources: [BUNDLE_URL] });
     net.put(BUNDLE_URL, v1.bytes);
     const first = apps(net);
@@ -296,11 +296,305 @@ describe("no request with nothing installed", () => {
     await first.install({ digest: v1.digest, grant: ["chat"] });
     net.fetch.mockClear();
     clock();
-    const store = apps(net, { online: () => false });
+    let online = false;
+    const store = apps(net, { online: () => online });
     await store.start();
     await pass(APP_CHECK_TIMINGS.afterStartMs);
     await pass(APP_CHECK_TIMINGS.everyMs);
     expect(net.fetch).not.toHaveBeenCalled();
+    online = true;
+    await pass(APP_CHECK_TIMINGS.offlineRetryMs);
+    expect(net.fetch, "the check the network missed").toHaveBeenCalled();
+    store.stop();
+  });
+
+  /** Every request of `net` fails while `down()` says so: as `fail` (a thrown fetch, no network) or with that status. */
+  function outage(down: () => false | "fail" | number): void {
+    const real = net.fetch.getMockImplementation()! as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    net.fetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const now = down();
+      if (now === "fail") { net.requests.push(String(input)); throw new TypeError("Failed to fetch"); }
+      if (now) { net.requests.push(String(input)); return new Response("busy", { status: now }); }
+      return real(input, init);
+    });
+  }
+
+  it("a scheduled check none of whose reads answer (no network on the device, Ghostly's on) is not a check: tried again soon, and a revocation published meanwhile is read then", async () => {
+    const v1 = await bundle({ sources: [BUNDLE_URL] });
+    net.put(BUNDLE_URL, v1.bytes);
+    const first = apps(net);
+    await first.preview({ url: BUNDLE_URL });
+    await first.install({ digest: v1.digest, grant: ["chat"] });
+    const [installed] = await first.list();
+    clock();
+    let down: false | "fail" = "fail";
+    outage(() => down);
+    net.fetch.mockClear();
+    const store = apps(net, { now: () => Date.now() });
+    await store.start();
+    await pass(APP_CHECK_TIMINGS.afterStartMs);
+    expect(net.fetch, "the check after start ran, and every read failed").toHaveBeenCalled();
+    expect((await store.list())[0]!.checkedAt, "not marked checked").toBe(installed!.checkedAt);
+    // A reload within the hour: the failed check is not taken as a fresh one.
+    store.stop();
+    net.fetch.mockClear();
+    const reloaded = apps(net, { now: () => Date.now() });
+    await reloaded.start();
+    await pass(APP_CHECK_TIMINGS.afterStartMs);
+    expect(net.fetch, "the check after the reload runs").toHaveBeenCalled();
+    // The publisher revokes the installed version, and the network comes back.
+    net.put(`${REPO}/ghostly-revoke.json`, canonicalJsonBytes([await revocation(v1.ref, [v1.digest])]));
+    down = false;
+    net.fetch.mockClear();
+    await pass(APP_CHECK_TIMINGS.offlineRetryMs);
+    expect(net.fetch.mock.calls.map(([u]) => String(u)), "tried again 10 minutes later, not a day later").toContain(`${REPO}/ghostly-revoke.json`);
+    const [app] = await reloaded.list();
+    expect(app!.run, "the revocation read").toMatchObject({ status: "revoked", reason: "Leaked key" });
+    expect(app!.checkedAt, "marked checked now").toBeGreaterThan(Date.now() - APP_CHECK_TIMINGS.offlineRetryMs);
+    // Reached: the next check is the next day's.
+    net.fetch.mockClear();
+    await pass(APP_CHECK_TIMINGS.everyMs - 1000);
+    expect(net.fetch).not.toHaveBeenCalled();
+    await pass(1000);
+    expect(net.fetch).toHaveBeenCalled();
+    reloaded.stop();
+  });
+
+  it("a host answering 503 or 429 to every read is tried again after 10 minutes, then later each time, up to every 2 hours", async () => {
+    const v1 = await bundle({ sources: [BUNDLE_URL] });
+    net.put(BUNDLE_URL, v1.bytes);
+    const first = apps(net);
+    await first.preview({ url: BUNDLE_URL });
+    await first.install({ digest: v1.digest, grant: ["chat"] });
+    const [installed] = await first.list();
+    clock();
+    let down: false | number = 503;
+    outage(() => down);
+    net.fetch.mockClear();
+    const store = apps(net, { now: () => Date.now() });
+    await store.start();
+    await pass(APP_CHECK_TIMINGS.afterStartMs);
+    expect(net.fetch).toHaveBeenCalled();
+    expect((await store.list())[0]!.checkedAt, "a 503 is not an answer").toBe(installed!.checkedAt);
+    down = 429;
+    // 10, 20, 40, 80 minutes, then 2 hours each time.
+    for (const minutes of [10, 20, 40, 80, 120, 120]) {
+      net.fetch.mockClear();
+      await pass(minutes * 60_000 - 1000);
+      expect(net.fetch, `not before ${minutes} minutes`).not.toHaveBeenCalled();
+      await pass(1000);
+      expect(net.fetch, `tried again after ${minutes} minutes`).toHaveBeenCalled();
+    }
+    expect((await store.list())[0]!.checkedAt, "a 429 is not an answer").toBe(installed!.checkedAt);
+    store.stop();
+  });
+
+  it("while one app's publisher is not reached, the retry and the check after a reload ask only that app's files, not every app's", async () => {
+    const OTHER = "https://raw.githubusercontent.com/ana/draughts/HEAD";
+    const chess = await bundle({ sources: [BUNDLE_URL] });
+    const draughts = await bundle({ name: "draughts", sources: [`${OTHER}/app.ghostlyapp`] });
+    net.put(BUNDLE_URL, chess.bytes);
+    net.put(`${OTHER}/app.ghostlyapp`, draughts.bytes);
+    const first = apps(net);
+    for (const [url, b] of [[BUNDLE_URL, chess], [`${OTHER}/app.ghostlyapp`, draughts]] as const) {
+      await first.preview({ url });
+      await first.install({ digest: b.digest, grant: ["chat"] });
+    }
+    clock();
+    // Only chess's folder answers 503.
+    const real = net.fetch.getMockImplementation()! as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    let down = true;
+    net.fetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (down && String(input).startsWith(REPO)) { net.requests.push(String(input)); return new Response("busy", { status: 503 }); }
+      return real(input, init);
+    });
+    const asked = () => net.fetch.mock.calls.map(([u]) => String(u));
+    net.fetch.mockClear();
+    const store = apps(net, { now: () => Date.now() });
+    await store.start();
+    await pass(APP_CHECK_TIMINGS.afterStartMs);
+    expect(asked().some((u) => u.startsWith(OTHER)), "the first check asks every app's files").toBe(true);
+    const checkedAt = (await store.list()).find((a) => a.ref === draughts.ref)!.checkedAt;
+    expect(checkedAt, "draughts reached").toBeGreaterThan(Date.now() - APP_CHECK_TIMINGS.afterStartMs);
+    net.fetch.mockClear();
+    await pass(APP_CHECK_TIMINGS.offlineRetryMs);
+    expect(asked().some((u) => u.startsWith(REPO)), "chess tried again 10 minutes later").toBe(true);
+    expect(asked().filter((u) => u.startsWith(OTHER)), "draughts, reached, not asked again").toEqual([]);
+    // A reload within the hour: only the app not reached is checked.
+    store.stop();
+    net.fetch.mockClear();
+    const reloaded = apps(net, { now: () => Date.now() });
+    await reloaded.start();
+    await pass(APP_CHECK_TIMINGS.afterStartMs);
+    expect(asked().some((u) => u.startsWith(REPO)), "chess checked after the reload").toBe(true);
+    expect(asked().filter((u) => u.startsWith(OTHER)), "draughts not asked after the reload").toEqual([]);
+    // Chess's publisher answers again: reached, the next check is of every app, a day after draughts's.
+    down = false;
+    net.fetch.mockClear();
+    await pass(APP_CHECK_TIMINGS.offlineRetryMs);
+    expect(asked().some((u) => u.startsWith(REPO))).toBe(true);
+    expect(asked().filter((u) => u.startsWith(OTHER))).toEqual([]);
+    expect((await reloaded.list()).every((a) => a.checkedAt! > Date.now() - APP_CHECK_TIMINGS.freshMs), "both marked checked").toBe(true);
+    net.fetch.mockClear();
+    await pass(checkedAt! + APP_CHECK_TIMINGS.everyMs - Date.now() - 1000);
+    expect(net.fetch).not.toHaveBeenCalled();
+    await pass(1000);
+    expect(asked().some((u) => u.startsWith(OTHER)), "the next day's check asks every app's files").toBe(true);
+    reloaded.stop();
+  });
+
+  it("an outage of one app's publisher that ends late does not push the other apps' next check past the day", async () => {
+    const OTHER = "https://raw.githubusercontent.com/ana/draughts/HEAD";
+    const chess = await bundle({ sources: [BUNDLE_URL] });
+    const draughts = await bundle({ name: "draughts", sources: [`${OTHER}/app.ghostlyapp`] });
+    net.put(BUNDLE_URL, chess.bytes);
+    net.put(`${OTHER}/app.ghostlyapp`, draughts.bytes);
+    const first = apps(net);
+    for (const [url, b] of [[BUNDLE_URL, chess], [`${OTHER}/app.ghostlyapp`, draughts]] as const) {
+      await first.preview({ url });
+      await first.install({ digest: b.digest, grant: ["chat"] });
+    }
+    clock();
+    const real = net.fetch.getMockImplementation()! as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    let down = true;
+    net.fetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (down && String(input).startsWith(REPO)) { net.requests.push(String(input)); return new Response("busy", { status: 503 }); }
+      return real(input, init);
+    });
+    const otherAsked: number[] = [];
+    const store = apps(net, { now: () => Date.now() });
+    const start = Date.now();
+    await store.start();
+    const hour = 60 * 60 * 1000;
+    let seen = 0;
+    const note = () => {
+      const calls = net.fetch.mock.calls.slice(seen);
+      seen = net.fetch.mock.calls.length;
+      if (calls.some(([u]) => String(u).startsWith(OTHER))) otherAsked.push(Date.now() - start);
+    };
+    // Chess's folder answers 503 for 20 hours, then again.
+    while (Date.now() - start < 20 * hour) { await pass(10 * 60 * 1000); note(); }
+    down = false;
+    while (Date.now() - start < 30 * hour) { await pass(10 * 60 * 1000); note(); }
+    expect(otherAsked.length, "draughts asked at the first check and again within the day").toBeGreaterThanOrEqual(2);
+    expect(otherAsked[1]! - otherAsked[0]!, "draughts's checks at most a day apart").toBeLessThanOrEqual(APP_CHECK_TIMINGS.everyMs + 10 * 60 * 1000);
+    store.stop();
+  });
+
+  it("a publisher with no revocations file (404) answered: the app is marked checked, and the next check is a day later", async () => {
+    const v1 = await bundle({ sources: [BUNDLE_URL] });
+    net.put(BUNDLE_URL, v1.bytes);
+    const first = apps(net);
+    await first.preview({ url: BUNDLE_URL });
+    await first.install({ digest: v1.digest, grant: ["chat"] });
+    clock();
+    net.fetch.mockClear();
+    const store = apps(net, { now: () => Date.now() });
+    await store.start();
+    await pass(APP_CHECK_TIMINGS.afterStartMs);
+    expect(net.fetch.mock.calls.map(([u]) => String(u)), "the revocations file asked: 404").toContain(`${REPO}/ghostly-revoke.json`);
+    expect((await store.list())[0]!.checkedAt, "marked checked").toBeGreaterThan(Date.now() - APP_CHECK_TIMINGS.afterStartMs);
+    net.fetch.mockClear();
+    await pass(APP_CHECK_TIMINGS.everyMs - 1000);
+    expect(net.fetch, "no retry: the 404 is an answer").not.toHaveBeenCalled();
+    await pass(1000);
+    expect(net.fetch).toHaveBeenCalled();
+    store.stop();
+  });
+
+  /** The requests of `net` to a URL `down(url)` names fail with that status; the rest answer as they would. */
+  function outageAt(down: (url: string) => false | number): void {
+    const real = net.fetch.getMockImplementation()! as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    net.fetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const status = down(String(input));
+      if (status) { net.requests.push(String(input)); return new Response("busy", { status }); }
+      return real(input, init);
+    });
+  }
+
+  it("a store not reached is not a check, even when a file at a commit answered: tried again soon, and its removal is read then", async () => {
+    const v1 = await bundle({ sources: [PINNED_URL] });
+    net.put(PINNED_URL, v1.bytes);
+    await net.putStore(await storeFiles({ apps: [listing(v1, [PINNED_URL])] }));
+    const first = apps(net);
+    await first.addStore({ url: STORE_URL });
+    await first.preview({ store: keyOf(STORE_KEY), ref: v1.ref });
+    await first.install({ digest: v1.digest, grant: ["chat"] });
+    const [installed] = await first.list();
+    clock();
+    let down = true;
+    outageAt((url) => down && (url === STORE_URL || url === SIG_URL) && 503);
+    net.fetch.mockClear();
+    const store = apps(net, { now: () => Date.now() });
+    await store.start();
+    await pass(APP_CHECK_TIMINGS.afterStartMs);
+    const asked = net.fetch.mock.calls.map(([u]) => String(u));
+    expect(asked, "the store read: 503").toContain(STORE_URL);
+    expect(asked, "the revocations file at a commit read: 404").toContain(besideUrl(PINNED_URL, "ghostly-revoke.json"));
+    expect((await store.list())[0]!.checkedAt, "not marked checked").toBe(installed!.checkedAt);
+    // The store removes the app, and its host answers again.
+    await net.putStore(await storeFiles({ sequence: 2, apps: [listing(v1, [PINNED_URL])], removed: [{ ref: v1.ref, digest: v1.digest, reason: "Malware", at: NOW_S }] }));
+    down = false;
+    net.fetch.mockClear();
+    await pass(APP_CHECK_TIMINGS.offlineRetryMs);
+    expect(net.fetch.mock.calls.map(([u]) => String(u)), "tried again 10 minutes later, not a day later").toContain(STORE_URL);
+    const [app] = await store.list();
+    expect(app!.run, "the removal read").toMatchObject({ status: "removed" });
+    expect(app!.checkedAt, "marked checked now").toBeGreaterThan(Date.now() - APP_CHECK_TIMINGS.offlineRetryMs);
+    store.stop();
+  });
+
+  it("a publisher's place that can change not reached is not a check, even when its file at a commit answered: its revocation is read soon after", async () => {
+    const v1 = await bundle({ sources: [BUNDLE_URL, PINNED_URL] });
+    net.put(BUNDLE_URL, v1.bytes);
+    const first = apps(net);
+    await first.preview({ url: BUNDLE_URL });
+    await first.install({ digest: v1.digest, grant: ["chat"] });
+    const [installed] = await first.list();
+    clock();
+    let down = true;
+    outageAt((url) => down && url.startsWith(`${REPO}/`) && 503);
+    net.fetch.mockClear();
+    const store = apps(net, { now: () => Date.now() });
+    await store.start();
+    await pass(APP_CHECK_TIMINGS.afterStartMs);
+    expect(net.fetch.mock.calls.map(([u]) => String(u)), "the revocations file at a commit read: 404").toContain(besideUrl(PINNED_URL, "ghostly-revoke.json"));
+    expect((await store.list())[0]!.checkedAt, "not marked checked").toBe(installed!.checkedAt);
+    net.put(`${REPO}/ghostly-revoke.json`, canonicalJsonBytes([await revocation(v1.ref, [v1.digest])]));
+    down = false;
+    net.fetch.mockClear();
+    await pass(APP_CHECK_TIMINGS.offlineRetryMs);
+    expect(net.fetch.mock.calls.map(([u]) => String(u)), "tried again 10 minutes later, not a day later").toContain(`${REPO}/ghostly-revoke.json`);
+    expect((await store.list())[0]!.run, "the revocation read").toMatchObject({ status: "revoked", reason: "Leaked key" });
+    store.stop();
+  });
+
+  it("a scheduled check whose read of the installed apps fails once is tried again soon, and the checks go on", async () => {
+    const v1 = await bundle({ sources: [BUNDLE_URL] });
+    net.put(BUNDLE_URL, v1.bytes);
+    const first = apps(net);
+    await first.preview({ url: BUNDLE_URL });
+    await first.install({ digest: v1.digest, grant: ["chat"] });
+    net.fetch.mockClear();
+    clock();
+    const store = apps(net, { now: () => Date.now() });
+    await store.start();
+    // The installed list's read fails once (a lost IndexedDB connection), at the check after start.
+    const getAll = IDBObjectStore.prototype.getAll;
+    let failing = true;
+    const spy = vi.spyOn(IDBObjectStore.prototype, "getAll").mockImplementation(function (this: IDBObjectStore, ...args) {
+      if (failing && this.name === "apps") { failing = false; throw new DOMException("Connection to Indexed Database server lost", "UnknownError"); }
+      return getAll.apply(this, args);
+    });
+    await pass(APP_CHECK_TIMINGS.afterStartMs);
+    spy.mockRestore();
+    expect(failing, "the read failed").toBe(false);
+    expect(net.fetch).not.toHaveBeenCalled();
+    await pass(APP_CHECK_TIMINGS.offlineRetryMs);
+    const retried = net.fetch.mock.calls.length;
+    expect(retried, "the check the failed read missed, 10 minutes later").toBeGreaterThan(0);
+    await pass(APP_CHECK_TIMINGS.everyMs);
+    expect(net.fetch.mock.calls.length, "and the next day's").toBeGreaterThan(retried);
     store.stop();
   });
 });
@@ -342,7 +636,6 @@ describe("stores", () => {
     const COPY_URL = "https://raw.githubusercontent.com/someone/store/HEAD/ghostly-store.json";
     const store = apps(net, { defaults: [{ url: STORE_URL, key: keyOf(STORE_KEY) }] });
     await store.start();
-    store.stop();
     const five = await storeFiles({ sequence: 5 });
     await net.putStore(five);
     await store.refreshStores();
@@ -363,6 +656,7 @@ describe("stores", () => {
     expect(await store.refreshStores()).toMatchObject([{ url: STORE_URL, sequence: 7, apps: [{ ref: v1.ref }] }]);
     expect(net.requests).toContain(STORE_URL);
     expect(net.requests).not.toContain(COPY_URL);
+    store.stop();
   });
 
   it("a store updated from a newer copy at another URL, while its own URL is behind, is read there too: not a failed read", async () => {
@@ -416,7 +710,6 @@ describe("stores", () => {
     const COPY_URL = "https://raw.githubusercontent.com/someone/store/HEAD/ghostly-store.json";
     const store = apps(net, { defaults: [{ url: STORE_URL, key: keyOf(STORE_KEY) }] });
     await store.start();
-    store.stop();
     const five = await storeFiles({ sequence: 5 });
     await net.putStore(five);
     // A default store not read yet is held, with no index.
@@ -434,13 +727,13 @@ describe("stores", () => {
     await store.removeStore({ key: keyOf(STORE_KEY) });
     expect((await store.previewStore({ url: STORE_URL })).held, "a removed store is added as a new one").toBeUndefined();
     expect(await store.addStore({ url: STORE_URL })).toMatchObject({ url: STORE_URL, sequence: 5 });
+    store.stop();
   });
 
   it("a copy with the held index's sequence and other content: the preview says so, and marks the store as a read would", async () => {
     const COPY_URL = "https://raw.githubusercontent.com/someone/store/HEAD/ghostly-store.json";
     const store = apps(net, { defaults: [{ url: STORE_URL, key: keyOf(STORE_KEY) }] });
     await store.start();
-    store.stop();
     await net.putStore(await storeFiles({ sequence: 5 }));
     await store.refreshStores();
     // The store signed a second index under 5, listing an app the held one does not.
@@ -450,13 +743,13 @@ describe("stores", () => {
     expect(kept).toMatchObject({ url: STORE_URL, sequence: 5, apps: [], problem: "equivocation", equivocation: { sequence: 5 } });
     // The held index again is not another copy.
     expect((await store.previewStore({ url: STORE_URL })).held).toEqual({ sequence: 5 });
+    store.stop();
   });
 
   it("a newer index added while the store is being read again stays: the read's older one does not replace it", async () => {
     const COPY_URL = "https://raw.githubusercontent.com/someone/store/HEAD/ghostly-store.json";
     const store = apps(net, { defaults: [{ url: STORE_URL, key: keyOf(STORE_KEY) }] });
     await store.start();
-    store.stop();
     await net.putStore(await storeFiles({ sequence: 5 }));
     await store.refreshStores();
     await net.putStore(await storeFiles({ sequence: 6 }));
@@ -478,6 +771,7 @@ describe("stores", () => {
     expect(await refresh, "the read is judged against the index held now").toMatchObject([{ url: STORE_URL, sequence: 8, problem: "rollback" }]);
     net.fetch.mockImplementation(answer);
     expect(await store.listStores()).toMatchObject([{ url: STORE_URL, sequence: 8 }]);
+    store.stop();
   });
 
   it("a store removed and added back refuses an index older than the last one taken from it, a default store's too", async () => {
@@ -490,7 +784,6 @@ describe("stores", () => {
       await net.putStore(await storeFiles(taken));
       const store = apps(net, { defaults });
       await store.start();
-      store.stop();
       await store.addStore({ url: STORE_URL });
       await store.removeStore({ key: keyOf(STORE_KEY) });
       await expect(store.addStore({ url: OLD_URL }), `defaults: ${defaults.length}`).rejects.toThrow(/^rollback/);
@@ -506,7 +799,31 @@ describe("stores", () => {
       await store.removeStore({ key: keyOf(STORE_KEY) });
       await store.removeStore({ key: keyOf(STORE_KEY) });
       await expect(store.addStore({ url: STORE_URL })).rejects.toThrow(/^rollback/);
+      store.stop();
     }
+  });
+
+  it("a store removed while a read takes its newer index keeps that index's sequence as seen, so the older one is refused afterwards", async () => {
+    const OLD_URL = `https://cdn.jsdelivr.net/gh/ghostly/store@${"0".repeat(40)}/ghostly-store.json`;
+    await net.putStore(await storeFiles({ sequence: 1 }), OLD_URL);
+    await net.putStore(await storeFiles({ sequence: 1 }));
+    const store = apps(net);
+    await store.addStore({ url: STORE_URL });
+    await net.putStore(await storeFiles({ sequence: 2 }));
+    // Remove waits on its index's revocations while the Apps page reads the store again and takes its newer index.
+    const engine = store as unknown as { keepStoreRevocations: (record: unknown) => Promise<void> };
+    const original = engine.keepStoreRevocations.bind(store);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const keep = vi.spyOn(engine, "keepStoreRevocations").mockImplementationOnce(async (record) => { await held; return original(record); });
+    const removing = store.removeStore({ key: keyOf(STORE_KEY) });
+    await vi.waitFor(() => { expect(keep).toHaveBeenCalled(); });
+    expect(await store.refreshStores()).toMatchObject([{ sequence: 2 }]);
+    release();
+    await removing;
+    keep.mockRestore();
+    await expect(store.addStore({ url: OLD_URL })).rejects.toThrow(/^rollback: .*\(sequence 2\)/);
+    expect(await store.listStores()).toEqual([]);
   });
 
   it("the preview of a store removed says what Add would refuse: an index older than the last one taken, or another under its sequence", async () => {
@@ -609,5 +926,27 @@ describe("stores", () => {
     net.fetch.mockClear();
     await expect(store.preview({ store: keyOf(STORE_KEY), ref: v1.ref })).rejects.toThrow(/^host/);
     expect(net.fetch).not.toHaveBeenCalled();
+  });
+
+  it("a listing none of whose URLs read says the host's own trouble over another URL's refusal: trying again may read it", async () => {
+    const v1 = await bundle(), v2 = await bundle({ sequence: 2 });
+    const BUSY = "https://raw.githubusercontent.com/ana/chess/main/app.ghostlyapp";
+    const OTHER = "https://raw.githubusercontent.com/ana/chess-copy/HEAD/app.ghostlyapp";
+    const answer = net.fetch.getMockImplementation()!;
+    let status = 503;
+    net.fetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input) === BUSY ? new Response("busy", { status }) : answer(input, init));
+    const store = apps(net);
+    // The busy URL first, then one that is not there (404), or holds a version the store does not list.
+    for (const [other, held] of [[OTHER, null], [OTHER, v2.bytes]] as const) {
+      if (held) net.put(other, held);
+      await net.putStore(await storeFiles({ sequence: held ? 3 : 2, apps: [listing(v1, [BUSY, other])] }));
+      if (held) await store.refreshStores(); else await store.addStore({ url: STORE_URL });
+      // 408: the host's own timeout, said as its trouble with Try again on the install screen (apps/ui lib/apps/errors.ts).
+      for (status of [503, 429, 408]) {
+        await expect(store.preview({ store: keyOf(STORE_KEY), ref: v1.ref }), `${status}, then ${held ? "another version" : "404"}`)
+          .rejects.toThrow(`status: The host answered ${status}`);
+      }
+    }
   });
 });
