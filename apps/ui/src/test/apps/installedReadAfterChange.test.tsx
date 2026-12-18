@@ -80,7 +80,7 @@ describe("the installed list read after a change", () => {
     await settle();
     fakeEngine.calls.length = 0;
     await user.click(confirm);
-    await waitFor(() => expect(onInstalled).toHaveBeenCalledWith(app));
+    await waitFor(() => expect(onInstalled).toHaveBeenCalledWith(app, false));
     await settle();
     expect(reads()).toEqual([1, 1]);
     expect(installedApps()).toEqual([app]);
@@ -96,7 +96,7 @@ describe("the installed list read after a change", () => {
     const onInstalled = vi.fn();
     const { user } = renderApp(<AppInstallDialog source={{ url: app.from }} onClose={() => {}} onInstalled={onInstalled} />);
     await user.click(await screen.findByTestId("app-install-confirm"));
-    await waitFor(() => expect(onInstalled).toHaveBeenCalledWith(app));
+    await waitFor(() => expect(onInstalled).toHaveBeenCalledWith(app, false));
     expect(installedApps()).toEqual([app]);
   });
 
