@@ -237,12 +237,42 @@ describe("a shared screen", () => {
   it.each([[false, "small window"], [true, "pinned beside the chat"]])("draws them on a black backing in the small window too (pinned %s: %s)", (pinned) => {
     if (!pinned) localStorage.setItem("ghostly_group_call_mini", "1");
     const call = state(0, { local: person("me", { camera: true, tracks: { camera: video() } }), participants: [person("ana", { screen: true, tracks: { screen: video() } })] });
-    view(call, { devices: devicesWith(null), pinned });
+    const { rerenderWith } = view(call, { devices: devicesWith(null), pinned });
     expect(screen.getByTestId("group-call")).toHaveAttribute("data-mini", "true");
     for (const id of ["group-call-minimize", "group-call-mic", "group-call-camera", "call-devices", "group-call-screen"]) {
       expect(screen.getByTestId(id)).toHaveClass("bg-black/70", "text-white", "hover:bg-black/80");
       expect(screen.getByTestId(id)).not.toHaveClass("bg-white/10");
     }
+    // A turned-off microphone there is on the danger fill too, as in the whole window.
+    rerenderWith({ ...call, local: person("me", { mic: false, camera: true, tracks: { camera: video() } }) });
+    expect(screen.getByTestId("group-call-mic")).toHaveClass("bg-danger-fill", "text-white", "ring-white");
+    expect(screen.getByTestId("group-call-mic")).not.toHaveClass("bg-danger/30");
+  });
+
+  // The danger red on its own tint was 2.0:1 over a white shared screen, and a red icon on the black chip under 2:1:
+  // an off one takes the danger fill, ringed in white to stay apart from Leave's same fill.
+  it("draws a turned-off microphone or camera over the picture on the danger fill, and as before over the faces alone", () => {
+    const sharing = { participants: [person("ana", { screen: true, tracks: { screen: video() } })] };
+    const { rerenderWith } = view(state(0, { ...sharing, local: person("me", { mic: false, camera: false }) }), { devices: devicesWith(null) });
+    for (const id of ["group-call-mic", "group-call-camera"]) {
+      expect(screen.getByTestId(id)).toHaveClass("bg-danger-fill", "text-white", "ring-2", "ring-inset", "ring-white");
+      expect(screen.getByTestId(id)).not.toHaveClass("bg-danger/30");
+    }
+    expect(screen.getByTestId("group-call-leave")).not.toHaveClass("ring-white");
+    rerenderWith(state(1, { local: person("me", { mic: false, camera: false }) }));
+    for (const id of ["group-call-mic", "group-call-camera"]) {
+      expect(screen.getByTestId(id)).toHaveClass("bg-danger/30", "text-danger");
+      expect(screen.getByTestId(id)).not.toHaveClass("bg-danger-fill");
+    }
+  });
+
+  it("draws the ⓘ beside the controls over the picture on a black chip too", () => {
+    const held = { mic: true, camera: false, screen: false };
+    const sharing = { participants: [person("ana", { screen: true, tracks: { screen: video() } })] };
+    const { rerenderWith } = view(state(0, { ...sharing, local: person("me", { mic: false, byAdmin: held }) }));
+    expect(screen.getByTestId("group-call-by-admin-info")).toHaveClass("bg-black/70", "text-white", "hover:text-white", "aria-expanded:text-white");
+    rerenderWith(state(1, { local: person("me", { mic: false, byAdmin: held }) }));
+    expect(screen.getByTestId("group-call-by-admin-info")).not.toHaveClass("bg-black/70");
   });
 
   it("plays a screen's sound beside its sharer's voice, and says on your own screen when it went without its sound", () => {

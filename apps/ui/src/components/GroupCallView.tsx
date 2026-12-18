@@ -502,9 +502,12 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
   const anyHeld = !!held && (held.mic || held.camera || held.screen);
   const heldLook = "aria-disabled:opacity-50 aria-disabled:cursor-not-allowed";
   // Over a shared screen the buttons sit on the picture, in the whole window and in the small one (which shows it too):
-  // white at 10% vanished over a bright one.
+  // white at 10% vanished over a bright one. One turned off is white on the danger fill there: the danger red on its own
+  // tint was 2.0:1 over a white screen, and a red icon on the black chip reads under 2:1, so it takes Leave's solid fill,
+  // with a white ring inside to stay apart from it (in the small window the two are the same size).
   const overPicture = !!presenter;
   const plainLook = overPicture ? "bg-black/70 text-white hover:bg-black/80" : `${CALL_BUTTON} hover:bg-border-bright`;
+  const turnedOff = overPicture ? "bg-danger-fill text-white ring-2 ring-inset ring-white forced-colors:border forced-colors:border-[color:ButtonText]" : "bg-danger/30 text-danger";
   const screenLabel = held?.screen ? t("calls.group.offByAdmin") : local.screen ? t("calls.stopSharing") : t("calls.shareScreen");
   return createPortal(
     <div
@@ -614,7 +617,7 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
       <div className="call-controls absolute bottom-12 max-md:bottom-[calc(2rem+env(safe-area-inset-bottom))] left-0 right-0 flex items-center justify-center gap-6 max-md:gap-8 z-10">
         <button onClick={held?.mic ? undefined : onToggleMic} {...(held?.mic && { "aria-disabled": true })} data-testid="group-call-mic"
           title={held?.mic ? t("calls.group.mutedByAdmin") : local.mic ? t("calls.mute") : t("calls.unmute")}
-          className={`call-compact-keep ${roundButton} ${heldLook} ${local.mic ? plainLook : "bg-danger/30 text-danger"}`}>
+          className={`call-compact-keep ${roundButton} ${heldLook} ${local.mic ? plainLook : turnedOff}`}>
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             {local.mic
               ? <><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" /><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v4M8 23h8" /></>
@@ -623,7 +626,7 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
         </button>
         <button onClick={held?.camera ? undefined : onToggleCamera} {...(held?.camera && { "aria-disabled": true })} data-testid="group-call-camera"
           title={held?.camera ? t("calls.group.offByAdmin") : local.camera ? t("calls.turnCameraOff") : t("calls.turnCameraOn")}
-          className={`${roundButton} ${heldLook} ${local.camera ? plainLook : "bg-danger/30 text-danger"}`}>
+          className={`${roundButton} ${heldLook} ${local.camera ? plainLook : turnedOff}`}>
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             {local.camera
               ? <><path d="M23 7l-7 5 7 5V7z" /><rect x="1" y="5" width="15" height="14" rx="2" ry="2" /></>
@@ -641,7 +644,8 @@ function GroupCallWindow({ call, groupName, onToggleMic, onToggleCamera, onToggl
             </svg>
           </button>
         )}
-        {anyHeld && !mini && <InfoButton open={heldInfo} onToggle={() => setHeldInfo(!heldInfo)} controls={heldInfoId} testId="group-call-by-admin-info" />}
+        {anyHeld && !mini && <InfoButton open={heldInfo} onToggle={() => setHeldInfo(!heldInfo)} controls={heldInfoId} testId="group-call-by-admin-info"
+          className={overPicture ? "bg-black/70 text-white hover:bg-black/80 hover:text-white aria-expanded:text-white" : undefined} />}
         <button onClick={onLeave} data-testid="group-call-leave" title={t("calls.group.leave")}
           className="call-compact-keep w-16 h-16 max-md:w-[72px] max-md:h-[72px] rounded-full bg-danger-fill flex items-center justify-center text-white hover:bg-danger-fill/80 transition-colors cursor-pointer">
           <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
