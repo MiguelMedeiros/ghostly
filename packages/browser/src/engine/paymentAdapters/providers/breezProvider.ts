@@ -1,3 +1,4 @@
+import { buildBreezKey } from "../breezKey";
 import type { BreezSdkModule } from "./breezSdk";
 import { isRecoveryPhrase, normalizePhrase } from "./recoveryPhrase";
 import { BREEZ_SOURCE } from "./ids";
@@ -8,8 +9,7 @@ import type { ProviderNetwork, ProviderPlatform } from "./types";
 
 export { BREEZ_SOURCE };
 /**
- * Where the Breez source is offered: Mainnet ("bitcoin", with the person's Breez API key, which the form requires
- * there) and Breez and Lightspark's hosted regtest (no API key).
+ * Where the Breez source is offered: Mainnet ("bitcoin", with a build or personal key) and Breez and Lightspark's hosted regtest (no API key).
  */
 export const BREEZ_NETWORKS: readonly ProviderNetwork[] = ["bitcoin", "regtest"];
 /** WebAssembly and HTTPS only: the page, the extension's offscreen document and Tauri's WebView all run it. */
@@ -25,12 +25,12 @@ export const breezDescriptor = (sdk?: () => Promise<BreezSdkModule>): LightningP
   platforms: BREEZ_PLATFORMS,
   fields: [
     { name: "mnemonic", label: "Recovery phrase", kind: "secret", placeholder: "twelve words…", help: "Made by Ghostly for a new wallet, or yours to restore one." },
-    { name: "apiKey", label: "Breez API key", kind: "secret", optional: true, help: "Required on Mainnet (free, from Breez). Not needed in Testnet (regtest)." },
+    { name: "apiKey", label: "Breez API key", kind: "secret", optional: true, help: "Required on Mainnet only if the app has no built-in key. Not needed in Testnet (regtest)." },
   ],
   experimental: true,
   validate({ secrets }, mode) {
     if (!isRecoveryPhrase(secrets.mnemonic ?? "")) throw new Error("That is not a valid recovery phrase");
-    if (mode === "mainnet" && !secrets.apiKey?.trim()) throw new Error("Breez needs an API key on Mainnet");
+    if (mode === "mainnet" && !buildBreezKey() && !secrets.apiKey?.trim()) throw new Error("Breez needs an API key on Mainnet");
   },
   async create({ secrets }, host) {
     const network: ProviderNetwork = host.mode === "mainnet" ? "bitcoin" : "regtest";

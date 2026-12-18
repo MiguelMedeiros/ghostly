@@ -150,6 +150,19 @@ describe("one click makes a wallet of a type on a network", () => {
     await expect(node.walletCreate({ type: "usdt", network: "testnet" })).rejects.toThrow("RPC unavailable. Nothing was saved");
   });
 
+  it("offers Mainnet Spark without a form in builds with Breez access", async () => {
+    vi.stubEnv("VITE_BREEZ_API_KEY", "client-key");
+    try {
+      const { node, breez, started } = engine();
+      await started;
+      await node.walletCreate({ type: "spark", network: "mainnet" });
+      expect(breez.connects.at(-1)).toMatchObject({ network: "mainnet", apiKey: "client-key" });
+      const offer = node.getState().wallet.offers?.find((o) => o.type === "spark" && o.network === "mainnet");
+      expect(offer).toMatchObject({ available: true, exists: true });
+      expect(offer?.needs).toBeUndefined();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("Bark and Spark: Testnet in one click; Spark's Mainnet asks for the person's Breez API key, Bark's is one click too (barkMainnet.test.ts)", async () => {
     const { node, breez, wallets, started } = engine();
     await started;

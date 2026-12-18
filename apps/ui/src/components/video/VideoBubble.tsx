@@ -25,7 +25,8 @@ import { ownDirection } from "../../lib/ownDirection";
 type Phase = "poster" | "loading" | "playing";
 type Problem = "unsupported" | "too-large" | "no-room" | "missing" | "left-out" | "not-yet";
 
-const linkButton = `text-xs px-2.5 py-0.5 max-md:min-h-11 max-md:px-4 rounded-full bg-black/20 hover:bg-black/30 border-none ${FORCED_EDGE} text-inherit cursor-pointer transition-colors`;
+// A thumb's 44 px on any touch screen (`touch:`): a phone on its side and a tablet are 768 px or wider.
+const linkButton = `text-xs px-2.5 py-0.5 touch:min-h-11 touch:px-4 rounded-full bg-black/20 hover:bg-black/30 border-none ${FORCED_EDGE} text-inherit cursor-pointer transition-colors`;
 
 /** How long a playing video may be out of view before it stops: longer than a rotation's new layout takes to settle. */
 const OUT_OF_VIEW_MS = 1500;
@@ -378,9 +379,9 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
             ) : (
               <div className="w-full h-full bg-gradient-to-br from-black/80 to-black/40" data-testid="video-blank" />
             )}
-            {/* No gap on a phone: Decline's 44 px box keeps its word clear of Download, and both (88 px) fit the shortest
-                frame (videoBox's 96 px, less the bubble's edge). */}
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 max-md:gap-0 bg-black/10">
+            {/* No gap on a touch screen: Decline's 44 px box keeps its word clear of Download, and both (88 px) fit the
+                shortest frame (videoBox's 96 px, less the bubble's edge). */}
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 touch:gap-0 bg-black/10">
               {offered ? (
                 <>
                   {/* Not turned off by a room shown less than its size: that room may be old, and the engine reads it again. */}
@@ -389,14 +390,14 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
                     type="button"
                     data-testid="video-accept"
                     onClick={() => act("accept")}
-                    className={`flex items-center gap-2 max-w-[calc(100%-8px)] px-3 py-2 max-md:min-h-11 rounded-full bg-black/60 hover:bg-black/75 text-white text-[14px] font-medium border-none ${FORCED_EDGE} cursor-pointer disabled:opacity-50 disabled:cursor-default`}
+                    className={`flex items-center gap-2 max-w-[calc(100%-8px)] px-3 py-2 touch:min-h-11 rounded-full bg-black/60 hover:bg-black/75 text-white text-[14px] font-medium border-none ${FORCED_EDGE} cursor-pointer disabled:opacity-50 disabled:cursor-default`}
                   >
                     <DownloadIcon size={18} />
                     {t("chat.media.downloadSize", { size: statusSize(file.size, t) })}
                   </button>
                   {/* A group's video (WISP 503) is downloaded or not: nothing to decline. On a phone 44 px tall, as a file's
                       Decline: a bare word took taps on 16 px. */}
-                  {!group && <button type="button" data-testid="video-decline" onClick={() => act("decline")} className="max-md:min-h-11 max-md:px-3 text-[12px] text-white/90 underline bg-transparent border-none cursor-pointer">{t("chat.file.decline")}</button>}
+                  {!group && <button type="button" data-testid="video-decline" onClick={() => act("decline")} className="touch:min-h-11 touch:px-3 text-[12px] text-white/90 underline bg-transparent border-none cursor-pointer">{t("chat.file.decline")}</button>}
                 </>
               ) : showRing ? (
                 <ProgressRing percent={percent} paused={transfer?.stage === "paused" || transfer?.stage === "waiting" || !!transfer?.stalled} name={file.name}

@@ -442,6 +442,51 @@ it("a file still coming from a contact I block is held, says so, holds no room, 
   expect(await (await fileBytes()).digest(fileId)).toBe(digestOf(size));
 }, 120_000);
 
+/**
+ * Held for a contact blocked here, as if this app were closed: a closed app's idle time does not count, but the blocked
+ * contact's session stays open, so a week of it ended the file "The offer expired" and dropped its part. Unblocked, it
+ * could not be asked for again.
+ */
+it("a file held for a contact I block does not run out its week while they stay blocked: unblocked, it goes on", async () => {
+  const t = await setup();
+  const size = 10 * 1024 * 1024, key = t.node().getState().links.find((l) => l.id === t.id)!.peerPubKeyZ32!;
+  let hold = false;
+  const send = t.contact.sendFilesFrame.bind(t.contact);
+  t.contact.sendFilesFrame = (frame) => (hold && frame.t === "pf-data" ? true : send(frame));
+  t.offer("theirs-004", size);
+  await vi.waitFor(async () => expect((await t.incoming("theirs-004"))?.transfer?.transferred ?? 0).toBeGreaterThan(1024 * 1024), { timeout: 20_000 });
+  hold = true;
+  const { fileId } = (await t.incoming("theirs-004"))!;
+  await t.node().setContactBlocked({ peerPubKeyZ32: key, blocked: true });
+  hold = false;
+  const blocked = { state: "transferring", stage: "paused", blocked: true, direction: "in", size };
+  await vi.waitFor(() => expect(t.node().getState().transfers[fileId]).toMatchObject(blocked));
+  expect(t.files.live, "the blocked contact's session stays open").toBe(true);
+  // More than a week of it, then the hourly sweep.
+  const later = Date.now() + FILE_LIMITS.offerTtlMs + 60 * 60 * 1000, now = vi.spyOn(Date, "now").mockReturnValue(later);
+  cleanup.push(async () => { now.mockRestore(); });
+  t.node().fileDesk["chats"].get(t.id)!.files.sweep();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(t.node().getState().transfers[fileId]).toMatchObject(blocked);
+  expect((await fileStore.get(fileId))?.wire3?.state).not.toBe("failed");
+  now.mockRestore();
+  // Restarted while blocked: held from its record, its session open again, another week of it ends nothing either.
+  await t.restartApp();
+  await vi.waitFor(() => expect(t.node().getState().transfers[fileId]).toMatchObject(blocked));
+  const again = vi.spyOn(Date, "now").mockReturnValue(Date.now() + FILE_LIMITS.offerTtlMs + 60 * 60 * 1000);
+  cleanup.push(async () => { again.mockRestore(); });
+  t.node().fileDesk["chats"].get(t.id)!.files.sweep();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(t.node().getState().transfers[fileId]).toMatchObject(blocked);
+  expect((await fileStore.get(fileId))?.wire3?.state).not.toBe("failed");
+  again.mockRestore();
+  await t.node().setContactBlocked({ peerPubKeyZ32: key, blocked: false });
+  await vi.waitFor(() => expect(t.node().getState().transfers[fileId].blocked).toBeUndefined());
+  t.node().fileAction({ linkId: t.id, fileId, action: "request" });
+  await vi.waitFor(async () => expect((await t.incoming("theirs-004"))?.transfer).toMatchObject({ state: "done", transferred: size }), { timeout: 30_000 });
+  expect(await (await fileBytes()).digest(fileId)).toBe(digestOf(size));
+}, 120_000);
+
 it("deleting the chat while files move ends them on the contact's side too, before its session stops", async () => {
   const t = await setup();
   // Both transfers stop midway and stay under way: the contact's bytes and its acknowledgements go no further.
