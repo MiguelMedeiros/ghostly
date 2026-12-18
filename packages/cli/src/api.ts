@@ -1,4 +1,4 @@
-import { AWAITING_PEER_MS, COMMUNITY_LIMITS, DHT_EDIT_FITS, DHT_PACKET_BUDGET, DHT_TEXT_FITS, decodeCommunityLink, decodeGroupEntryLink, ESCROW_LIMITS, GROUP_EDIT_TEXT_BYTES, GROUP_LIMITS, inviteLink, LIMITS, MENTION_EVERYONE, MENTION_LIMITS, normalizeRelayUrl, ownInviteRefusal, parseLinkPreview, PlsEscrowError, relayUrlProblem, replySnippet, STATUS_CARD_LIMITS, statusCardBytes, TYPING_KINDS, type GroupMention, type LinkPreview, type TypingKind } from "@ghostly/core";
+import { AWAITING_PEER_MS, COMMUNITY_LIMITS, DHT_EDIT_FITS, DHT_PACKET_BUDGET, DHT_TEXT_FITS, decodeCommunityLink, decodeGroupEntryLink, ESCROW_LIMITS, GROUP_EDIT_TEXT_BYTES, GROUP_LIMITS, inviteLink, LIMITS, MAX_ICE_SERVERS, MAX_PKARR_RELAYS, MENTION_EVERYONE, MENTION_LIMITS, normalizeRelayUrl, ownInviteRefusal, parseLinkPreview, PlsEscrowError, relayUrlProblem, replySnippet, STATUS_CARD_LIMITS, statusCardBytes, TYPING_KINDS, type GroupMention, type LinkPreview, type TypingKind } from "@ghostly/core";
 import type { EngineState, GroupView, LinkView, Settings, StoredMessage } from "@ghostly/browser/shared/types";
 import { iceServerProblem, iceServerSetting } from "@ghostly/browser/shared/ice";
 import { shownAddress } from "@ghostly/browser/shared/shownAddress";
@@ -7,16 +7,16 @@ import { groupPayLineId, groupPayNoteId } from "@ghostly/browser/shared/groupPay
 import { DEFAULT_IROH_RELAYS } from "@ghostly/browser/platform/irohWeb";
 import { FORWARD_MESSAGES, FORWARD_TARGETS } from "@ghostly/browser/engine/forwards";
 import { checkGuardedSize, findSecret, guardText, secretWords } from "./secretGuard";
-import { DESTRUCTIVE_CALLS, ENGINE_METHODS, ENGINE_PARAMS, ENGINE_READS, READ_PARAMS, engineParamsProblem } from "./engineMethods";
+import { DESTRUCTIVE_CALLS, ENGINE_METHODS, ENGINE_PARAMS, ENGINE_READS, READ_PARAMS, SECRET_RESULTS, engineParamsProblem, hideSecretFields } from "./engineMethods";
 import { asCliError, CliError, shownRelay, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
 import {
-  bool, chatNow, chatOf, chatOrGroup, dhtOnly, findChatOrGroup, findGroup, groupById, groupCalled, groupNameOf, groupOf, groupPrefixed, inCall, inviteTaken, keptForJoin, list, messageOf, noMessage, nobodyJoined, node, notInYet, notInYetError, num, oneOf, oneShotWaits, onlyKeys, settingsOf, sharedGroupIds, shownName, sinceSeq, somebodyJoined, startNamedChats as startChats, state, str, transportOffered, waitForChat, waitForState,
+  bool, chatNow, chatOf, chatOrGroup, dhtOnly, findChatOrGroup, findGroup, groupById, groupCalled, groupNameOf, groupOf, groupPrefixed, groupsNotChat, inCall, inviteTaken, keptForJoin, list, messageOf, noMessage, nobodyJoined, node, notInYet, notInYetError, num, oneOf, oneShotWaits, onlyKeys, paymentsOf, settingsOf, sharedGroupIds, shownName, sinceSeq, somebodyJoined, startNamedChats as startChats, state, str, transportOffered, waitForChat, waitForState,
   type ApiContext, type CallScope, type Lookup, type Method, type Params, type RefPlace,
 } from "./apiKit";
 import { FILE_METHODS, fileKept, waitForFile } from "./files";
 import { checkShownName } from "./profiles";
-import { ended, foldsAnyway, goesOn, nobodyElseIn, outOf, purgeMessage, waitForConfirmed, waitForEdit, waitForGroupFrame, waitForMessage, waitForRemoval } from "./waits";
+import { ended, foldsAnyway, goesOn, outOf, purgeMessage, reachesNobody, waitForConfirmed, waitForEdit, waitForGroupFrame, waitForMessage, waitForRemoval } from "./waits";
 import { STATUS_CARD_METHODS, secretIn, textsIn } from "./statusCards";
 import { BUTTON_METHODS, buttonsCard, pressable } from "./buttons";
 import { chooseTransport, forgetHold, HOLD_MAX_MINUTES, holdChat, holdEnds, holdOf, releaseHold } from "./holds";
@@ -122,10 +122,11 @@ export function settingsInEffect(settings: Settings): Settings {
 /**
  * A relay address the engine refuses (node.ts `updateSettings`, irohWeb.ts, hyperdhtRelay.ts): the person's value, so
  * `bad_request` named by its key, in a terminal's words ("give", not the app's "Enter"). Before, `engine` (exit 1). A
- * wrong scheme ("Use an https:// relay address") too, and more Iroh relays than it keeps ("Use at most five Iroh relays").
+ * wrong scheme ("Use an https:// relay address") too, and more Iroh or Pkarr relays than it keeps ("Use at most five Iroh
+ * relays").
  */
 function relayRefused(error: unknown, patch: Record<string, unknown>): unknown {
-  if (!(error instanceof Error) || !/^(?:Enter (?:at least one|a) relay address|Not a relay address|Use an? \S+ relay address|Use at most \S+ Iroh relays)\b/.test(error.message)) return error;
+  if (!(error instanceof Error) || !/^(?:Enter (?:at least one|a) relay address|Not a relay address|Use an? \S+ relay address|Use at most \S+ (?:Iroh|Pkarr) relays)\b/.test(error.message)) return error;
   const keys = ["relays", "irohRelays", "hyperdhtRelay"].filter((key) => Object.hasOwn(patch, key));
   // The address the engine names, as given, without its credentials (`shownRelay`).
   const said = error.message.replace(/^(.*? relay address: )([\s\S]+)$/, (_, words: string, address: string) => words + shownRelay(address));
@@ -207,6 +208,17 @@ export function mentionsFor(text: string, given: readonly string[], group: Group
     out.push({ k: key, o: codePoints(text, found.index), l: [...found[0]].length });
   }
   return out;
+}
+
+/**
+ * `--mention everyone` is the private group's admin's only, and a community has none (WISP 902 § Mentions, "Everyone";
+ * 903 § No everyone): the engine drops anyone else's `*`, so the message went out mentioning nobody while the answer
+ * said `sent: true`, and a bot paging the group believed it had.
+ */
+function everyoneRefused(group: GroupView, refs: readonly string[]): void {
+  if (!refs.some((ref) => ref === "everyone" || ref === MENTION_EVERYONE)) return;
+  if (group.profile === "community") throw new CliError("refused", "A community has no @everyone: mention members one at a time (--mention <member>)");
+  if (!group.isAdmin) throw new CliError("refused", "Only the group's admin mentions everyone: mention members by name (--mention <member>)");
 }
 
 /** Per host: stops watching the invite it marked as the chat on screen. */
@@ -508,7 +520,7 @@ const METHODS: Record<string, Method> = {
       version: ctx.version, profile: ctx.runtime.paths.name, mode: ctx.mode, pid: process.pid,
       online: s.settings.online, name: s.settings.nick || null, webrtc: ctx.runtime.webrtc, calls: ctx.runtime.callsUnavailable === null,
       chats: s.links.length, live: s.links.filter(isLive).length, groups: s.groups.length,
-      discovery: { protocol: s.transport.protocol, relays: s.transport.relays, ...(seen && { health: seen.relays, via: seen.path?.via ?? null }) },
+      discovery: { protocol: s.transport.protocol, relays: s.transport.relays, ...(seen && { health: seen.relays.map(({ refused: _refused, ...health }) => health), via: seen.path?.via ?? null }) },
       events: { lastSeq: ctx.hub.lastSeq },
       // A listen running the profile: `daemon stop` and `restart` end it too, as their answers say.
       ...(ctx.listen && { listen: true }),
@@ -523,7 +535,12 @@ const METHODS: Record<string, Method> = {
    * at once on a live session, else on each chat's next one. A new one replaces the one before, whole.
    */
   async "status.get"(ctx) {
-    return statusJson(node(ctx).getOwnStatus().status);
+    const own = node(ctx).getOwnStatus();
+    // The presence contacts see (`settings set daemonPresence true`, said only by a daemon), null when none is said. Offline
+    // (`settings set online false`) the daemon kept saying it to nobody: no session, no dot, and `active` read here. The
+    // setting alone, not `state` (a view of every chat and group, ~38 ms at 2,000 chats on the daemon's thread).
+    const shown = own.sharePresence && settingsOf(ctx).online;
+    return { ...statusJson(own.status), presence: shown ? own.presence ?? null : null };
   },
   async "status.set"(ctx, params) {
     const until = params.until === undefined ? undefined : num(params, "until", 0, { min: 1, whole: true });
@@ -578,6 +595,14 @@ const METHODS: Record<string, Method> = {
       // Settings does (a blank entry is no relay, as a blank line there); an empty list stays the engine's to refuse.
       const unread = key === "relays" ? (value as string[]).find((relay) => relay.trim() && !normalizeRelayUrl(relay)) : undefined;
       if (unread !== undefined) throw relayRefused(new Error(relayUrlProblem(unread) ?? ""), { relays: value });
+      // Nor one with a user or password in it: the engine keeps it as `normalizeRelayUrl` spells it, without them, unsaid,
+      // so a relay that needs them was asked without them. Refused as the app's Settings refuses it.
+      const login = key === "relays" ? (value as string[]).find((relay) => { try { const url = new URL(relay.trim()); return !!(url.username || url.password); } catch { return false; } }) : undefined;
+      if (login !== undefined) throw new CliError("bad_request", `relays: leave the user and password out of the address: ${shownRelay(login.trim())}`);
+      // No more than the device record's copy of the settings holds, counted as the engine keeps them (each once).
+      if (key === "relays" && new Set((value as string[]).map(normalizeRelayUrl).filter((relay) => relay !== null)).size > MAX_PKARR_RELAYS) {
+        throw relayRefused(new Error(`Use at most ${MAX_PKARR_RELAYS} Pkarr relays`), { relays: value });
+      }
       // Checked as each escrow action checks it: a typo was taken with exit 0, and every fund, release, refund, sweep and
       // arbitrate was refused after that. "" clears it.
       if (key === "escrowOwnerChat" && (value as string).trim()) {
@@ -590,6 +615,7 @@ const METHODS: Record<string, Method> = {
       if (key === "nick") { patch.nick = checkShownName(value, key); guardText(patch.nick, bool(params, "force"), "nick", "set it"); continue; }
       if (kind === "ice") {
         if (!(Array.isArray(value) && value.every((v) => v && typeof v === "object"))) throw new CliError("bad_request", `${key} must be a list of ICE servers`);
+        if (value.length > MAX_ICE_SERVERS) throw new CliError("bad_request", `${key}: use at most ${MAX_ICE_SERVERS} ICE servers`);
         // WebRTC's own form (`urls` a list) is taken; a server without urls is said here, not as the engine's TypeError.
         const servers = value.map(iceServerSetting);
         for (const server of servers) { const problem = iceServerProblem(server); if (problem) throw new CliError("bad_request", `${key}: ${problem}`); }
@@ -834,7 +860,7 @@ const METHODS: Record<string, Method> = {
       const n = result.n, pinned = remove ? null : messageId;
       const edges = !n ? 0 : wait === "sent" ? await waitForGroupFrame(ctx, target.id, messageId ?? "", { pin: n }, ms)
         : node(ctx).groupTaken({ groupId: target.id, messageId: messageId ?? "", pin: n });
-      return { group: target.id, messageId: pinned, removed: remove, sent: edges > 0, edges };
+      return { group: target.id, messageId: pinned, removed: remove, sent: edges > 0, edges, ...(n && reachesNobody(ctx, target.id, remove ? "this unpin" : "this pin")) };
     }
     // The chat's one pin of mine waiting for the contact is this one (none: the contact confirmed it already).
     const mine = node(ctx).chatUnconfirmed({ linkId: target.linkId }).pin;
@@ -972,7 +998,10 @@ const METHODS: Record<string, Method> = {
       const end = await ended;
       if ("error" in end) { short = asCliError(end.error); done(now()); } else done(end.took);
     }
-    for (const [i, result] of out.entries()) if (to[i]!.group) result.edges = took[i]!.length ? Math.min(...took[i]!) : 0;
+    for (const [i, result] of out.entries()) if (to[i]!.group) {
+      result.edges = took[i]!.length ? Math.min(...took[i]!) : 0;
+      if (result.messageIds.length) Object.assign(result, reachesNobody(ctx, to[i]!.id, "this message"));
+    }
     // A refusal first, then what ended a wait: each with every target's result.
     const failed = out.filter((r) => r.error);
     if (failed.length) throw new CliError(failed.length === out.length ? "refused" : "engine", failed.map((r) => `${r.to}: ${r.error}`).join("; "), { from: from.id, results: out });
@@ -1002,8 +1031,9 @@ const METHODS: Record<string, Method> = {
     if (bool(params, "everyone")) {
       const target = chatOrGroup(ctx, str(params, "chat", true));
       // A one-shot leaves once its command is done, and the removal with it: by default it stays until the contact has it,
-      // or in a group (no receipts) until a member's edge took it.
-      const wait = oneOf(params, "wait", ["none", "confirmed", "sent"] as const, ctx.mode !== "one-shot" ? "none" : target.group ? "sent" : "confirmed");
+      // or in a group (no receipts) until a member's edge took it. Not on a chat nobody joined yet (`oneShotWaits`): it sat
+      // its whole 30 s there, then failed `timeout`, though the removal is kept and goes once they join.
+      const wait = oneOf(params, "wait", ["none", "confirmed", "sent"] as const, ctx.mode !== "one-shot" ? "none" : target.group ? "sent" : oneShotWaits(ctx, target.linkId) ? "confirmed" : "none");
       if (target.group && wait === "confirmed") throw new CliError("bad_request", "A group has no receipts: --wait confirmed is for a chat (--wait sent waits until a member's edge took it)");
       if (!target.group && wait === "sent") throw new CliError("bad_request", "--wait sent is for a group: a chat's removal waits with --wait confirmed");
       const ms = num(params, "timeout", 30, { min: 1, max: 3600 }) * 1000;
@@ -1041,10 +1071,11 @@ const METHODS: Record<string, Method> = {
         const edges = !e ? 0 : wait === "sent"
           ? await goneHere(() => waitForGroupFrame(ctx, target.id, message.id, e, ms), `${ended(ctx, ms)}: the message is gone here and no member's edge took its removal yet (it goes when one opens). Its removal ${goesOn(ctx)}`)
           : node(ctx).groupTaken({ groupId: target.id, messageId: message.id, edit: e });
-        return { group: target.id, messageId: message.id, deleted: message.id, everyone: true, sent: edges > 0, edges, ...purged };
+        return { group: target.id, messageId: message.id, deleted: message.id, everyone: true, sent: edges > 0, edges, ...purged, ...(e && reachesNobody(ctx, target.id, "this removal")) };
       }
       if (wait === "confirmed") await goneHere(() => waitForRemoval(ctx, target.linkId, message.id, ms, () => removalWaitsLive(ctx, target.linkId, str(params, "chat", true))));
-      return { chat: target.id, messageId: message.id, deleted: message.id, everyone: true, confirmed: !node(ctx).removalPending({ linkId: target.linkId, messageId: message.id }), ...purged };
+      const confirmed = !node(ctx).removalPending({ linkId: target.linkId, messageId: message.id });
+      return { chat: target.id, messageId: message.id, deleted: message.id, everyone: true, confirmed, ...purged, ...(!confirmed && keptForJoin(ctx, target.linkId, "the removal")) };
     }
     // A group's message is deleted for everyone only (the apps forget none on one device): a group named without the
     // flag says so, with the command that takes it, not "No chat".
@@ -1058,10 +1089,11 @@ const METHODS: Record<string, Method> = {
       link = notAGroup(ctx, params, () => chatOf(ctx, params), (shown, id) => `ghostly message delete ${id === undefined || (groupPrefixed(typed) === null && reachesGroup(typed)) ? shown : shellWord(groupPrefixed(typed) === null ? `group:${typed}` : typed, `group:${id}`)} ${ref === "<message>" ? ref : shellWord(ref, "<message>")} --everyone${purge ? " --purge" : ""}${byItsId(id)}`);
     } catch (error) {
       // Another member's message: only its author deletes it, so the `--everyone` offered was then refused as not mine,
-      // a second command to learn it cannot be deleted at all. A history that cannot be read keeps that hint.
+      // a second command to learn it cannot be deleted at all. A history that cannot be read keeps that hint. `refused`
+      // (exit 1), as `--everyone` and `group edit` answer it: not_found (exit 3) read as a message that is not there.
       const group = error instanceof CliError ? error.details?.group : undefined;
       const theirs = typeof group === "string" && ref !== "<message>" ? await messageOf(ctx, `group:${group}`, ref).catch(() => undefined) : undefined;
-      if (theirs && theirs.sender !== "me") throw new CliError("not_found", `${shownValue(typed)} is a group, and ${shownValue(ref)} is another member's message in it: only its author deletes a group's message, for everyone`, { group });
+      if (theirs && theirs.sender !== "me") throw new CliError("refused", `${shownValue(typed)} is a group, and ${shownValue(ref)} is another member's message in it: only its author deletes a group's message, for everyone`, { group });
       throw error;
     }
     const messageId = str(params, "message", true);
@@ -1170,6 +1202,11 @@ const METHODS: Record<string, Method> = {
     const ms = num(params, "timeout", 60, { min: 1, max: 86_400 }) * 1000;
     // The chat as the person named it, as the waiting notice says it (waitNotice.ts): its id read as another chat.
     const ref = str(params, "chat", true);
+    // Waiting for the chat to go live is wanting it now, as opening it or writing to it is: one still waiting its turn
+    // to resume after a restart (`ResumeTurns`, a few chats at a time) starts at once, ahead of the line, and the others
+    // keep their order. Asked once, here; the wait then only waits, to its timeout. Only a chat in that line moves:
+    // never one on DHT only or held, nor any while offline. One live already has nothing to ask.
+    if (until === "live" && !isLive(chatNow(ctx, link.id))) node(ctx).resumeTurns.now(link.id);
     const view = await waitForChat(ctx, link.id, (now) => {
       if (!now) throw new CliError("not_found", `Chat ${link.id} was removed`);
       // Live: a session that exists now, never one remembered from the last run (`isLive`). Paired: the contact's key
@@ -1250,6 +1287,7 @@ const METHODS: Record<string, Method> = {
       const secret = findSecret(text);
       if (secret) throw new CliError("confirm", `The text looks like ${secretWords(secret)}; send it with --force if you mean to`, { kind: secret.kind });
     }
+    everyoneRefused(group, list(params, "mentions"));
     const mentions = mentionsFor(text, list(params, "mentions"), group, () => settingsOf(ctx).nick, str(params, "group", true));
     const replyTo = str(params, "reply");
     const wait = oneOf(params, "wait", ["none", "sent"] as const, "none");
@@ -1268,7 +1306,7 @@ const METHODS: Record<string, Method> = {
     const edges = messageId ? (wait === "sent" ? await waitForGroupFrame(ctx, group.id, messageId, undefined, ms) : node(ctx).groupTaken({ groupId: group.id, messageId })) : 0;
     return {
       group: group.id, messageId, sent: edges > 0, edges, ...(card ? { buttons: card.id, card } : {}),
-      ...(messageId && nobodyElseIn(ctx, group.id) ? { note: "Nobody else is in this group: nobody gets this message, not even someone who joins later" } : {}),
+      ...(messageId && reachesNobody(ctx, group.id, "this message")),
     };
   },
   /**
@@ -1285,6 +1323,7 @@ const METHODS: Record<string, Method> = {
       const secret = findSecret(text);
       if (secret) throw new CliError("confirm", `The text looks like ${secretWords(secret)}; edit with --force if you mean to`, { kind: secret.kind });
     }
+    everyoneRefused(group, list(params, "mentions"));
     const mentions = mentionsFor(text, list(params, "mentions"), group, () => settingsOf(ctx).nick, str(params, "group", true));
     const wait = oneOf(params, "wait", ["none", "sent"] as const, "none");
     const ms = num(params, "timeout", 30, { min: 1, max: 3600 }) * 1000;
@@ -1305,7 +1344,7 @@ const METHODS: Record<string, Method> = {
     const edges = !edits ? 0 : wait === "sent" ? await waitForGroupFrame(ctx, group.id, messageId, edits, ms)
       : node(ctx).groupTaken({ groupId: group.id, messageId, edit: edits });
     // Before 2026-11-01 `sent` was also true for an edit no edge had taken, once it no longer waited for the pace.
-    return { group: group.id, messageId, edits, sent: edges > 0, edges };
+    return { group: group.id, messageId, edits, sent: edges > 0, edges, ...(edits && reachesNobody(ctx, group.id, "this edit")) };
   },
   /**
    * WISP 400 § Reactions in a group, which has no receipts: `edges` says how many took it, `sent` whether one did.
@@ -1319,7 +1358,7 @@ const METHODS: Record<string, Method> = {
     const { n, ...said } = await react(ctx, `group:${group.id}`, params, { group: true, ref }).catch((error) => { throw error instanceof CliError ? notInYetError(group, ref, error) : error; });
     const edges = !n ? 0 : wait === "sent" ? await waitForGroupFrame(ctx, group.id, said.messageId, { reaction: n }, ms)
       : node(ctx).groupTaken({ groupId: group.id, messageId: said.messageId, reaction: n });
-    return { group: group.id, ...said, sent: edges > 0, edges };
+    return { group: group.id, ...said, sent: edges > 0, edges, ...(n && reachesNobody(ctx, group.id, "this reaction")) };
   },
   /**
    * WISP 902 · Group Mesh § Typing: `chat.typing` in a private group, said on the edges that are open (`reached`: to
@@ -1370,7 +1409,16 @@ const METHODS: Record<string, Method> = {
     // Nothing to accept, said with why: before, a community this profile is in or was removed from answered done, exit
     // 0 (the engine's knock again does nothing there), and a private group "No invitation to accept".
     if (!group.invitation) throw new CliError("refused", `${outOf(group) ?? `You are in ${group.name} already`}: there is no invitation to accept`);
+    if (group.invitation.takenBack) {
+      const id = shellWord(str(params, "group", true), group.id);
+      throw new CliError("refused", `Its invitation to ${groupCalled(group)} was taken back: ghostly group decline ${id} drops it`);
+    }
+    if (group.invitation.viaLink && group.invitation.stage === "replaced") {
+      const id = shellWord(str(params, "group", true), group.id);
+      throw new CliError("refused", `${REPLACED}, or ghostly group decline ${id} ${group.status ? "stops it" : "drops it"}`);
+    }
     await node(ctx).acceptGroupInvitation({ groupId: group.id });
+    if (ctx.mode === "one-shot" && group.invitation.viaLink) return letIn(ctx, group.id, "", undefined);
     return { group: group.id };
   },
   async "group.decline"(ctx, params) {
@@ -1408,6 +1456,9 @@ const METHODS: Record<string, Method> = {
     }
     const deletes = DESTRUCTIVE_CALLS.get(method);
     if (deletes && !bool(params, "yes")) throw new CliError("confirm", `${method} ${deletes}; pass --yes (yes: true over the socket) to go on`);
+    // README § Secrets holds for a bot on the socket as for `ghostly engine`: a reply it logs keeps no seed or invite.
+    const showSecret = bool(params, "showSecret");
+    if (SECRET_RESULTS.has(method) && !showSecret) throw new CliError("confirm", `${method} answers with secrets: pass --show-secret (showSecret: true over the socket) to see them`);
     if (method === "clearProfileData") return clearProfile(ctx, bool(params, "force"));
     // A call given less than it takes failed with JavaScript's own TypeError, or did nothing and answered null.
     const takes = ENGINE_PARAMS[method] ?? READ_PARAMS[method];
@@ -1425,7 +1476,7 @@ const METHODS: Record<string, Method> = {
     }
     if (args && ENGINE_SENDS.has(method) && !bool(params, "force")) await guardEngineSend(ctx, method, args);
     if (method === "getMessages") return node(ctx).getMessages(str(args ?? {}, "linkId", true));
-    if (method === "getState") return state(ctx);
+    if (method === "getState") return showSecret ? state(ctx) : hideStateSecrets(state(ctx));
     // Someone chose the chat on screen: an invite's mark no longer clears it.
     if (method === "setActiveLink") inviteShown.get(ctx)?.();
     // A one-shot ends with its answer: its delete waits until the message is gone, as `message delete`'s does.
@@ -1449,7 +1500,7 @@ const METHODS: Record<string, Method> = {
       }
       // A contact blocked mid-call: its hang-up is not heard any more, so the call ends here (`endBlocked`).
       if (method === "setContactBlocked" && args?.blocked === true) await ctx.calls.endBlocked();
-      return result;
+      return hideSecretFields(method, result, showSecret);
     } catch (error) {
       // A value of the wrong kind (a number for a text, a missing key of a typed object) ends as JavaScript reading what is
       // not there. Not every TypeError: Node's `fetch failed` is the network.
@@ -1699,17 +1750,19 @@ function chatNotGroupLink(ctx: ApiContext, params: Params) {
  * the form `pin` and `saved` take, is that group too (it read "No chat" before). A name no chat and no group has stays
  * the chat's error. A name more than one group has says so too, with no `id` for `hint` (`shown` is `<group>`): the
  * group to name is one of theirs, by its id (`ghostly group list`, and `details.matches`, as `findGroup` gives them).
+ * That one is `bad_request` (exit 1), as every group command and `noChat` refuse it: it was `not_found` here and
+ * `bad_request` there for the same name.
  */
 function notAGroup<T>(ctx: ApiContext, params: Params, chat: () => T, hint: (shown: string, id?: string) => string): T {
   try { return chat(); } catch (error) {
-    if (!(error instanceof CliError) || error.code !== "not_found") throw error;
+    if (!(error instanceof CliError) || (error.code !== "not_found" && !groupsNotChat(error))) throw error;
     const ref = str(params, "chat", true);
     const named = groupPrefixed(ref) ?? ref;
     let group: GroupView;
     try { group = findGroup(state(ctx).groups, named); } catch (inner) {
       // A name two groups share is still a group's (it read `No chat`): the hint, with no one group's id to name.
       const shared = sharedGroupIds(inner);
-      if (shared) throw new CliError("not_found", `${shownValue(ref)} names more than one group, not a chat: ${hint("<group>")}`, { matches: shared });
+      if (shared) throw new CliError("bad_request", `${shownValue(ref)} names more than one group, not a chat: ${hint("<group>")}`, { matches: shared });
       throw error;
     }
     const shown = shellWord(named, group.id);
@@ -1759,10 +1812,12 @@ function editRefusalWords(error: string, ref: string, place: RefPlace): string {
  * `message delete --everyone` given no message of mine. It said "No message … of yours" for all of them, as if one of
  * mine deleted already were the contact's: another's message says whose it is (in a chat, with the delete that takes
  * it off this device), one of mine deleted already says so (the chat's deleted ids), and any other is not here.
+ * Another's is `refused` (exit 1), as `edit` refuses it: it was `not_found` (exit 3), so one `case $?` could not take
+ * both, and a message that is there read as one that is not.
  */
 function deleteNotMine(ctx: ApiContext, target: { linkId: string; group: boolean }, ref: string, theirs: StoredMessage | undefined, place: RefPlace, purge: boolean): CliError {
-  if (theirs && target.group) return new CliError("not_found", `${shownValue(ref)} is another member's message: only its author deletes a group's message, for everyone`);
-  if (theirs) return new CliError("not_found", `${shownValue(ref)} is the contact's message: only your own messages are deleted for everyone (ghostly message delete ${shellWord(place.ref, "<chat>")} ${shellWord(theirs.id, "<message>")}${purge ? " --purge" : ""} deletes it on this device)`);
+  if (theirs && target.group) return new CliError("refused", `${shownValue(ref)} is another member's message: only its author deletes a group's message, for everyone`);
+  if (theirs) return new CliError("refused", `${shownValue(ref)} is the contact's message: only your own messages are deleted for everyone (ghostly message delete ${shellWord(place.ref, "<chat>")} ${shellWord(theirs.id, "<message>")}${purge ? " --purge" : ""} deletes it on this device)`);
   const deleted = !target.group && node(ctx).deletedIdsOf(target.linkId).includes(ref);
   return noMessage(ref, place, deleted ? { tail: ": it was deleted already" } : {});
 }
@@ -1925,12 +1980,13 @@ async function historyOf(ctx: ApiContext, chat: string, params: Params, linesOf:
 
 /**
  * The payment lines of a group's history page that are twins of a payment note's line (`groupPayTwins`), as the app
- * tells them. A note whose line is not on the page is read as its one row, as the originals of replies are.
+ * tells them. A note whose line is not on the page is read as its one row, as the originals of replies are. The
+ * payments are the engine's alone (`paymentsOf`): each page with a payment line built every chat's view for them.
  */
 async function groupPayTwinsOf(ctx: ApiContext, group: GroupView, page: readonly StoredMessage[]): Promise<ReadonlyMap<string, string>> {
   const rows = page.filter((m) => m.paymentId && !m.groupPay);
   if (!rows.length) return new Map();
-  const payments = state(ctx).payments ?? {};
+  const payments = paymentsOf(ctx);
   const notes = new Map(page.flatMap((m) => (m.groupPay ? [[m.groupPay.id, m.groupPay] as const] : [])));
   for (const id of new Set(rows.map((m) => groupPayNoteId(m.paymentId!, payments[m.paymentId!])))) {
     if (notes.has(id)) continue;

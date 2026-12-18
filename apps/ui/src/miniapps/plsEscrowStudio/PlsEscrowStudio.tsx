@@ -147,6 +147,8 @@ export function PlsEscrowStudio({
   // Each line said (a status, a failed Copy or send) counted, and the line keyed on it: a second Copy, or the same send
   // failure again, is then a new line, read out again. The same words left in place say nothing to a screen reader.
   const [said, setSaid] = useState(0);
+  // Where Protected Payment, hidden under Developer tools, says what its request comes to (sent, or an invitee's no).
+  const [paymentNotices, setPaymentNotices] = useState<HTMLDivElement | null>(null);
 
   // Market directory sources: seeded BIP-340 demo listings + chat/group message scans + user imports/publications
   const [marketEntries, setMarketEntries] = useState<readonly unknown[]>(() => [...getSeededDemoMarketListings()]);
@@ -208,8 +210,16 @@ export function PlsEscrowStudio({
   const amountField = useAmountText(draft.amountSatsInput, (amountSatsInput) => patchDraft({ amountSatsInput }), language, 0, t);
   const bondField = useAmountText(draft.sellerBondSatsInput, (sellerBondSatsInput) => patchDraft({ sellerBondSatsInput }), language, 0, t);
   const feeField = useAmountText(draft.arbitratorFeeInput, (arbitratorFeeInput) => patchDraft({ arbitratorFeeInput }), language, 0, t);
+  // The timelock and the confirmations are whole counts read the same way: "1.000" blocks in Portuguese is a thousand,
+  // never a 1-block timelock.
+  const timelockField = useAmountText(draft.timelockBlocksInput, (timelockBlocksInput) => patchDraft({ timelockBlocksInput }), language, 0, t);
+  const confsField = useAmountText(draft.minConfirmationsInput, (minConfirmationsInput) => patchDraft({ minConfirmationsInput }), language, 0, t);
   const unclearSats =
-    amountField.problem !== null || (draft.collateralType === "taproot-v0" && bondField.problem !== null) || feeField.problem !== null;
+    amountField.problem !== null ||
+    (draft.collateralType === "taproot-v0" && bondField.problem !== null) ||
+    feeField.problem !== null ||
+    (draft.collateralType === "taproot-csv-v1" && timelockField.problem !== null) ||
+    confsField.problem !== null;
 
   const handleSelectTemplate = useCallback((id: StudioTemplateId) => {
     const preset = STUDIO_TEMPLATES.find((item) => item.id === id);
@@ -309,7 +319,7 @@ export function PlsEscrowStudio({
     }
 
     if (unclearSats) {
-      return { ok: false, code: "amount_out_of_range", reason: "A sats field is unclear", unclearSats: true, termsHash };
+      return { ok: false, code: "amount_out_of_range", reason: "A number field is unclear", unclearSats: true, termsHash };
     }
 
     const amountSats = Number(draft.amountSatsInput.trim());
@@ -564,6 +574,7 @@ export function PlsEscrowStudio({
           onClose={onClose}
           s={s}
           language={language}
+          noticeSlot={mode === "simple" ? null : paymentNotices}
         />
       </div>
       {mode === "advanced" && (
@@ -617,6 +628,9 @@ export function PlsEscrowStudio({
               </p>
             )}
           </div>
+
+          {/* Protected Payment's own notices, outside its hidden body so they are seen and read out here too. */}
+          <div ref={setPaymentNotices} data-testid="pls-studio-payment-notices" className="min-w-0 space-y-3.5" />
 
           {/* 4-View Navigation Tabs. A column holds a tab's longest word (Italian "Controversia", 4.7rem) and its
               padding, about 6rem; sized in rem, a larger text size gives fewer columns: 2x2 on a phone, one column
@@ -687,7 +701,7 @@ export function PlsEscrowStudio({
                 void sendToChat(txt);
               }}
               onOpenInspector={() => showTab("inspector")}
-              satsFields={{ amount: amountField, bond: bondField, fee: feeField }}
+              satsFields={{ amount: amountField, bond: bondField, fee: feeField, timelock: timelockField, confs: confsField }}
               s={s}
               language={language}
             />

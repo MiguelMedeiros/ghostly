@@ -4,6 +4,7 @@ import type { EngineClientSink } from "@ghostly/browser/engine/server";
 import type { EngineEvent, RpcResponse } from "@ghostly/browser/shared/rpc";
 import { parsePayLink } from "@ghostly/browser/shared/payLinks";
 import type { StoredFile } from "@ghostly/browser/shared/idb";
+import { paymentRefusal } from "@ghostly/browser/shared/refusals";
 import { endedFileTransfer } from "@ghostly/browser/shared/storedFiles";
 import type { EngineState, EscrowSummaryView, FileTransferView, GroupView, LinkView, PinView, StoredMessage } from "@ghostly/browser/shared/types";
 import { chatJson, chatMessageJson, groupJson, groupMessageJson, groupPayTwins, type MessageJson } from "./views";
@@ -903,7 +904,7 @@ export class EventHub {
     else if (transfer.state === "failed") { const key = `file.failed:${id}:${this.now()}`; emit = (messageId) => { told(); this.emit("file.failed", key, { ...fields, messageId, retry: !!transfer.retry }); }; }
     else if (transfer.stage === "asking" && fields.direction === "in") { const key = `file.offered:${id}:${this.now()}`; emit = (messageId) => this.emit("file.offered", key, { ...fields, messageId, room: transfer.room ?? null }); }
     else if (transfer.stage) {
-      const key = `file.stage:${id}:${transfer.stage}:${this.now()}`, stage = { stage: transfer.stage, ...(transfer.pausedBy ? { pausedBy: transfer.pausedBy } : {}) };
+      const key = `file.stage:${id}:${transfer.stage}:${this.now()}`, stage = { stage: transfer.stage, ...(transfer.pausedBy ? { pausedBy: transfer.pausedBy } : {}), ...(transfer.blocked ? { blocked: true } : {}) };
       emit = (messageId) => this.emit("file.stage", key, { ...fields, messageId, ...stage });
     }
     if (emit) this.fileEvent(id, emit, chat ?? (group ? `group:${group}` : null));
@@ -1183,8 +1184,11 @@ export class EventHub {
           // The contact's joined line is the row the engine took as it (`joinLine`), as the app draws it: any other row of
           // theirs in those words is a message. Mine by the words.
           const notice = (message.sender === "me" || message.joinLine) ? JOIN_NOTICE.exec(message.text) : null;
-          const type = notice ? (message.sender === "peer" ? "chat.joined" : "chat.announced") : message.sender === "peer" ? "message.received" : "message.sent";
-          this.emit(type, `${type}:${chat}:${message.id}`, { chat, message: json(), ...(notice ? { name: notice[1] ?? null } : {}) });
+          // The line this app writes when it refused a contact's payment, stored as theirs: the app's own line, as the
+          // pages draw it, so no message of theirs and no turn.
+          const refused = !notice && message.sender === "peer" ? paymentRefusal(message) : undefined;
+          const type = notice ? (message.sender === "peer" ? "chat.joined" : "chat.announced") : refused ? "chat.notice" : message.sender === "peer" ? "message.received" : "message.sent";
+          this.emit(type, `${type}:${chat}:${message.id}`, { chat, message: json(), ...(notice ? { name: notice[1] ?? null } : {}), ...(refused ? { notice: refused } : {}) });
         }
         if (message.sender === "peer" && message.press) this.pressed(chat, group, message, json());
         continue;

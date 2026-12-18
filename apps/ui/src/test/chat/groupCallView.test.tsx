@@ -91,6 +91,45 @@ describe("the group call grid", () => {
     rerenderWith(state(0, { participants: [person("ana", { mic: false }), person("bo")], activeSpeaker: "ana" }));
     expect(tiles().filter((t) => t.dataset.speaking === "true").map((t) => t.dataset.identity)).toEqual(["ana"]);
   });
+
+  it("says on a face this device is still connecting to them, or can't reach them, and nothing once reached or in a node's room", () => {
+    const call = (ana: GroupCallParticipant["reaching"], bo: GroupCallParticipant["reaching"]) =>
+      state(0, { participants: [person("ana", { reaching: ana }), person("bo", { reaching: bo }), person("cy")] });
+    const { rerenderWith } = view(call("connecting", "failed"));
+    const byId = (id: string) => tiles().find((t) => t.dataset.identity === id)!;
+    const reach = (id: string) => within(byId(id)).queryByTestId("group-call-reach");
+    expect(reach("ana")).toHaveTextContent("Connecting...");
+    expect(reach("ana")).toHaveAttribute("data-reach", "connecting");
+    expect(reach("bo")).toHaveTextContent("Can't reach");
+    expect(reach("bo")).toHaveAttribute("data-reach", "failed");
+    // Read with the name, on the tile.
+    expect(byId("bo")).toHaveTextContent("BoCan't reach");
+    // A call node's room says nothing of it (`reaching` unset), nor does your own tile.
+    expect(reach("cy")).toBeNull();
+    expect(within(tiles()[0]).queryByTestId("group-call-reach")).toBeNull();
+    rerenderWith(call("connected", "connected"));
+    expect(screen.queryByTestId("group-call-reach")).toBeNull();
+  });
+
+  it("keeps the face's reach on a line of its own above the name, at the tile's whole width, so a phone's tile shows it whole", () => {
+    view(state(0, { participants: [person("ana", { name: "Alexandra Constantinopla", mic: false, reaching: "connecting" })] }));
+    const reach = screen.getByTestId("group-call-reach");
+    const name = within(tiles()[1]).getByText("Alexandra Constantinopla");
+    // Beside the name and the muted mark, the two shrank alike: a phone's 3 columns cut it to "C…" in every language.
+    expect(name.parentElement).not.toContainElement(reach);
+    const column = reach.parentElement!;
+    expect(column).toContainElement(name);
+    expect(column).toHaveClass("flex", "flex-col-reverse", "items-start", "absolute");
+    expect(name.parentElement).toHaveClass("flex", "max-w-full", "items-center");
+    expect(reach).toHaveClass("max-w-full", "truncate");
+    // Read after the name, as before: drawn above it, it comes after it in the page.
+    expect(tiles()[1]).toHaveTextContent("Alexandra ConstantinoplaConnecting...");
+  });
+
+  it("says it in the app's language", () => {
+    renderApp(<GroupCallView call={state(0, { participants: [person("ana", { reaching: "failed" })] })} groupName="Community" onToggleMic={vi.fn()} onToggleCamera={vi.fn()} onToggleScreen={vi.fn()} onLeave={vi.fn()} />, { language: "ar" });
+    expect(screen.getByTestId("group-call-reach")).toHaveTextContent("تعذّر الوصول");
+  });
 });
 
 describe("a shared screen", () => {
@@ -179,7 +218,7 @@ describe("a shared screen", () => {
 
   // White at 10% under white icons was invisible over a bright shared screen, which reaches under the Small window
   // button and the controls once it fills the window: a white document left only Hang up and a red mic or camera.
-  it("draws the controls and the Small window button over the picture on a black backing, and as before over the faces alone", () => {
+  it("draws the controls and the Small window button over the picture on a black backing, and in the theme's colours over the faces alone", () => {
     const call = state(0, { local: person("me", { camera: true, tracks: { camera: video() } }), participants: [person("ana", { screen: true, tracks: { screen: video() } })] });
     const { rerenderWith } = view(call, { devices: devicesWith(null) });
     const buttons = () => ["group-call-minimize", "group-call-mic", "group-call-camera", "call-devices", "group-call-screen"].map((id) => screen.getByTestId(id));
@@ -189,8 +228,8 @@ describe("a shared screen", () => {
     }
     rerenderWith({ ...call, participants: [person("ana")] });
     for (const button of buttons()) {
-      expect(button).toHaveClass("bg-white/10", "text-white", "hover:bg-white/20");
-      expect(button).not.toHaveClass("bg-black/70");
+      expect(button).toHaveClass("bg-surface-hover", "text-text-primary", "hover:bg-border-bright");
+      expect(button).not.toHaveClass("bg-black/70", "text-white");
     }
   });
 

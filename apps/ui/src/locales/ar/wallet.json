@@ -550,7 +550,7 @@
       "fedimint": "Ecash لاتحاد تنضم إليه برمز دعوته.",
       "intro": "كل محفظة تعيش على شبكة واحدة. العملات التجريبية والأموال الحقيقية لا تختلط أبدًا.",
       "lightning": "محفظة أو عقدة Lightning خاصة بك: NWC وLND وCore Lightning وغيرها.",
-      "spark": "محفظة Spark \u200f(Breez) على Bitcoin، بمفتاح Breez API الخاص بك.",
+      "spark": "محفظة Spark \u200f(Breez) على Bitcoin.",
       "sparkTestnet": "محفظة Spark \u200f(Breez)، على regtest.",
       "usdt": "USDT على Ethereum.",
       "usdtTestnet": "USDT تجريبي على Sepolia."

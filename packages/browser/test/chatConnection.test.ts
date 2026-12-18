@@ -57,20 +57,21 @@ it.each([
   ["connected", { status: "ready", transport: "iroh/1" }, { dataLink: "open" }, "Connected · Iroh", false, " automatic"],
   ["waiting", { status: "connecting", peerKey: "peer" }, { dataLink: "connecting", peerOnline: true }, "Connecting…", true],
   ["waiting", { status: "ready", transport: "webrtc/1", transitionTarget: "iroh/1" }, { dataLink: "open" }, "Switching · Iroh", true, " automatic"],
-  ["waiting", { status: "waiting", peerKey: "peer" }, { dataLink: "idle", peerParticipationKey: "saved" }, "Waiting for contact", false],
+  // Not live, nothing dialling: a press reconnects, and the header says so.
+  ["waiting", { status: "waiting", peerKey: "peer" }, { dataLink: "idle", peerParticipationKey: "saved" }, "Waiting for contact", false, "", true],
   // On the DHT while live is retried: the DHT mark with a dot that breathes, as the pairing pill used to.
   ["dht", { status: "ready", transport: "webrtc/1" }, { dataLink: "open", textDelivery: "dht" }, "On DHT · retrying live", true],
   ["dht", { status: "connecting" }, { dataLink: "idle", deliveryMode: "dht" }, "DHT only · chosen by you", false],
-  ["failure", { status: "error", peerKey: "peer", error: "Relay refused" }, { dataLink: "idle" }, "Connection issue Relay refused", false],
-] as const)("the header shows the %s icon and no text (%#)", (state, pairing, extra, tooltip, pulse, detail = "") => {
+  ["failure", { status: "error", peerKey: "peer", error: "Relay refused" }, { dataLink: "idle" }, "Connection issue Relay refused", false, "", true],
+] as const)("the header shows the %s icon and no text (%#)", (state, pairing, extra, tooltip, pulse, detail = "", reconnects = false) => {
   client.state.settings.online = true;
   client.state.links = [{ id: "chat", peerPubKeyZ32: "peer", availableTransports: ["webrtc/1", "iroh/1"], pairing, ...extra }];
   const view = header(renderToStaticMarkup(inApp(createElement(ChatConnection, { peerKey: "peer" }))));
   expect(view.text).toBe("");
   expect(view.state).toBe(state);
   expect(view.pulse).toBe(pulse);
-  expect(view.tooltip).toBe(tooltip + detail);
-  expect(view.attributes).toContain(`aria-label="Connection options: ${tooltip.replace(" Relay refused", "")}"`);
+  expect(view.tooltip).toBe(tooltip + detail + (reconnects ? " Press to reconnect" : ""));
+  expect(view.attributes).toContain(`aria-label="${reconnects ? "Reconnect" : "Connection options"}: ${tooltip.replace(" Relay refused", "")}"`);
   expect(view.attributes).toMatch(/aria-describedby="[^"]+-tip"/);
 });
 

@@ -417,11 +417,27 @@ export function createBroker({ host: platform, launch, view, post: postToApp, st
     if (phase === "writing" || phase === "running") post({ event: name, data });
   };
 
+  /** The chat open was refused (a chat whose contact is still joining): asked again once the contact is heard there. */
+  let openRefused = false;
+  const openIn = (linkId: string) => {
+    openRefused = false;
+    opened = host.chat.open(linkId, launch.ref, launch.version).then(({ app }) => {
+      if (phase === "stopped") return;
+      appId = app;
+      peer = host.chat.peer(linkId, app);
+      if (peer) event("chat.peer", { open: true, version: peer.version });
+    }, () => { openRefused = true; /* the chat cannot run apps: chat.send says why */ });
+  };
+
   const openChat = () => {
     if (!chatAllowed || !launch.chat) return;
     const { linkId } = launch.chat;
     unsubscribe = host.chat.onFrame((frameLink, frame) => {
-      if (frameLink !== linkId || appId === null || frame.app !== appId) return;
+      if (frameLink !== linkId) return;
+      // A frame in this chat comes on a session with the pinned contact: an open refused before the pairing is asked
+      // again, so the app hears the contact's side (its `open`, kept by the client) and the contact hears this one.
+      if (appId === null) { if (openRefused && phase !== "stopped") openIn(linkId); return; }
+      if (frame.app !== appId) return;
       if ("d" in frame) { if (peer) event("chat.message", frame.d as MiniAppJson); return; }
       if (frame.o === "open") { peer = { version: frame.v }; event("chat.peer", { open: true, version: frame.v }); }
       // The contact's side closed (or the session went): every serve ended with it.
@@ -442,12 +458,7 @@ export function createBroker({ host: platform, launch, view, post: postToApp, st
     const frames = unsubscribe;
     unsubscribe = () => { frames?.(); asks?.(); };
     chatOpened = true;
-    opened = host.chat.open(linkId, launch.ref, launch.version).then(({ app }) => {
-      if (phase === "stopped") return;
-      appId = app;
-      peer = host.chat.peer(linkId, app);
-      if (peer) event("chat.peer", { open: true, version: peer.version });
-    }, () => { /* the chat cannot run apps: chat.send says why */ });
+    openIn(linkId);
   };
 
   const stop = (reason: AppStopReason = "stopped") => {

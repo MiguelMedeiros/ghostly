@@ -1,6 +1,6 @@
 import {
   contactAskerFrame, contactDay, createChatInvite, createIdentity, identityFromSeedB64, knockSlotIdentity, knockSlotOf, knockSlotRecords, makeStampPaced,
-  mergeContactKnocks, readContactLink, readKnockSlot, readLinkRecord, requestRecords, seenEntry, ContactRequestError, REQUEST_LIFETIME_MS, STAMP_BITS_DEFAULT,
+  mergeContactKnocks, readContactLink, readKnockSlot, readLinkRecord, requestRecords, seenEntry, sinceRepeat, waitLeft, ContactRequestError, REQUEST_LIFETIME_MS, STAMP_BITS_DEFAULT,
   type ContactAskerChat, type ContactAskerFrame, type ContactRequest, type GhostRecord, type Identity,
 } from "@ghostly/core";
 import { STORES, store, wrap } from "../shared/idb";
@@ -200,9 +200,12 @@ export class ContactAsks {
       if (ask.expires! <= now) { await this.put({ ...ask, state: "ended" }); this.host.emit(); continue; }
       // Seen: nothing goes out for it any more; it waits for an answer until it ends.
       if (ask.state === "seen") continue;
-      const pace = now - ask.issued! < ASK_FAST_FOR_MS ? ASK_FAST_MS : ASK_SLOW_MS;
-      // The last look ended a few seconds after the timer that started it: a look due within `SLACK_MS` is due.
-      if (ask.lookedAt !== undefined && now - ask.lookedAt < pace - SLACK_MS) continue;
+      // A request sent after now was sent before the device clock went back: not a new one, so the slow pace, not 30 s
+      // looks for as long as the step.
+      const pace = waitLeft(ask.issued!, ASK_FAST_FOR_MS, now) > 0 ? ASK_FAST_MS : ASK_SLOW_MS;
+      // The last look ended a few seconds after the timer that started it: a look due within `SLACK_MS` is due. A last
+      // look dated after now was before a clock set back: long ago, so this one goes now rather than after the step.
+      if (ask.lookedAt !== undefined && sinceRepeat(ask.lookedAt, now) < pace - SLACK_MS) continue;
       const record = readLinkRecord(await this.host.resolve(ask.link).catch(() => null) ?? []);
       if (record?.state === "off") { await this.put({ ...ask, state: "off" }); this.host.emit(); continue; }
       if (record?.seen.includes(seenEntry(ask.link, ask.key))) { await this.put({ ...ask, state: "seen" }); this.host.emit(); continue; }
@@ -212,7 +215,7 @@ export class ContactAsks {
       // The owner takes today's and yesterday's stamps at the bits its link asks for now: make a new one when that fails.
       // Paced: at the 24 bits a link may ask for, the hashing takes up to minutes, and this thread is the page's.
       if (!next.stamp || next.stamp.day < day - 1 || next.stamp.bits < bits) next = { ...next, stamp: { day, bits, stamp: await makeStampPaced(ask.link, ask.key, day, bits) } };
-      await this.goOut(next, await this.identity(next), next.publishedAt === undefined || now - next.publishedAt >= REQUEST_REPUBLISH_MS);
+      await this.goOut(next, await this.identity(next), next.publishedAt === undefined || sinceRepeat(next.publishedAt, now) >= REQUEST_REPUBLISH_MS);
     }
   }
 

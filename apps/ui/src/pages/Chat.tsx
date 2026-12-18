@@ -15,17 +15,17 @@ import { setCallNoPath, useCallNoPath } from "../lib/callNoPath";
 import { asksEachAlone } from "../desktop/androidMediaDenied";
 import { createPortal } from "react-dom";
 import { ChatHoldDialog, ChatHoldLine } from "../components/ChatHoldDialog";
+import { lazyPart } from "../components/LazyPart";
 const ContactIdentitiesPanel = lazyPart(
   () => import("../components/identities/ContactIdentitiesPanel").then(m => m.ContactIdentitiesPanel),
   { dialog: true, closeOf: p => p.onClose },
 );
-import { lazyPart } from "../components/LazyPart";
 import { FaceCorner, IdentityMenuItem, IdentityStack } from "../components/identities/ContactMarks";
 import { shownContactName, useChosenProfile, useContactFace } from "../components/identities/contactFace";
 import { providerLabel } from "../lib/identities";
 import { IdentityShareLine } from "../components/identities/IdentityShareLine";
 import { ChatServicesDialog } from "../components/ChatServicesDialog";
-const ChatAppsDialog = lazy(() => import("../components/apps/ChatAppsDialog").then((m) => ({ default: m.ChatAppsDialog })));
+const ChatAppsDialog = lazyPart(() => import("../components/apps/ChatAppsDialog").then((m) => m.ChatAppsDialog), { dialog: true, closeOf: (p) => p.onClose });
 const LazyPlsEscrowStudioHost = lazy(() => import("../miniapps/PlsEscrowStudioHost").then((m) => ({ default: m.PlsEscrowStudioHost })));
 import { ChatAppResumeSlot, ChatAppSlot } from "../components/apps/ChatAppSlot";
 import { StudioLoading } from "../components/apps/StudioLoading";
@@ -866,6 +866,15 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   // So also when the block comes from elsewhere: another tab of the extension (one engine), an engine client.
   const blockedOnCall = !!chatLink?.blocked && onCall;
   useEffect(() => { if (blockedOnCall) endCallOfBlocked(); }, [blockedOnCall, endCallOfBlocked]);
+  // And when the chat is deleted elsewhere during the call (another tab of the extension, whose check cannot see this
+  // page's call): its link goes, the engine hangs the call up on its way out (`removeLink`), and the call ends here too
+  // rather than talking on in a chat that is gone. A link not there yet (the chat still opening) is not one gone, nor
+  // one missing from a peer started again under the call (the extension's): its first states have not every chat yet.
+  // So only gone from the state of the same peer that showed it.
+  const linkSeenOn = useRef<number | null>(null);
+  if (chatLinkId) linkSeenOn.current = engine.stateLost;
+  const linkGoneOnCall = linkSeenOn.current === engine.stateLost && !chatLinkId && onCall;
+  useEffect(() => { if (linkGoneOnCall) endCallOfBlocked(); }, [linkGoneOnCall, endCallOfBlocked]);
 
   // What the contact last said on the session wins over a name read out of an older message.
   const contactNick = profileNick !== undefined ? profileNick : peerNick;
@@ -964,6 +973,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const saveRow = useHandler((messageId: string) => {
     if (chatLink?.id) void setSaved(chatLink.id, messageId, savedHere.has(messageId)).catch(() => {});
   });
+  // Why a Block contact or an Unblock did not go through (`setBlocked` below).
+  const { toast: blockWhy, show: showBlockWhy, dismiss: dismissBlockWhy } = useToast();
 
   if (!params) {
     // A chat still on a call has nowhere better to be; only the one on screen leaves.
@@ -1000,7 +1011,9 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     if (!blockKey) return;
     // Blocked during a call (⋮, or the ringing card's Block contact): it ends at once, before the engine says so.
     if (blocked) endCallOfBlocked();
-    void engine.call("setContactBlocked", { peerPubKeyZ32: blockKey, blocked }).catch(() => {});
+    // One the device could not save (no room left) is not kept: the engine left it as it was, so the menu offers it again.
+    void engine.call("setContactBlocked", { peerPubKeyZ32: blockKey, blocked })
+      .catch((e: unknown) => showBlockWhy(problemLine(e, t), { title: t(blocked ? "chat.block.failed" : "chat.block.unblockFailed") }));
   };
 
   const statusLabel = contactStatus(deliveryPeer, paired, status);
@@ -1030,7 +1043,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     <div role="status" data-testid="wake-call" data-state={wakeCall.waking ? "waking" : "gave-up"}
       className="top-notice flex items-center gap-3 rounded-lg border border-border bg-panel-header px-4 py-2 text-sm text-text-primary shadow-xl">
       <span>{fillNames(t(wakeCall.waking ? "calls.waking" : "calls.wakeGaveUp"), { name: shownName })}</span>
-      {wakeCall.waking && <button type="button" onClick={cancelWake} data-testid="wake-call-cancel" className="text-accent hover:text-accent-hover cursor-pointer">{t("common.cancel")}</button>}
+      {wakeCall.waking && <button type="button" onClick={cancelWake} data-testid="wake-call-cancel" className="tap-target text-accent hover:text-accent-hover cursor-pointer">{t("common.cancel")}</button>}
     </div>
   );
   // A call could not use the microphone or camera (refused, or none there), or "Hide my IP from contacts" kept it from
@@ -1351,7 +1364,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       )}
       <ChatSearchBar search={search} nameOf={m => nameOf(m.sender === "me" ? "me" : "peer") ?? shownName} appCards={appCards} />
       {appHere && <ChatAppResumeSlot linkId={appHere} />}
-      <PinnedBar pin={pin} index={quoteIndex} onUnpin={() => pinMessage(undefined, true)} returnFocus={optionsRef} appCards={appCards} installed={installed} />
+      <PinnedBar pin={pin} index={quoteIndex} onUnpin={() => pinMessage(undefined, true)} returnFocus={optionsRef} appCards={appCards} installed={installed}
+        giveWayTo={editing ? `edit:${editing.id}` : replyingTo ? `reply:${replyingTo.id}` : undefined} />
       {refusal && <div role="status" data-testid="chat-notice" className="px-4 py-2 text-xs bg-surface-alt text-text-secondary border-b border-border">
         <Notice problem={refusal} className="text-xs" />
       </div>}
@@ -1588,10 +1602,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       )}
 
       {showApps && appsOn && chatLink && params && (
-        <Suspense fallback={null}>
-          <ChatAppsDialog linkId={chatLink.id} name={shownName} blocked={appsStopped} error={appsError} onClose={() => { setShowApps(false); setAppsError(null); }} onCovered={sayAppWhy}
-            waiting={appsComposerHint(platform?.getPeer(params.peerPubKeyB64), shownName, t)} />
-        </Suspense>
+        <ChatAppsDialog linkId={chatLink.id} name={shownName} blocked={appsStopped} error={appsError} onClose={() => { setShowApps(false); setAppsError(null); }} onCovered={sayAppWhy}
+          waiting={appsComposerHint(platform?.getPeer(params.peerPubKeyB64), shownName, t)} />
       )}
       {showEscrowStudio && paired && chatLink && (
         <Suspense fallback={<StudioLoading onClose={() => setShowEscrowStudio(false)} />}>
@@ -1656,6 +1668,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     )}
     {/* Why an app did not open here, over the app that covers the chat: over the whole window, above its panel. */}
     <Toast toast={appWhy} onDismiss={dismissAppWhy} testId="chat-app-why" />
+    <Toast toast={blockWhy} onDismiss={dismissBlockWhy} testId="chat-block-why" />
     {showIdentities && params && (
       <ContactIdentitiesPanel key={identityCard ? `${identityCard.side}:${identityCard.id}` : "panel"} peerKey={params.peerPubKeyB64} name={shownName}
         card={identityCard} onClose={() => setShowIdentities(false)} />
@@ -1676,10 +1689,12 @@ function TechInfoDialog({ onClose, returnFocus, children }: { onClose: () => voi
   const dialog = useRef<HTMLDivElement>(null);
   useDialogFocus(dialog, onClose, () => true, returnFocus);
   const backdrop = useBackdropDismiss(onClose);
+  // Padded clear of the notch, the home bar and the sides, as Set status is (StatusPicker.tsx), and no taller than that
+  // leaves: 80% of a small phone's height reached under its notch.
   return (
-    <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 animate-fade-in" {...backdrop}>
+    <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] [[data-keyboard=true]_&]:pb-2 animate-fade-in" {...backdrop}>
       <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="chat-tech-info-title"
-        className="focus:outline-none bg-surface-alt rounded-xl max-w-md w-full max-h-[80vh] overflow-y-auto shadow-2xl animate-fade-in"
+        className="focus:outline-none bg-surface-alt rounded-xl max-w-md w-full max-h-[min(80vh,100%)] overflow-y-auto shadow-2xl animate-fade-in"
         onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between p-4 border-b border-border">
           <h2 id="chat-tech-info-title" className="text-lg font-semibold text-text-primary">{t("chat.menu.techInfo")}</h2>
@@ -1725,7 +1740,7 @@ function ForwardSecrecyRow({ state }: { state: "on" | "starting" | "unsupported"
       <div className="flex justify-between items-center gap-3">
         <span className="text-text-muted shrink-0 flex items-center gap-1.5">{t("chat.tech.forwardSecrecy")}
           <InfoButton open={open} onToggle={() => setOpen(!open)} controls={id} testId="tech-forward-secrecy-info" className="-my-1" /></span>
-        <span className={state === "on" ? "text-success" : "text-text-secondary"}>{t(state === "on" ? "chat.tech.forwardSecrecyOn" : "chat.tech.forwardSecrecyOff")}</span>
+        <span className={state === "on" ? "text-text-primary" : "text-text-secondary"}>{t(state === "on" ? "chat.tech.forwardSecrecyOn" : "chat.tech.forwardSecrecyOff")}</span>
       </div>
       {open && <p id={id} className="mt-1.5 text-text-secondary leading-relaxed">{t(why)} {t("chat.tech.forwardSecrecyLive")}</p>}
     </div>

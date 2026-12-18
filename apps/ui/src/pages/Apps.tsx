@@ -286,6 +286,11 @@ const ListingRow = memo(function ListingRow({ listing, app, removed, storeName, 
   onInstall: (listing: AppListing) => void;
 }) {
   const { t } = useI18n();
+  // Installed under its ref is not this version installed: a store may list a newer one than the one installed (from
+  // another store, whose hold keeps it from this one, or a link). That one is offered here, the install screen saying
+  // whose hold it ends; an older version or another bundle under the installed number is not (Install refuses both).
+  const newer = app !== undefined && listing.sequence > app.sequence;
+  const installedHere = app !== undefined && !newer;
   // Install goes when the store takes that version down or the app is installed in another tab: its focus would drop
   // to the page. The ref's cleanup runs while the button is still there; the row, which now says why, takes the focus,
   // never taken from where the person went meanwhile.
@@ -299,7 +304,7 @@ const ListingRow = memo(function ListingRow({ listing, app, removed, storeName, 
     if (!active || active === document.body) row.current?.focus({ preventScroll: true });
   });
   return (
-    <li ref={row} tabIndex={focusable || app || removed ? -1 : undefined} data-testid="app-listing" data-ref={listing.ref}
+    <li ref={row} tabIndex={focusable || installedHere || removed ? -1 : undefined} data-testid="app-listing" data-ref={listing.ref}
       className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent">
       {/* Install (or Installed) goes under the name when both don't fit, rather than leaving it a letter. */}
       <span className="flex items-center gap-3 min-w-0 flex-[1_1_12rem]">
@@ -314,7 +319,12 @@ const ListingRow = memo(function ListingRow({ listing, app, removed, storeName, 
             : <span dir="auto" className="text-match-parent block text-xs text-text-muted truncate">{listing.tagline}</span>}
         </span>
       </span>
-      {app ? <span className="ms-auto text-xs text-text-muted">{t("apps.store.installed")}</span>
+      {installedHere ? <span className="ms-auto text-xs text-text-muted">{t("apps.store.installed")}</span>
+        : app ? !removed && <>
+          {/* A version is one word of up to 64 characters: unbroken, it ran past the row's end on a phone. */}
+          <span data-testid="app-listing-have" className="ms-auto min-w-0 text-xs text-text-muted [overflow-wrap:anywhere]">{t("apps.store.installedVersion", { version: isolate(app.version) })}</span>
+          <Button ref={installRef} data-testid="app-listing-update" aria-label={t("apps.install.updateNamed", { title: isolate(listing.title) })} onClick={() => onInstall(listing)}>{t("apps.install.update")}</Button>
+        </>
         : !removed && <Button ref={installRef} data-testid="app-listing-install" className="ms-auto" aria-label={t("apps.install.installNamed", { title: isolate(listing.title) })} onClick={() => onInstall(listing)}>{t("apps.install.install")}</Button>}
     </li>
   );
@@ -332,8 +342,8 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
   onInstall: (store: string, listing: AppListing) => void;
   /** The store changed: `before`, what `appsTold` said as the change began. */
   onChanged: (before?: number) => void;
-  /** Removed: its block, and the Remove that had the focus, are about to go. */
-  onRemoved: (store: string) => void;
+  /** Removed: its block, and the Remove that had the focus, are about to go. `name`: removed here, said by it. */
+  onRemoved: (store: string, name?: string) => void;
   onError: (e: unknown) => void;
   /** A Refresh read the store and that read failed: why, in the app's words. */
   onProblem: (text: string) => void;
@@ -484,7 +494,7 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
             <div className="flex flex-wrap justify-end gap-2">
               <Button ref={keep} disabled={busy} onClick={() => setAsking(false)}>{t("common.cancel")}</Button>
               <Button variant="danger" data-testid="app-store-remove-confirm" disabled={busy} loading={pending === "remove"}
-                onClick={() => void work(() => engine.call("appStoreRemove", { key: store.key }), () => onRemoved(store.key), "remove")}>{t("apps.store.remove")}</Button>
+                onClick={() => void work(() => engine.call("appStoreRemove", { key: store.key }), () => onRemoved(store.key, storeName), "remove")}>{t("apps.store.remove")}</Button>
             </div>
           </div>
         )}
@@ -565,31 +575,41 @@ export function Apps() {
   const firstBack = useMemo(() => first ? installScreenBack(first.ref) : undefined, [first]);
   const [removing, setRemoving] = useState(false);
   const [picking, setPicking] = useState<{ app: InstalledAppView; options?: OpenAppOptions } | null>(null);
+  const notice = useToast();
+  const { show } = notice;
+  const fail = useCallback((e: unknown) => show(appErrorText(e, t)), [show, t]);
+  const said = useCallback((text: string) => show(text, { tone: "success" }), [show]);
   // Installed from a listing or a pasted link: what had the focus is gone, so it goes to the app's row (its Open), not the page.
   // A built-in app opened for the first time asks which chat next: the focus stays in that question until it is closed.
-  const [justInstalled, setJustInstalled] = useState<string | null>(null);
+  // The row's Open did not say it was installed: the page says so as the focus lands (`said`), not for a built-in that opens.
+  const [justInstalled, setJustInstalled] = useState<{ ref: string; said?: string } | null>(null);
   useEffect(() => {
     if (!justInstalled || installing || first || picking) return;
-    const row = document.querySelector(`[data-testid=installed-app][data-ref="${CSS.escape(justInstalled)}"]`);
+    const row = document.querySelector(`[data-testid=installed-app][data-ref="${CSS.escape(justInstalled.ref)}"]`);
     const target = row?.querySelector<HTMLElement>("[data-testid=installed-app-open]") ?? row?.querySelector<HTMLElement>("button");
     if (!target) return;
     target.focus({ preventScroll: true });
     setJustInstalled(null);
-  }, [justInstalled, installing, first, picking, installed]);
+    if (justInstalled.said) said(justInstalled.said);
+  }, [justInstalled, installing, first, picking, installed, said]);
+  const installedHere = useCallback((app: InstalledAppView) => setJustInstalled({ ref: app.ref, said: t("apps.install.installed", { title: isolate(app.title) }) }), [t]);
   // An app uninstalled or a store removed: the control that had the focus went with its row, so the focus goes to Add
   // rather than being lost on the page. Only once the row is gone and its screen closed, and only if nothing has it.
   // A row gone from under the focus otherwise (another tab uninstalled, allowed or removed its app) is gone already (an
   // app allowed is in the other list now): the focus goes to the same control of the next row, else the one before.
-  const [gone, setGone] = useState<{ app: string; to?: HandOver } | { store: string } | null>(null);
+  // Removed here, the page says which one went (`said`): Add, where the focus lands, is not about it. Gone elsewhere
+  // (another tab), nothing is said here.
+  const [gone, setGone] = useState<({ app: string; to?: HandOver } | { store: string }) & { said?: string } | null>(null);
   useEffect(() => {
     if (!gone || details) return;
     const to = "app" in gone ? gone.to : undefined;
     if (!to && ("app" in gone ? installed?.some((a) => a.ref === gone.app) || builtIns.some((a) => a.ref === gone.app) : stores?.some((s) => s.key === gone.store))) return;
     setGone(null);
+    if (gone.said) said(gone.said);
     const active = document.activeElement;
     if (active && active !== document.body && active.isConnected) return;
     ((to && handOverTarget(to)) || document.querySelector<HTMLElement>("[data-testid=apps-add]"))?.focus({ preventScroll: true });
-  }, [gone, details, installed, builtIns, stores]);
+  }, [gone, details, installed, builtIns, stores, said]);
   // The rows around a row that went are the ones last drawn: a row's cleanup runs before this draw's rows are all in
   // place (an app allowed elsewhere comes in its installed row before its built-in one goes).
   const drawnRows = useRef<readonly string[]>([]);
@@ -604,7 +624,8 @@ export function Apps() {
   useEffect(() => {
     if (!details || !installed || installed.some((a) => a.ref === details)) return;
     setDetails(null);
-    setGone({ app: details });
+    // Its own Uninstall reads the list again before it closes the screen: what it set to say stays.
+    setGone((was) => was && "app" in was && was.app === details ? was : { app: details });
   }, [details, installed]);
   // So does its question of which chat: a chat picked would go there to open an app no longer installed. Not on a read
   // that failed: it keeps the list from before, without the app just installed (a built-in's Allow and open).
@@ -624,10 +645,6 @@ export function Apps() {
     const first = document.querySelector(`[data-testid=apps-${retried}]`)?.querySelector<HTMLElement>("button:not(:disabled)");
     (first ?? document.querySelector<HTMLElement>("[data-testid=apps-add]"))?.focus({ preventScroll: true });
   }, [retried, installedFailure, installed, storesFailure, stores]);
-  const notice = useToast();
-  const { show } = notice;
-  const fail = useCallback((e: unknown) => show(appErrorText(e, t)), [show, t]);
-  const said = useCallback((text: string) => show(text, { tone: "success" }), [show]);
   // An update check or a store stopped an installed app: its row turning to Stopped, its Open going, were seen and never
   // heard. Said politely, once, with why, in a status there since the page opened. Not for the apps already stopped
   // when the page first read them, and not for the one whose screen is open (that screen says it).
@@ -656,8 +673,9 @@ export function Apps() {
       (list) => {
         if (mine !== storeReads.current) return;
         // A store removed elsewhere (another tab) whose block has the focus: it goes as after a Remove here, to Add.
+        // Removed here, its Remove set what to say already: that stays.
         const focused = document.activeElement?.closest<HTMLElement>("[data-testid=app-store]")?.dataset.key;
-        if (focused && !list.some((s) => s.key === focused)) setGone({ store: focused });
+        if (focused && !list.some((s) => s.key === focused)) setGone((was) => was && "store" in was && was.store === focused ? was : { store: focused });
         setStores((held) => kept(held, list, storeKey, withoutReadTime)); setStoresFailure(null);
       },
       (e: unknown) => { if (mine !== storeReads.current) return; setStores((s) => s ?? []); setStoresFailure(e); });
@@ -667,7 +685,20 @@ export function Apps() {
   const storeChanged = useCallback((before?: number) => {
     if (before === undefined || appsTold() === before) void Promise.all([reloadStores(), refreshInstalledApps()]);
   }, [reloadStores]);
-  const storeRemoved = useCallback((key: string) => setGone({ store: key }), []);
+  const storeRemoved = useCallback((key: string, name?: string) =>
+    setGone({ store: key, ...(name !== undefined && { said: t("apps.store.removed", { name: isolate(name) }) }) }), [t]);
+  // A store added here: said by its name once the dialog has given the focus back to Add (its close puts it there): said
+  // as it closed, the focus landing on Add read over it. One marked held by a preview is not added.
+  const [storeSays, setStoreSays] = useState<string | null>(null);
+  useEffect(() => {
+    if (adding || !storeSays) return;
+    setStoreSays(null);
+    said(storeSays);
+  }, [adding, storeSays, said]);
+  const storeAdded = useCallback((added?: { name: string; held?: unknown }, before?: number) => {
+    storeChanged(before);
+    if (added) setStoreSays(t(added.held ? "apps.store.updated" : "apps.store.added", { name: isolate(added.name) }));
+  }, [storeChanged, t]);
   const installFrom = useCallback((key: string, listing: AppListing) => setInstalling({ store: key, listing }), []);
   // Every update check (the engine's scheduled one, another tab's) reads every store again, and another tab's store
   // Add, Refresh or Remove changes them: the engine tells every page (`apps-checked`), and the stores are read again,
@@ -706,8 +737,8 @@ export function Apps() {
   // Removed, never opened: nothing to export, and the store still has it. It is not offered again.
   const removeBuiltIn = useCallback(async (app: BuiltInAppOffer) => {
     setRemoving(true);
-    try { await refreshInstalledAppsAfter(async () => { await engine.call("appUninstall", { ref: app.ref }); setGone({ app: app.ref }); }); } catch (e) { fail(e); } finally { setRemoving(false); }
-  }, [fail]);
+    try { await refreshInstalledAppsAfter(async () => { await engine.call("appUninstall", { ref: app.ref }); setGone({ app: app.ref, said: t("apps.builtIn.removed", { title: isolate(app.title) }) }); }); } catch (e) { fail(e); } finally { setRemoving(false); }
+  }, [fail, t]);
 
   // Two apps with one title (a copy of a known app from another publisher) would draw two identical rows: each says whose
   // it is (its publisher's fingerprint, as the install screen shows it), as the chat's Apps list does.
@@ -746,16 +777,17 @@ export function Apps() {
               onChanged={storeChanged} onInstall={installFrom} />)}
       </Section>
       {/* A store added can remove, revoke or list an installed app, as one read again: both lists again (WISP 1200 § Takedowns). */}
-      {adding && <AddAppDialog onClose={() => setAdding(false)} onStoreAdded={storeChanged} onInstalled={(app) => setJustInstalled(app.ref)} />}
-      {shown && <InstalledAppDialog app={shown} onClose={() => setDetails(null)} onOpen={open} onUninstalled={() => setGone({ app: shown.ref })} />}
+      {adding && <AddAppDialog onClose={() => setAdding(false)} onStoreAdded={storeAdded} onInstalled={installedHere} />}
+      {shown && <InstalledAppDialog app={shown} onClose={() => setDetails(null)} onOpen={open}
+        onUninstalled={() => setGone({ app: shown.ref, said: t("apps.app.uninstalled", { title: isolate(shown.title) }) })} />}
       {picking && <AppChatPicker app={picking.app} options={picking.options} shared={shared(picking.app)} onClose={() => setPicking(null)} />}
       {first && (
         <AppInstallDialog source={{ builtIn: first.ref }} title={first.title} openAfter onClose={() => setFirst(null)} fallback={firstBack}
-          onInstalled={(app) => { setJustInstalled(app.ref); open(app); }} />
+          onInstalled={(app) => { setJustInstalled({ ref: app.ref }); open(app); }} />
       )}
       {installing && (
         <AppInstallDialog source={{ store: installing.store, ref: installing.listing.ref }} title={installing.listing.title} onClose={() => setInstalling(null)}
-          fallback={installingBack} onInstalled={(app) => setJustInstalled(app.ref)} />
+          fallback={installingBack} onInstalled={installedHere} />
       )}
       {studioOpen && (
         <Suspense fallback={<StudioLoading onClose={() => setStudioOpen(false)} />}>

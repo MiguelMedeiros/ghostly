@@ -41,7 +41,7 @@ const RECORD = `
   const note = (kind, value) => { if (value && last[kind] !== value) { last[kind] = value; states.push(kind + ":" + value); } };
   const look = () => {
     note("stage", document.querySelector('[data-testid="connection-options"]')?.getAttribute("data-pairing"));
-    note("label", document.querySelector('[data-testid="connection-options"]')?.getAttribute("aria-label")?.replace(/^Connection options: /, ""));
+    note("label", document.querySelector('[data-testid="connection-options"]')?.getAttribute("aria-label")?.replace(/^(Connection options|Reconnect): /, ""));
     note("status", document.querySelector('[data-testid="connection-options"]')?.getAttribute("data-status"));
   };
   new MutationObserver(look).observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-pairing", "aria-label", "data-status"] });
