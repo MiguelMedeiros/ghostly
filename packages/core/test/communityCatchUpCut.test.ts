@@ -170,7 +170,7 @@ describe("a community catch-up cut after a live frame of an author whose missed 
     const handedToBob = () => net.sent.filter(x => x.to === "Bob" && x.frame.t === "group-msg").length;
     const counts: number[] = [];
     for (let r = 0; r < 8; r++) { const from = handedToBob(); await idleSyncs(net, bob, [alice], 1); counts.push(handedToBob() - from); }
-    // Carol's stored 128 went again on each of the next three syncs, dropped as duplicates (2026-11-08).
+    // Alice's whole store (256) went again on each of the next three syncs, dropped as duplicates (2026-11-08).
     expect(counts).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
     // A frame of Carol's lost later, above the given-up gap, is still asked for.
     bob.online = false;
