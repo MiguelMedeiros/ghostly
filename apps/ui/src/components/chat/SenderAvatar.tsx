@@ -40,9 +40,10 @@ export function SenderAvatar({ author, onOpen }: { author: MessageAuthor; onOpen
     <button type="button" tabIndex={-1} aria-hidden="true" data-testid="sender-avatar" data-key={author.key} onClick={onOpen}
       // The row's own Ctrl+double click opens the message's details: a tap here is only who wrote it.
       onDoubleClick={onOpen && (e => e.stopPropagation())}
-      className={`sender-avatar relative flex items-center justify-center overflow-hidden rounded-full bg-surface-hover p-0 text-xs font-semibold select-none ${onOpen ? "cursor-pointer" : ""}`}>
+      // Not overflow-hidden: on a phone its ::before is where a tap lands, past its circle (index.css `.sender-avatar`).
+      className={`sender-avatar relative flex items-center justify-center rounded-full bg-surface-hover p-0 text-xs font-semibold select-none ${onOpen ? "cursor-pointer" : ""}`}>
       {author.picture
-        ? <img src={author.picture} alt="" draggable={false} className="absolute inset-0 h-full w-full object-cover" />
+        ? <img src={author.picture} alt="" draggable={false} className="absolute inset-0 h-full w-full rounded-full object-cover" />
         : author.name ? <span className={memberText(author.key)}>{initial(author.name)}</span>
         : <Identicon seed={author.key} />}
     </button>

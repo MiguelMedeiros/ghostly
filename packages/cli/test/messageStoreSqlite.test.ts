@@ -13,6 +13,7 @@ import {
   createSqliteStoragePort,
   importLegacyCliMessages,
   openSqliteMessageStore,
+  searchableMessageTexts,
   type MessageStoragePort,
   type SqliteMessageStore,
 } from "../src/runtime/messageStoreSqlite";
@@ -281,6 +282,11 @@ describe("SqliteStoragePort contract, cursor pagination, secondary indexes, and 
       putGroupLive: async () => {},
       getGroupLight: async () => new Map(),
       putGroupLight: async () => {},
+      getCommunitySeqs: async () => new Map(),
+      putCommunitySeq: async () => {},
+      getGroupsLeft: async () => [],
+      putGroupLeft: async () => {},
+      deleteGroupLeft: async () => {},
       deleteGroup: async (groupId: string) => { deletedGroups.push(groupId); },
       getServices: async () => [],
       putService: async () => {},
@@ -433,6 +439,50 @@ describe("SqliteMessageStore trigram FTS5 substring search and ChatTextSearch / 
     expect(unsealed.searchMessages("placed", { linkId: "chat_a", limit: 10 }).messages.map((m) => m.id)).toEqual(["a1"]);
     unsealed.deleteMessage("chat_a", "a1");
     expect(unsealed.searchMessages("placed", { linkId: "chat_a", limit: 10 }).messages).toEqual([]);
+  });
+
+  it("finds a longer word typed after a shorter one found on a row with no usable time, as a fresh search does", async () => {
+    // The store keeps a row whose timestamp is not a number at 0: the longer word goes on from the store's own cursor
+    // after the shorter one's row, not from one made of that row's NaN, which read nothing older.
+    const store = await openStore(join(tempDir(), "nan.db"));
+    store.putMessages([makeMsg({ linkId: "n", id: "old", timestamp: -5, text: "ab" }), makeMsg({ linkId: "n", id: "nan", timestamp: NaN, text: "a" })]);
+    const port = { searchMessages: async (query: string, options: Parameters<SqliteMessageStore["searchMessages"]>[1]) => store.searchMessages(query, options) };
+    const typed = new ChatTextSearch(port);
+    expect(await typed.found(["n"], "a")).toEqual(["n"]);
+    expect(await typed.found(["n"], "ab")).toEqual(["n"]);
+    expect(await new ChatTextSearch(port).found(["n"], "ab")).toEqual(["n"]);
+  });
+
+  it("finds a word common in a chat only far back in one store call of the chat list's search, not 512 rows a call", async () => {
+    // Over 256 rows hold it, all older than the chat's newest 3,000: the walk under `maxScan` goes to the index after
+    // 256 misses, as it does without one.
+    const store = await openStore(join(tempDir(), "deep.db"));
+    store.putMessages(Array.from({ length: 3_300 }, (_, i) =>
+      makeMsg({ linkId: "deep", id: `r_${String(i).padStart(4, "0")}`, timestamp: 1_000 + i, text: i < 300 ? `farneedle ${i}` : `nothing here ${i}` })));
+    const calls: (number | undefined)[] = [];
+    const port = {
+      searchMessages: async (query: string, options: Parameters<SqliteMessageStore["searchMessages"]>[1]) => {
+        calls.push(options.maxScan);
+        return store.searchMessages(query, options);
+      },
+    };
+    expect(await new ChatTextSearch(port).found(["deep"], "farneedle")).toEqual(["deep"]);
+    expect(calls).toEqual([512]);
+    // The budget still holds: under 256 rows, nothing is found and the cursor goes on from the last row looked at.
+    const short = store.searchMessages("farneedle", { linkId: "deep", limit: 1, maxScan: 100 });
+    expect(short).toEqual({ messages: [], nextCursor: { linkId: "deep", timestamp: 4_200, id: "r_3200" } });
+  });
+
+  it("finds my group message in join words, which the group page shows as mine (its joined line is the event row)", async () => {
+    const dir = tempDir();
+    const unsealed = await openStore(join(dir, "unsealed.db"));
+    const sealed = await openStore(join(dir, "sealed.db"), { sealed: true, key: randomBytes(32) });
+    const mine = makeMsg({ linkId: "group:g1", id: "gm1", timestamp: 10, text: "👋 Bob joined", sender: "me" });
+    expect(searchableMessageTexts(mine)).toEqual(["👋 bob joined"]);
+    for (const store of [unsealed, sealed]) {
+      store.putMessages([mine]);
+      expect(store.searchMessages("bob", { limit: 10 }).messages.map((m) => m.id)).toEqual(["gm1"]);
+    }
   });
 });
 

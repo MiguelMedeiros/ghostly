@@ -1,13 +1,16 @@
 import type { IdentityLedger, ProofLedger } from "@ghostly/core";
 import { foldText } from "../shared/fold";
+import { isHiddenPlsEscrowProtocolMessage } from "../shared/plsEscrowFilter";
 import { isSealedField } from "../shared/profileKey";
 import { isSystemLine } from "../shared/systemLines";
 import type {
+  CommunitySeq,
   GroupLight,
   GroupLive,
   MessagePage,
   Settings,
   StoredGroup,
+  StoredLeftCommunity,
   StoredLink,
   StoredMessage,
   StoredService,
@@ -113,10 +116,16 @@ export function normalizeSearchQuery(query: string): string {
 
 /**
  * Whether `message` matches a normalized query (`normalizeSearchQuery`). Skips payments, group membership/payment
- * lines, system lines (join notices, refused payment lines), and any non-string/sealed content field.
+ * lines, system lines (join notices, refused payment lines), escrow protocol lines the chat hides
+ * (`isHiddenPlsEscrowProtocolMessage`), and any non-string/sealed content field. The escrow check parses the row's
+ * fences, so it runs only on a row whose words match: a search reads every row of a chat it does not find.
  */
 export function messageMatchesSearch(message: StoredMessage, normalizedQuery: string): boolean {
   if (!normalizedQuery || message.paymentId || message.event || message.groupPay || isSystemLine(message)) return false;
+  return wordsMatch(message, normalizedQuery) && !isHiddenPlsEscrowProtocolMessage(message);
+}
+
+function wordsMatch(message: StoredMessage, normalizedQuery: string): boolean {
   if (message.file) {
     const name: unknown = message.file.name;
     return typeof name === "string" && loose(foldText(name)).includes(normalizedQuery);
@@ -170,6 +179,12 @@ export interface StoragePort {
   searchMessages(query: string, options: SearchMessagesOptions): Promise<MessageSearchPage>;
   /** Bounded newest-back summary read (`newestRow`, `lastMessage`, `lastPeerMessage`, `lastMentionMessage`) for boot. */
   getMessageSummary(linkId: string, options?: MessageSummaryOptions): Promise<ChatMessageSummary>;
+  /**
+   * Optional: the rows of `linkId` that `carriesEscrowBlock` (`shared/plsEscrowFilter`) accepts, oldest first, read from
+   * an index the store derives from its rows (and rebuilds from them), whatever wrote them. A store without it is read
+   * whole by the escrow engine.
+   */
+  getEscrowBlockMessages?(linkId: string): Promise<StoredMessage[]>;
 
   addMessage(message: StoredMessage): Promise<boolean>;
   putMessage(message: StoredMessage): Promise<void>;
@@ -200,6 +215,13 @@ export interface StoragePort {
   putGroupLive(groupId: string, live: GroupLive): Promise<void>;
   getGroupLight(): Promise<Map<string, GroupLight>>;
   putGroupLight(groupId: string, light: GroupLight): Promise<void>;
+  /** A community's counter, written alone for a fleeting frame (`CommunitySeq`); `deleteGroup` deletes it. */
+  getCommunitySeqs(): Promise<Map<string, CommunitySeq>>;
+  putCommunitySeq(groupId: string, seq: CommunitySeq): Promise<void>;
+  /** The communities I left whose chain my app still follows (`StoredLeftCommunity`): a restart resumes the follow. */
+  getGroupsLeft(): Promise<StoredLeftCommunity[]>;
+  putGroupLeft(left: StoredLeftCommunity): Promise<void>;
+  deleteGroupLeft(groupId: string): Promise<void>;
   deleteGroup(groupId: string): Promise<void>;
 
   // -- Services ------------------------------------------------------------------------------------------------------

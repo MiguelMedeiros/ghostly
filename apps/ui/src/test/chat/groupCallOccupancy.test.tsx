@@ -58,6 +58,8 @@ const pass = (): GroupCallPass => ({ url: "wss://sfu.ghostly.test", token: "pass
 /** The node's answer from now on, through the engine. */
 const answer = (handler: () => GroupCallOccupancyResult | Promise<GroupCallOccupancyResult>) => fakeEngine.on("groupCallOccupancy", handler);
 const asks = () => fakeEngine.callsTo("groupCallOccupancy").length;
+/** The node's answer, `ms` after it was asked. */
+const late = (ms: number, result: GroupCallOccupancyResult) => () => new Promise<GroupCallOccupancyResult>((resolve) => { setTimeout(() => resolve(result), ms); });
 
 let visibility: DocumentVisibilityState = "visible";
 const setShown = (shown: boolean) => act(() => {
@@ -401,9 +403,6 @@ describe("what the node's answer says of the next ask", () => {
 });
 
 describe("an answer that comes while the group's window went away and back, or its call or \"Hide my IP\" changed", () => {
-  /** The node's answer, `ms` after it was asked. */
-  const late = (ms: number, result: GroupCallOccupancyResult) => () => new Promise<GroupCallOccupancyResult>((resolve) => { setTimeout(() => resolve(result), ms); });
-
   it("the window went behind another and came back while asking: shown once it comes, not 15 s later", async () => {
     answer(late(2_000, { ok: true, count: 2, since: 1_794_700_800 }));
     open();
@@ -490,7 +489,9 @@ describe("the group's call button, by what the node says", () => {
     expect(button.querySelector("path")?.getAttribute("d")).toMatch(/^M22 16\.92/);
     expect(button).not.toHaveClass("text-accent");
     expect(button).not.toHaveClass("bg-accent/15");
-    expect(button).toHaveClass("text-text-secondary", "max-md:min-h-[44px]", "max-md:min-w-[44px]");
+    // A thumb's 44 px on any touch screen, a phone on its side (768 px wide or more) too, as the header's Share and ⋮.
+    expect(button).toHaveClass("text-text-secondary", "touch:min-h-[44px]", "touch:min-w-[44px]");
+    expect(button).not.toHaveClass("max-md:min-h-[44px]");
   });
 
   it("someone in the call: Join call, labelled, in the call's colour, saying how many (never who)", async () => {
@@ -504,6 +505,8 @@ describe("the group's call button, by what the node says", () => {
     expect(button).toHaveClass("text-accent", "bg-accent/15");
     expect(button).toHaveAccessibleDescription("3 in the call");
     expect(button).toHaveAttribute("title", "3 in the call");
+    expect(button).toHaveClass("touch:min-h-[44px]", "touch:min-w-[44px]", "touch:px-[9px]");
+    expect(button).not.toHaveClass("max-md:min-h-[44px]");
   });
 
   it("follows the call: Join call once someone starts it, Start call once the last leaves, Join call again with no answer", async () => {
@@ -544,5 +547,132 @@ describe("the group's call button, by what the node says", () => {
     await elapse(0);
     expect(screen.queryByTestId("group-call")).toBeNull();
     expect(asks()).toBe(2);
+  });
+
+  it("left within 15 s of the last answer: not the answer from before joining (nobody in it), Join call until the node says", async () => {
+    answer(() => ({ ok: true, count: 0 }));
+    fakeEngine.on("groupCallToken", () => pass());
+    open();
+    await elapse(0);
+    expect(screen.getByTestId("group-call-join")).toHaveAttribute("data-call", "off");
+    fireEvent.click(screen.getByTestId("group-call-join"));
+    await elapse(100);
+    expect(screen.getByTestId("group-call")).toBeInTheDocument();
+    // Another member joined meanwhile, and stays when I leave 5 s later.
+    answer(() => ({ ok: true, count: 1, since: 1_794_700_800 }));
+    await elapse(5_000);
+    fireEvent.click(screen.getByTestId("group-call-leave"));
+    await elapse(0);
+    expect(screen.queryByTestId("group-call")).toBeNull();
+    const button = screen.getByTestId("group-call-join");
+    expect(button).toHaveAttribute("data-call", "unknown");
+    expect(button).toHaveAccessibleName("Join call");
+    // Asked once the floor from the last ask is out: then it says who is in it.
+    await elapse(OCCUPANCY_FLOOR_MS - 5_100);
+    expect(asks()).toBe(2);
+    expect(button).toHaveAttribute("data-call", "on");
+  });
+
+  it("closed in the call and opened again within 15 s: not the answer from before joining either", async () => {
+    answer(() => ({ ok: true, count: 0 }));
+    fakeEngine.on("groupCallToken", () => pass());
+    const group = community();
+    const first = open(group);
+    await elapse(0);
+    fireEvent.click(screen.getByTestId("group-call-join"));
+    await elapse(100);
+    expect(screen.getByTestId("group-call")).toBeInTheDocument();
+    first.unmount();
+    answer(() => ({ ok: true, count: 1, since: 1_794_700_800 }));
+    await elapse(3_000);
+    open(group);
+    expect(screen.getByTestId("group-call-join")).toHaveAttribute("data-call", "unknown");
+  });
+
+  it("an answer from before joining that comes in the call: not shown once I leave", async () => {
+    answer(late(2_000, { ok: true, count: 0 }));
+    fakeEngine.on("groupCallToken", () => pass());
+    open();
+    await elapse(0);
+    fireEvent.click(screen.getByTestId("group-call-join"));
+    await elapse(100);
+    await elapse(2_000);
+    answer(() => ({ ok: true, count: 1, since: 1_794_700_800 }));
+    fireEvent.click(screen.getByTestId("group-call-leave"));
+    await elapse(0);
+    expect(screen.getByTestId("group-call-join")).toHaveAttribute("data-call", "unknown");
+  });
+
+  it("an answer from before joining that comes in the call, closed and opened again within 15 s: not shown either", async () => {
+    answer(late(2_000, { ok: true, count: 0 }));
+    fakeEngine.on("groupCallToken", () => pass());
+    const group = community();
+    const first = open(group);
+    await elapse(0);
+    fireEvent.click(screen.getByTestId("group-call-join"));
+    await elapse(100);
+    first.unmount();
+    answer(() => ({ ok: true, count: 1, since: 1_794_700_800 }));
+    await elapse(3_000);
+    open(group);
+    expect(screen.getByTestId("group-call-join")).toHaveAttribute("data-call", "unknown");
+  });
+
+  it("left within 15 s of the last ask, says nothing the node told before I joined, until it is asked again", async () => {
+    let now: GroupCallOccupancyResult = { ok: true, count: 0 };
+    answer(() => now);
+    fakeEngine.on("groupCallToken", () => pass());
+    const { group, unmount } = open();
+    await elapse(0);
+    expect(screen.getByTestId("group-call-join")).toHaveAccessibleName("Start call");
+    fireEvent.click(screen.getByTestId("group-call-join"));
+    await elapse(100);
+    expect(screen.getByTestId("group-call")).toBeInTheDocument();
+    // Someone joins, and I leave them in the call 5 s after the last ask: Start call would be wrong.
+    now = { ok: true, count: 1 };
+    await elapse(5_000);
+    fireEvent.click(screen.getByTestId("group-call-leave"));
+    await elapse(0);
+    expect(screen.queryByTestId("group-call")).toBeNull();
+    expect(asks()).toBe(1);
+    expect(screen.getByTestId("group-call-join")).toHaveAttribute("data-call", "unknown");
+    expect(screen.getByTestId("group-call-join")).toHaveAccessibleName("Join call");
+    // Closed and opened again within the floor: nothing kept from before the call either.
+    unmount();
+    open(group);
+    await elapse(0);
+    expect(asks()).toBe(1);
+    expect(screen.getByTestId("group-call-join")).toHaveAttribute("data-call", "unknown");
+    await elapse(OCCUPANCY_FLOOR_MS);
+    expect(asks()).toBe(2);
+    expect(screen.getByTestId("group-call-join")).toHaveAttribute("data-call", "on");
+  });
+
+  it("an answer asked before I joined, coming once I'm in the call, is not shown after I leave", async () => {
+    let reply!: (result: GroupCallOccupancyResult) => void;
+    let first = true;
+    answer(() => {
+      if (!first) return { ok: true, count: 1 };
+      first = false;
+      return new Promise<GroupCallOccupancyResult>((resolve) => { reply = resolve; });
+    });
+    fakeEngine.on("groupCallToken", () => pass());
+    const { group, unmount } = open();
+    await elapse(0);
+    expect(asks()).toBe(1);
+    fireEvent.click(screen.getByTestId("group-call-join"));
+    await elapse(100);
+    expect(screen.getByTestId("group-call")).toBeInTheDocument();
+    // The node's answer from before the join: nobody in the call (I wasn't yet).
+    await act(async () => reply({ ok: true, count: 0 }));
+    fireEvent.click(screen.getByTestId("group-call-leave"));
+    await elapse(0);
+    expect(screen.getByTestId("group-call-join")).toHaveAttribute("data-call", "unknown");
+    // Nor kept for the group: opened again within the floor, still not known.
+    unmount();
+    open(group);
+    await elapse(0);
+    expect(asks()).toBe(1);
+    expect(screen.getByTestId("group-call-join")).toHaveAttribute("data-call", "unknown");
   });
 });

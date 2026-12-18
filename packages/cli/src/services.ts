@@ -256,6 +256,31 @@ export async function openServiceServer(send: ServiceSend, port = 0, { relayOnly
   return { server, host, url: `http://${host}${OPEN_PATH}${token}` };
 }
 
+/**
+ * Sends the request on with its body joined once, and empties `chunks`. Not async, and called with the pieces rather
+ * than the body: `proxy` waits for the answer and then streams it, maybe for long, and its suspended frame would
+ * otherwise keep the pieces and the joined copy (up to `LIMITS.maxRequestBodyBytes` each) all that time.
+ */
+function start(send: ServiceSend, request: IncomingMessage, headers: [string, string][], chunks: Buffer[], signal: AbortSignal): Promise<ClientResponse> {
+  return send({ method: request.method ?? "GET", path: request.url ?? "/", headers, body: joined(chunks), maxResponseBytes: MAX_RESPONSE_BYTES, signal });
+}
+
+/**
+ * The pieces as one body in memory of its own (never a slice of Node's shared pool, as `Buffer.concat` gives for a
+ * small one: whatever reads its `.buffer` reads only these bytes), and `chunks` emptied. No pieces: no body.
+ */
+function joined(chunks: Buffer[]): Uint8Array | null {
+  if (!chunks.length) return null;
+  const body = new Uint8Array(chunks.reduce((size, chunk) => size + chunk.length, 0));
+  let at = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, at);
+    at += chunk.length;
+  }
+  chunks.length = 0;
+  return body;
+}
+
 async function proxy(request: IncomingMessage, response: ServerResponse, chunks: Buffer[], send: ServiceSend, cookies: Set<string>, policy: string): Promise<void> {
   // A browser that goes away stops the contact's answer too.
   const stop = new AbortController();
@@ -267,7 +292,7 @@ async function proxy(request: IncomingMessage, response: ServerResponse, chunks:
         const own = ownCookies(value, cookies);
         return own ? [[name, own]] : [];
       });
-    const sent = await send({ method: request.method ?? "GET", path: request.url ?? "/", headers, body: chunks.length ? new Uint8Array(Buffer.concat(chunks)) : null, maxResponseBytes: MAX_RESPONSE_BYTES, signal: stop.signal });
+    const sent = await start(send, request, headers, chunks, stop.signal);
     const destination = request.headers["sec-fetch-dest"];
     const answer = { status: sent.status, ...(await guardViewerAnswer(sent.headers, sent.body, typeof destination === "string" ? destination : null, OPENED_SERVICE_GUARDS)) };
     const out: Record<string, string | string[]> = {};
@@ -308,11 +333,13 @@ async function proxy(request: IncomingMessage, response: ServerResponse, chunks:
  * The service a command names, by its id: one of this profile's. The engine changes nothing for an id it does not
  * know and says nothing, so a mistyped id read as done ("shared": true, with a contact). Or by its name, when no other
  * service has that name (`service add "My App"` makes `my-app`): before, the name was refused as "No service" while
- * `service list` showed it. An id comes first; a name several services share is refused with their ids.
+ * `service list` showed it. An id comes first; a name several services share is refused with their ids. Read from the
+ * engine's services in the order a state lists them (the oldest first), not from a state: each built every chat's view
+ * for it (~10 ms at 1,000 chats).
  */
 function serviceOf(ctx: ApiContext, params: Params): string {
   const given = str(params, "service", true);
-  const { services } = state(ctx);
+  const services = [...node(ctx).services].sort((a, b) => a.createdAt - b.createdAt);
   if (services.some((s) => s.id === given)) return given;
   const named = servicesNamed(services, given);
   if (named.length === 1) return named[0];
@@ -450,6 +477,17 @@ export const SERVICE_METHODS: Record<string, Method> = {
     const service = str(params, "service", true);
     const key = `${link.peerPubKeyZ32}/${service}`;
     const port = num(params, "port", 0, { min: 0, max: 65535, whole: true });
+    // One the contact took back (or no longer live): before, one open here answered its old link with exit 0, a port
+    // where each request was a 404 until `service close`. It closes, and the answer is a first open's.
+    if (!link.peerServices?.some((s) => s.id === service)) {
+      const held = open.get(key);
+      if (held) {
+        open.delete(key);
+        const entry = await held.catch(() => undefined);
+        if (entry) await closeOpened(entry);
+      }
+      throw new CliError("not_found", `The contact shares no service ${service} (or is not live)`);
+    }
     // One still opening counts: before, two opens at once each made a server, and `service close` closed only the second.
     const already = await open.get(key)?.catch(() => undefined);
     if (already) {
@@ -458,7 +496,6 @@ export const SERVICE_METHODS: Record<string, Method> = {
       if (port && port !== on) throw new CliError("busy", `That service is open here on port ${on}: ghostly service close ${link.id} ${service} first, or leave out --port`);
       return { chat: link.id, service, url: already.url };
     }
-    if (!link.peerServices?.some((s) => s.id === service)) throw new CliError("not_found", `The contact shares no service ${service} (or is not live)`);
     const peer = link.peerPubKeyZ32;
     // Another open began while this one waited: it answers that one.
     if (open.has(key)) return SERVICE_METHODS["service.open"](ctx, params);

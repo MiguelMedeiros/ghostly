@@ -1,3 +1,4 @@
+import { buildBreezKey } from "./breezKey";
 import type { WalletNetwork } from "@ghostly/core";
 import { store, STORES, wrap } from "../../shared/idb";
 import { networkLabel } from "./modeGate";
@@ -114,7 +115,7 @@ export const lazyBarkWallet = (network: WalletNetwork, changed: Changed) => lazy
 });
 
 export const lazySparkWallet = (network: WalletNetwork, changed: Changed) => {
-  const needsKey = network === "mainnet";
+  const needsKey = network === "mainnet" && !buildBreezKey();
   const view = { configured: false, locked: true, balance: 0, network: sparkNetworkFor(network), ...(needsKey ? { needsKey, unavailable: SPARK_MAINNET_NEEDS_KEY } : {}) };
   return lazyWallet<SparkWallet, "network" | "adapter" | "view" | "configured" | "cutShort" | "resume" | "refresh" | "wake" | "require" | "breezDatabase">({
     saved: savedUnder(walletKey("sparkWallet", network)),

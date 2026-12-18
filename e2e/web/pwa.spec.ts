@@ -89,6 +89,41 @@ test.describe("service worker", () => {
     }
   });
 
+  test("a language picked while the worker still installs opens offline too", { tag: ["@feature:app.pwa.offline"] }, async ({ peer }) => {
+    // A slow install: the worker's own downloads wait until the language is picked and the page reloaded on it.
+    let release = () => {};
+    const installed = new Promise<void>((resolve) => { release = resolve; });
+    const ana = await peer("Ana", {
+      serviceWorkers: "allow",
+      beforeOpen: async (context) => {
+        await context.route("**/*", async (route) => {
+          if (route.request().serviceWorker()) await installed;
+          await route.fallback();
+        });
+      },
+    });
+    await ana.page.goto("/#/settings");
+    await choose(ana.page.getByTestId("settings-language"), "ar");
+    await ana.page.reload();
+    await expect(ana.page.getByTitle("محادثة جديدة", { exact: true })).toBeVisible();
+    // Arabic was fetched by a page no worker controlled: the worker never saw it.
+    expect(await ana.page.evaluate(() => navigator.serviceWorker.controller)).toBeNull();
+
+    release();
+    await controlled(ana.page);
+    await expect.poll(async () => (await cached(ana.page)).filter(({ path }) => /^\/assets\/ar-/.test(path)).length).toBe(1);
+
+    await ana.context.setOffline(true);
+    try {
+      await ana.page.reload();
+      await expect(ana.page.getByTitle("محادثة جديدة", { exact: true })).toBeVisible();
+      await expect(ana.page.locator("html")).toHaveAttribute("dir", "rtl");
+      await expect(ana.page.getByTestId("offline-banner")).toBeVisible();
+    } finally {
+      await ana.context.setOffline(false);
+    }
+  });
+
   test("a chat opened offline says Offline in its header, not a connection issue with the relays' errors", { tag: ["@feature:app.pwa.offline"] }, async ({ peer }) => {
     const ana = await peer("Ana", { serviceWorkers: "allow" });
     const bo = await peer("Bo");
@@ -510,6 +545,25 @@ test.describe("installing the app", () => {
     await expect(steps).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(steps).toBeHidden();
+  });
+
+  test("on a phone the hint says all of what installing gives, in the longer languages too", { tag: ["@feature:app.pwa.install-entry", "@feature:app.mobile-layout"] }, async ({ peer }) => {
+    const ana = await peer("Ana", { mobile: true, userAgent: IPHONE_SAFARI });
+    await openAgain(ana);
+    const page = ana.page;
+    // Beside Not now and Install the words get about 150 px: three lines in these languages at these widths.
+    for (const language of ["pt", "es", "it"]) {
+      await page.evaluate((language) => localStorage.setItem("ghostly_app_settings", JSON.stringify({ ...JSON.parse(localStorage.getItem("ghostly_app_settings") ?? "{}"), language })), language);
+      for (const width of [360, 375]) {
+        await page.setViewportSize({ width, height: 800 });
+        await page.reload();
+        // In that language, not English: a settings change that drops the language would pass in two lines.
+        await expect(page.locator("html")).toHaveAttribute("lang", new RegExp(`^${language}`));
+        const words = page.getByTestId("install-hint").locator("p").last();
+        await expect(words).toBeVisible();
+        expect(await words.evaluate((el) => el.scrollHeight - el.clientHeight), `${language} at ${width} px`).toBeLessThanOrEqual(1);
+      }
+    }
   });
 
   test("Safari on a Mac: Install app shows File, Add to Dock; Firefox offers nothing", { tag: ["@feature:app.pwa.install-entry"] }, async ({ peer }) => {

@@ -1,5 +1,5 @@
 import { contactTag, publicKeyLabel } from "../lib/publicKeyLabel";
-import React, { Suspense, lazy, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import React, { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { sameValue } from "../lib/sameValue";
 import { clockTime } from "../lib/time";
 import { useI18n } from "../contexts/I18nContext";
@@ -8,6 +8,7 @@ import { focusLost } from "../lib/focus";
 import { Menu, MenuItem } from "./Menu";
 import { useContextMenu, type MenuPoint } from "../lib/contextMenu";
 import { MessageBoundary } from "./MessageBoundary";
+import { lazyPart } from "./LazyPart";
 import { MessageDetailsPanel } from "./MessageDetailsPanel";
 import { VoiceBubble } from "./voice/VoiceBubble";
 import { VideoBubble } from "./video/VideoBubble";
@@ -48,6 +49,7 @@ import { ReactAction, ReactionBar, ReactionChips } from "./chat/Reactions";
 import { myReaction, reactionChips } from "../lib/reactions";
 import { DeliveryStatus } from "./chat/DeliveryStatus";
 import { forwardedLabel } from "../lib/forward";
+import { isolate } from "../lib/ownStatus";
 import { PinIcon } from "./PinIcon";
 import { MessageCopyNote } from "./chat/MessageCopy";
 import { useMessageCopy } from "../hooks/useMessageCopy";
@@ -58,7 +60,7 @@ import { pictureLinkRead, pictureLinkUrl, type PictureRead } from "../lib/pictur
 import { SenderAvatar, type MessageAuthor } from "./chat/SenderAvatar";
 import { AdminMark } from "./chat/AdminMark";
 import { useMemberText } from "../contexts/MemberColorsContext";
-const AppCardView = lazy(() => import("./apps/AppCardView").then((m) => ({ default: m.AppCardView })));
+const AppCardView = lazyPart(() => import("./apps/AppCardView").then((m) => m.AppCardView));
 import { useAppsAvailable } from "../lib/apps/flag";
 import { useInstalledApp } from "../lib/apps/installed";
 import { SavedIcon } from "./saved/SavedIcon";
@@ -820,13 +822,13 @@ function MessageMenu({ onDelete, onDeleteForEveryone, group, peerPubKey, onDetai
         <Menu open={!!confirm} onClose={() => setConfirm(null)} anchorRef={ref} testId="message-delete-menu" align={side} prefer="up" portal within={MESSAGE_LIST} focusFirst label={t(confirm === "everyone" ? "chat.deleteForEveryone" : "chat.deleteMessage")} describedBy={hintId}>
           <div className="px-3 py-2 md:w-[210px]">
             <p id={hintId} className="m-0 mb-2 whitespace-normal text-[11px] leading-snug text-text-muted">{deleteHint}</p>
-            <div className="flex items-center justify-end gap-2">
+            <div className="flex flex-wrap items-center justify-end gap-2">
               {/* Rows of the menu: Cancel takes the focus as it opens (Enter at once never deletes), the arrow keys move. */}
               <button
                 type="button"
                 data-menu-item
                 onClick={() => setConfirm(null)}
-                className="px-2 py-0.5 rounded border border-border bg-surface-hover text-text-muted text-xs font-bold hover:text-text-secondary transition-colors cursor-pointer max-md:min-h-11 max-md:px-4"
+                className="px-2 py-0.5 rounded border border-border bg-surface-hover text-text-muted text-xs font-bold hover:text-text-secondary transition-colors cursor-pointer touch:min-h-11 touch:px-4"
               >
                 {t("common.cancel")}
               </button>
@@ -842,7 +844,7 @@ function MessageMenu({ onDelete, onDeleteForEveryone, group, peerPubKey, onDetai
                   confirmed();
                 }}
                 // Filled, as the other destructive confirmations: red on a pink fill read at 3.98:1 in the light theme.
-                className="px-2 py-0.5 rounded border border-danger-fill bg-danger-fill text-white text-xs font-bold hover:bg-danger-fill/90 transition-colors cursor-pointer max-md:min-h-11 max-md:px-4"
+                className="px-2 py-0.5 rounded border border-danger-fill bg-danger-fill text-white text-xs font-bold hover:bg-danger-fill/90 transition-colors cursor-pointer touch:min-h-11 touch:px-4"
               >
                 {t("common.delete")}
               </button>
@@ -1069,7 +1071,7 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
   const shown = fileFailed ? "failed" as const : message.delivery;
   // A file waiting in a DHT-only chat waits for a live connection, not for the contact to be online.
   const live = waitsForLive(isMe && !fileFailed ? message : undefined, useDhtOnly(peerPubKey));
-  /** Why a Send again or a Cancel sending was refused (no storage to hold it, a file gone): shown while the mark it came from stays. */
+  /** Why a Send again, a Cancel sending or a Delete was refused (no storage to hold it, a file gone, limited mode): shown while the mark it came from stays. */
   const [refused, setRefused] = useState<{ problem: Problem; on: typeof shown } | null>(null);
   const refuse = (on: typeof shown) => (error: unknown) => setRefused({ problem: problemText(error, t), on });
   /**
@@ -1099,7 +1101,12 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
     setRefused(null);
     void Promise.resolve(onDeleteForEveryone()).catch(refuse(shown));
   });
-  const refusal = isMe && refused && refused.on === shown && (
+  /** Delete, confirmed: refused in limited mode, the message stays, mine or the contact's, with why under it. */
+  const deleteHere = onDelete && (() => {
+    setRefused(null);
+    void Promise.resolve(onDelete()).catch(refuse(shown));
+  });
+  const refusal = refused && refused.on === shown && (
     <Notice problem={refused.problem} testId="message-retry-error" className="max-w-full px-1 pt-1 chat-text-note" />
   );
   // The ⋮ has no mark to say a full storage on: it is said under the message, as any other refusal.
@@ -1196,9 +1203,11 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
     const name = mine ? "" : peerNick || message.nick || "";
     const pubKeyShort = joiner ? publicKeyLabel(joiner) : "";
 
+    // The pill's tint is laid on the theme's surface, not on the wallpaper: through a see-through tint the light
+    // wallpaper's pattern took the words and their time under 4.5:1 (3.7-4.4:1 in every light theme).
     return (
       <div {...rowProps} data-message-row data-sender="system" className={`group flex items-center justify-center gap-1 mb-3.5 message-row-x system-row-x ${enter}`}>
-        <div data-testid="join-line" title={joiner || undefined} className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg chat-text-system bg-blue-500/10 text-link ${details ? "outline-2 outline-accent outline-offset-2" : ""}`}>
+        <div data-testid="join-line" title={joiner || undefined} className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg chat-text-system bg-[color-mix(in_srgb,var(--color-blue-500)_10%,var(--color-surface))] text-link ${details ? "outline-2 outline-accent outline-offset-2" : ""}`}>
           <svg
             width="14"
             height="14"
@@ -1271,16 +1280,18 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
     // a long one-word name ran past the bubble and off a phone's screen. The box that cuts it takes the name's own
     // direction (as the header and a reply's quote do), on the side the app's language puts it: in Arabic a Latin
     // name's ellipsis was on its left, where the name starts, and the bubble showed only its end.
-    <div data-testid="message-nick" data-key={author?.key} title={nick} dir={opensAuthor ? undefined : "auto"} className={`${author ? memberText(author.key) : "text-accent-hover"} chat-text-nick font-medium mb-[2px] min-w-0 truncate [text-align:match-parent]`}>
+    // A name that opens who they are is cut inside its button, not by the box around it: on a phone the button's ::before
+    // takes a tap past its line (index.css `.message-nick-open`), which a cutting box would clip.
+    <div data-testid="message-nick" data-key={author?.key} title={nick} dir={opensAuthor ? undefined : "auto"} className={`${author ? memberText(author.key) : "text-accent-hover"} chat-text-nick font-medium mb-[2px] min-w-0 ${opensAuthor ? "" : "truncate"} [text-align:match-parent]`}>
       {opensAuthor
-        ? <button type="button" data-testid="message-nick-open" dir="auto" onClick={onOpenAuthor} onDoubleClick={e => e.stopPropagation()} aria-haspopup="dialog" className="block max-w-full truncate cursor-pointer [text-align:match-parent] hover:underline">{nickRun}</button>
+        ? <button type="button" data-testid="message-nick-open" dir="auto" onClick={onOpenAuthor} onDoubleClick={e => e.stopPropagation()} aria-haspopup="dialog" className="message-nick-open relative block max-w-full cursor-pointer [text-align:match-parent] hover:underline"><span className="block truncate">{nickRun}</span></button>
         : nickRun}
     </div>
   ) : null;
   // The admin's mark beside their name, out of it: a member can take the admin's name, never this.
   const nickEl = nameEl && author?.admin ? <div className="flex items-center gap-1.5">{nameEl}<AdminMark testId="message-nick-admin" /></div> : nameEl;
   const menu = !choosing && (
-    <MessageMenu onDelete={onDelete} onDeleteForEveryone={isMe ? deleteForEveryone : undefined} group={inGroup} peerPubKey={peerPubKey} onDetails={openDetails} onReply={onReply} onEdit={isMe ? onEdit : undefined} onReact={onReact && (() => setBar("button"))} onPin={onPin} pinned={pinned} onSave={onSave} saved={saved}
+    <MessageMenu onDelete={deleteHere} onDeleteForEveryone={isMe ? deleteForEveryone : undefined} group={inGroup} peerPubKey={peerPubKey} onDetails={openDetails} onReply={onReply} onEdit={isMe ? onEdit : undefined} onReact={onReact && (() => setBar("button"))} onPin={onPin} pinned={pinned} onSave={onSave} saved={saved}
       onForward={onForward} onSelect={onSelect} align={isMe ? "left" : "right"} download={download} sender={isMe ? "me" : "peer"} {...(isMe ? sending : {})} />
   );
 
@@ -1320,7 +1331,7 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
             ref={bubbleRef}
             data-message-card
             role="group"
-            aria-label={appCard ? t("apps.card.label", { title: cardApp ? cardApp.title : appCard.title }) : cardLabel(t, card as ShownCard)}
+            aria-label={appCard ? t("apps.card.label", { title: isolate(cardApp ? cardApp.title : appCard.title) }) : cardLabel(t, card as ShownCard)}
             className={`status-card-surface w-full text-text-primary ${details ? "outline-2 outline-accent outline-offset-2" : ""}`}
             style={swipe.dx > 0 ? { transform: `translateX(${swipe.offset}px)` } : undefined}
           >
@@ -1330,7 +1341,7 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
             {quote && <div className="px-2 pt-2"><ReplyQuote quote={quote} /></div>}
             {appCard
               // A contact with no name goes by what the chat calls them ("Contact · 1kwb54"); "Anonymous" is my own profile's word.
-              ? <Suspense fallback={null}><AppCardView card={appCard} mine={isMe} contact={contactName || peerNick || t("common.unnamedContact", { key: contactTag(peerPubKey) })} linkId={linkId!} peerKey={peerPubKey} time={time} marks={marks} /></Suspense>
+              ? <AppCardView card={appCard} mine={isMe} contact={contactName || peerNick || t("common.unnamedContact", { key: contactTag(peerPubKey) })} linkId={linkId!} peerKey={peerPubKey} time={time} marks={marks} />
               : <StatusCardView card={card as Exclude<ShownCard, import("@ghostly/core").EscrowCard>} time={time} marks={marks} end={message.edit?.at ?? message.timestamp} />}
           </div>
           {refusal}
@@ -1384,7 +1395,7 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
       )}
       {isMe && onReact && <ReactAction anchorRef={reactRef} open={bar === "button"} onOpen={() => setBar(bar ? null : "button")} />}
       {isMe && onReply && <ReplyAction onReply={onReply} />}
-      {isMe && !choosing && <MessageMenu onDelete={onDelete} onDeleteForEveryone={deleteForEveryone} group={inGroup} peerPubKey={peerPubKey} onDetails={openDetails} onReply={onReply} onEdit={onEdit} onReact={onReact && (() => setBar("button"))} onPin={onPin} pinned={pinned} onSave={onSave} saved={saved} onForward={onForward} onSelect={onSelect} align="left" download={download} sender="me" {...sending} />}
+      {isMe && !choosing && <MessageMenu onDelete={deleteHere} onDeleteForEveryone={deleteForEveryone} group={inGroup} peerPubKey={peerPubKey} onDetails={openDetails} onReply={onReply} onEdit={onEdit} onReact={onReact && (() => setBar("button"))} onPin={onPin} pinned={pinned} onSave={onSave} saved={saved} onForward={onForward} onSelect={onSelect} align="left" download={download} sender="me" {...sending} />}
       {/* A group member's picture at the start of the line (the reading direction's), or its empty place. */}
       {!isMe && author && <SenderAvatar author={author} onOpen={choosing ? undefined : onOpenAuthor} />}
       {/* The bubble, and its reactions under it. */}
@@ -1427,7 +1438,7 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
         ) : message.paymentId ? (
           <div className="clearfix">
             {/* Whom a payment of mine went to is the chat's contact; my own name is over mine in a group. */}
-            <PaymentBubble paymentId={message.paymentId} peerPubKey={peerPubKey} fallbackText={message.text} mine={isMe} contact={(isMe ? contactName : own) || undefined} />
+            <PaymentBubble paymentId={message.paymentId} peerPubKey={peerPubKey} fallbackText={message.text} mine={isMe} contact={(isMe ? contactName : own) || undefined} arrivedAt={message.timestamp} />
             {timestampEl}
           </div>
         ) : message.file?.voice ? (
@@ -1460,7 +1471,7 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
           // a contact's picture waits for a click.
           <div className="clearfix">
             <button type="button" data-testid="image-reveal" onClick={() => setRevealed(picture)}
-              className="chat-text-link text-link underline decoration-dotted cursor-pointer break-all text-start">
+              className="tap-target chat-text-link text-link underline decoration-dotted cursor-pointer break-all text-start">
               {t("chat.showPicture", { host: hostOf(message.text.trim()) })}
             </button>
             {timestampEl}
@@ -1522,7 +1533,7 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
       <MessageCopyNote note={copyNote} onClose={closeCopyNote} />
       <ReactionChips chips={chips} onReact={onReact} align={isMe ? "end" : "start"} />
       </div>
-      {!isMe && !choosing && <MessageMenu onDelete={onDelete} onDetails={openDetails} onReply={onReply} onReact={onReact && (() => setBar("button"))} onPin={onPin} pinned={pinned} onSave={onSave} saved={saved} onForward={onForward} onSelect={onSelect} align="right" download={download} sender="peer" />}
+      {!isMe && !choosing && <MessageMenu onDelete={deleteHere} onDetails={openDetails} onReply={onReply} onReact={onReact && (() => setBar("button"))} onPin={onPin} pinned={pinned} onSave={onSave} saved={saved} onForward={onForward} onSelect={onSelect} align="right" download={download} sender="peer" />}
       {!isMe && onReply && <ReplyAction onReply={onReply} />}
       {!isMe && onReact && <ReactAction anchorRef={reactRef} open={bar === "button"} onOpen={() => setBar(bar ? null : "button")} />}
       {onReact && <ReactionBar open={!!bar} onClose={() => setBar(null)} anchorRef={bar === "button" ? reactRef : bubbleRef} current={myReaction(message.reactions)} onReact={onReact}

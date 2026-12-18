@@ -63,6 +63,15 @@ describe("Identities → From your contacts names the contact as the chat list d
     expect(screen.getByTestId("identity-proof-refused")).toHaveTextContent("Not verified by Bob");
   });
 
+  it("keeps the contact's name and the identity each in its own direction on a right-to-left page", () => {
+    saveSession(session("link-1", { nick: "Ana (work)" }));
+    renderApp(<Identities />, { language: "ar" });
+    act(() => fakeEngine.update({ links: [view("Ana (work)")] }));
+    const bdis = [...row().querySelectorAll("bdi")].map(b => `${b.getAttribute("dir") ?? ""}:${b.textContent}`);
+    expect(bdis).toContain(":Ana (work)");
+    expect(bdis).toContain(`ltr:${receivedView().subject}`);
+  });
+
   it("draws nothing again for a chat change that names no one anew: a message in theirs or another chat, a pin", () => {
     saveSession(session("link-1", { nick: "Alice" }));
     saveSession(session("link-2", { nick: "Carol" }, "carol"));

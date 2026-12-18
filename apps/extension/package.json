@@ -1,7 +1,7 @@
 {
   "name": "@ghostly/extension",
   "private": true,
-  "version": "1.16.0",
+  "version": "1.19.0",
   "type": "module",
   "description": "Ghostly Browser: an ephemeral Ghostly peer as a Chromium extension",
   "scripts": {
@@ -33,7 +33,7 @@
     "playwright": "^1.63.0",
     "tailwindcss": "^4.2.0",
     "typescript": "^5.9.3",
-    "vite": "^8.3.6",
+    "vite": "^8.3.7",
     "vitest": "^5.1.0"
   }
 }

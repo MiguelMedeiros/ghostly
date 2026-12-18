@@ -140,6 +140,8 @@ describe("a chat's Tech Info", () => {
       const row = screen.getByTestId("tech-forward-secrecy");
       expect(row).toHaveTextContent("Forward secrecy");
       expect(row).toHaveTextContent("On");
+      // In the primary text colour: the success green read about 3:1 as a word on a light dialog.
+      expect(within(row).getByText("On")).toHaveClass("text-text-primary");
       expect(row).not.toHaveTextContent("stolen");
       await user.click(within(row).getByTestId("tech-forward-secrecy-info"));
       expect(row).toHaveTextContent("a key stolen later cannot open them");
@@ -172,7 +174,7 @@ describe("a chat's Tech Info", () => {
       // panel's other buttons on a phone.
       const copies = screen.getAllByTitle("Click to copy");
       expect(copies.length).toBeGreaterThan(0);
-      for (const copy of copies) expect(copy.className.split(/\s+/)).toContain(copy.dataset.testid?.startsWith("connection-key-") ? "max-md:min-h-[44px]" : "max-md:min-h-6");
+      for (const copy of copies) expect(copy.className.split(/\s+/)).toContain(copy.dataset.testid?.startsWith("connection-key-") ? "touch:min-h-[44px]" : "max-md:min-h-6");
     });
   });
 });

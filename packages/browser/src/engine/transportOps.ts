@@ -4,6 +4,8 @@ import { EDIT_CAPABILITY, UPGRADE_CAPABILITY } from "@ghostly/core";
 import { traceLink, cutToUtf8Bytes, sanitizeNick } from "@ghostly/core";
 import { GROUP_WAKE_FRAME } from "@ghostly/core";
 import { pinIsNewer } from "@ghostly/core";
+import { sinceRepeat, waitLeft } from "@ghostly/core";
+import { canonicalJson } from "@ghostly/core";
 import { CAPS_LIMITS, CapsExchange, DHT_FILE_CAPABILITY, DHT_TEXT_CAPABILITY, HOLD_CAPABILITY, TRANSPORTS, automaticTransport, capsDescriptors, dialDescriptors, type CapsContent, type CapsRecord, type PairingCredentials } from "@ghostly/core";
 import { type PaymentRequest, type PaymentAsk, type Payment, type PaymentResult } from "@ghostly/core";
 import { presenceSeenAt, GhostLink, type DeliveryMode, fromBase64Url, CarriedTransport, createIdentity, edgeParams, identityFromSeedB64, type PeerPresence, type NativeEndpoint, type NativeTransport, type PairedTransport, type GroupEntryLink, entryParams, pacer } from "@ghostly/core";
@@ -22,6 +24,15 @@ import { traceJoin } from "./joinTrace";
 import { DEFAULT_IROH_RELAYS, createIrohWebEndpoint, onPublicIrohRelay } from "../platform/irohWeb";
 import { RELAY_RETRY_MS, BLOCKED_GROUP_FRAMES, RELAY_HOLD_MS, RELAY_HOLD_RETRY_MS, NATIVE_SLOTS, IROH_WEB_SLOTS, IROH_WEB_OWN_RELAY_SLOTS, CHAT_NATIVE_SLOTS, NATIVE_RETRY_MS, NATIVE_FAILED_MAX_MS, ACTIVE_SLOT_RETRY_MS, NATIVE_HOLD_MS, PAIRED_TAKES_MS, NATIVE_GONE_MS, NATIVE_GONE_CHECK_MS, GONE_TRANSPORT, GROUP_ANCHOR_ANSWER_MS, GROUP_ANCHOR_PASSED_MS, GROUP_ANCHOR_CHECK_MS, RESUME_SPENT_MS, RTT_SAVE_MS, whileChat, type LiveLink, samePresence, STARTUP_QUIET_MS, START_SLICE_MS, RESUMES_AT_ONCE, newLiveLink, PAYMENT_METHODS, testNoEdit, receivedTextDetails } from "./nodeTypes";
 import type { GhostlyNode } from "./node";
+
+/**
+ * Whether a wait of `wait` set to end at `at` (`now + wait` when it was set) is over at `now`. One ending further off
+ * than `wait` was set before the device clock went back: it is over (`waitLeft`, counted from when it began), or it
+ * would last the whole step on top. A clock set forward only ends it early, once.
+ */
+function waitOver(at: number, wait: number, now: number): boolean {
+  return waitLeft(at - wait, wait, now) === 0;
+}
 
 
 export class TransportOps {
@@ -55,6 +66,11 @@ export class TransportOps {
 
   /** Per chat, how many transport choices it was given (`setChatTransport`): one still settling knows a later one came. */
   readonly transportChoices = new Map<string, number>();
+  /**
+   * Per chat leaving DHT only: the choice it had before the first pick still waiting for its listener, and how many
+   * wait. A later pick read its own `had` from the row the earlier one had already written.
+   */
+  private readonly leavingDhtOnly = new Map<string, { had: PairedTransport | undefined; waiting: number }>();
 
   /** Group links: admins read knocks, joiners knock (WISP 902 § Entry link). */
   groupEntryTimer: ReturnType<typeof setInterval> | null = null;
@@ -138,9 +154,20 @@ export class TransportOps {
    */
   async setTransportPreference({ linkId, preferred, fallback }: { linkId: string; preferred: PairedTransport; fallback: boolean }, chosen?: boolean): Promise<void> {
     if (typeof fallback !== "boolean") throw new Error("Transport unavailable");
+    // A pick out of DHT only that names a transport, still waiting for its listener (`setChatTransport`): the store
+    // names the pick already, while the link runs on what it had until the pick lands and refuses the switch meanwhile.
+    // The store took it all the same, and the chat came back with the other Fallback after a restart. Refused here,
+    // before anything is written; once the pick lands, the switch is taken. An Automatic pick that waits (an app with no
+    // WebRTC waits for every listener) is not: the link takes the switch once the transport Automatic names is up (the
+    // HyperDHT), and with none up the check below refuses it, before anything is written too.
+    if (this.leavingDhtOnly.has(linkId) && this.node.links.get(linkId)?.stored.preferredTransport !== undefined) throw new Error("Transport unavailable");
     this.resumeTurns.now(linkId);
     const live = this.node.links.get(linkId);
-    if (!live?.stored.profile || !live.link?.availableTransports.includes(preferred)) throw new Error("Transport unavailable");
+    // The transport the chat chose, its listener down for now (Iroh's relay out of reach): the chat waits for it
+    // (WISP 100), and the Fallback switch on it is taken, so another transport may carry the chat meanwhile. Choosing
+    // a transport still needs its listener up; one this app does not run at all is refused either way.
+    const waited = chosen !== true && live?.stored.preferredTransport === preferred && this.runnableTransports(live).includes(preferred);
+    if (!live?.stored.profile || !live.link || (!live.link.availableTransports.includes(preferred) && !waited)) throw new Error("Transport unavailable");
     // What Automatic names with either Fallback (`automaticTransport`): the view the switch read names it with the old
     // one, and may be from before the Iroh endpoint came up (WebRTC, as with Fallback off). Another transport is a choice.
     const available = live.link.availableTransports;
@@ -190,17 +217,47 @@ export class TransportOps {
       // waits, for that one's listener alone: WebRTC, or Automatic on an app with WebRTC, goes live without them, and
       // waiting kept the web's Connection panel greyed out 24 to 44 s with Iroh's relay out of reach, the chat live
       // again in a second.
-      const preferredTransport = transport === "auto" ? undefined : transport;
-      const native = transport === "auto" ? (live.link?.availableTransports.includes("webrtc/1") ? undefined : "all")
-        : transport === "webrtc/1" ? undefined : transport;
-      live.stored = { ...live.stored, preferredTransport };
-      await this.node.storage.patchLink(linkId, { preferredTransport });
-      await this.switchDeliveryMode(linkId, "stream", native);
-      if (this.transportChoices.get(linkId) !== choice) {
-        // Put back on DHT only meanwhile: this choice is not where the chat is, as it said before (a hold made then,
-        // `chat disconnect --hold`, stays).
-        if (this.node.links.get(linkId)?.stored.deliveryMode === "dht") throw new Error("Transport unavailable");
-        return;
+      const leaving = this.leavingDhtOnly.get(linkId) ?? { had: live.stored.preferredTransport, waiting: 0 };
+      leaving.waiting++;
+      this.leavingDhtOnly.set(linkId, leaving);
+      const since = Date.now();
+      let applied = false;
+      try {
+        const preferredTransport = transport === "auto" ? undefined : transport, had = leaving.had;
+        const native = transport === "auto" ? (live.link?.availableTransports.includes("webrtc/1") ? undefined : "all")
+          : transport === "webrtc/1" ? undefined : transport;
+        live.stored = { ...live.stored, preferredTransport };
+        await this.node.storage.patchLink(linkId, { preferredTransport });
+        await this.switchDeliveryMode(linkId, "stream", native);
+        if (this.transportChoices.get(linkId) !== choice) {
+          // Put back on DHT only meanwhile: this choice is not where the chat is, as it said before (a hold made then,
+          // `chat disconnect --hold`, stays). Refused, it is not kept either: left recorded, the chat said it was chosen
+          // while its link ran on Automatic, and the next start applied it once the chat left DHT only.
+          const now = this.node.links.get(linkId);
+          if (now?.stored.deliveryMode !== "dht") return;
+          if (now.stored.preferredTransport === preferredTransport && preferredTransport !== had) {
+            now.stored = { ...now.stored, preferredTransport: had };
+            await this.node.storage.patchLink(linkId, { preferredTransport: had });
+            this.node.chatChanged(linkId);
+          }
+          throw new Error("Transport unavailable");
+        }
+        // Its listener failed to start (Iroh's relay out of reach): the choice is refused below, so the chat keeps the
+        // one it had. Left recorded, the chat said it was chosen while its link ran on the other, and nothing applied it
+        // once the listener came back, until the next start did.
+        const now = this.node.links.get(linkId);
+        if (preferredTransport && now && !now.link?.availableTransports.includes(preferredTransport)) {
+          now.stored = { ...now.stored, preferredTransport: had };
+          await this.node.storage.patchLink(linkId, { preferredTransport: had });
+          this.node.chatChanged(linkId);
+          // Said as its listener failed ("Iroh relay unreachable", which the apps say with its next step): "Transport
+          // unavailable" read in English in every language, with nothing to do about it.
+          throw new Error(now.transportErrors?.[preferredTransport] ?? "Transport unavailable");
+        }
+        applied = true;
+      } finally {
+        if (!applied && transport !== "auto") this.pickNotApplied(linkId, transport, leaving.had, since);
+        if (--leaving.waiting === 0 && this.leavingDhtOnly.get(linkId) === leaving) this.leavingDhtOnly.delete(linkId);
       }
     } else if (transport !== "auto" && transport !== "webrtc/1" && live?.link && !live.link.availableTransports.includes(transport)
       && transport in this.nativeFactories) {
@@ -210,6 +267,9 @@ export class TransportOps {
       await this.node.ensureNativeEndpoints(linkId, true, transport);
       if (this.transportChoices.get(linkId) !== choice) return;
     }
+    // A choice that lands is the one a pick out of DHT only made later puts back, not what the chat had before an
+    // earlier pick that still waits.
+    this.leavingDhtOnly.delete(linkId);
     if (transport !== "auto") {
       // A choice on the wire too; out of DHT only, the log leaves the row to the one that says so (it names it).
       await this.node.setTransportPreference({ linkId, preferred: transport, fallback: live?.stored.transportFallback ?? true }, true);
@@ -315,6 +375,17 @@ export class TransportOps {
   }
 
 
+  /**
+   * A transport picked out of DHT only did not apply (`setChatTransport`: refused, or another choice came first): the
+   * line it wrote as the chat left DHT only names what the chat kept (`had`), unless the chat is set to it after all.
+   */
+  private pickNotApplied(linkId: string, transport: PairedTransport, had: PairedTransport | undefined, since: number): void {
+    const live = this.node.links.get(linkId), log = live && this.transportLogOf(live);
+    if (!live || !log || live.stored.preferredTransport === transport) return;
+    if (log.notApplied(transport, had, since)) this.saveTransportLog(live, log);
+  }
+
+
   /** A round trip measured on the chat's transport: in the view at once, on disk at most every `RTT_SAVE_MS`. */
   noteRtt(live: LiveLink, ms: number): void {
     // A pong comes every few seconds on every live chat: one that shows about the same round trip posts no state, and
@@ -325,7 +396,8 @@ export class TransportOps {
     const changed = log.rtt(ms);
     if (changed) live.rttUnsaved = true;
     const now = Date.now();
-    if (live.rttUnsaved && (live.rttSavedAt === undefined || now - live.rttSavedAt >= RTT_SAVE_MS)) {
+    // A save dated after now was taken before the device clock went back: long ago, so the step stops no save.
+    if (live.rttUnsaved && (live.rttSavedAt === undefined || sinceRepeat(live.rttSavedAt, now) >= RTT_SAVE_MS)) {
       live.rttSavedAt = now;
       this.saveTransportLog(live, log, { relaxed: true });
     } else if (changed) this.saveTransportLog(live, log, { toDisk: false });
@@ -482,6 +554,8 @@ export class TransportOps {
     // the link says as it stops, taken for a chat no longer here, built every group's view again.
     const changed = () => { if (this.node.links.has(linkId)) this.node.chatChanged(linkId); else this.node.groupChanged(group); };
     let seen = false;
+    // The member's packet when it last said its name over the edge: a closed edge takes the name of a newer one only.
+    let nickPacketAt: number | undefined;
     // Native where one side has no WebRTC (WISP 902 § Transports): an edge back after a restart resumes on a native transport both run.
     const native = this.node["keepsGroupNative"](stored);
     // A transport chosen for the group (`setGroupTransport`): that one, with no WebRTC.
@@ -604,7 +678,7 @@ export class TransportOps {
           onPayment: (payment: Payment) => member() ? this.node.desk.onPayment(linkId, payment) : undefined,
           onPaymentResult: (result: PaymentResult) => member() ? this.node.desk.onPaymentResult(linkId, result) : undefined,
           // The member says its name on every session over the edge, and an empty one when it removed it.
-          onPeerNick: (nick: string | null) => this.node.groups.edgeNick(group, peer, nick ?? undefined),
+          onPeerNick: (nick: string | null) => { nickPacketAt = live.presence.lastPacketAt; this.node.groups.edgeNick(group, peer, nick ?? undefined); },
           // A group file's bytes (WISP 503): they belong to the group's message, never to the edge as a chat.
           onFilesFrame: (frame: Record<string, unknown>) => member() ? this.node.groups.filesFrame(group, peer, linkId, frame) : undefined,
           onFilesSession: (open: boolean) => this.node.groups.fileSession(group, peer, linkId, open),
@@ -615,8 +689,10 @@ export class TransportOps {
           const same = samePresence(live.presence, presence);
           live.presence = presence;
           // An open edge's name comes from `onPeerNick`. A closed one keeps the last name: an edge going down says no
-          // name, and taking that would drop the member's name and set it again on every drop and reopen.
-          if (!entry && presence.nick && !live.link?.isDataLinkOpen) this.node.groups.edgeNick(group, peer, presence.nick);
+          // name, and taking that would drop the member's name and set it again on every drop and reopen. Nor the name of a
+          // packet from before the one the member last said its name over the edge on: closing, the edge falls back to it,
+          // and a member who renamed and then left was named by the old name again for good.
+          if (!entry && presence.nick && !live.link?.isDataLinkOpen && (nickPacketAt === undefined || presence.lastPacketAt > nickPacketAt)) this.node.groups.edgeNick(group, peer, presence.nick);
           if (!entry) this.edgeRtcPresence(linkId, presence);
           // Every member's packet, read again at each of its republishes: only its own group's view is built again.
           if (!same) changed(); },
@@ -1126,9 +1202,13 @@ export class TransportOps {
         onWakeSupport: supported => { if (supported && stored.profile && !stored.group) void this.node.shareWake(linkId); },
         onPeerWake: target => {
           if (!stored.profile || stored.group) return;
+          // The contact says it again on every session: the same target is neither written again nor redrawn, and
+          // the chat's view (which shows only whether there is one) is drawn again only when that changes.
+          const had = live.stored.peerWake;
+          if (canonicalJson(target ?? null) === canonicalJson(had ?? null)) return;
           live.stored = { ...live.stored, peerWake: target ?? undefined };
           void this.node.storage.patchLink(linkId, { peerWake: target ?? undefined });
-          this.node.chatChanged(linkId);
+          if (!had !== !target) this.node.chatChanged(linkId);
         },
         onPeerAck: (ack) => {
           if (stored.profile) return;
@@ -1254,14 +1334,16 @@ export class TransportOps {
         onPinSupport: supported => { if (supported) this.node.chatOps.flushPin(linkId); },
         // A blocked contact's shared apps reach no page and no app.
         onAppFrame: this.node.appOps.appsOn ? event => { if (!this.node.deviceOps.blockedChat(live.stored)) this.node.events.onAppFrame?.(linkId, event); } : undefined,
-        onAppRangeTask: this.node.appOps.appsOn ? task => this.node.deviceOps.blockedChat(live.stored) ? undefined : this.node.appRangeAsked(linkId, task) : undefined,
+        // A blocked contact's ask is refused, which frees the place it took among its app's asks.
+        onAppRangeTask: this.node.appOps.appsOn ? task => this.node.deviceOps.blockedChat(live.stored) ? live.link?.failAppRange(task, "gone") : this.node.appRangeAsked(linkId, task) : undefined,
         // Each way of paying is checked where it is used: what this chat does not allow is dropped or refused.
-        // A blocked contact's request, ask or payment is not answered: its ecash stays its own to take back.
+        // A blocked contact's request, ask or payment is not answered: its ecash stays its own to take back. Its result
+        // is heard without its words (`onPaymentResult`): a paid or closed request has no Pay left, our refused ecash comes back.
         onPaymentRequest: (request) => this.node.deviceOps.blockedChat(live.stored) ? undefined : this.node.desk.onPaymentRequest(linkId, request),
         onPaymentAsk: (ask) => this.node.deviceOps.blockedChat(live.stored) ? undefined : this.node.desk.onPaymentAsk(linkId, ask),
         onPayment: (payment) => this.node.deviceOps.blockedChat(live.stored) ? undefined : this.node.desk.onPayment(linkId, payment),
         onPaymentResult: async (result) => {
-          await this.node.desk.onPaymentResult(linkId, result);
+          await this.node.desk.onPaymentResult(linkId, result, { blocked: this.node.deviceOps.blockedChat(live.stored) });
           // Its receipt, whatever the answer (the bubble says taken or refused): the contact's app has the payment.
           void this.node.notePaymentReceipt(linkId, result.id).catch(() => {});
         },
@@ -1280,7 +1362,7 @@ export class TransportOps {
         onFileProgress: (id, transferred, direction) =>
           this.node.fileProgress(this.node.fileOps.localFileId(linkId, id, direction), transferred),
         onFileComplete: (id, direction) =>
-          this.node.fileOps.fileSettled(this.node.fileOps.localFileId(linkId, id, direction, { failed: false }), undefined, linkId),
+          this.node.fileOps.fileSettled(this.node.fileOps.localFileId(linkId, id, direction, { failed: false }), undefined, linkId, direction),
         // A deleted chat's link, still up while the ends of its files get out (`removeLink`), makes it no files again.
         // A blocked contact's files frames go unanswered, as if this app were closed: an offer is neither taken nor
         // declined (a decline would tell the contact), and nothing of it is written. Its answers about a file I send there
@@ -1290,7 +1372,7 @@ export class TransportOps {
         onFilesSession: (open) => { if (this.node.links.get(linkId) !== live) return; this.node.fileDesk.session(linkId, open); if (open) this.node.fileOps.sayWithdrawnFiles(linkId); },
         onFileAnnounced: stored.profile && !stored.group ? (file, packet) => this.node.fileAnnounced(linkId, file, packet) : undefined,
         onFileFailed: (id, reason, direction) =>
-          this.node.fileOps.fileSettled(this.node.fileOps.localFileId(linkId, id, direction, { failed: true }), reason, linkId),
+          this.node.fileOps.fileSettled(this.node.fileOps.localFileId(linkId, id, direction, { failed: true }), reason, linkId, direction),
       }, () => this.node.links.get(linkId) === live),
     });
     const link = live.link;
@@ -1569,7 +1651,10 @@ export class TransportOps {
   readonly relayHolds = new Map<string, number>();
 
   relayHeld(linkId: string, now: number): boolean {
-    const until = this.relayHolds.get(linkId);
+    let until = this.relayHolds.get(linkId);
+    // One further off than a hold lasts was set before the device clock went back: it holds a hold's length from now at
+    // most, and is kept so (capped again from each read's own now, it would last the whole step anyway).
+    if (until !== undefined && until - now > RELAY_HOLD_MS) this.relayHolds.set(linkId, until = now + RELAY_HOLD_MS);
     if (until !== undefined && now >= until) this.relayHolds.delete(linkId);
     return until !== undefined && now < until;
   }
@@ -1637,6 +1722,26 @@ export class TransportOps {
   }
 
 
+  /** Stamps found dated after now (`stateAge`), by chat or edge and by what they stamp: the stamp, and when it was first read so. */
+  private readonly aheadStamps = new WeakMap<LiveLink, Map<string, { stamp: number; at: number }>>();
+
+  /**
+   * How long a state that began at `since` (the contact last seen, the chat last used, paired, a listener up, an edge
+   * passed over) has held at `now`. One dated after now (the device clock went back since it was taken, or a message's
+   * time from a contact whose clock runs ahead) began when it was first read so, and its age runs on from there: read
+   * from the stamp alone it stays 0 for the whole step, and a contact gone, a chat quiet or a window over waits out the
+   * step on top of its own length.
+   */
+  stateAge(live: LiveLink, what: string, since: number, now: number): number {
+    let ahead = this.aheadStamps.get(live);
+    if (since <= now) { ahead?.delete(what); return now - since; }
+    if (!ahead) this.aheadStamps.set(live, ahead = new Map());
+    let first = ahead.get(what);
+    if (!first || first.stamp !== since || first.at > now) ahead.set(what, first = { stamp: since, at: now });
+    return now - first.at;
+  }
+
+
   /**
    * A group's edges that run native transports (`keepsGroupNative`), the one it keeps while it is not on screen first
    * (WISP 902 § Transports): to a hub, then, in a private group, the one the rule gives this member (`keptMeshPeer`:
@@ -1692,7 +1797,7 @@ export class TransportOps {
   readonly anchorPassedOver = new Map<string, number>();
 
   anchorPassed(live: LiveLink, now: number): boolean {
-    return now - (this.anchorPassedOver.get(live.stored.id) ?? -Infinity) < GROUP_ANCHOR_PASSED_MS;
+    return this.stateAge(live, "passed", this.anchorPassedOver.get(live.stored.id) ?? -Infinity, now) < GROUP_ANCHOR_PASSED_MS;
   }
 
   anchorCheckAt = 0;
@@ -1709,7 +1814,7 @@ export class TransportOps {
     const link = live.link;
     if (!link || link.isDataLinkOpen || !live.presence.online) return false;
     const up = (Object.keys(this.nativeFactories) as NativeTransport[]).filter(t => link.availableTransports.includes(t)).map(t => live.nativeUpAt?.[t] ?? now);
-    if (!up.length || now - Math.min(...up) < GROUP_ANCHOR_ANSWER_MS) return false;
+    if (!up.length || this.stateAge(live, "up", Math.min(...up), now) < GROUP_ANCHOR_ANSWER_MS) return false;
     return !this.chosenByPeer(live);
   }
 
@@ -1724,7 +1829,7 @@ export class TransportOps {
    */
   groupAnchorsAnswered(): void {
     const native = Object.keys(this.nativeFactories) as NativeTransport[], now = Date.now();
-    if (!native.length || now < this.anchorCheckAt) return;
+    if (!native.length || !waitOver(this.anchorCheckAt, GROUP_ANCHOR_CHECK_MS, now)) return;
     this.anchorCheckAt = now + GROUP_ANCHOR_CHECK_MS;
     const groups = new Set<string>();
     for (const live of this.node.links.values()) {
@@ -1922,7 +2027,7 @@ export class TransportOps {
         return anchors.get(groupId);
       };
       const onScreen = (other: LiveLink) => this.node.onScreen.has(other.stored.group ? `group:${other.stored.group}` : other.stored.id);
-      const used = (other: LiveLink) => this.lastUsed(other, viewOf);
+      const used = (other: LiveLink) => now - this.stateAge(other, "used", this.lastUsed(other, viewOf), now);
       // A group's edge past the one its group keeps while it is not on screen (`groupEdgesByRank`), and not one its
       // member keeps (`chosenByPeer`): that one this side answers as its own, past its own edges of other groups.
       const extra = (other: LiveLink) => !!other.stored.group && !other.stored.groupEntry && !onScreen(other) && anchorOf(other.stored.group) !== other
@@ -1954,7 +2059,8 @@ export class TransportOps {
         // Who may take one that is held: the chat in use (on screen, or a text going or coming in it), one paired in this
         // run and not live yet (as used when it was paired), an edge of the group on screen, and the one edge a group
         // keeps while it is not.
-        const paired = !group && live.pairedAt !== undefined && now - live.pairedAt < PAIRED_TAKES_MS ? live.pairedAt : undefined;
+        const pairedFor = !group && live.pairedAt !== undefined ? this.stateAge(live, "paired", live.pairedAt, now) : Infinity;
+        const paired = pairedFor < PAIRED_TAKES_MS ? now - pairedFor : undefined;
         const taking = group || this.node.onScreen.has(linkId) || inUse || paired !== undefined;
         const mine = taking && (inUse || onScreen(live)) ? now : Math.max(paired ?? 0, used(live));
         // First a group's edge past its group's one that carries no session, any chat taking it: the group stays
@@ -1964,9 +2070,10 @@ export class TransportOps {
         // Then, for one that may take, from the chat or group unused longest, once that is NATIVE_HOLD_MS and longer
         // than the one taking: not on screen, no text in it, nor its listener taken moments ago. Two used within that
         // time never take each other's (no ping-pong); one that lost its listener takes one again once it is in use.
-        // Past the chats' eight of Iroh's sixteen in a browser, only a chat's helps.
+        // Past the chats' eight of Iroh's sixteen in a browser, only a chat's helps. A take dated after now was before the
+        // device clock went back: long ago.
         const quiet = (other: LiveLink) => other !== live && (full || !other.stored.group) && !other.stored.groupEntry && !onScreen(other)
-          && now - (other.nativeTakenAt?.[key] ?? 0) >= NATIVE_HOLD_MS && used(other) <= now - NATIVE_HOLD_MS && used(other) < mine;
+          && sinceRepeat(other.nativeTakenAt?.[key] ?? 0, now) >= NATIVE_HOLD_MS && used(other) <= now - NATIVE_HOLD_MS && used(other) < mine;
         // One that carries no session first.
         const victim = groupVictim ?? (taking ? owners.filter(other => quiet(other) && other.link?.canReleaseEndpoint(key))
           .sort((a, b) => used(a) - used(b))[0] : undefined);
@@ -2131,16 +2238,20 @@ export class TransportOps {
   }
 
 
-  /** The chat on screen found every native slot busy: it tries again in a moment, while it stays on screen. */
-  activeSlotRetry: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * A chat on screen found every native slot busy: it tries again in a moment, while it stays on screen. One timer per
+   * chat: two tabs on two chats each count (`setOnScreen`), and one chat's retry no longer takes the other's away.
+   */
+  readonly activeSlotRetries = new Map<string, ReturnType<typeof setTimeout>>();
 
   retryActiveSlot(linkId: string): void {
-    if (this.activeSlotRetry) clearTimeout(this.activeSlotRetry);
+    clearTimeout(this.activeSlotRetries.get(linkId));
+    this.activeSlotRetries.delete(linkId);
     if (this.node.shuttingDown) return;
-    this.activeSlotRetry = setTimeout(() => {
-      this.activeSlotRetry = null;
+    this.activeSlotRetries.set(linkId, setTimeout(() => {
+      this.activeSlotRetries.delete(linkId);
       if (this.node.onScreen.has(linkId) && !this.node.shuttingDown) void this.node.ensureNativeEndpoints(linkId);
-    }, ACTIVE_SLOT_RETRY_MS);
+    }, ACTIVE_SLOT_RETRY_MS));
   }
 
 
@@ -2159,7 +2270,7 @@ export class TransportOps {
     if (this.contactUnread(live)) return false;
     if (this.node.onScreen.has(live.stored.id)) return false;
     const seen = Math.max(live.onlineSeenAt ?? 0, this.node.openedAt.get(live.stored.id) ?? 0, live.lastMessageAt);
-    return now - seen >= NATIVE_GONE_MS;
+    return this.stateAge(live, "seen", seen, now) >= NATIVE_GONE_MS;
   }
 
   /** The last read of the contact's packet failed (the Pkarr relays out of reach), as its link says (`onDiscoveryError`). */
@@ -2176,7 +2287,7 @@ export class TransportOps {
    */
   releaseGoneListeners(): void {
     const now = Date.now();
-    if (!this.nativeFactories[GONE_TRANSPORT] || now < this.goneCheckAt) return;
+    if (!this.nativeFactories[GONE_TRANSPORT] || !waitOver(this.goneCheckAt, NATIVE_GONE_CHECK_MS, now)) return;
     this.goneCheckAt = now + NATIVE_GONE_CHECK_MS;
     for (const live of this.node.links.values()) {
       const link = live.link;
@@ -2216,7 +2327,7 @@ export class TransportOps {
     this.releaseGoneListeners();
     const now = Date.now();
     for (const [linkId, failed] of this.nativeFailed) {
-      if (now < failed.at || this.nativeRetrying.has(linkId)) continue;
+      if (!waitOver(failed.at, failed.wait, now) || this.nativeRetrying.has(linkId)) continue;
       if (!this.node.links.get(linkId)?.link) { this.nativeFailed.delete(linkId); continue; }
       // Not again while this start waits or is under way: with its relay out of reach each start takes 10 s to fail
       // (Iroh's online wait, the HyperDHT relay's open wait), and with 20 chats a start queued again every 15 s kept
@@ -2225,8 +2336,8 @@ export class TransportOps {
       this.nativeRetrying.add(linkId);
       void this.node.ensureNativeEndpoints(linkId).finally(() => this.nativeRetrying.delete(linkId));
     }
-    if (!this.groupNativeWaiting.size || Date.now() < this.groupNativeRetryAt) return;
-    this.groupNativeRetryAt = Date.now() + NATIVE_RETRY_MS;
+    if (!this.groupNativeWaiting.size || !waitOver(this.groupNativeRetryAt, NATIVE_RETRY_MS, now)) return;
+    this.groupNativeRetryAt = now + NATIVE_RETRY_MS;
     for (const linkId of [...this.groupNativeWaiting]) {
       if (!this.node.links.get(linkId)?.link) { this.groupNativeWaiting.delete(linkId); continue; }
       void this.node.ensureNativeEndpoints(linkId);
@@ -2235,7 +2346,8 @@ export class TransportOps {
 
   stopTimers(): void {
     if (this.relayRetry) { clearTimeout(this.relayRetry); this.relayRetry = null; }
-    if (this.activeSlotRetry) { clearTimeout(this.activeSlotRetry); this.activeSlotRetry = null; }
+    for (const timer of this.activeSlotRetries.values()) clearTimeout(timer);
+    this.activeSlotRetries.clear();
     for (const timer of this.resumeTimers.values()) clearTimeout(timer);
     this.resumeTimers.clear();
     this.resumeLine?.clear();

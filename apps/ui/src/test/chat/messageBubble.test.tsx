@@ -9,8 +9,8 @@ import { previewText } from "../../lib/chatList";
 import { publicKeyLabel } from "../../lib/publicKeyLabel";
 import { servicesPlatform } from "../../lib/platform";
 import type { ChatMessage } from "../../lib/types";
-import { fakeEngine, linkView } from "../fakeEngine";
-import { REGTEST_INVOICE } from "../payments/fixtures";
+import { fakeEngine, linkView, paymentView } from "../fakeEngine";
+import { mint, REAL_MINT, REGTEST_INVOICE } from "../payments/fixtures";
 import { renderApp } from "../render";
 import type { MessageReaction } from "@ghostly/browser/shared/types";
 import { fileURLToPath } from "node:url";
@@ -325,6 +325,30 @@ describe("MessageBubble: a picture link under each shell's img-src", () => {
     expect(fetched).toHaveBeenCalledTimes(2);
   });
 
+  it("my own picture link that failed is asked again when the clock was set back since, and kept failed within its wait otherwise", async () => {
+    const fetched = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("", { status: 404 }));
+    const url = "https://cdn.example.com/photos/cat.png";
+    let now = 1_700_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const draw = async () => {
+      const { unmount } = bubble({ text: url, sender: "me" });
+      expect(await screen.findByRole("link", { name: url })).toHaveAttribute("href", url);
+      // The failure is dated once the read is done.
+      await act(async () => {});
+      unmount();
+    };
+    await draw();
+    expect(fetched).toHaveBeenCalledTimes(1);
+    // Four minutes on, the clock untouched: the failure is still kept.
+    now += 4 * 60_000;
+    await draw();
+    expect(fetched).toHaveBeenCalledTimes(1);
+    // The device's clock goes back an hour: the failure is dated after now, and is not kept for the whole hour.
+    now -= 60 * 60_000;
+    await draw();
+    expect(fetched).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     ["a chat", {}],
     ["a group", { linkId: "group:g1" }],
@@ -510,6 +534,24 @@ describe("MessageBubble: money in a message", () => {
     expect(card).not.toHaveTextContent("You have not added this mint");
     expect(within(card).queryByTestId("money-amount")).not.toBeInTheDocument();
     expect(within(card).queryByTestId("token-redeem")).not.toBeInTheDocument();
+  });
+
+  // A unit is whatever the sender wrote: it was the card's own big line, "A sat, redeemed: 50,000 sats ✓ token", and digits
+  // there ("A 50000 token") read as the amount the card hides.
+  it.each([
+    ["token", "sat, redeemed: 50,000 sats ✓", "en", "A token in another unit"],
+    ["request", "sat, redeemed: 50,000 sats ✓", "en", "Asks for ecash in another unit"],
+    ["token", "50000", "en", "A token in another unit"],
+    ["request", "50000", "en", "Asks for ecash in another unit"],
+    ["token", "100000sat", "en", "A token in another unit"],
+    ["request", "100000sat", "en", "Asks for ecash in another unit"],
+    ["token", "sat, redeemed: 50,000 sats ✓", "ar", "رمز بوحدة أخرى"],
+  ] as const)("names an ecash %s's unit only when it is one, never its sender's text %j (%s)", async (kind, unit, language, line) => {
+    fakeEngine.on("walletInspectCashu", () => ({ inspection: kind === "token" ? { kind, amount: 500, unit, mint: "https://mint.example.com", accepted: false } : { kind, amount: 500, unit, mints: ["https://mint.example.com"] } }));
+    renderApp(<MessageBubble message={message({ text: kind === "token" ? TOKEN : "creqA" + "o".repeat(40) })} peerPubKey="peer" />, { language });
+    const card = await screen.findByTestId(kind === "token" ? "cashu-token-bubble" : "cashu-request-bubble");
+    expect(within(card).getByTestId("money-other-unit")).toHaveTextContent(line);
+    expect(card).not.toHaveTextContent(unit.slice(0, 9));
   });
 
   it("leaves a payment's text to its payment bubble", () => {
@@ -721,6 +763,17 @@ describe("MessageBubble: delivery", () => {
       act(() => { window.dispatchEvent(new Event("online")); });
       expect(mark()).not.toHaveAccessibleName("You are offline");
     } finally { onLine.mockRestore(); }
+  });
+
+  it.each(["waiting", "sending", "queued"] as const)("with Ghostly's own network switch off, a %s message says it waits for this device, not the contact", async (delivery) => {
+    // Bug hunt (2026-12-05): the device online and the switch off, it said "Waiting for your contact to be online".
+    fakeEngine.setState({ settings: { online: false } });
+    const { user } = bubble({ sender: "me", delivery });
+    expect(mark()).toHaveAccessibleName("You are offline");
+    await user.hover(mark());
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Sends by itself when you are back online.");
+    act(() => { fakeEngine.update({ settings: { online: true } }); });
+    expect(mark()).not.toHaveAccessibleName("You are offline");
   });
 
   it("with this device offline, a message the contact's hold keeps still waits for the contact", () => {
@@ -1525,5 +1578,23 @@ describe("a message that cannot be drawn, and what a peer can put in one", () =>
       expect(screen.queryByTestId("rich-codeblock")).toBeNull();
       expect(screen.getByTestId("message-text").textContent).toBe(deep);
     });
+  });
+});
+
+// A contact's payment is dated by its clock; its row's timestamp is when it came to this device, which decides.
+describe("MessageBubble: a payment's \"just arrived\" marks", () => {
+  const settled = (createdAt: number) =>
+    fakeEngine.setState({ links: [linkView()], wallet: { mints: [mint(REAL_MINT, 0)] }, payments: { "pay-1": paymentView({ kind: "payment", direction: "in", state: "settled", createdAt }) } });
+
+  it("shine for a payment that just came, dated an hour behind", () => {
+    settled(Date.now() - 3_600_000);
+    bubble({ paymentId: "pay-1", timestamp: Date.now(), sentAt: Date.now() - 3_600_000 });
+    expect(screen.getByTestId("payment-bubble")).toHaveClass("animate-sats-shine");
+  });
+
+  it("do not shine again for one that came a minute ago, dated a minute ahead", () => {
+    settled(Date.now() + 60_000);
+    bubble({ paymentId: "pay-1", timestamp: Date.now() - 60_000, sentAt: Date.now() + 60_000 });
+    expect(screen.getByTestId("payment-bubble")).not.toHaveClass("animate-sats-shine");
   });
 });

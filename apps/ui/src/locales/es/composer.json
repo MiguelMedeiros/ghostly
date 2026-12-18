@@ -38,7 +38,7 @@
   "emojiFound_one": "{{count}} emoji",
   "emojiFound_other": "{{count}} emojis",
   "emojiNotLoading": "No se pudieron cargar los emoji.",
-  "escrow": "Contrato Escrow",
+  "escrow": "Pago Protegido",
   "expressions": "Emoji y GIF",
   "filePreparing": "Preparando {{name}}…",
   "gif": "GIF",

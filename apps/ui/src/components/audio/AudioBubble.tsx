@@ -17,7 +17,7 @@ import { applyVoiceRate, claimPlayback, onVoiceRate, registerVoicePlayer, releas
 import { claimMediaSession, mediaSessionPosition, mediaSessionState, releaseMediaSession, type MediaSessionPlayer } from "../../lib/mediaSession";
 import { forgetPosition, holdPlayback, playingFrom, rememberPosition, rememberedPosition, takePlayback, usePlayingChat } from "../../lib/nowPlaying";
 import { Highlight } from "../chat/ChatSearch";
-import { FORCED_EDGE, ProgressRing, RoundRetry, WhyButton, WhyText } from "../chat/RoundRetry";
+import { FORCED_EDGE, ProgressRing, RefusalSaid, RoundRetry, WhyButton, WhyText } from "../chat/RoundRetry";
 import { SpeedPill } from "../voice/VoiceBubble";
 import { problemLine, saveProblemLine } from "../../lib/problemText";
 import { FilesStillComing } from "../chat/FilesStillComing";
@@ -25,8 +25,9 @@ import { FilesStillComing } from "../chat/FilesStillComing";
 type PlayState = "idle" | "loading" | "playing" | "paused";
 type Problem = "unsupported" | "too-large" | "no-room" | "missing" | "left-out" | "not-yet";
 
-/** A file answer under the player (Decline, Pause, Resume, Cancel): on a phone 44 px tall, as FileBubble's and VoiceBubble's. */
-const pill = `text-xs px-2.5 py-0.5 max-md:min-h-11 max-md:px-4 rounded-full bg-black/20 hover:bg-black/30 border-none ${FORCED_EDGE} text-inherit cursor-pointer transition-colors`;
+/** A file answer under the player (Decline, Pause, Resume, Cancel): on any touch screen (`touch:`, a phone on its side
+ *  and a tablet too) 44 px tall, as FileBubble's and VoiceBubble's. */
+const pill = `text-xs px-2.5 py-0.5 touch:min-h-11 touch:px-4 rounded-full bg-black/20 hover:bg-black/30 border-none ${FORCED_EDGE} text-inherit cursor-pointer transition-colors`;
 
 /**
  * An audio file in the chat (an MP3, an M4A, a FLAC: sent as a file, not recorded as a voice message): its name, a
@@ -242,9 +243,9 @@ export function AudioBubble({ file, sender, peerName: named, highlight }: { file
   const controls = moving && !!transfer.direction && !!platform?.fileAction;
   const offered = controls && transfer.direction === "in" && transfer.stage === "asking";
   const noRoom = offered && typeof transfer.room === "number" && transfer.room < file.size;
-  const pausedHere = moving && transfer.stage === "paused" && transfer.pausedBy !== "peer";
-  // Sent whole: too late to pause or cancel, the contact keeps it.
-  const canPause = controls && !offered && !pausedHere && transfer.stage !== "verifying" && transfer.stage !== "preparing" && transfer.stage !== "asking" && !sentWhole(transfer);
+  const pausedHere = moving && transfer.stage === "paused" && transfer.pausedBy !== "peer" && !transfer.blocked;
+  // Sent whole: too late to pause or cancel, the contact keeps it. Held for a blocked contact: nothing to pause or resume.
+  const canPause = controls && !offered && !pausedHere && !transfer.blocked && transfer.stage !== "verifying" && transfer.stage !== "preparing" && transfer.stage !== "asking" && !sentWhole(transfer);
   const canCancel = controls && !sentWhole(transfer);
   const canRetry = canRetryFile(file, transfer, platform);
   const stuck = platform?.fileAction ? stalledAction(transfer, t) : null;
@@ -268,6 +269,7 @@ export function AudioBubble({ file, sender, peerName: named, highlight }: { file
 
   return (
     <div ref={rootRef} className="w-[300px] max-w-full pt-1 rounded-[4px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" data-testid="audio-bubble" data-state={state} data-playable={playable ? "true" : "false"} data-stage={transfer?.stage ?? transfer?.state ?? (restoring ? "restoring" : "done")}>
+      <RefusalSaid text={actionError} testId="audio-refusal-said" />
       <div className="flex items-center gap-2">
         {canRetry ? (
           <RoundRetry danger busy={busy} testId="audio-retry" label={t("chat.message.retry")} hint={t("chat.file.notSentHint")} onClick={() => again(() => platform!.retryFile!(file.id))} />
@@ -309,7 +311,10 @@ export function AudioBubble({ file, sender, peerName: named, highlight }: { file
             value={known ? position : 0}
             disabled={!known}
             onChange={(event) => seek(Number(event.currentTarget.value))}
-            className="block w-full h-3 my-0.5 accent-accent cursor-pointer disabled:cursor-default disabled:opacity-50"
+            // On a phone or a touch screen (`touch:`, as `tap-target` on Play and Save) a tap lands on 44 px of it, and it
+            // still takes 16 px of the column (44 − 2 × 14): the bubble keeps its height. An <input> has no ::after for
+            // `tap-target`. The speed pill and ⓘ below are drawn over it.
+            className="block w-full h-3 my-0.5 touch:h-[44px] touch:-my-3.5 accent-accent cursor-pointer disabled:cursor-default disabled:opacity-50"
           />
           {/* At least a line high; the status wraps (cut with …, it lost its end: how far the file is, its size). */}
           <div className="flex items-center gap-1.5 min-h-[18px] chat-text-media-meta text-text-primary/75" data-testid="audio-meta">
@@ -335,7 +340,7 @@ export function AudioBubble({ file, sender, peerName: named, highlight }: { file
           <div className="flex flex-wrap items-center gap-2">
             {/* Not turned off by a room shown less than its size: that room may be old, and the engine reads it again. */}
             <button ref={acceptRef} type="button" data-testid="audio-accept" onClick={() => act("accept")}
-              className={`text-xs px-3 py-1 max-md:min-h-11 max-md:px-4 rounded-full bg-accent text-on-accent border-none ${FORCED_EDGE} cursor-pointer disabled:opacity-50 disabled:cursor-default`}>
+              className={`text-xs px-3 py-1 touch:min-h-11 touch:px-4 rounded-full bg-accent text-on-accent border-none ${FORCED_EDGE} cursor-pointer disabled:opacity-50 disabled:cursor-default`}>
               {t("chat.media.downloadSize", { size: formatFileSize(file.size, t) })}
             </button>
             {!group && <button type="button" data-testid="audio-decline" onClick={() => act("decline")} className={pill}>{t("chat.file.decline")}</button>}
@@ -350,8 +355,9 @@ export function AudioBubble({ file, sender, peerName: named, highlight }: { file
       )}
       {controls && !offered && !group && (canPause || pausedHere || canCancel) && (
         <div className="flex flex-wrap gap-1.5 mt-1 px-1">
-          {canPause && <button type="button" className={pill} data-testid="audio-pause-transfer" onClick={() => act("pause")}>{t("chat.file.pause")}</button>}
-          {pausedHere && <button type="button" className={pill} data-testid="audio-resume-transfer" onClick={() => act("resume")}>{t("chat.file.resume")}</button>}
+          {/* One button that turns from Pause to Resume and back: two, the focus on the one pressed went with it. */}
+          {(canPause || pausedHere) && <button type="button" className={pill} data-testid={pausedHere ? "audio-resume-transfer" : "audio-pause-transfer"}
+            onClick={() => act(pausedHere ? "resume" : "pause")}>{t(pausedHere ? "chat.file.resume" : "chat.file.pause")}</button>}
           {canCancel && <button type="button" className={pill} data-testid="audio-cancel" onClick={() => act("cancel")}>{t("common.cancel")}</button>}
         </div>
       )}
@@ -360,7 +366,7 @@ export function AudioBubble({ file, sender, peerName: named, highlight }: { file
         <p className={`chat-text-media-line m-0 mt-1 px-1 ${problem === "not-yet" ? "text-text-primary/75" : "text-danger-ink"}`} role={problem === "not-yet" ? undefined : "alert"} data-testid="audio-problem">
           {problemText}{" "}
           {(problem === "unsupported" || problem === "too-large" || problem === "no-room" || (!playable && ready)) && (
-            <button type="button" data-testid="audio-download" onClick={save} className="underline text-inherit bg-transparent border-none p-0 cursor-pointer">{t("chat.message.download")}</button>
+            <button type="button" data-testid="audio-download" onClick={save} className="tap-target underline text-inherit bg-transparent border-none p-0 cursor-pointer">{t("chat.message.download")}</button>
           )}
         </p>
       )}

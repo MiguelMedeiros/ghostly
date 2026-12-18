@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BATCH_CAPABILITY_TTL_MS,
   BATCH_MAX_KEYS,
+  BATCH_UNSUPPORTED_STATUSES,
   BREAKER_THRESHOLD,
   BatchCapabilityCache,
   DiscoveryBudgetError,
@@ -110,6 +111,8 @@ describe("relay batch wire helpers", () => {
     expect(isBatchUnsupportedStatus(405)).toBe(true);
     expect(isBatchUnsupportedStatus(501)).toBe(true);
     for (const other of [200, 400, 403, 429, 500, 502, 503]) expect(isBatchUnsupportedStatus(other)).toBe(false);
+    expect(BATCH_UNSUPPORTED_STATUSES).toEqual([404, 405, 501]);
+    for (const status of BATCH_UNSUPPORTED_STATUSES) expect(isBatchUnsupportedStatus(status)).toBe(true);
 
     const cache = new BatchCapabilityCache(10_000);
     expect(cache.get("https://a.test", 1_000)).toBe("unknown");
@@ -502,6 +505,36 @@ describe("RelayTransport batch capability detection & HTTP fallback", () => {
       expect(relay.batchSupport("https://proxy.test"), c.name).toBe("unsupported");
       expect(relay.discovery().relays[0].state, c.name).toBe("ok");
     }
+  });
+
+  it("a relay known to batch that refuses this app's origin on POST /batch is said as such, until a batch is answered", async () => {
+    const ids = Array.from({ length: 2 }, () => createIdentity());
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const packets = new Map(ids.map((id, i) => [id.pubKeyZ32, makePacket(id, BigInt(30 + i))]));
+    let refusing = false;
+    const relay = new RelayTransport({
+      freshReadMs: 0,
+      relays: ["https://self.test"],
+      fetch: batchRelayFetch({
+        packets,
+        onRequest: (r) => {
+          if (r.method === "POST" && refusing) return new Response(JSON.stringify({ error: "Origin not allowed" }), { status: 403 });
+        },
+      }),
+      log: () => {},
+    });
+    await Promise.all(ids.map((id) => relay.resolve(id.pubKeyZ32)));
+    expect(relay.batchSupport("https://self.test")).toBe("supported");
+
+    refusing = true;
+    await Promise.allSettled(ids.map((id) => relay.resolve(id.pubKeyZ32)));
+    expect(relay.discovery().relays[0].refused).toBe("origin");
+
+    // Its origins fixed, past the cooldown the refusal earned it: the next batch answered takes the note away.
+    refusing = false;
+    vi.setSystemTime(Date.now() + 60_000);
+    expect(await Promise.all(ids.map((id) => relay.resolve(id.pubKeyZ32)))).toHaveLength(2);
+    expect(relay.discovery().relays[0].refused).toBeUndefined();
   });
 });
 

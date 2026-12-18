@@ -1,7 +1,7 @@
 import { getBrowserHost, type EngineConnection } from "../host";
 import { STATUS_IDLE_AFTER_MS, type AppFrameEvent } from "@ghostly/core";
-import type { AppRangeAsk, AttachMark, AttentionEvent, EngineApi, EngineMethod, KeptPictures, KeptViews, PostedEvent, PostedState } from "../shared/rpc";
-import type { EngineState, GroupView, LinkView, StoredMessage } from "../shared/types";
+import type { AppRangeAsk, AttachMark, AttentionEvent, EngineApi, EngineMethod, KeptPayments, KeptPictures, KeptViews, PostedEvent, PostedState } from "../shared/rpc";
+import type { EngineState, GroupP2PCallSignalIn, GroupView, LinkView, StoredMessage } from "../shared/types";
 import { applyMessageChanges, type MessageChanges } from "../shared/messageChanges";
 import { identityPicture, nostrPicture, picturesBack } from "../shared/keptPictures";
 import type { ProfileOpenFailure } from "../shared/idb";
@@ -124,7 +124,8 @@ class EngineClient {
   /**
    * What this page last told the peer about itself that the peer keeps only in memory (`sessionWord`): the chat on
    * screen, whether the person is here, a call on. A peer that starts again (the extension's offscreen document,
-   * replaced) knows none of it, and the page says it only when it changes: each connection is told it again.
+   * replaced) knows none of it, and the page says it only when it changes: each connection is told it again. `at` is
+   * the monotonic time it was said (`performance.now()`), so a device clock set back or forward moves no word's age.
    */
   private readonly said = new Map<string, { method: EngineMethod; params: unknown; at: number }>();
   /** Per `said` key, the calls waiting for a connection to send it: the newest word goes with them, not before. */
@@ -144,6 +145,16 @@ class EngineClient {
    * shows is current until one succeeds. Cleared once connected again. State listeners hear of it.
    */
   reconnecting = false;
+  /**
+   * How many times this page lost its peer. The extension's peer starts again under a page that stays (its offscreen
+   * document replaced): what the peer before said is not what this one knows (a long chat's first page, read at its start).
+   */
+  lost = 0;
+  /**
+   * `lost` when the state this page holds came: until the next peer posts its own, `state` is still the one before's,
+   * and what is read from it (a chat renamed meanwhile, a try to connect that failed) is that peer's word, not the new one's.
+   */
+  stateLost = 0;
 
   private connection: EngineConnection | null = null;
   private connecting: Promise<void> | null = null;
@@ -157,8 +168,9 @@ class EngineClient {
   private readonly callListeners = new Set<(linkId: string, signal: string) => void>();
   private readonly callHandledListeners = new Set<(linkId: string) => void>();
   private readonly appListeners = new Set<(linkId: string, event: AppFrameEvent) => void>();
+  private readonly groupCallP2PListeners = new Set<(groupId: string, signal: GroupP2PCallSignalIn) => void>();
   private readonly appRangeListeners = new Set<(linkId: string, range: AppRangeAsk) => void>();
-  private readonly appsCheckedListeners = new Set<() => void>();
+  private readonly appsCheckedListeners = new Set<(stores: boolean) => void>();
   /** The chats whose messages changed since their listeners last heard, and what changed, told together when the tick ends. */
   private readonly changed = new Map<string, { from: StoredMessage[]; rows: Map<string, StoredMessage>; deleted: Set<string> }>();
   private changesTimer: ReturnType<typeof setTimeout> | null = null;
@@ -289,6 +301,12 @@ class EngineClient {
     this.offers.set(linkId, signal);
   }
 
+  /** A member's WebRTC signal for this side's session in a group's call without a call node (WISP 603), its SDP checked. */
+  onGroupP2PCallSignal(listener: (groupId: string, signal: GroupP2PCallSignalIn) => void): () => void {
+    this.groupCallP2PListeners.add(listener);
+    return () => this.groupCallP2PListeners.delete(listener);
+  }
+
   /** A contact's mini-app frame in a 1:1 chat (`apps/1`, WISP 1200 § In a chat). */
   onAppFrame(listener: (linkId: string, event: AppFrameEvent) => void): () => void {
     this.appListeners.add(listener);
@@ -301,8 +319,12 @@ class EngineClient {
     return () => this.appRangeListeners.delete(listener);
   }
 
-  /** An update check of the installed mini-apps ran (the scheduled one too): what is installed, and may run, can have changed. */
-  onAppsChecked(listener: () => void): () => void {
+  /**
+   * An update check of the installed mini-apps ran (the scheduled one too), or one changed: what is installed, and may
+   * run, can have changed. `stores`: the stores may have changed too (read every one again, added, removed); true when
+   * an engine from before it says nothing of them.
+   */
+  onAppsChecked(listener: (stores: boolean) => void): () => void {
     this.appsCheckedListeners.add(listener);
     return () => this.appsCheckedListeners.delete(listener);
   }
@@ -327,7 +349,7 @@ class EngineClient {
     const word = sessionWord(method, params[0]);
     if (word) {
       // The newest word is the one a later connection is told, even when this call never reaches a peer.
-      if (word.kept) this.said.set(word.key, { method, params: params[0], at: Date.now() });
+      if (word.kept) this.said.set(word.key, { method, params: params[0], at: performance.now() });
       else this.said.delete(word.key);
       this.due.set(word.key, (this.due.get(word.key) ?? 0) + 1);
     }
@@ -360,6 +382,7 @@ class EngineClient {
         (message) => this.handle(message),
         () => {
           this.connection = null;
+          this.lost++;
           // The next connection is sent each chat again: what it asked for, it asks again. A group's list here is no
           // longer kept current: read again once connected for the group open now (it asks nothing again), and for any
           // other when it is opened. Not every group opened since the page loaded: each was read whole, in every tab.
@@ -367,7 +390,7 @@ class EngineClient {
           if (open && (this.held.has(open) || this.asked.has(open))) this.reread.add(open);
           this.asked.clear();
           this.held.clear();
-          const lostAt = Date.now();
+          const lostAt: LostAt = { wall: Date.now(), mono: performance.now() };
           const texts: { resolve: (v: unknown) => void; reject: (e: Error) => void; text: SentText }[] = [];
           for (const { resolve, reject, text } of this.pending.values()) {
             if (text) texts.push({ resolve, reject, text });
@@ -412,13 +435,17 @@ class EngineClient {
 
   /**
    * The id of the row a text cut off by the peer going away was kept under, read from the next peer; none when not kept.
-   * `lostAt`: when the peer went, the latest a group text's row can be dated.
+   * `lostAt`: when the peer went, the latest a group text's row can be dated (`rowSpans`).
    */
-  private async keptRow({ linkId, text, from, until }: SentText, lostAt: number): Promise<string | undefined> {
-    const last = until ?? lostAt;
-    const { messages } = await this.call("messagePage", { linkId, after: from - 1, before: last + 1, limit: 100 });
-    const taken = this.answeredRows.get(linkId) ?? [];
-    return messages.find((m) => m.sender === "me" && m.timestamp >= from && m.timestamp <= last && m.text === text && !taken.includes(m.id))?.id;
+  private async keptRow(sent: SentText, lostAt: LostAt): Promise<string | undefined> {
+    const { linkId, text } = sent;
+    for (const [first, last] of rowSpans(sent, lostAt)) {
+      const { messages } = await this.call("messagePage", { linkId, after: first - 1, before: last + 1, limit: 100 });
+      const taken = this.answeredRows.get(linkId) ?? [];
+      const kept = messages.find((m) => m.sender === "me" && m.timestamp >= first && m.timestamp <= last && m.text === text && !taken.includes(m.id));
+      if (kept) return kept.id;
+    }
+    return undefined;
   }
 
   /** A text's send answered with its row (or a lost one found kept): that row is this send's, and no later one's. */
@@ -437,7 +464,8 @@ class EngineClient {
     for (const [key, { method, params, at }] of this.said) {
       if (this.due.has(key)) continue;
       // The peer before went idle by itself 10 minutes after the last "active" (`STATUS_IDLE_AFTER_MS`): so does this one.
-      const said = method === "setPresence" && (params as { presence?: unknown }).presence === "active" && Date.now() - at >= STATUS_IDLE_AFTER_MS
+      // Counted on the monotonic clock, as that peer's own idle timer ran: a clock step is not time away.
+      const said = method === "setPresence" && (params as { presence?: unknown }).presence === "active" && performance.now() - at >= STATUS_IDLE_AFTER_MS
         ? { presence: "idle" } : params;
       connection.send({ kind: "request", id: this.nextId++, method, params: said } as Parameters<EngineConnection["send"]>[0]);
     }
@@ -475,6 +503,7 @@ class EngineClient {
         this.startFailure = null;
         this.deviceGate = null;
         this.state = keptState(message.state, this.state);
+        this.stateLost = this.lost;
         for (const listener of this.stateListeners) listener();
         break;
       case "messages":
@@ -533,6 +562,9 @@ class EngineClient {
         this.offers.delete(message.linkId);
         for (const listener of this.callHandledListeners) listener(message.linkId);
         break;
+      case "group-call-p2p-signal":
+        for (const listener of this.groupCallP2PListeners) listener(message.groupId, message.signal);
+        break;
       case "app-frame":
         for (const listener of this.appListeners) listener(message.linkId, message.event);
         break;
@@ -540,7 +572,7 @@ class EngineClient {
         for (const listener of this.appRangeListeners) listener(message.linkId, message.range);
         break;
       case "apps-checked":
-        for (const listener of this.appsCheckedListeners) listener();
+        for (const listener of this.appsCheckedListeners) listener(message.stores !== false);
         break;
       case "mark": {
         // A chat the peer did not send (the stored chats have it): its list here is not its whole history, which is asked
@@ -610,13 +642,21 @@ function sessionWord(method: string, params: unknown): { key: string; kept: bool
 
 /**
  * A text sent, and the times its row can carry: what finds that row in the chat. A chat's is dated at the page's own time
- * (`sendMessage`'s `timestamp`); a group's at the peer's, after the page asked and before the peer went (no `until`).
+ * (`sendMessage`'s `timestamp`); a group's at the peer's, after the page asked and before the peer went (no `until`;
+ * `sentAt`, the monotonic time of the page's call, measures that span whatever the device clock did: `rowSpans`).
  */
 interface SentText {
   linkId: string;
   text: string;
   from: number;
   until?: number;
+  sentAt?: number;
+}
+
+/** When the peer went: the wall clock (what rows are dated by) and the monotonic one (`performance.now()`). */
+interface LostAt {
+  wall: number;
+  mono: number;
 }
 
 function sentText(params: Parameters<EngineApi["sendMessage"]>[0]): SentText | undefined {
@@ -637,20 +677,51 @@ const GROUP_ROW_SLACK_MS = 2_000;
 /** A group text is saved before its send answers too (`GroupSession.sendText`), and the next peer says it (`resume`). */
 function sentGroupText(params: Parameters<EngineApi["sendGroupMessage"]>[0]): SentText | undefined {
   const { groupId, text } = params ?? {};
-  return typeof groupId === "string" && typeof text === "string" && text.trim() ? { linkId: `group:${groupId}`, text: text.trim(), from: Date.now() - GROUP_ROW_SLACK_MS } : undefined;
+  return typeof groupId === "string" && typeof text === "string" && text.trim()
+    ? { linkId: `group:${groupId}`, text: text.trim(), from: Date.now() - GROUP_ROW_SLACK_MS, sentAt: performance.now() } : undefined;
+}
+
+/**
+ * The spans of wall-clock time a cut-off text's row can be dated in, oldest first. A chat's: its own time. A group's: the
+ * peer's clock between the page's call and the peer going away. The device clock may be stepped in that while (set back
+ * or forward), and the row then carries a time on either side of the step: so each end is counted from the other by
+ * the monotonic time between them. With no step the two spans are the same one; with a step they are read apart, never
+ * the hours between them (an older row in the same words there is not this send's).
+ */
+function rowSpans({ from, until, sentAt }: SentText, lostAt: LostAt): [number, number][] {
+  if (until !== undefined) return [[from, until]];
+  const elapsed = sentAt === undefined ? 0 : Math.max(0, lostAt.mono - sentAt);
+  const before: [number, number] = [from, from + GROUP_ROW_SLACK_MS + elapsed];
+  const after: [number, number] = [lostAt.wall - elapsed - GROUP_ROW_SLACK_MS, lostAt.wall];
+  if (before[1] < after[0] || after[1] < before[0]) return before[0] < after[0] ? [before, after] : [after, before];
+  return [[Math.min(before[0], after[0]), Math.max(before[1], after[1])]];
 }
 
 /** A state the peer sent, whole: what it left out (`PostedState`) is what this page has from the state before. */
 function keptState(posted: PostedState, before: EngineState | null): EngineState {
-  const kept = posted.keptPictures, views = posted.keptViews;
-  const payments = "payments" in posted ? undefined : before?.payments, wallet = "wallet" in posted ? undefined : before?.wallet;
-  if (!payments && !wallet && !kept && !views) return posted as EngineState;
-  const { keptPictures: _, keptViews: __, ...sent } = posted;
+  const kept = posted.keptPictures, views = posted.keptViews, keptPay = posted.keptPayments;
+  const payments = keptPay ? keptPayments(posted.payments ?? {}, before?.payments, keptPay) : "payments" in posted ? undefined : before?.payments;
+  const wallet = "wallet" in posted ? undefined : before?.wallet;
+  const escrows = posted.keptEscrows ? before?.escrows : undefined;
+  if (!payments && !wallet && !kept && !views && !posted.keptEscrows) return posted as EngineState;
+  const { keptPictures: _, keptViews: __, keptPayments: ___, keptEscrows: ____, ...sent } = posted;
   const state = views ? keptViews(sent, before, views) : sent;
   return {
-    ...state, ...(payments ? { payments } : {}), ...(wallet ? { wallet } : {}),
+    ...state, ...(payments ? { payments } : {}), ...(wallet ? { wallet } : {}), ...(escrows ? { escrows } : {}),
     ...(kept && keptPictures(state, before, kept)),
   } as EngineState;
+}
+
+/**
+ * The payments a state left out (`KeptPayments`), from the state before: the ones the page has, in their order, each the
+ * one sent now if it changed and none of those gone, then the new ones sent, in the order sent.
+ */
+function keptPayments(sent: EngineState["payments"], had: EngineState["payments"] | undefined, kept: KeptPayments): EngineState["payments"] {
+  const changed = new Map(Object.entries(sent)), gone = new Set(kept.gone);
+  const entries = Object.entries(had ?? {}).flatMap(([id, view]) => (gone.has(id) ? [] : [[id, changed.get(id) ?? view] as const]));
+  const known = new Set(entries.map(([id]) => id));
+  for (const [id, view] of changed) if (!known.has(id)) entries.push([id, view]);
+  return Object.fromEntries(entries);
 }
 
 /** The chats, group edges and groups a state left out (`KeptViews`), from the state before: each list whole again, in the order the ids give. */

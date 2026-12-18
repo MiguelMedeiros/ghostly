@@ -146,8 +146,8 @@ class GhostlyHostPlugin(private val activity: Activity) : Plugin(activity) {
     private const val MAX_SHARED_BYTES = 256L * 1024 * 1024
     /**
      * The shares' numbers: an older share still copying stops, and is never handed over after a newer one with
-     * something in it. Starts at the clock, so a share's folder is newer than any a previous run left. A share never
-     * handed over (overtaken while it waited) has its copies go.
+     * something in it. Starts at the clock, but what a previous run left is told by `taken`, not by the number: the
+     * clock may have been set back since. A share never handed over (overtaken while it waited) has its copies go.
      */
     private val shareTurns =
       ShareTurns<Handover>(System.currentTimeMillis()) { thread(name = "ghostly-share-clean") { it.folder.deleteRecursively() } }
@@ -181,8 +181,7 @@ class GhostlyHostPlugin(private val activity: Activity) : Plugin(activity) {
   override fun load(webView: WebView) {
     // Copies an earlier run left (a share never read, the app stopped): only shares this run takes are kept.
     if (sharesSwept.compareAndSet(false, true)) {
-      val since = shareTurns.last()
-      thread(name = "ghostly-share-clean") { SharedCopies.stale(sharedRoot(), since).forEach { it.deleteRecursively() } }
+      thread(name = "ghostly-share-clean") { SharedCopies.stale(sharedRoot(), shareTurns::taken).forEach { it.deleteRecursively() } }
     }
     // The latest intent the activity got (MainActivity keeps a new one as its intent): one that came while the plugin
     // was not loaded yet reaches the page too. One already taken is marked handled.
@@ -280,9 +279,11 @@ class GhostlyHostPlugin(private val activity: Activity) : Plugin(activity) {
    * nothing else is still nothing for the turns: its names go with the share it lets go, or alone.
    */
   private fun shared(intent: Intent) {
+    val extras = intent.extras
     @Suppress("DEPRECATION")
-    val text = SharedText.of(intent.extras?.get(Intent.EXTRA_TEXT))
-    val title = intent.getStringExtra(Intent.EXTRA_SUBJECT) ?: intent.getStringExtra(Intent.EXTRA_TITLE) ?: ""
+    val text = SharedText.of(extras?.get(Intent.EXTRA_TEXT))
+    @Suppress("DEPRECATION")
+    val title = SharedText.title(extras?.get(Intent.EXTRA_SUBJECT), extras?.get(Intent.EXTRA_TITLE))
     val authorities = ownAuthorities()
     val all = streamsOf(intent).filter { SharedStream.takes(it.scheme, it.authority, authorities) }
     val streams = all.take(MAX_SHARED_FILES)
@@ -785,18 +786,16 @@ class GhostlyHostPlugin(private val activity: Activity) : Plugin(activity) {
     val connectivity = activity.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     try {
       connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-        private var last: Network? = null
+        private val reports = NetworkReports<Network>()
 
         override fun onAvailable(network: Network) {
-          // The first call names the network there was at start: nothing changed.
-          if (last != null && last != network) changed("available")
-          last = network
+          if (reports.available(network)) changed("available")
         }
 
         override fun onLost(network: Network) = changed("lost")
 
         override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
-          if (last == network) changed("addresses")
+          if (reports.linkProperties(network, properties.linkAddresses.map { it.toString() }.toSet())) changed("addresses")
         }
 
         private fun changed(what: String) = activity.runOnUiThread { received("network", what) }

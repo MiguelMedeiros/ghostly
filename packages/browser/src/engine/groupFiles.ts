@@ -315,8 +315,8 @@ interface Edge {
   wantPaced?: boolean;
   wantTaken: RateWindow;
   /**
-   * Message ids its member asked for while this device served all it serves at once, and when: said in a `group-have`
-   * once a slot frees.
+   * Message ids its member asked for while this device served all it serves at once, and when (`elapsed`): said in a
+   * `group-have` once a slot frees.
    */
   busy: Map<string, number>;
   /** Message ids its member said it does not hold (`gone`): not asked of it again until it says it does, or the edge's session closes or opens. */
@@ -365,6 +365,11 @@ class Wants extends Map<string, Want> {
 
 export class GroupFileDesk {
   private readonly kept = new Map<string, Kept>();
+  /**
+   * The same files by group, in the order they were kept: an edge coming up and a file announced read their own group's.
+   * Walking every group's for them took 4.4 ms an edge at 100,000 files, 3.3 s for the 750 edges of 50 groups at start.
+   */
+  private readonly keptIn = new Map<string, Map<string, Kept>>();
   /** `<group>\n<message id>` → local id. */
   private readonly byMessage = new Map<string, string>();
   /** A file starting or ending changes the room a 1:1 offer waiting shows (`GroupFilesHost.comingChanged`). */
@@ -390,7 +395,7 @@ export class GroupFileDesk {
   private readonly takenPace = new Map<string, RateWindow>();
   /** `<group>\n<message id>` a `group-have` named before its message came → its holders, newest first. */
   private readonly ahead = new Map<string, string[]>();
-  /** A community's ids for its next `group-have`, and when one last went. */
+  /** A community's ids for its next `group-have`, and when one last went (`elapsed`, so a clock step neither holds nor hurries it). */
   private readonly communityHave = new Map<string, { ids: Set<string>; at: number }>();
   /** Bytes served today, and the day (UTC days since the epoch). */
   private served = { day: 0, bytes: 0 };
@@ -478,6 +483,7 @@ export class GroupFileDesk {
     if (!kept) return;
     await this.stop(kept, false).catch(() => {});
     this.kept.delete(kept.id);
+    this.keptIn.get(groupId)?.delete(kept.id);
     this.byMessage.delete(key);
     this.wants.delete(kept.id);
     this.deps.transfers.delete(kept.id);
@@ -654,8 +660,9 @@ export class GroupFileDesk {
 
   /** The group is gone from this device: its files go too. */
   async drop(groupId: string): Promise<void> {
-    for (const kept of [...this.kept.values()].filter(k => k.groupId === groupId)) {
+    for (const kept of [...this.keptIn.get(groupId)?.values() ?? []]) {
       this.kept.delete(kept.id);
+      this.keptIn.get(groupId)?.delete(kept.id);
       this.byMessage.delete(`${groupId}\n${kept.message}`);
       this.wants.delete(kept.id);
       this.deps.transfers.delete(kept.id);
@@ -663,6 +670,7 @@ export class GroupFileDesk {
       await kept.writing?.catch(() => {});
       await this.deps.store.remove(kept.id).catch(() => {});
     }
+    if (!this.keptIn.get(groupId)?.size) this.keptIn.delete(groupId);
     for (const [linkId, edge] of this.edgesById) if (edge.groupId === groupId) { edge.files.detach(); this.edgesById.delete(linkId); }
     for (const key of [...this.ahead.keys()]) if (key.startsWith(`${groupId}\n`)) this.ahead.delete(key);
     this.communityHave.delete(groupId);
@@ -691,7 +699,7 @@ export class GroupFileDesk {
     if (!this.deps.ready(linkId)) return;
     const edge = this.edge(groupId, peer, linkId);
     if (this.deps.settings().serveFiles) {
-      const held = [...this.kept.values()].filter(k => k.groupId === groupId && k.held).map(k => k.message).slice(-GROUP_FILE_LIMITS.haveIds);
+      const held = [...this.keptIn.get(groupId)?.values() ?? []].filter(k => k.held).map(k => k.message).slice(-GROUP_FILE_LIMITS.haveIds);
       if (held.length) this.sendHave(edge, held);
     }
     this.edgeUp(edge);
@@ -759,7 +767,6 @@ export class GroupFileDesk {
 
   /** Wants that waited too long for an offer, or for bytes, go to the next holder; `group-have`s gathered go. */
   tick(): void {
-    const now = this.deps.now();
     for (const [id, want] of this.wants) {
       const kept = this.kept.get(id);
       if (!kept) { this.wants.delete(id); continue; }
@@ -787,6 +794,7 @@ export class GroupFileDesk {
     for (const edge of this.edgesById.values()) {
       if (edge.have.size && this.deps.ready(edge.linkId)) this.sendHave(edge, [...edge.have]);
     }
+    const now = elapsed();
     for (const [groupId, have] of this.communityHave) {
       if (!have.ids.size || now - have.at < GROUP_FILE_LIMITS.communityHaveEveryMs) continue;
       const ids = [...have.ids].slice(-GROUP_FILE_LIMITS.haveIds);
@@ -1101,7 +1109,7 @@ export class GroupFileDesk {
     // All places taken: a member holding none gets the one held longest past `servePlaceMs`, or the slowest, if there is one.
     const full = active.length >= GROUP_FILE_LIMITS.serveAtOnce;
     const room = full && !placed ? this.roomFor() : undefined;
-    if (full && !room) { edge.busy.set(messageId, this.deps.now()); return "busy"; }
+    if (full && !room) { edge.busy.set(messageId, elapsed()); return "busy"; }
     if (placed) return "busy";
     const today = Math.floor(this.deps.now() / 86_400_000);
     if (this.served.day !== today) this.served = { day: today, bytes: 0 };
@@ -1157,7 +1165,7 @@ export class GroupFileDesk {
    */
   private makeRoomForWaiting(): void {
     if (!this.deps.settings().serveFiles) return;
-    const active = this.servingNow(), now = this.deps.now();
+    const active = this.servingNow(), now = elapsed();
     if (active.length < GROUP_FILE_LIMITS.serveAtOnce) return;
     const waits = [...this.edgesById.values()].some(edge => edge.files.live && !active.some(a => a.peer === edge.peer)
       && [...edge.busy.values()].some(at => now - at < GROUP_FILE_LIMITS.wantWaitMs));
@@ -1239,7 +1247,7 @@ export class GroupFileDesk {
     if (!this.deps.settings().serveFiles) return;
     if (this.deps.membership(kept.groupId)?.community) {
       let have = this.communityHave.get(kept.groupId);
-      if (!have) this.communityHave.set(kept.groupId, (have = { ids: new Set(), at: 0 }));
+      if (!have) this.communityHave.set(kept.groupId, (have = { ids: new Set(), at: -Infinity }));
       have.ids.add(kept.message);
       return;
     }
@@ -1488,13 +1496,16 @@ export class GroupFileDesk {
 
   private add(kept: Kept): void {
     this.kept.set(kept.id, kept);
+    let group = this.keptIn.get(kept.groupId);
+    if (!group) this.keptIn.set(kept.groupId, group = new Map());
+    group.set(kept.id, kept);
     this.byMessage.set(`${kept.groupId}\n${kept.message}`, kept.id);
   }
 
   /** Bytes this device fetched by itself from the group and keeps (or is fetching): what `autoBytesPerGroup` bounds. */
   private keptAutomatically(groupId: string): number {
     let sum = 0;
-    for (const kept of this.kept.values()) if (kept.groupId === groupId && kept.auto && !kept.mine) sum += kept.meta.size;
+    for (const kept of this.keptIn.get(groupId)?.values() ?? []) if (kept.auto && !kept.mine) sum += kept.meta.size;
     return sum;
   }
 

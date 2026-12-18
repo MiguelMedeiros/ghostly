@@ -8,6 +8,7 @@ import type { LightningView } from "../engine/paymentAdapters/providers/lightnin
 import type { LightningCardView } from "../engine/paymentAdapters/providers/lightningCards";
 import type { BitcoinView } from "../engine/paymentAdapters/providers/bitcoinService";
 import type { Removal } from "../engine/removals";
+import type { KeptEdit } from "../engine/keptEdits";
 import type { PaymentReview, PaymentTarget, VapidKeys, WakeTarget, WalletNetwork } from "@ghostly/core";
 import type { ProviderDescriptorView } from "../engine/paymentAdapters/providers/types";
 import type { CapsState, DeliveryMode, DhtDeliveryState, DhtDeliveryView, HoldKind, RatchetState } from "@ghostly/core";
@@ -19,7 +20,7 @@ import type { NostrContactCache, NostrContactView, NostrSocialSettings, NostrSoc
 import type { ProofLedger, ProofAdapter } from "@ghostly/core";
 import type { IdentityDisplay, IdentityLedger, IdentityStatus, IdentityTimelineEntry, SharedIdentity, VerifiedIdentity } from "@ghostly/core";
 import type { DataLinkState, LinkStatus, LiveAttempt, ServiceAd, PairingState, NativeTransport, PairedTransport, TransportDescriptors, TransportWait } from "@ghostly/core";
-import type { CommunityState, GroupByeFrame, GroupCommit, GroupRole, GroupState, GroupStatus } from "@ghostly/core";
+import type { CommunityLeaveFrame, CommunityState, GroupByeFrame, GroupCommit, GroupRole, GroupState, GroupStatus } from "@ghostly/core";
 import type { EscrowSummaryView } from "../engine/escrowOps";
 import type {
   CashuOnchainDestinationSource,
@@ -132,8 +133,15 @@ export interface StoredLink {
    * as the engine starts.
    */
   peerSpoke?: true;
+  /**
+   * 1:1 chats without `peerSpoke`: a start looked through the whole history for the contact's row in the joined line's
+   * words and found none, so the next start does not again (`settleJoinLine`).
+   */
+  joinLooked?: 1;
   /** My messages I deleted for everyone, their removal on its way to the contact (`engine/removals.ts`). */
   removals?: Removal[];
+  /** My edits still on their way to the contact whose message I deleted here (`engine/keptEdits.ts`). */
+  keptEdits?: KeptEdit[];
   /** Set once `restoreChat` has backfilled pending state across history older than the boot window. */
   bootIndexed?: 1;
   /** My messages whose edit is still on its way to the contact (`StoredMessage.edit.pending`), by row id. */
@@ -165,6 +173,11 @@ export interface StoredLink {
    * from before it was kept: read from the history once, then kept. An app from before leaves it as it is.
    */
   reactionsLast?: number;
+  /**
+   * The reaction the chat list shows, by its message, who, emoji and time (its line is read from that row): a start
+   * reads only the newest messages, and one to an older message is found here. Absent: none shown, or from before it was kept.
+   */
+  reactionShown?: Pick<ReactionNote, "message" | "by" | "emoji" | "at">;
   /** The contact's reactions to messages not here yet, confirmed to them: kept here until their message lands or their wait ends. */
   reactionsWaiting?: WaitingReaction[];
   /** The chat's pinned message (WISP 400 § Pinned message): the latest pin, either side's; `id` "" once unpinned. */
@@ -268,6 +281,16 @@ export interface StoredGroup {
    * since go on naming what they wrote.
    */
   formerNames?: Record<string, string>;
+  /**
+   * Removed and invited back: the member keys I held here before the one I hold now, oldest first. The history kept
+   * from then has my lines under them, still mine.
+   */
+  myFormerKeys?: string[];
+  /**
+   * A community: let back in under a member key other than the one I held (its link replaced while I was out), when.
+   * The group keeps a reaction of mine from before under the old key, so it is no longer mine to change.
+   */
+  myKeySince?: number;
   /** Removed, then invited again: the removed group as it was, which a Decline puts back (with the history it kept). */
   previous?: StoredGroup;
   /**
@@ -317,6 +340,25 @@ export interface StoredGroup {
   /** The group's pinned message (WISP 400 § Pinned message): the latest pin; `id` "" once unpinned. */
   pin?: StoredPin;
   /**
+   * My highest reaction number in this group, as a 1:1 chat keeps it (`StoredLink.reactionsLast`; the group's
+   * `GroupLight`): the first reaction of a run reads no history for it. Absent on a group from before it was kept: read
+   * from the history once, then kept.
+   */
+  reactionsLast?: number;
+  /**
+   * A private group's: the ids of my rows with an edit (or a deletion for everyone) not said to the group yet, as a 1:1
+   * chat keeps them (`StoredLink.pendingEdits`), in its `GroupLight` row: a run's first edit reads those rows, not the
+   * group's whole history. Absent where it keeps none (from before, past 500, a community): read whole once.
+   */
+  pendingEdits?: string[];
+  /**
+   * A private group: when I joined it under the member key I hold now (`key`), the time of its "You joined" line (0 in
+   * one I created). A change or take-back of a reaction of mine from before that time is refused (`Reactions.mine`):
+   * removed and invited back, the members keep it under my old key. Set when I join; absent on a group from before it
+   * was kept, read from the history once, then kept. One under another key is from before I was invited back: read again.
+   */
+  joinedUnder?: { key: string; at: number };
+  /**
    * When the latest message of another member (`peer`) and the latest one that names me (`mention`) reached this
    * device, where that is later than the message's own time (`cameAt`), plus the row ids that moved the group's marks
    * (`lastId`, `peerId`, `mentionId`) so bounded boot hydration recovers marks >1,024 rows back.
@@ -335,13 +377,15 @@ export interface StoredGroup {
   quotesIndexed?: true;
   /** Set once >500 unresolved incoming replies evicted older entries (`GroupLight`). */
   unresolvedQuotesOverflowed?: true;
+  /** The reaction the chat list shows, as a 1:1 chat keeps it (`StoredLink.reactionShown`, `GroupLight`). */
+  reactionShown?: Pick<ReactionNote, "message" | "by" | "emoji" | "at">;
   /**
    * Where `state.seq` was raised to when `state` was last written whole (`engine/groupRows.ts`), in epoch `e`: the numbers
    * below `n` are this app's to send at, and the group's small row (`GroupLive`) says how far it went. An app from before
    * reads `state` alone and sends from `n` on, above everything said here. A `state.seq` other than `n` is one such an app
-   * wrote since.
+   * wrote since. A community's the same, with `community.seq` under the commit `e` (`community.seqH`).
    */
-  seqReserved?: { e: number; n: number };
+  seqReserved?: { e: number | string; n: number };
   /** A community group (`group-community/1`) I am in: its session state. Mesh groups use `state`. */
   community?: CommunityState;
   /**
@@ -353,13 +397,23 @@ export interface StoredGroup {
 }
 
 /**
- * What a message sent or received changes of a private group's state, in a row of its own (settings store,
- * `groupLiveKey`): written alone at each message, while the group's record (its chain, its secrets) is written only when
- * they change (`engine/groupRows.ts`). `top`: the signature of the last commit of the chain it goes with.
+ * A community's counter (`CommunityState.seq` under the commit `seqH`), in a row of its own (settings store,
+ * `communitySeqKey`): a fleeting frame (a call's presence and signals, a `group-have`) spends a number and changes
+ * nothing else that is kept, so it writes this row alone, not the whole record. At load the record's counter is raised
+ * to it under the same commit (`communitySeqAtLoad`).
+ */
+export type { CommunitySeq } from "@ghostly/core";
+
+/**
+ * What a message sent or received changes of a group's state, in a row of its own (settings store, `groupLiveKey`):
+ * written alone at each message, while the group's record (its chain, its secrets) is written only when they change
+ * (`engine/groupRows.ts`). `top`: the signature of the last commit of the chain it goes with. A community's holds the
+ * frames its messages' rows do not (`CommunityState.store`) too.
  */
 export interface GroupLive {
   top: string;
-  state: Pick<GroupState, "seq" | "seqEpoch" | "seen" | "sent" | "owed" | "alone" | "provisional" | "nicks" | "unsaid">;
+  state: Pick<GroupState, "seq" | "seqEpoch" | "seen" | "sent" | "owed" | "alone" | "provisional" | "nicks" | "unsaid">
+    | Pick<CommunityState, "seq" | "seqH" | "seen" | "nicks" | "store" | "lasting" | "unheard" | "alone" | "unsaid">;
   came?: StoredGroup["came"];
 }
 
@@ -371,7 +425,8 @@ export interface GroupLive {
  * `large`: the members noted in `StoredGroup.large` since the record was written, which the record's are added to.
  * `relayEdits`: the state's (`GroupState.relayEdits`); absent in rows from before it was kept here, whose record holds
  * them. `of`: what the record held of them when the row was written (a hash); a record that holds something else now
- * was written by an app from before since, and counts. Absent in rows from before it.
+ * was written by an app from before since, and counts. Absent in rows from before it. A community's too, for a
+ * reaction, a pin or a quote resolved (its deletions for everyone write its record): always with `of`.
  */
 export interface GroupLight {
   pin?: StoredPin;
@@ -383,8 +438,20 @@ export interface GroupLight {
   unresolvedQuotes?: Record<string, string[]>;
   quotesIndexed?: true;
   unresolvedQuotesOverflowed?: true;
+  reactionShown?: StoredGroup["reactionShown"];
+  reactionsLast?: StoredGroup["reactionsLast"];
+  pendingEdits?: StoredGroup["pendingEdits"];
+  joinedUnder?: StoredGroup["joinedUnder"];
   of?: string;
 }
+
+/**
+ * A community I left whose chain my app still follows (`leftBehind`, WISP 903 § Leaving, "A role that reaches a
+ * leave"), in a row of its own (settings store, `groupLeftKey`): a restart within the follow resumes it, so a role that
+ * crossed my leave still goes on. `community`: its session's state as it follows, `kept` naming the secret of the
+ * epoch I left in among its secrets; `frame`: my leave; `heard`: whose leaves I heard since. Gone once the follow ends.
+ */
+export interface StoredLeftCommunity { id: string; community: CommunityState; frame: CommunityLeaveFrame; since: number; heard: string[]; kept?: string }
 
 export interface GroupMemberView {
   key: string;
@@ -398,6 +465,8 @@ export interface GroupMemberView {
   /** A hub of the group now (listed in its beacon), and what the admin said: pinned as a hub, or never one. */
   hub?: boolean;
   hubRole?: "pin" | "exclude";
+  /** A community's member whose signed leave I hold, which no commit took in yet: gone, though still in the roster. */
+  leaving?: true;
   /** Messages of the current epoch known to be missing from this member. */
   missing: number;
   /** The pairwise edge to this member as the engine sees it: absent for me, and until the edge exists. */
@@ -466,6 +535,10 @@ export interface GroupView {
   statusReason?: string;
   epoch?: number;
   myKey?: string;
+  /** Private groups: removed and invited back, the member keys I held before `myKey` (`StoredGroup.myFormerKeys`). */
+  myFormerKeys?: string[];
+  /** Communities: let back in under a new member key, since when I hold `myKey` (`StoredGroup.myKeySince`). */
+  myKeySince?: number;
   isAdmin: boolean;
   /**
    * Admin work is off for this group on this device (WISP 06 § Forced takeover): no commit is signed and no door duty
@@ -541,6 +614,8 @@ export interface GroupView {
   };
   /** Private groups: the members typing now, in the order they started (WISP 902 · Group Mesh § Typing). Never stored. */
   typing?: GroupTypingView[];
+  /** Private groups: the call without a call node (WISP 603), while someone is in it. Never stored. */
+  p2pCall?: GroupP2PCallView;
   /** Private groups: this side's wake-up tokens, one per member it shared its subscription with (the push worker's table). */
   wakeTokens?: string[];
   /** Private groups: its members were told not to wake this side while the group is muted (`setWakeMuted`). */
@@ -554,6 +629,41 @@ export interface GroupView {
 
 /** A member typing in a group: `kind` when it is not plain typing, and a bot's status line, sanitized as in a 1:1 chat. */
 export interface GroupTypingView { key: string; kind?: Exclude<TypingKind, "typing">; status?: string }
+
+/**
+ * A group's call without a call node (WISP 603): the others in it, as their last presence said (this side is
+ * never among them), and whether it has no room for another (8 with this side, while it is in the call). `here`:
+ * this side is in the call, with that session. One engine can serve several pages (the extension's tabs): a page
+ * whose own session is not `here.sessionId` is not the one in the call.
+ */
+export interface GroupP2PCallView {
+  occupants: { key: string; name?: string; sessionId: string; mic: boolean; camera: boolean; screen: boolean; screenSound?: boolean }[];
+  full: boolean;
+  here?: { sessionId: string };
+}
+
+/** What this side says of itself in a group's call: it came in, it is still there (with what it sends), or it left. */
+export interface GroupP2PCallPresence {
+  action: "join" | "heartbeat" | "leave";
+  sessionId: string;
+  mic: boolean;
+  camera: boolean;
+  screen: boolean;
+  screenSound?: boolean;
+}
+
+/** A WebRTC signal for one member in a group's call: `offer` and `answer` carry an SDP, `restart` carries an SDP or asks for one without it, and `candidates` carry their lines. */
+export interface GroupP2PCallSignal {
+  to: string;
+  fromSessionId: string;
+  toSessionId?: string;
+  signalType: "offer" | "answer" | "restart" | "candidates" | "bye";
+  sdp?: string;
+  candidates?: string[];
+}
+
+/** A signal that came for this side's session in a group's call, from `from`, its SDP and candidates checked. */
+export type GroupP2PCallSignalIn = Omit<GroupP2PCallSignal, "to"> & { from: string };
 
 /** One item held in this device's storage for the contact, or on its way there. */
 export interface HeldEntry {
@@ -577,6 +687,12 @@ export interface HeldEntry {
    * contact moved to another device or restored), it is sealed again there. Absent: plain, or sealed by an older build.
    */
   sid?: string;
+  /**
+   * A pointer that may have landed listed it (its publish failed, but not before every relay: a timeout, a server error),
+   * or an earlier pointer still out led to the manifest that listed it: the contact may have picked it up under this
+   * sequence, so a retry keeps it. Absent: it cannot have gone out.
+   */
+  listed?: true;
 }
 
 /** Everything store-and-forward keeps per chat: the switch, what the contact said, sequences and the outbox. */
@@ -634,7 +750,19 @@ export interface FileTransferView {
   stage?: "preparing" | "waiting" | "asking" | "queued" | "paused" | "verifying";
   /** files/3: the transfer can be paused, resumed and cancelled from here. */
   direction?: "in" | "out";
+  /**
+   * Sent, `queued`: not offered yet, it waits for room in the contact's limit, which only their answers to this side's
+   * other files, or those files' ends, make. Nothing of it moves meanwhile.
+   */
+  unoffered?: true;
   pausedBy?: "me" | "peer";
+  /**
+   * files/3, receiving, unfinished, from a contact blocked here (`setContactBlocked`): `paused`, held where it stands
+   * (the contact is answered nothing, as if this app were closed). It is not asked for, resumed or taken while they stay
+   * blocked (`fileAction` refuses, `BLOCKED_FILE`), and it holds no room among the files still coming. Its part stays:
+   * unblocked, it can be asked for again.
+   */
+  blocked?: true;
   /** Bytes per second lately, while moving. */
   rate?: number;
   /** Receiving, `asking`: bytes this device can still take for files, when it says. */
@@ -817,6 +945,11 @@ export interface StoredPayment {
   lightningPending?: boolean;
   /** Requests we pay: this device paid it over Lightning (the payee's wallet cannot say who paid an invoice). */
   paidHere?: boolean;
+  /**
+   * Requests we pay: when this device last set out to pay it over Lightning (`paidHere`), by its own clock, so a group
+   * says it paid only in the membership it paid in (`authoredNote`). Absent on a record paid before this was kept.
+   */
+  paidHereAt?: number;
   /**
    * Requests we pay: the payee said it is paid (its `pay-res` ok), so its wallet has seen the money and our receipts
    * for it (on-chain, Ark, Bark, Spark, USDT) are not said again when the chat reconnects. Absent: not heard yet, or a
@@ -1278,9 +1411,9 @@ export interface ReactionNote {
   /** The message's id here: an edit of it changes `snippet`. */
   message?: string;
   /**
-   * A group's note: what the message is where its text is only an English fallback, so the chat list (which holds no
-   * group's rows) says it in the reader's language: a voice message's or a video's length (milliseconds), an app card's
-   * name. Absent for any other message, on a 1:1 chat's (the list reads its row), and on notes made before it.
+   * What the message is where its text is only an English fallback, so the chat list says it in the reader's language
+   * where it holds no row of it (a group's, a 1:1 chat's older than its newest page): a voice message's or a video's
+   * length (milliseconds), an app card's name. Absent for any other message, and on notes made before it.
    */
   kind?: ReactionNoteKind;
 }
@@ -1681,6 +1814,8 @@ export interface Settings {
   escrowAutoApproveSats?: number;
   /** Private owner chat (`linkId`, contact key/name, or `group:<id>`) where WISP 406 approval prompts are posted for PLS escrow actions above `escrowAutoApproveSats`. */
   escrowOwnerChat?: string;
+  /** Per-profile opt-in for Protected Payments on Bitcoin Mainnet (Beta). Absent or false restricts Protected Payments to test networks. */
+  escrowMainnetBeta?: boolean;
 }
 
 /** A browser push subscription and the VAPID key pair it was made with. */
@@ -1898,11 +2033,16 @@ export interface ReceivedIdentityView {
   /** A public name/picture looked up on request. */
   display?: IdentityDisplay;
   status: IdentityStatus;
+  /** When its owner made the proof (the binding's own time): its last days count from it, as on the owner's card. */
+  issuedAt?: number;
   verifiedAt: number;
   checkedAt: number;
   expiresAt: number;
   error?: string;
-  /** The provider's checks can go stale and the last one is old enough to repeat. */
+  /**
+   * The app re-checks this proof on its own now (`autoRecheckDue`): its provider's checks can go stale, it reads verified or
+   * unconfirmed, and its last check is a day old (or the provider's interval, when longer). "Check again" works at any time.
+   */
   recheckDue: boolean;
   /** Its public profile, while the proof is verified and current (PUBLIC-PROFILES.md). */
   publicProfile?: PublicProfileView;
@@ -2138,6 +2278,10 @@ export interface CompanionPairParams {
   peerRole?: CompanionPeerRole;
   role?: CompanionPeerRole;
   showSecret?: boolean;
+  /** Take a code whose secret replaces this device set's while other companions are paired (they must pair again). */
+  replaceSecret?: boolean;
+  /** Pair again a device revoked on this one. */
+  readmitRevoked?: boolean;
 }
 
 export interface CompanionSyncResultDevice extends CompanionPeerDeviceView {

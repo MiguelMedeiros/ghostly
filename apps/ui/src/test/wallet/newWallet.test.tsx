@@ -294,13 +294,27 @@ describe("New, in the header", () => {
     await waitFor(() => expect(screen.queryByTestId("new-wallet")).not.toBeInTheDocument());
   });
 
+  it("a failed creation is one alert, its own words: not said twice, and Try again is not read out with it", async () => {
+    const { user, engine } = renderApp(<Wallet />);
+    engine.update({ wallet: walletView({ mints: [mint(REAL_MINT, 10)], balance: 10, offers: offers() }) });
+    engine.on("walletCreate", () => { throw new Error("Could not create the Testnet Cashu wallet: Could not reach testnut.cashu.space. Nothing was saved; try again."); });
+    await user.click(await screen.findByTestId("wallet-add"));
+    await user.click(screen.getByTestId("new-wallet-network-testnet"));
+    await user.click(screen.getByTestId("new-wallet-type-cashu"));
+    await screen.findByTestId("new-wallet-error");
+    const alerts = within(screen.getByTestId("new-wallet")).getAllByRole("alert");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveAttribute("data-testid", "new-wallet-error");
+    expect(alerts[0]).not.toContainElement(screen.getByTestId("new-wallet-retry"));
+  });
+
   it("Spark on Mainnet asks for the person's Breez API key, and makes nothing without one", async () => {
     const { user, engine } = renderApp(<Wallet />);
     engine.update({ wallet: walletView({ mints: [mint(REAL_MINT, 10)], balance: 10, offers: offers() }) });
     engine.on("walletCreate", (params) => made(params.type, params.network));
     await user.click(await screen.findByTestId("wallet-add"));
     await user.click(screen.getByTestId("new-wallet-network-mainnet"));
-    expect(screen.getByTestId("new-wallet-type-spark")).toHaveTextContent("A Spark wallet (Breez) on Bitcoin, with your Breez API key.");
+    expect(screen.getByTestId("new-wallet-type-spark")).toHaveTextContent("A Spark wallet (Breez) on Bitcoin.");
     await user.click(screen.getByTestId("new-wallet-type-spark"));
     expect(engine.callsTo("walletCreate")).toEqual([]);
     expect(screen.getByTestId("new-wallet-step")).toHaveTextContent("Mainnet Spark");

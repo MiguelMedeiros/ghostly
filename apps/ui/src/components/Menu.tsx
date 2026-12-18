@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { useOutsideDismiss, useTabTrap } from "../hooks/useDismiss";
+import { tabbables, useOutsideDismiss, useTabTrap } from "../hooks/useDismiss";
 import { safeAreaInsets } from "../hooks/useFloatingBox";
 import { useIsMobile } from "../hooks/useIsMobile";
 import type { MenuPoint } from "../lib/contextMenu";
@@ -31,7 +31,8 @@ const openMenus = new Set<{ menu: RefObject<HTMLElement | null>; close: () => vo
  * A dropdown of actions. Every row is one line in every language: the menu is as wide as its longest row
  * (between a floor and the window), and only a row wider than that is cut, with the full text on hover.
  * On a wide screen it drops from its opener and moves over, or up, to stay in the window; on a phone it is a
- * sheet from the bottom with full-width rows, where a row's hint wraps. Outside clicks and Escape close it; the arrow keys, Home and End
+ * sheet from the bottom with full-width rows, where a row's hint wraps. A wide touch screen's rows (a phone on its side,
+ * a tablet) are a thumb's 44 px tall (`md:pointer-coarse`; a phone's sheet keeps its 48). Outside clicks and Escape close it; the arrow keys, Home and End
  * move between the rows that can be used.
  */
 export function Menu(props: MenuProps) {
@@ -123,20 +124,33 @@ function OpenMenu({ open, onClose, anchorRef, testId, id, align: edge = "end", p
     const fit = () => {
       const menu = ref.current, anchor = anchorRef.current;
       if (!menu || !anchor) return;
-      const box = bounds(anchor, within);
+      // In use with the keyboard up, a menu with a field of its own (the reaction picker's search on a phone on its side)
+      // has the room left above the keyboard, not the `within` ancestor's. The message list is a few px tall then, and the picker was a
+      // sliver in it, its field and what it found out of view.
+      const typing = !!portal && typingIn(menu);
+      const box = bounds(anchor, typing ? undefined : within);
       // Measured at its own height, without a cap from an earlier fit. Uncapped it has nothing to scroll, so a menu
       // scrolled to its last rows went back to its top: its scroll is put back with the cap.
       const cap = menu.style.maxHeight, scrolled = menu.scrollTop;
       menu.style.maxHeight = "";
       if (portal) {
+        // Without the reaction picker's own cap from an earlier fit too (`--menu-room`, index.css): measured at the
+        // earlier room, a picker in use could find that it fits beside an opener just out of view, and was drawn there
+        // at its full height, its field above the screen and its end under the keyboard.
+        const kept = menu.style.getPropertyValue("--menu-room");
+        menu.style.removeProperty("--menu-room");
         const rect = menu.getBoundingClientRect(), opener = opening(anchor);
+        if (kept) menu.style.setProperty("--menu-room", kept);
         menu.style.maxHeight = cap;
         menu.scrollTop = scrolled;
         const { up, room } = side(opener, rect.height, box);
         const height = room ?? rect.height;
         // Lined up with the opener's start or end edge (the end is the left one in a right-to-left page), kept in the bounds.
         const left = (align === "start") === (getComputedStyle(anchor).direction !== "rtl") ? opener.left : opener.right - rect.width;
-        const next = { left: Math.max(box.left + MARGIN, Math.min(left, box.right - MARGIN - rect.width)), top: up ? opener.top - GAP - height : opener.bottom + GAP, room };
+        const x = Math.max(box.left + MARGIN, Math.min(left, box.right - MARGIN - rect.width));
+        // Too tall for either side of its opener while typing: over it, as tall as all the room above the keyboard.
+        const next = typing && room !== undefined ? { left: x, top: box.top + MARGIN, room: Math.max(0, box.bottom - box.top - 2 * MARGIN) }
+          : { left: x, top: up ? opener.top - GAP - height : opener.bottom + GAP, room };
         setFixed(was => was?.left === next.left && was.top === next.top && was.room === next.room ? was : next);
         return;
       }
@@ -162,11 +176,17 @@ function OpenMenu({ open, onClose, anchorRef, testId, id, align: edge = "end", p
     window.addEventListener("resize", fit);
     window.visualViewport?.addEventListener("resize", keyboardMoved);
     if (portal) window.addEventListener("scroll", pageScrolled, true);
+    // The focus coming into it or leaving it with the keyboard up: over the opener, or back beside it.
+    const menu = ref.current;
+    menu?.addEventListener("focusin", keyboardMoved);
+    menu?.addEventListener("focusout", keyboardMoved);
     return () => {
       cancelAnimationFrame(frame);
       window.removeEventListener("resize", fit);
       window.visualViewport?.removeEventListener("resize", keyboardMoved);
       window.removeEventListener("scroll", pageScrolled, true);
+      menu?.removeEventListener("focusin", keyboardMoved);
+      menu?.removeEventListener("focusout", keyboardMoved);
     };
   }, [open, phone, anchorRef, prefer, portal, align, within, at]);
 
@@ -216,10 +236,13 @@ function OpenMenu({ open, onClose, anchorRef, testId, id, align: edge = "end", p
     const rows = usable(ref.current);
     // Hung on the page's body, a portal's popover comes last in the Tab order: Tab past its last row went to the top of
     // the page, behind whatever layer it opened from (a whole-window call), the menu still open. It takes the place a
-    // menu beside its button has: Tab goes on from the button, Shift+Tab goes back to it, and the menu closes.
-    if (portal && !phone && (e.key === "Tab" || e.code === "Tab") && rows.length) {
+    // menu beside its button has: Tab goes on from the button, Shift+Tab goes back to it, and the menu closes. Its own
+    // stops, not only its rows: a group call's volume menu is a slider alone, and Shift+Tab from it went to Leave call.
+    const tab = portal && !phone && (e.key === "Tab" || e.code === "Tab");
+    const stops = tab && ref.current ? tabbables(ref.current) : [];
+    if (tab && stops.length) {
       const opener = openedFrom.current;
-      const leaving = e.shiftKey ? document.activeElement === rows[0] : document.activeElement === rows[rows.length - 1];
+      const leaving = e.shiftKey ? document.activeElement === stops[0] : document.activeElement === stops[stops.length - 1];
       if (!leaving || !(opener instanceof HTMLElement) || opener === document.body || !opener.isConnected) return;
       opener.focus({ preventScroll: true });
       if (e.shiftKey) e.preventDefault();
@@ -237,7 +260,7 @@ function OpenMenu({ open, onClose, anchorRef, testId, id, align: edge = "end", p
   if (phone) return createPortal(<>
     <div aria-hidden="true" data-testid="menu-backdrop" className={`fixed inset-0 ${stack} bg-black/40 animate-fade-in`} />
     <div ref={ref} id={id} data-testid={testId} data-menu="sheet" role={label ? "group" : undefined} aria-label={label} aria-describedby={describedBy} onKeyDown={keys}
-      className={`menu-sheet fixed inset-x-0 bottom-0 ${stack} max-h-[80vh] overflow-y-auto rounded-t-2xl border-t border-border bg-surface-alt px-1 pt-2 pb-safe shadow-2xl animate-fade-in ${className}`}>
+      className={`menu-sheet fixed inset-x-0 bottom-0 ${stack} max-h-[80vh] overflow-y-auto rounded-t-2xl border-t border-border bg-surface-alt pl-[max(0.25rem,env(safe-area-inset-left))] pr-[max(0.25rem,env(safe-area-inset-right))] pt-2 pb-safe shadow-2xl animate-fade-in ${className}`}>
       <div aria-hidden="true" className="mx-auto mb-2 h-1 w-9 rounded-full bg-border-bright" />
       <InSheet.Provider value>{children}</InSheet.Provider>
     </div>
@@ -245,7 +268,7 @@ function OpenMenu({ open, onClose, anchorRef, testId, id, align: edge = "end", p
 
   if (portal) return createPortal(
     <div ref={ref} id={id} data-testid={testId} data-menu="popover" role={label ? "group" : undefined} aria-label={label} aria-describedby={describedBy} onKeyDown={keys}
-      style={{ left: fixed?.left ?? 0, top: fixed?.top ?? 0, maxHeight: fixed?.room }}
+      style={{ left: fixed?.left ?? 0, top: fixed?.top ?? 0, maxHeight: fixed?.room, "--menu-room": fixed?.room === undefined ? undefined : `${fixed.room}px` } as CSSProperties}
       className={`fixed ${stack} w-max min-w-44 max-w-[min(20rem,calc(100vw-1rem))] ${fixed?.room === undefined ? "" : "overflow-y-auto overscroll-contain"} rounded-lg border border-border bg-surface-alt py-1 shadow-lg animate-fade-in ${className}`}>
       {children}
     </div>, host ?? document.body);
@@ -263,6 +286,12 @@ type Rect = { left: number; right: number; top: number; bottom: number };
 
 /** Whether an on-screen keyboard is up (hooks/useViewportHeight.ts). */
 const keyboardUp = () => document.documentElement.dataset.keyboard === "true";
+
+/**
+ * Whether a menu with a field of its own (the reaction picker's search) has the focus with the keyboard up: in the
+ * field, or on what it found, a tap there keeping the place it was tapped in (`.menu-sheet:has(input):focus-within`).
+ */
+const typingIn = (menu: HTMLElement) => keyboardUp() && menu.contains(document.activeElement) && !!menu.querySelector(TYPED);
 
 /**
  * The window's safe area, or the part of it the opener's `within` ancestor covers. On a phone on its side the notch's
@@ -333,7 +362,7 @@ export function MenuItem({ icon, children, hint, onClick, danger, disabled, busy
     <button type="button" data-testid={testId} data-menu-item onClick={() => { if (!busy) onClick(); }} disabled={disabled} title={title} {...data} {...working(!!busy)}
       {...(checked === undefined ? {} : { role: radio ? "radio" : "checkbox", "aria-checked": checked })}
       onPointerEnter={e => fitTitle(e.currentTarget)} onFocus={e => fitTitle(e.currentTarget)}
-      className={`flex w-full min-w-0 items-center whitespace-nowrap px-3 py-2 text-start text-sm transition-colors enabled:hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:outline-none disabled:cursor-not-allowed data-[loading]:cursor-progress data-[loading]:opacity-80 max-md:min-h-12 max-md:rounded-lg ${hint ? "gap-3" : "gap-2"} ${danger ? "text-danger-ink" : hint ? "text-text-primary" : "text-text-secondary hover:text-text-primary"} ${className}`}>
+      className={`flex w-full min-w-0 items-center whitespace-nowrap px-3 py-2 text-start text-sm transition-colors enabled:hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed data-[loading]:cursor-progress data-[loading]:opacity-80 max-md:min-h-12 max-md:rounded-lg md:pointer-coarse:min-h-11 ${hint ? "gap-3" : "gap-2"} ${danger ? "text-danger-ink" : hint ? "text-text-primary" : "text-text-secondary hover:text-text-primary"} ${className}`}>
       {icon && <span aria-hidden="true" data-menu-icon className={`flex shrink-0 ${hint ? "text-accent" : ""}`}>{icon}</span>}
       {hint
         ? <span className="min-w-0"><span data-menu-text className="block truncate">{children}</span><span data-menu-text className={`block ${sheet ? "whitespace-normal break-words" : "truncate"} text-xs text-text-muted`}>{hint}</span></span>

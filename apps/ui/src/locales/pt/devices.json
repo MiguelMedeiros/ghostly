@@ -24,6 +24,16 @@
     "cliHint": "Execute no host do seu companion CLI para registrar este dispositivo",
     "codeLabel": "Código de pareamento ou chave do companion",
     "codePlaceholder": "ghostly-companion:v1:... ou chave do dispositivo",
+    "confirmPairBody": "Ele vai receber as últimas mensagens de cada chat e grupo, toda mensagem nova e seus contatos, e pode alterá-los. Pareie só um dispositivo seu.",
+    "confirmPairNamed": "Parear este companion:",
+    "confirmPairSubmit": "Parear",
+    "confirmPairUnnamed": "Parear este companion?",
+    "confirmReplaceSecret": "Este código substitui seu segredo compartilhado",
+    "confirmReplaceSecretNext": "Seus outros companions param de sincronizar até você pareá-los de novo. Continue só se o código vier de um dispositivo seu.",
+    "confirmReplaceSecretSubmit": "Substituir e parear",
+    "confirmRevoked": "Você revogou este dispositivo",
+    "confirmRevokedNext": "Pareie de novo só se ele ainda for seu.",
+    "confirmRevokedSubmit": "Parear de novo",
     "connected": "Conectado",
     "copyCodeFailed": "Não foi possível copiar. Selecione o código acima e copie.",
     "hideCode": "Ocultar código",
@@ -35,14 +45,14 @@
     "offline": "Offline",
     "pairButton": "Parear companion",
     "pairSubmit": "Salvar companion",
-    "peerStats": "{{pending}} pendentes · {{scopes}} escopos",
+    "peerStats": "Mudanças a enviar: {{pending}} · Sincronizados: {{scopes}}",
     "rePairNotice": "Segredo rotacionado. Compartilhe o novo código com: {{devices}}",
     "revokeButton": "Revogar",
     "revokeConfirm": "Confirmar revogação",
     "secretLabel": "Segredo compartilhado (para chave avulsa)",
     "secretPlaceholder": "Opcional com código de pareamento",
     "showCode": "Mostrar código",
-    "summary": "{{scopes}} escopos sincronizados · {{buffered}} deltas em fila",
+    "summary": "Sincronizados (conversas, grupos, contatos): {{scopes}} · Mudanças guardadas: {{buffered}}",
     "syncDone": "Sincronização com o companion concluída.",
     "syncNow": "Sincronizar agora",
     "syncing": "Sincronizando…",
@@ -292,8 +302,7 @@
     "home": {
       "bark": "Uma saída ou um envio ainda em aberto lá não pode ser concluído aqui.",
       "fedimint": "Aqui ela é recuperada da federação; essa recuperação ainda não foi testada.",
-      "line": "{{wallet}} fica em {{device}}. Depois da remoção, ela abre aqui.",
-      "usdt": "O envio fica desativado aqui até você confirmar a última transação dela na blockchain."
+      "line": "{{wallet}} fica em {{device}}. Depois da remoção, ela abre aqui."
     },
     "later": "{{size}} de arquivos grandes ainda estão só em {{device}}.",
     "laterNext": "Eles vêm quando os dois dispositivos estão ligados. Se você remover antes, eles se perdem.",
@@ -397,8 +406,7 @@
       "home": {
         "bark": "Uma saída ou um envio ainda em aberto aqui não pode ser concluído sem isso.",
         "fedimint": "Seus outros dispositivos a recuperam da federação; essa recuperação ainda não foi testada.",
-        "line": "{{wallet}} fica neste dispositivo. O que ela guarda aqui não está nos seus outros dispositivos.",
-        "usdt": "Seus outros dispositivos não podem enviar dela até você confirmar a última transação dela na blockchain."
+        "line": "{{wallet}} fica neste dispositivo. O que ela guarda aqui não está nos seus outros dispositivos."
       },
       "removing": "Removendo…",
       "title": "Remover {{name}} deste dispositivo?"
@@ -424,6 +432,7 @@
   },
   "takeover": {
     "checking": "Verificando qual dispositivo está ativo · cerca de 30 segundos",
+    "closed": "Outra coisa fechou seu conjunto de dispositivos.",
     "confirm": "Digite {{device}} para confirmar",
     "fail": {
       "changed": "A senha de bloqueio mudou depois que este dispositivo teve o perfil",

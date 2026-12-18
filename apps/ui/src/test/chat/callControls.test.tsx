@@ -6,6 +6,7 @@ import { CallOverlay } from "../../components/CallOverlay";
 import { IncomingCallNotification } from "../../components/IncomingCallNotification";
 import { FakeMediaStream, FakeTrack } from "../../../../../packages/react/test/fakes";
 import { renderApp } from "../render";
+import { windowIs } from "../viewport";
 
 // covers: calls.screen-share, calls.audio, calls.video, calls.mini-window, calls.end-and-answer, calls.reconnect
 
@@ -222,9 +223,7 @@ describe("sharing the screen from inside a call", () => {
   // agents#1630: a phone's camera held upright gives a 3:4 picture, 160 px high from 64 px down: the notice at a fixed
   // 10.5rem landed 48 px into it.
   it("on a phone, sits below your own picture whatever its shape: a camera held sideways or upright", () => {
-    const width = window.innerWidth;
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: 375 });
-    onTestFinished(() => { Object.defineProperty(window, "innerWidth", { configurable: true, value: width }); });
+    windowIs(true);
     overlay({ remoteHasVideo: true, remoteIsScreenSharing: true, isVideoOff: false, localStream: new FakeMediaStream([new FakeTrack("video")]) as unknown as MediaStream });
     const notice = screen.getByTestId("call-sharing");
     const video = screen.getByTestId("call-self-view").querySelector("video")!;
@@ -251,10 +250,37 @@ describe("sharing the screen from inside a call", () => {
     const { user, onToggleScreenShare } = overlay({ canShareScreen: false, screenShareUnavailable: "Your contact's app cannot show a screen in this call" });
     const share = screen.getByTestId("share-screen");
 
-    expect(share).toBeDisabled();
+    expect(share).toHaveAttribute("aria-disabled", "true");
     expect(share).toHaveAttribute("title", "Your contact's app cannot show a screen in this call");
     await user.click(share);
     expect(onToggleScreenShare).not.toHaveBeenCalled();
+  });
+
+  // `disabled` took it out of Tab's round and its reason was a title, shown only on hover: a keyboard, a screen reader
+  // and a touch screen never learnt why (Linux's "not available yet"), and a click said nothing. As the chat header's
+  // call buttons: reached, named with the reason, and a press says it on screen.
+  it("off, is still reached by Tab, describes why, and says it when pressed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const { user, onToggleScreenShare } = overlay({ canShareScreen: false, screenShareUnavailable: "Screen sharing is not available on Linux yet" });
+    const share = screen.getByTestId("share-screen");
+
+    expect(share).not.toBeDisabled();
+    expect(share).toHaveAccessibleName("Share screen");
+    expect(share).toHaveAccessibleDescription("Screen sharing is not available on Linux yet");
+    while (document.activeElement !== share && document.activeElement !== screen.getByTestId("call-hang-up")) await user.tab();
+    expect(share).toHaveFocus();
+
+    expect(screen.queryByTestId("share-screen-off")).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(onToggleScreenShare).not.toHaveBeenCalled();
+    expect(screen.getByTestId("share-screen-off")).toHaveTextContent("Screen sharing is not available on Linux yet");
+    expect(screen.getByTestId("share-screen-off")).toHaveAttribute("role", "alert");
+    // The focus stays on the button pressed.
+    expect(share).toHaveFocus();
+    // It goes once read.
+    await act(async () => { vi.advanceTimersByTime(10_000); });
+    expect(screen.queryByTestId("share-screen-off")).toBeNull();
   });
 
   it("is not there at all where no screen can be captured (phones)", () => {

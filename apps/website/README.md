@@ -29,7 +29,7 @@ After `npm run build`, restart a running dev server: reader routes are static
 | `components/home/` | Homepage: the hero and four story chapters in two acts (invite, DHT; agree, alive), the app screenshots, your space with the wallet deck, the open layer stack and the finale with its download panel. |
 | `components/story/` | The film's machinery. `Act` pins one full-bleed backdrop behind its chapters and keeps one Boo and one Casper in it; `SceneFrame` is a chapter (full-bleed stage, floating copy panel, step mapping); `poses.ts` is the blocking table (actors, camera, focal point per chapter, landscape and portrait); `Statement` is the sentence between the acts. |
 | `components/dev/` | `/developers`: protocol loop, composition board, negotiation demo, path, availability table. |
-| `components/apps/`, `lib/store*.ts`, `lib/appsGate.ts` | The Ghostly Store's pages (`/apps`, `/apps/<name>.<publisher prefix>`), shown only once the released Ghostly is 1.2 or later (`lib/appsGate.ts`; the nav, footer, sitemap and privacy lines follow the same gate). `scripts/sync-store.mjs` (part of `sync:references`) reads the signed index and its bundles when the site is built, or the test store in `e2e/fixtures/store` with `GHOSTLY_STORE_FIXTURE=1` (a test build, whose gate reads `VERSION` and never GitHub); `GHOSTLY_STORE_REQUIRED=1` fails the build when the store cannot be read; `lib/storeRead.ts` checks them with core's own readers, copied into `lib/store-core` by `npm run sync:store-core` (CI runs it with `--check`). |
+| `components/apps/`, `lib/store*.ts`, `lib/appsGate.ts` | The Ghostly Store's pages (`/apps`, `/apps/<name>.<publisher prefix>`), shown only once the released Ghostly is 1.2 or later (`lib/appsGate.ts`; the nav, footer, sitemap and privacy lines follow the same gate). `scripts/sync-store.mjs` (part of `sync:references`) reads the signed index and its bundles when the site is built, or the test store in `e2e/fixtures/store` with `GHOSTLY_STORE_FIXTURE=1` (a test build, whose gate reads `VERSION` and never GitHub); `GHOSTLY_STORE_REQUIRED=1` fails the build when the store cannot be read (the Dockerfile sets it; `--build-arg GHOSTLY_STORE_REQUIRED=0` lifts it), and each read is tried three times; `lib/storeRead.ts` checks them with core's own readers, copied into `lib/store-core` by `npm run sync:store-core` (CI runs it with `--check`). |
 | `components/catalog/`, `components/reader/`, `components/roadmap/` | WISPs page (layers of what works today, the six-word glossary at `#glossary`, linked from the reader), WISP reader, roadmap (lists the drafts written ahead of the app). |
 | `components/ghost/Ghost.tsx` | Boo and Casper. `components/site/GhostPet.tsx` is the original pointer ghost, kept as it was. |
 | `content/*.ts` | The site's own copy, one object per page. No WISP content: see "WISP content has one source". |
@@ -114,6 +114,26 @@ Run `npm run sync:references` once after a checkout before `npm run lint`, `npx 
 
 A pull request that changes any of these inputs runs the Website jobs in CI
 (`WEBSITE_INPUTS` in `tools/scripts/ci-changes.mjs` at the repository root); one that does not skips them.
+
+## robots.txt
+
+The served `https://ghostly.tools/robots.txt` has two parts, and the policy is meant:
+
+- **From the edge** (Cloudflare's managed robots.txt, set in the dashboard, not in this repository): its comments,
+  a `Content-Signal: search=yes,ai-train=no,use=reference` for every crawler, and `Disallow: /` for the AI crawlers
+  on Cloudflare's list (ClaudeBot, GPTBot, Google-Extended, Applebot-Extended, ...). Cloudflare changes that list,
+  so the repository does not copy it. app.ghostly.tools gets the same block in front of whatever the app's host
+  answers; the web app ships no robots.txt of its own.
+- **From the app** (`app/robots.ts`), last: every crawler allowed, a crawl delay for AhrefsBot and SemrushBot, and the
+  sitemap.
+
+`/llms.txt`, `/llms-full.txt` and `/agents/faq` are written for AI readers that a person sends to the site; publishing
+them gives no permission to train on them, and the edge's rules cover them like every other page.
+
+`npm run robots:edge` (`scripts/robots-edge.mjs`) fetches the live file, checks that it ends with exactly what
+`app/robots.ts` generates, and lists what the edge adds; it fails when the app's part is missing or changed. It
+takes a saved file or another URL of the site too: `npm run robots:edge -- robots.txt`.
+`scripts/robots-edge.test.mjs` (in `npm test`) checks the split, and the app's text, offline.
 
 ## WISP content has one source
 

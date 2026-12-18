@@ -1,17 +1,19 @@
 import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { appCardUrl, appRef, isAppRef, isAppUrl, type AppPermission } from "@ghostly/core";
-import { list, node, str, type ApiContext, type Method } from "./apiKit";
+import { list, node, state, str, type ApiContext, type Method } from "./apiKit";
 import { isAppFetchUrl } from "@ghostly/browser/engine/appFetch";
-import { checkedBundle } from "./apps";
+import { forgetServedApp } from "./appEvents";
+import { checkedBundle, revokedDetails, revokedIn } from "./apps";
 import { CliError, shownValue } from "./errors";
 
 /*
  * `app serve` (WISP 1200 § A bot on the other side): the apps this profile speaks for, in chats, as a bot. No app runs
  * here: a program of the bot's own speaks the app's messages. An app is served from its signed bundle, checked as a
- * client checks one, and each permission its manifest asks is answered on the command line, never by itself. The list
- * is kept in the profile folder (`apps.json`); the engine offers apps/1 to contacts only while it holds an app, which
- * it reads when it starts.
+ * client checks one, and of the permissions its manifest asks, `chat` and `name` are answered on the command line,
+ * never by themselves (`internet` and `files` are never granted here; an app that asks one is served without it). The
+ * list is kept in the profile folder (`apps.json`); the engine offers apps/1 to contacts only while it holds an app,
+ * which it reads when it starts.
  */
 
 /** The permissions a bot can be granted: `internet` and `files` are a page's, and no page runs here. */
@@ -29,6 +31,50 @@ export interface ServedApp {
   permissions: AppPermission[];
   granted: AppPermission[];
   servedAt: number;
+  /**
+   * The `ghostly-revoke.json` files `app serve` read for this version (beside the bundle file, or beside the URL and
+   * its sources, no query): read again by `app served` and `app open`, as a publisher may revoke a served version.
+   * Missing on an app served before they were kept.
+   */
+  revocations?: string[];
+}
+
+/**
+ * A served app with its publisher's revocation of it since it was served, when there is one, or why that could not be
+ * read (`revocationUnknown`).
+ */
+export type ServedAppNow = ServedApp & ({ revoked?: never; revocationUnknown?: string } | { revoked: true; revokedIn: string; reason?: string });
+
+/**
+ * How long `app served` and `app open` wait for the `ghostly-revoke.json` files together: a host that never answers
+ * holds a listing or a card this long, not `app serve`'s 60 s.
+ */
+export const REVOCATIONS_REREAD_MS = 10_000;
+
+/**
+ * The publisher's revocation of a served version since it was served, read where `app serve` read it; null when there
+ * is none. A list that does not answer, cannot be read or is not a valid list throws, as it stops `app serve`.
+ */
+const revokedSince = (app: ServedApp) => (app.revocations?.length ? revokedIn(app, app.revocations, REVOCATIONS_REREAD_MS) : Promise.resolve(null));
+
+/** A served app as `app served` lists it: marked when its publisher revoked it since, or when that could not be read. */
+export async function servedNow(app: ServedApp): Promise<ServedAppNow> {
+  let revoked: Awaited<ReturnType<typeof revokedSince>>;
+  try {
+    revoked = await revokedSince(app);
+  } catch (error) {
+    return { ...app, revocationUnknown: error instanceof Error ? error.message : String(error) };
+  }
+  return revoked ? { ...app, revoked: true, revokedIn: revoked.file, ...(revoked.reason !== undefined && { reason: revoked.reason }) } : app;
+}
+
+/**
+ * Refuses a served version its publisher revoked: no client would run what it is offered. A list that could not be
+ * read stops it too, with that read's error, as it stops `app serve`: the version may be revoked there.
+ */
+export async function refuseRevoked(app: ServedApp): Promise<void> {
+  const revoked = await revokedSince(app);
+  if (revoked) throw new CliError("refused", `${app.title} ${app.version} is revoked by its publisher (in ${revoked.file}): app unserve it, or serve a newer version`, revokedDetails(revoked));
 }
 
 const servedFile = (dir: string) => join(dir, "apps.json");
@@ -74,10 +120,13 @@ export function servedApp(apps: readonly ServedApp[], ref: string): ServedApp {
 const readable = (url: string | undefined): url is string => isAppFetchUrl(url) && appCardUrl(url) !== undefined;
 
 /**
- * Whether this engine offers apps/1 now: it read the list when it started, so the first app served waits for a restart,
- * and so does the end of the offer once the last one is unserved.
+ * Whether this profile offers apps/1 now. A daemon read the list when it started, so the first app served waits for a
+ * restart, and so does the end of the offer once the last one is unserved. A one-shot runs only while the profile has
+ * no daemon (a command goes through the daemon whenever one answers) and offers nothing once it exits: apps/1 is not
+ * offered, and there is no daemon to restart (the next one to start reads the list).
  */
-const offered = (ctx: ApiContext, apps: ServedApp[]) => ({ offered: ctx.runtime.apps, ...(apps.length > 0 !== ctx.runtime.apps && { restart: true }) });
+const offered = (ctx: ApiContext, apps: ServedApp[]) =>
+  ctx.mode === "one-shot" ? { offered: false } : { offered: ctx.runtime.apps, ...(apps.length > 0 !== ctx.runtime.apps && { restart: true }) };
 
 export const APP_SERVE_METHODS: Record<string, Method> = {
   async "app.serve"(ctx, params) {
@@ -93,7 +142,7 @@ export const APP_SERVE_METHODS: Record<string, Method> = {
     // A contact's app installs a card's app only from the hosts it reads from (isAppFetchUrl), and a card's link has no
     // space or control character (appCardUrl): any other link went on the card, or off it without a word.
     if (given !== undefined && !readable(given)) throw new CliError("bad_request", "url is where a contact's app reads the bundle: raw.githubusercontent.com, or cdn.jsdelivr.net at a full commit, with no port and no space");
-    const { bundle, url } = await checkedBundle(source);
+    const { bundle, url, revocations } = await checkedBundle(source);
     const m = bundle.manifest;
     if (!m.permissions.includes("chat")) throw new CliError("refused", `${m.title} does not ask for chat: it talks to no contact, so a bot has nothing to speak for it`);
     const extra = grant.filter((p) => !m.permissions.includes(p as AppPermission));
@@ -107,7 +156,7 @@ export const APP_SERVE_METHODS: Record<string, Method> = {
     const cardUrl = appCardUrl(given ?? [url, ...(m.sources ?? [])].find(readable));
     const app: ServedApp = {
       ref, title: m.title, version: m.version, sequence: m.sequence, digest: bundle.digest, ...(cardUrl !== undefined && { url: cardUrl }),
-      permissions: m.permissions, granted: m.permissions.filter((p) => grant.includes(p)), servedAt: Date.now(),
+      permissions: m.permissions, granted: m.permissions.filter((p) => grant.includes(p)), servedAt: Date.now(), revocations,
     };
     const apps = servedApps(ctx.runtime.paths.dir);
     const held = apps.find((a) => a.ref === ref);
@@ -117,12 +166,21 @@ export const APP_SERVE_METHODS: Record<string, Method> = {
     if (held && app.sequence === held.sequence && app.digest !== held.digest) throw new CliError("refused", `Another ${m.title} with sequence ${app.sequence} is served (two different versions ${app.sequence} exist); app unserve it first to take this one`);
     const next = [...apps.filter((a) => a.ref !== ref), app].sort((a, b) => (a.ref < b.ref ? -1 : 1));
     writeServed(ctx.runtime.paths.dir, next);
+    // An app already open in a chat says `open` again on an update (WISP 1200 § In a chat), so the contact's side
+    // learns the new version now and every reconnect re-announces it.
+    if (ctx.mode === "daemon" && ctx.runtime.apps && held && held.version !== app.version) {
+      for (const link of state(ctx).links) {
+        let isOpen = false;
+        try { isOpen = node(ctx).appIsOpen({ linkId: link.id, ref }); } catch { /* not a paired chat */ }
+        if (isOpen) try { await node(ctx).appOpen({ linkId: link.id, ref, version: app.version }); } catch { /* closed meanwhile */ }
+      }
+    }
     return { served: app, ...offered(ctx, next) };
   },
 
   async "app.served"(ctx) {
     const apps = servedApps(ctx.runtime.paths.dir);
-    return { apps, ...offered(ctx, apps) };
+    return { apps: await Promise.all(apps.map(servedNow)), ...offered(ctx, apps) };
   },
 
   async "app.unserve"(ctx, params) {
@@ -132,7 +190,10 @@ export const APP_SERVE_METHODS: Record<string, Method> = {
     const next = apps.filter((a) => a !== app);
     writeServed(ctx.runtime.paths.dir, next);
     // Open in a chat, it stops there too: `app close` no longer names it, and the contact's frames would still come.
-    if (ctx.mode === "daemon") node(ctx).appsCloseOf(app.ref);
+    if (ctx.mode === "daemon") {
+      forgetServedApp(ctx.hub, app.ref);
+      node(ctx).appsCloseOf(app.ref);
+    }
     return { unserved: app.ref, apps: next.length, ...offered(ctx, next) };
   },
 };

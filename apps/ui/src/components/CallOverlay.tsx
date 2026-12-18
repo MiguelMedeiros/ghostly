@@ -1,17 +1,22 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { CallState } from "../lib/types";
 import { CORNERS, useFloatingBox, type Corner } from "../hooks/useFloatingBox";
 import type { CallDevices } from "../hooks/useCallDevices";
 import { applySpeaker, type DeviceKind } from "../lib/mediaDevices";
 import { useI18n } from "../contexts/I18nContext";
+import { useIsLocked } from "../contexts/LockScreenContext";
 import { useBackCloses, useTabTrap } from "../hooks/useDismiss";
+import { useFocusCameFrom } from "../hooks/useFocusCameFrom";
 import { useFocusKept } from "../hooks/useFocusKept";
+import { MOBILE_QUERY } from "../hooks/useIsMobile";
+import { canTakeFocus } from "../lib/focus";
 import { useVoiceRing } from "../hooks/useVoiceRing";
 import { callLevels } from "../lib/voiceLevels";
 import { Menu, MenuItem } from "./Menu";
 import { initial } from "../lib/initial";
 import { errorText } from "../lib/errorText";
+import { readingTime } from "../lib/readingTime";
 import { fillNames } from "../lib/fillNodes";
 import { callWindowShown, watchWindowFilled, windowFilledNow } from "../lib/serviceWindows";
 // `mm:ss`, or `h:mm:ss` past the hour (an hour and five minutes read 65:00 before); the lock screen shows it too.
@@ -72,6 +77,30 @@ interface CallOverlayProps {
 
 const MINI_KEY = "ghostly_call_mini";
 
+/**
+ * A call's round button at rest (microphone and camera on, share, devices, the small window's), in the 1:1 call and the
+ * group call. Their window follows the theme (`bg-chat-bg`), so the button does too: the theme's raised surface under
+ * its ink, inside an edge in the muted ink, 3:1 or more on the window, on a tile and over a picture in every colour
+ * theme. White on a 10 % white tint was about 1.0:1 on a light theme's pale window: the buttons all but vanished.
+ */
+export const CALL_BUTTON = "border border-field-border bg-surface-hover text-text-primary";
+
+/**
+ * A ref for one of the call's <video>s or its <audio> that takes the stream back from the element as it leaves the page:
+ * the call ends, or the camera is turned off. Left holding the stream, WebKitGTK kept its player for as long as the
+ * page lived, with its GStreamer threads and sockets: two threads and nine sockets more after each video call on Linux.
+ */
+function useMediaRef<T extends HTMLMediaElement>(ref: RefObject<T | null>): (element: T | null) => (() => void) | undefined {
+  return useCallback((element: T | null) => {
+    ref.current = element;
+    if (!element) return undefined;
+    return () => {
+      element.srcObject = null;
+      if (ref.current === element) ref.current = null;
+    };
+  }, [ref]);
+}
+
 /** Corner grips of a floating box; they show when the pointer is over it. */
 function Grips({ handleProps }: { handleProps: (corner: Corner) => Record<string, unknown> }) {
   return (
@@ -111,13 +140,16 @@ export function CallOverlay({
   devices = null,
   notices,
 }: CallOverlayProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   // A shared screen has to be seen whole; a face can be cropped to fill the window. A screen is one whatever its size:
   // a window or a busy link's 960 × 540 was cropped to its middle, 26% of it on a phone held upright.
   const [remoteIsWide, setRemoteIsWide] = useState(false);
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
   const remoteAudioRef = useRef<HTMLAudioElement>(null);
+  const localVideo = useMediaRef(localVideoRef);
+  const remoteVideo = useMediaRef(remoteVideoRef);
+  const remoteAudio = useMediaRef(remoteAudioRef);
   const [duration, setDuration] = useState(0);
 
   // The call can shrink into a floating window, so the chat underneath stays usable.
@@ -132,7 +164,8 @@ export function CallOverlay({
       // only a preference
     }
   };
-  const phone = window.innerWidth < 768;
+  // The layout's own query: `innerWidth` is whole, and a 767.5 px window (a zoom, a display scale) rounds to 768.
+  const phone = window.matchMedia(MOBILE_QUERY).matches;
   // On a touch screen the small window's buttons take a thumb on 44 px (index.css): five of them, Hang up apart, and
   // the row clear of the corner grips below it need 264 × 168. At 190 × 136 they were 32 px, 5 px apart.
   const touch = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
@@ -152,11 +185,13 @@ export function CallOverlay({
   // the small window: the chat beside it is in use. Either way, what had the focus (the button that started the call)
   // has it back when the call ends with the focus gone with it: a call ended from the small window's own End call, or
   // by the contact while the focus was on its Mute, left it on the page body. With no such button left (End and
-  // answer), the chat's own call button has it, as after a call started from there.
+  // answer), the chat's own call button has it, as after a call started from there. With another chat open, both are in
+  // its hidden chat and take nothing: the place the focus came into the small window from (that chat's message field).
   const box = miniWindow.boxProps.ref;
   const opener = useRef<HTMLElement | null>(null);
   const fallback = useRef(returnFocus);
   fallback.current = returnFocus;
+  const cameFrom = useFocusCameFrom(box);
   // Over a contact's app too (the web draws it over everything): it closes first, so Mute and End call are in reach.
   useEffect(callWindowShown, []);
   // A video made to fill the window after it (Desktop on Linux) is drawn over everything: the small window stays over
@@ -175,10 +210,10 @@ export function CallOverlay({
       if (!mini) box.current.focus({ preventScroll: true });
     }
     return () => {
-      const before = opener.current?.isConnected ? opener.current : fallback.current?.();
-      if (before?.isConnected && (!document.activeElement || document.activeElement === document.body)) before.focus({ preventScroll: true });
+      const before = [opener.current, fallback.current?.(), cameFrom.current].find(canTakeFocus);
+      if (before && (!document.activeElement || document.activeElement === document.body)) before.focus({ preventScroll: true });
     };
-  }, [mini, box]);
+  }, [mini, box, cameFrom]);
   // The device notice goes by its Switch back, its close or its time, maybe with the focus on it: the focus goes to
   // the Devices button it is about, not to the page's body.
   useFocusKept(box, () => box.current?.querySelector<HTMLElement>("[data-testid=call-devices]") ?? null);
@@ -191,22 +226,31 @@ export function CallOverlay({
     { enabled: !mini, aspect: selfAspect, minWidth: phone ? 96 : 140 },
   );
 
+  // Under the lock screen nobody sees either picture: the videos let go of their streams, and have them back at the
+  // unlock. The contact's voice is the <audio>'s, which goes on. Kept, both drew 20 frames a second under it all call.
+  const locked = useIsLocked();
   useEffect(() => {
-    if (localVideoRef.current && localStream) {
+    const video = localVideoRef.current;
+    if (!video) return;
+    if (locked) {
+      if (video.srcObject) video.srcObject = null;
+    } else if (localStream) {
       // The picture only: the self view is muted anyway. On Linux the microphone's track is a silent stand-in
       // (the sound stays in Rust), and with it in the stream WebKitGTK never loaded the picture: paused, 0 frames.
-      localVideoRef.current.srcObject = new MediaStream(localStream.getVideoTracks());
+      video.srcObject = new MediaStream(localStream.getVideoTracks());
     }
     // The element is recreated when the camera is turned back on, so it needs its stream again.
-  }, [localStream, isVideoOff]);
+  }, [localStream, isVideoOff, locked]);
 
   useEffect(() => {
-    if (!remoteStream || !remoteVideoRef.current) return;
-    
-    if (remoteVideoRef.current.srcObject !== remoteStream) {
-      remoteVideoRef.current.srcObject = remoteStream;
+    const video = remoteVideoRef.current;
+    if (!video) return;
+    if (locked) {
+      if (video.srcObject) video.srcObject = null;
+    } else if (remoteStream && video.srcObject !== remoteStream) {
+      video.srcObject = remoteStream;
     }
-  }, [remoteStream]);
+  }, [remoteStream, locked]);
 
   useEffect(() => {
     if (!remoteStream || !remoteAudioRef.current) return;
@@ -227,15 +271,18 @@ export function CallOverlay({
       setDuration(0);
       return;
     }
+    // Under the lock screen its own clock is the one seen (`callUnderLock`): this one rests, and reads the call's time
+    // again as soon as the lock is gone.
+    if (locked) return;
     // Counted on the monotonic clock from what had passed when the window started counting: the device's clock put
     // forward or back mid-call moves the time of day, not the call's length. From the wall clock, an hour ahead read
     // 1:00:06 six seconds in, and an hour back -1:-59:-54.
     const from = performance.now() - Math.max(0, Date.now() - callStartedAt);
-    const interval = setInterval(() => {
-      setDuration(Math.floor((performance.now() - from) / 1000));
-    }, 1000);
+    const count = () => setDuration(Math.floor((performance.now() - from) / 1000));
+    count();
+    const interval = setInterval(count, 1000);
     return () => clearInterval(interval);
-  }, [callState, callStartedAt]);
+  }, [callState, callStartedAt, locked]);
 
   const statusText = {
     offering: t("calls.outgoing"),
@@ -258,6 +305,15 @@ export function CallOverlay({
   // A screen in place of the camera leaves the camera off, and its button says so.
   const cameraOn = !isVideoOff && !isScreenSharing;
   // Sharing is never a surprise, to either side. The contact's name its own <bdi>: "Ana (2)" keeps its brackets on its side in Arabic.
+  // The share button pressed while it is off says why on screen, as the chat header's call buttons do: its title shows
+  // only on hover, which a keyboard, a screen reader and a phone never give. It goes once read (`readingTime`).
+  const [shareOff, setShareOff] = useState<{ id: number; text: string } | null>(null);
+  const shareOffText = !canShareScreen && screenShareUnavailable ? errorText(screenShareUnavailable, t) : null;
+  useEffect(() => {
+    if (!shareOff) return;
+    const timer = setTimeout(() => setShareOff(null), readingTime(shareOff.text, language, 5_000));
+    return () => clearTimeout(timer);
+  }, [shareOff, language]);
   const sharingNotice = callState !== "connected" ? null
     : isScreenSharing && remoteIsScreenSharing ? fillNames(t("calls.sharing.both"), { name: peerName })
     : isScreenSharing ? t("calls.sharing.you")
@@ -284,7 +340,7 @@ export function CallOverlay({
       {/* Shrink to a floating window, or back to the whole screen */}
       <button
         onClick={() => (pinned ? onReturnToChat?.() : setMini(!mini))}
-        className="call-resize absolute top-4 left-4 z-20 w-11 h-11 rounded-full bg-white/10 text-white hover:bg-white/20 flex items-center justify-center cursor-pointer transition-colors"
+        className={`call-resize absolute top-4 left-4 z-20 w-11 h-11 rounded-full ${CALL_BUTTON} hover:bg-border-bright flex items-center justify-center cursor-pointer transition-colors`}
         title={pinned ? t("calls.window.chat") : mini ? t("calls.window.full") : t("calls.window.small")}
         data-testid="call-minimize"
       >
@@ -298,12 +354,12 @@ export function CallOverlay({
       <p role="status" className="sr-only" data-testid="call-state-spoken">{callState !== "connected" ? "" : reconnecting ? t("calls.reconnecting") : t("calls.connected")}</p>
 
       {/* Remote audio: the only element that plays the peer's sound */}
-      <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" data-testid="remote-audio" />
+      <audio ref={remoteAudio} autoPlay playsInline className="hidden" data-testid="remote-audio" />
 
       {/* Remote video (always rendered, visibility controlled). Muted: it shows the same stream as the <audio>, and
           with both playing it the peer's voice came out twice. */}
       <video
-        ref={remoteVideoRef}
+        ref={remoteVideo}
         autoPlay
         playsInline
         muted
@@ -396,7 +452,7 @@ export function CallOverlay({
         >
           {!mini && <Grips handleProps={selfView.handleProps} />}
           <video
-            ref={localVideoRef}
+            ref={localVideo}
             autoPlay
             playsInline
             muted
@@ -415,10 +471,18 @@ export function CallOverlay({
         </p>
       )}
 
+      {/* Why the share button is off, where a failed share is explained: said again at each press (a new alert). */}
+      {shareOff && shareOffText && !screenShareError && (
+        <p key={shareOff.id} role="alert" data-testid="share-screen-off"
+          className="call-share-error absolute bottom-32 max-md:bottom-[calc(8.5rem+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-10 w-max max-w-[calc(100%-2rem)] rounded-lg bg-black/70 px-3 py-2 text-center text-xs text-white">
+          {shareOffText}
+        </p>
+      )}
+
       {!mini && notices}
 
-      {/* Where a failed share is explained: that goes first, for its few seconds. */}
-      {devices?.notice && !screenShareError && <DeviceNoticeBar devices={devices} />}
+      {/* Where a failed share is explained: that goes first, for its few seconds, and so does why sharing is off. */}
+      {devices?.notice && !screenShareError && !(shareOff && shareOffText) && <DeviceNoticeBar devices={devices} />}
 
       {/* Controls */}
       <div className="call-controls absolute bottom-12 left-0 right-0 flex items-center justify-center gap-6 max-md:gap-8 z-10">
@@ -428,7 +492,7 @@ export function CallOverlay({
           className={`call-compact-keep w-14 h-14 max-md:w-16 max-md:h-16 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
             isMuted
               ? "bg-danger/30 text-danger"
-              : "bg-white/10 text-white hover:bg-white/20"
+              : `${CALL_BUTTON} hover:bg-border-bright`
           }`}
           data-testid="call-mute"
           title={isMuted ? t("calls.unmute") : t("calls.mute")}
@@ -476,7 +540,7 @@ export function CallOverlay({
             className={`w-14 h-14 max-md:w-16 max-md:h-16 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
               !cameraOn
                 ? "bg-danger/30 text-danger"
-                : "bg-white/10 text-white hover:bg-white/20"
+                : `${CALL_BUTTON} hover:bg-border-bright`
             }`}
             data-testid="call-camera"
             title={cameraOn ? t("calls.turnCameraOff") : t("calls.turnCameraOn")}
@@ -518,16 +582,18 @@ export function CallOverlay({
         {/* Screen share: in any connected call, voice or video. Where no screen can be captured (phones) it is not here at all. */}
         {(canShareScreen || screenShareUnavailable) && onToggleScreenShare && (
           <button
-            onClick={onToggleScreenShare}
-            disabled={!canShareScreen}
+            onClick={() => (canShareScreen ? onToggleScreenShare() : shareOffText && setShareOff({ id: Date.now(), text: shareOffText }))}
+            // `aria-disabled`, not `disabled`: off, it stays in Tab's round, its reason (the title) is its description,
+            // and a press says it (above). Disabled, it was skipped, and the reason showed only on hover.
+            aria-disabled={!canShareScreen || undefined}
             data-testid="share-screen"
             // Named for what it does next, as the camera and microphone buttons: "Stop sharing, pressed" read as stopped.
             aria-label={isScreenSharing ? t("calls.stopSharing") : t("calls.shareScreen")}
-            className={`w-14 h-14 max-md:w-16 max-md:h-16 rounded-full flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+            className={`w-14 h-14 max-md:w-16 max-md:h-16 rounded-full flex items-center justify-center transition-colors cursor-pointer aria-disabled:opacity-40 aria-disabled:cursor-not-allowed ${
               // Its icon is the same on and off: in forced colors, where the accent goes, Highlight tells you are sharing.
-              isScreenSharing ? "bg-accent text-on-accent forced-colors:forced-color-adjust-none forced-colors:bg-[color:Highlight] forced-colors:text-[color:HighlightText]" : "bg-white/10 text-white enabled:hover:bg-white/20"
+              isScreenSharing ? "bg-accent text-on-accent forced-colors:forced-color-adjust-none forced-colors:bg-[color:Highlight] forced-colors:text-[color:HighlightText]" : `${CALL_BUTTON} ${canShareScreen ? "hover:bg-border-bright" : ""}`
             }`}
-            title={isScreenSharing ? t("calls.stopSharing") : canShareScreen ? t("calls.shareScreen") : screenShareUnavailable ? errorText(screenShareUnavailable, t) : t("calls.shareScreen")}
+            title={isScreenSharing ? t("calls.stopSharing") : shareOffText ?? t("calls.shareScreen")}
           >
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <rect x="2" y="4" width="20" height="13" rx="2" />
@@ -572,8 +638,9 @@ const NOTICE_TEXT = { lost: "calls.devices.lost", gone: "calls.devices.gone", fa
  * The call's device menu: which microphone, camera and speaker, switched without leaving the call. Over a video filling
  * the window (`overVideo`) the call is drawn over it, and so is its menu: at the menus' usual height it opened under both.
  * It hangs in the whole window (`host`), which a screen reader reads alone; on the page's body it was out of its reach.
+ * `overPicture`: its button sits on a shared screen, so on a black backing (white at 10% vanished over a bright one).
  */
-export function DeviceMenu({ devices, overVideo, host }: { devices: CallDevices; overVideo: boolean; host: RefObject<HTMLElement | null> | null }) {
+export function DeviceMenu({ devices, overVideo, overPicture = false, host }: { devices: CallDevices; overVideo: boolean; overPicture?: boolean; host: RefObject<HTMLElement | null> | null }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLDivElement>(null);
@@ -588,7 +655,7 @@ export function DeviceMenu({ devices, overVideo, host }: { devices: CallDevices;
         aria-expanded={open}
         aria-haspopup="true"
         title={label}
-        className={`w-14 h-14 max-md:w-16 max-md:h-16 rounded-full flex items-center justify-center transition-colors cursor-pointer ${open ? "bg-white/25 text-white" : "bg-white/10 text-white hover:bg-white/20"}`}
+        className={`w-14 h-14 max-md:w-16 max-md:h-16 rounded-full flex items-center justify-center transition-colors cursor-pointer ${overPicture ? (open ? "bg-black/80 text-white" : "bg-black/70 text-white hover:bg-black/80") : open ? "border border-field-border bg-border-bright text-text-primary" : `${CALL_BUTTON} hover:bg-border-bright`}`}
       >
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1" />

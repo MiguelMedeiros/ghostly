@@ -1,8 +1,9 @@
 import type { ReceivedIdentityView } from "@ghostly/browser/shared/types";
 import { linkOfPeer } from "@ghostly/browser/platform/engine";
 import { providerIcon } from "./ProviderIcons";
-import { currentStatus, expiringSoon, providerLabel, shortSubject, useEngineValue } from "../../lib/identities";
+import { currentStatus, daysLeft, expiringSoon, providerLabel, shortSubject, useEngineValue } from "../../lib/identities";
 import { english } from "../../lib/english";
+import { receivedWindow } from "../../lib/proofWindow";
 import { useProofClock } from "./proofClock";
 import type { Translate } from "../../contexts/I18nContext";
 
@@ -38,7 +39,7 @@ export type BadgeState = "verified" | "expiring" | "revoked" | "failed" | "expir
 
 export function badgeState(r: ReceivedIdentityView, now = Date.now() / 1000): BadgeState | undefined {
   const status = currentStatus(r, now);
-  if (status === "verified") return expiringSoon({ issuedAt: r.verifiedAt, expiresAt: r.expiresAt }, now) ? "expiring" : "verified";
+  if (status === "verified") return expiringSoon(receivedWindow(r), now) ? "expiring" : "verified";
   if (status === "unconfirmed") return "failed";
   if (status === "revoked" || status === "expired") return status;
   return undefined;
@@ -76,11 +77,20 @@ export function ago(seconds: number, now = Date.now() / 1000, language?: string)
   return rtf.format(Math.round(d / 86400), "day");
 }
 
+/**
+ * "in 3 days", "in 1 day": a proof's last days counted the way its card counts them (`daysLeft`: whole days, rounded
+ * up), so its mark and its card never say two things. Never in hours nor "tomorrow": the proof clock (proofClock.ts)
+ * draws a mark again only where a whole day is left, so "in 12 hr" stayed as drawn for hours.
+ */
+export function inDays(expiresAt: number, now = Date.now() / 1000, language?: string): string {
+  return new Intl.RelativeTimeFormat(language, { numeric: "always", style: "short" }).format(daysLeft(expiresAt, now), "day");
+}
+
 /** A mark's state in words, in the interface's language ("verified 2 h ago"). */
 function stateWords(state: BadgeState, r: ReceivedIdentityView, now: number, t: Translate, language?: string): string {
   const when = (seconds: number) => ago(seconds, now, language);
   if (state === "verified") return t("identities.badge.verified", { time: when(r.checkedAt) });
-  if (state === "expiring") return t("identities.badge.expiring", { time: when(r.checkedAt), expires: when(r.expiresAt) });
+  if (state === "expiring") return t("identities.badge.expiring", { time: when(r.checkedAt), expires: inDays(r.expiresAt, now, language) });
   if (state === "revoked") return t("identities.badge.revoked", { time: when(r.checkedAt) });
   if (state === "failed") return t("identities.badge.failed", { time: when(r.checkedAt) });
   return t("identities.badge.expired", { time: when(r.expiresAt) });

@@ -1,7 +1,9 @@
+import { parseCallSignal, signalHasVideo } from "@ghostly/core";
 import type { AttentionEvent } from "@ghostly/browser/shared/rpc";
 import { attentionOutcome, callRings, chatOfLink, mutedFor } from "../../ui/src/lib/chatMute";
+import { firstMentionOfBurst, firstOfBurst } from "../../ui/src/lib/cues";
 import type { NotificationSettings } from "../../ui/src/lib/settings";
-import { getPrefix } from "../../ui/src/lib/storage";
+import { addMissedCall, getPrefix, missedCallText } from "../../ui/src/lib/storage";
 import { profileWords } from "./viewerWords";
 import type { RuntimeMessage } from "./messages";
 
@@ -29,10 +31,14 @@ export async function noticeUnheard(event: AttentionEvent, chatView: (linkId: st
   if (!attentionOutcome(event.type, false, settings, true).notice) return;
   const view = event.linkId && !event.linkId.startsWith("group:") ? chatView(event.linkId) : undefined;
   const chat = chatOfLink(event.linkId, view ? [view] : []);
-  if (!attentionOutcome(event.type, mutedFor(chat, !!event.mention), settings, true).notice) return;
+  const outcome = attentionOutcome(event.type, mutedFor(chat, !!event.mention), settings, true);
+  if (!outcome.notice) return;
+  // No tab plays the message's sound (AttentionFeedback): the notification asks for the system's, under the same rules,
+  // once a burst. A reaction stays quiet, as in a tab.
+  const sound = outcome.sound && event.type !== "reaction" && (event.mention ? firstMentionOfBurst : firstOfBurst)(chat ?? event.linkId ?? "");
   const { t } = await profileWords();
   const body = event.type === "reaction" ? t("chat.reactions.notice") : t("settings.privateNotice");
-  await chrome.runtime.sendMessage({ target: "background", type: "notify", body, ...(chat ? { chat } : {}) } satisfies RuntimeMessage);
+  await chrome.runtime.sendMessage({ target: "background", type: "notify", body, ...(chat ? { chat } : {}), ...(sound ? { sound } : {}) } satisfies RuntimeMessage);
 }
 
 /**
@@ -64,11 +70,37 @@ export function noticeUnheardCall(linkId: string, signal: string | null, chatVie
     return;
   }
   const id = ring?.id ?? crypto.randomUUID();
+  // No tab rings (Chat.tsx `startRinging`): a new ring asks for the system's sound when sounds are on; a newer offer of
+  // the same call does not sound again.
+  const sound = !ring && notificationSettings().soundEnabled;
   const shown = (ring?.shown ?? Promise.resolve())
     .then(() => profileWords())
-    .then(({ t }) => chrome.runtime.sendMessage({ target: "background", type: "notify", body: t("pwa.wakeCall"), chat, id } satisfies RuntimeMessage))
+    .then(({ t }) => chrome.runtime.sendMessage({ target: "background", type: "notify", body: t("pwa.wakeCall"), chat, id, ...(sound ? { sound } : {}) } satisfies RuntimeMessage))
     .catch(() => {});
   rings.set(linkId, { id, shown, timer: setTimeout(() => noticeUnheardCall(linkId, null, chatView), CALL_RING_MS) });
+}
+
+/**
+ * Keeps the Missed call line of a contact's call that rang with no tab open and was missed (`EngineServer.unheardMissed`),
+ * as a tab would have written it (Chat.tsx `addCallEventMessage`): its notification goes at the hang-up, and the chat
+ * showed nothing of it after. The same line, by the offer's time, so a tab that hears the offer again adds none; counted
+ * on the chat's last missed line as a tab counts a burst, with the chat's stored record the only rows held here.
+ * Whatever Settings → Notifications says: it is the chat's history, not a notice.
+ */
+export function keepUnheardMissedCall(linkId: string, offer: string, chatView: (linkId: string) => { id: string; peerPubKeyZ32: string; lastMessageAt?: number } | undefined): void {
+  const signal = parseCallSignal(offer);
+  const view = signal?.t === "o" && !linkId.startsWith("group:") ? chatView(linkId) : undefined;
+  const chat = view ? chatOfLink(linkId, [view]) : undefined;
+  if (!signal || !chat) return;
+  const hasVideo = signalHasVideo(signal);
+  // The ids of callLines.ts `callLineId`, not loaded here for that (it brings the error texts and their components).
+  addMissedCall(chat, {
+    id: `system_call_call_missed_${signal.ts}`,
+    text: missedCallText(hasVideo, 1),
+    sender: "system",
+    timestamp: Date.now(),
+    callEvent: { type: "call_missed", hasVideo },
+  }, { rang: `system_call_call_received_${signal.ts}`, recordOnly: { newestAt: view?.lastMessageAt ?? 0 } });
 }
 
 /**

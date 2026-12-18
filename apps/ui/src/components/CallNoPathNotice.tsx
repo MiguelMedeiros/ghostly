@@ -3,9 +3,10 @@ import { useRef, type RefObject } from "react";
 import { Link } from "react-router-dom";
 import { useAppNavigation } from "../hooks/useAppNavigation";
 import { useI18n } from "../contexts/I18nContext";
+import { turnServerSet } from "../lib/callNoPath";
 import { externalLinkProps } from "../lib/externalLink";
 import { APP_WEBSITE } from "../lib/settings";
-import { TURN_FIELD } from "./NetworkSettings";
+import { TURN_FIELD } from "../lib/networkTurnField";
 
 /** What to try when calls cannot get out of a network: a TURN server on 443, and how to set one (docs/CALLS-BLOCKED.md). */
 export const CALLS_BLOCKED_GUIDE = `${APP_WEBSITE}/blob/main/docs/CALLS-BLOCKED.md`;
@@ -28,7 +29,7 @@ export function CallNoPathNotice({ iceServers, onClose, returnFocus }: { iceServ
     onClose();
     if (had) returnFocus?.current?.focus({ preventScroll: true });
   };
-  const turnSet = (iceServers ?? []).some((server) => server.urls.split(/[\s,]+/).some((url) => /^turns?:/i.test(url)));
+  const turnSet = turnServerSet(iceServers);
   const nav = useAppNavigation();
   // A 44 px tall hit area, as the ×'s, the look unchanged; 8 px to each side, so the two meet in the 16 px between them.
   const link = "relative rounded text-accent underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent before:absolute before:-inset-y-3 before:-inset-x-2 before:content-['']";

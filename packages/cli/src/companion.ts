@@ -29,6 +29,7 @@ import {
   isZ32Key,
   newDeviceSetSecret,
   randomBytes,
+  readForwarded,
   seedSigner,
   toBase64Url,
   utf8Encode,
@@ -48,7 +49,7 @@ import {
   type Signer,
 } from "@ghostly/core";
 import type { EngineState, GroupView, LinkView, PinView, Settings, StoredMessage, StoredPin } from "@ghostly/browser/shared/types";
-import { bool, callGone, list, num, onlyKeys, str, type Method } from "./apiKit";
+import { bool, callGone, list, num, onlyKeys, optStr, type Method } from "./apiKit";
 import { CliError, shownValue } from "./errors";
 import type { EventHub, GhostlyEvent } from "./events";
 import type { Runtime } from "./runtime/engine";
@@ -270,8 +271,11 @@ export class CompanionManager {
   private readonly syncWaiters = new Set<() => void>();
   private readonly unsubscribes: (() => void)[] = [];
   private contactShapes = new Map<string, string>();
+  /** Each chat view's shape as `captureStateDeltas` last walked it. */
+  private readonly linkShapes = new WeakMap<LinkView, string>();
   private groupShapes = new Map<string, string>();
   private groupPinShapes = new Map<string, string>();
+  private chatPinShapes = new Map<string, string>();
   private settingShapes = new Map<string, string>();
   private fallbackTransport: PkarrTransport | null = null;
   private dirty = false;
@@ -304,6 +308,7 @@ export class CompanionManager {
   async startLive(): Promise<void> {
     if (!this.host.live || this.loadError || !this.initialized) return;
     this.seedDroppedShapesFromState(this.host.engine.getState());
+    this.seedSiblingRecordShapes(this.host.engine.getState());
     if (this.enabled) {
       await this.seedFromCurrentEngine();
     } else {
@@ -340,6 +345,40 @@ export class CompanionManager {
         this.engine.hasTombstone("contacts", groupRefId)
       ) {
         this.groupShapes.set(group.id, this.groupShapeOf(group));
+      }
+    }
+  }
+
+  /**
+   * Records as already captured what a sibling's newer record holds over: this device's contacts, group meta and safe
+   * settings it has not taken in. The CLI never applies a sibling's contact, group or setting change to its own engine,
+   * so after a start these always differ from the stored record, and writing them again would put this device's older
+   * value back over the sibling's newer one on every device. Settings this device wrote last are known by their value,
+   * so a change made while nothing captured still goes out. Only fills what is not known yet.
+   */
+  private seedSiblingRecordShapes(state: EngineState): void {
+    if (!this.engine || !this.signer) return;
+    const ownId = deviceKeyZ32(this.signer.publicKey);
+    for (const link of state.links) {
+      if (this.contactShapes.has(link.id)) continue;
+      const item = this.engine.getItem("contacts", safeItemId(`contact:${link.id}`));
+      if (item && !item.deleted && item.authorDevice !== ownId) this.contactShapes.set(link.id, this.contactShapeOf(link));
+    }
+    for (const group of state.groups) {
+      if (this.groupShapes.has(group.id)) continue;
+      const scope = `group:${group.id}`;
+      if (!isCompanionScope(scope)) continue;
+      const meta = this.engine.getItem(scope, "meta");
+      if (meta && !meta.deleted && meta.authorDevice !== ownId) this.groupShapes.set(group.id, this.groupShapeOf(group));
+    }
+    for (const key of SAFE_SETTING_KEYS) {
+      if (this.settingShapes.has(key)) continue;
+      const item = this.engine.getItem("settings", key);
+      if (!item || item.deleted) continue;
+      if (item.authorDevice === ownId) {
+        this.settingShapes.set(key, JSON.stringify(item.payload.value));
+      } else if (state.settings[key] !== undefined) {
+        this.settingShapes.set(key, JSON.stringify(state.settings[key]));
       }
     }
   }
@@ -523,6 +562,7 @@ export class CompanionManager {
     // Keep deviceSeed for future saves without exposing it outside this module.
     this.deviceSeedB64 = parsed.deviceSeed.trim();
     this.seedDroppedShapesFromState(this.host.engine.getState());
+    this.seedSiblingRecordShapes(this.host.engine.getState());
   }
 
   private deviceSeedB64: string | null = null;
@@ -709,7 +749,7 @@ export class CompanionManager {
     const revokedIds = new Set(this.revokedIds);
     const newlyRevoked: string[] = [];
     for (const rawRevoke of options.revoke ?? []) {
-      const targetId = this.resolvePeerTarget(rawRevoke, peerById);
+      const targetId = this.resolvePeerTarget(rawRevoke, peerById, "--revoke");
       if (targetId === ownId) throw new CliError("bad_request", "Cannot revoke this profile's own companion device key");
       peerById.delete(targetId);
       revokedIds.add(targetId);
@@ -744,6 +784,9 @@ export class CompanionManager {
       })),
     ];
 
+    const currentSecret = roster.deviceSetSecret;
+    const secretChanged = nextSecret !== undefined && !bytesEqual(nextSecret, currentSecret);
+    currentSecret.fill(0);
     const secretToUse = nextSecret ?? roster.deviceSetSecret;
     const roleChanged = nextRole !== this.role;
     this.role = nextRole;
@@ -753,17 +796,7 @@ export class CompanionManager {
     secretToUse.fill(0);
     for (const revId of this.revokedIds) roster.revokeDevice(revId);
 
-    if (roleChanged) {
-      const snap = this.engine!.exportSnapshot();
-      this.engine = new CompanionSyncEngine({
-        deviceKey: signer.publicKey,
-        role: nextRole,
-        roster,
-        defaultMaxBatchBytes: LINK_MAX_BATCH_BYTES,
-        defaultMaxBatchItems: LINK_MAX_BATCH_ITEMS,
-      });
-      this.engine.restoreSnapshot(snap);
-    }
+    if (roleChanged) this.engine!.setRole(nextRole);
 
     for (const revId of newlyRevoked) {
       await this.closePeerLink(revId, false);
@@ -773,6 +806,8 @@ export class CompanionManager {
         peerDeviceId: revId,
       });
     }
+    // An open link keeps the pairing it was built from: on a new secret, every link reopens on it.
+    if (secretChanged) await this.closeAllPeerLinks(false);
 
     const wasEnabled = this.enabled;
     this.enabled = true;
@@ -852,7 +887,7 @@ export class CompanionManager {
     const peerMap = new Map(this.peers.map((p) => [deviceKeyZ32(fromBase64Url(p.key)), p]));
     let targetIds: string[];
     if (options.device !== undefined) {
-      const resolved = this.resolvePeerTarget(options.device, peerMap);
+      const resolved = this.resolvePeerTarget(options.device, peerMap, "<device>");
       if (this.revokedIds.has(resolved)) {
         throw new CliError("refused", `Device ${resolved} has been revoked`, { reason: "deviceRevoked" });
       }
@@ -988,7 +1023,7 @@ export class CompanionManager {
     };
   }
 
-  private resolvePeerTarget(raw: string, peerMap: ReadonlyMap<string, PersistedPeerDevice>): string {
+  private resolvePeerTarget(raw: string, peerMap: ReadonlyMap<string, PersistedPeerDevice>, label: string): string {
     const trimmed = raw.trim();
     if (!trimmed) throw new CliError("bad_request", "Device identifier cannot be empty");
     if (validZ32Key(trimmed)) return trimmed;
@@ -1001,7 +1036,11 @@ export class CompanionManager {
     const byName = [...peerMap.entries()].filter(([, p]) => p.name && p.name.toLowerCase() === trimmed.toLowerCase());
     if (byName.length === 1) return byName[0][0];
     if (byName.length > 1) throw new CliError("bad_request", `More than one enrolled device is named ${shownValue(raw)}: use its deviceId`);
-    return deviceKeyZ32(decodeDevicePublicKey(trimmed, "device"));
+    // Neither a key nor an enrolled device's name (a typo of one, mostly). Before: "device takes a 52-char … key", a flag
+    // nobody has, as bad_request.
+    // Shaped like a key but not one (a mistyped or cut deviceId): say what a key looks like, not that it is not enrolled.
+    if (/^[A-Za-z0-9_+/=-]{40,}$/.test(trimmed)) return deviceKeyZ32(decodeDevicePublicKey(trimmed, label));
+    throw new CliError("not_found", `No enrolled companion device ${shownValue(raw)} (ghostly companion status)`);
   }
 
   private waitUntil(predicate: () => boolean, timeoutMs: number): Promise<void> {
@@ -1903,6 +1942,7 @@ export class CompanionManager {
       ...(typeof msg.sentAt === "number" ? { sentAt: Math.floor(msg.sentAt) } : {}),
       ...(msg.nick ? { nick: msg.nick } : {}),
       ...(msg.replyTo?.messageId ? { replyToId: msg.replyTo.messageId } : {}),
+      ...(readForwarded(msg.forwarded) ? { forwarded: msg.forwarded! } : {}),
       ...(msg.file ? { file: { id: msg.file.id, name: msg.file.name, size: msg.file.size, mime: msg.file.mime } } : {}),
     };
   }
@@ -1916,6 +1956,7 @@ export class CompanionManager {
       ...(msg.edit ? { edits: msg.edit.seq } : {}),
       ...(msg.member ? { member: msg.member } : {}),
       ...(msg.nick ? { nick: msg.nick } : {}),
+      ...(readForwarded(msg.forwarded) ? { forwarded: msg.forwarded! } : {}),
       ...(msg.mentioned
         ? { mentioned: true, ...(msg.mentionedByEdit ? { mentionedByEdit: true } : {}) }
         : msg.edit
@@ -1928,6 +1969,8 @@ export class CompanionManager {
     const dropped = this.engine?.dropScope(scope) ?? false;
     if (scope.startsWith("group:")) {
       this.groupPinShapes.delete(scope.slice(6));
+    } else if (scope.startsWith("chat:")) {
+      this.chatPinShapes.delete(scope.slice(5));
     }
     let removedRevs = false;
     const prefix = `${scope}\0`;
@@ -2064,12 +2107,17 @@ export class CompanionManager {
   private captureStateDeltas(state: EngineState, persistEach: boolean): boolean {
     let changed = false;
     for (const link of state.links) {
+      // The engine keeps an unchanged chat's view: the same object, still held as its shape here, walks to no change
+      // (dropped, it is left; not dropped, its shape is the same), so it is not walked on every state.
+      const seen = this.linkShapes.get(link);
+      if (seen !== undefined && seen === this.contactShapes.get(link.id)) continue;
       const itemId = safeItemId(`contact:${link.id}`);
       const chatScope = `chat:${link.id}`;
       const wasDropped =
         Boolean(isCompanionScope(chatScope) && this.engine?.isScopeDropped(chatScope)) ||
         Boolean(this.engine?.hasTombstone("contacts", itemId));
       const shape = this.contactShapeOf(link);
+      this.linkShapes.set(link, shape);
       const prev = this.contactShapes.get(link.id);
       if (wasDropped && prev !== undefined) continue;
       if (isCompanionScope(chatScope)) this.engine?.undropScope(chatScope);
@@ -2218,6 +2266,40 @@ export class CompanionManager {
       }
     }
 
+    // A 1:1 chat's pin or unpin made here: the contact's come as `chat.pinned` events, this profile's own only show in
+    // the state (the hub says nothing of them).
+    for (const link of state.links) {
+      const pin = link.pin;
+      if (!pin || pin.by !== "me") continue;
+      const scope = `chat:${link.id}`;
+      if (!isCompanionScope(scope) || this.engine?.isScopeDropped(scope)) continue;
+      const removed = !pin.id;
+      const pinShape = `${pin.id}|${pin.at}`;
+      if (this.chatPinShapes.get(link.id) === pinShape) continue;
+      this.chatPinShapes.set(link.id, pinShape);
+      // Written only when newer than what the store holds: this state never takes a pin or unpin made on another
+      // device, so after a restart (the shapes are in memory only) its older pin must not come back over theirs.
+      const stored = this.engine?.getWinning(scope, "pin");
+      if (removed && (!stored || stored.deleted)) continue;
+      if (stored && stored.timestamp >= pin.at) continue;
+      if (
+        this.appendSafe(
+          {
+            scope,
+            itemId: "pin",
+            revision: this.nextRevision(scope, "pin"),
+            kind: "chat.pin",
+            timestamp: Math.max(1, Math.floor(pin.at)),
+            deleted: removed,
+            payload: removed ? {} : { messageId: pin.messageId ?? null, ref: pin.id, by: "me" },
+          },
+          persistEach,
+        )
+      ) {
+        changed = true;
+      }
+    }
+
     if (this.purgeRemovedStateScopes(state, persistEach)) {
       changed = true;
     }
@@ -2316,6 +2398,7 @@ export class CompanionManager {
           : typeof existing?.payload.replyToId === "string"
             ? existing.payload.replyToId
             : undefined;
+      const forwarded = readForwarded(msg?.forwarded) ?? readForwarded(existing?.payload.forwarded);
       const fileObj = msg?.file && typeof msg.file === "object" ? (msg.file as Record<string, unknown>) : undefined;
       const existingFile =
         existing?.payload.file && typeof existing.payload.file === "object" && !Array.isArray(existing.payload.file)
@@ -2336,6 +2419,7 @@ export class CompanionManager {
           ...(sentAt !== undefined ? { sentAt } : {}),
           ...(nick ? { nick } : {}),
           ...(replyToId ? { replyToId } : {}),
+          ...(forwarded ? { forwarded } : {}),
           ...(fileObj && typeof fileObj.id === "string"
             ? {
                 file: {
@@ -2376,6 +2460,7 @@ export class CompanionManager {
             : undefined;
       const member = typeof msg?.member === "string" ? msg.member : typeof existing?.payload.member === "string" ? existing.payload.member : undefined;
       const nick = typeof msg?.nick === "string" ? msg.nick : typeof existing?.payload.nick === "string" ? existing.payload.nick : undefined;
+      const forwarded = readForwarded(msg?.forwarded) ?? readForwarded(existing?.payload.forwarded);
       const wasInitiallyMentioned = existing?.payload.mentioned === true && existing.payload.mentionedByEdit !== true;
       const mentionedByEdit =
         mentioned === true && (msg?.mentionedByEdit === true || (existing !== undefined && !wasInitiallyMentioned));
@@ -2393,6 +2478,7 @@ export class CompanionManager {
           timestamp: typeof msg?.timestamp === "number" ? Math.max(0, Math.floor(msg.timestamp)) : (typeof existing?.payload.timestamp === "number" ? existing.payload.timestamp : now),
           ...(member ? { member } : {}),
           ...(nick ? { nick } : {}),
+          ...(forwarded ? { forwarded } : {}),
           mentioned,
           ...(mentionedByEdit ? { mentionedByEdit: true } : {}),
         },
@@ -2567,7 +2653,8 @@ export class CompanionManager {
 
     if (!this.enabled) return;
 
-    if (event.type === "message.received" || event.type === "message.sent") {
+    // A refused payment's line (`chat.notice`) is a row of the chat as any other, kept as the contact's.
+    if (event.type === "message.received" || event.type === "message.sent" || event.type === "chat.notice") {
       const chat = typeof event.chat === "string" ? event.chat : "";
       const scope = `chat:${chat}`;
       if (!isCompanionScope(scope)) return;
@@ -2591,6 +2678,7 @@ export class CompanionManager {
           ...(typeof msg.sentAt === "number" ? { sentAt: Math.floor(msg.sentAt) } : {}),
           ...(typeof msg.nick === "string" ? { nick: msg.nick } : {}),
           ...(typeof replyTo?.id === "string" ? { replyToId: replyTo.id } : {}),
+          ...(readForwarded(msg.forwarded) ? { forwarded: msg.forwarded as number } : {}),
           ...(file && typeof file.id === "string"
             ? {
                 file: {
@@ -2627,6 +2715,7 @@ export class CompanionManager {
           timestamp,
           ...(typeof msg.member === "string" ? { member: msg.member } : {}),
           ...(typeof msg.nick === "string" ? { nick: msg.nick } : {}),
+          ...(readForwarded(msg.forwarded) ? { forwarded: msg.forwarded as number } : {}),
           ...(msg.mentioned === true ? { mentioned: true } : {}),
         },
       });
@@ -2642,13 +2731,13 @@ export const COMPANION_METHODS: Record<string, Method> = {
 
   async "companion.on"(ctx, params) {
     onlyKeys(params, "companion.on", ["role", "deviceSetSecret", "devices", "revoke", "showSecret"]);
-    const roleRaw = str(params, "role");
+    const roleRaw = optStr(params, "role");
     if (roleRaw !== undefined && roleRaw !== "companion" && roleRaw !== "client") {
       throw new CliError("bad_request", `role must be companion or client, not ${shownValue(roleRaw)}`);
     }
     return ctx.companion.enable({
       role: roleRaw as CompanionRole | undefined,
-      deviceSetSecret: str(params, "deviceSetSecret"),
+      deviceSetSecret: optStr(params, "deviceSetSecret"),
       devices: list(params, "devices"),
       revoke: list(params, "revoke"),
       showSecret: bool(params, "showSecret"),
@@ -2664,7 +2753,7 @@ export const COMPANION_METHODS: Record<string, Method> = {
     onlyKeys(params, "companion.sync", ["device", "scopes", "timeout"]);
     const timeout = params.timeout === undefined ? undefined : num(params, "timeout", DEFAULT_SYNC_TIMEOUT_S, { min: 1, max: 3600 });
     return ctx.companion.sync({
-      device: str(params, "device"),
+      device: optStr(params, "device"),
       scopes: list(params, "scopes"),
       timeoutSeconds: timeout,
     });

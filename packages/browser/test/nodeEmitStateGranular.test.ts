@@ -17,7 +17,7 @@ import { GhostlyNode, type NodeOptions } from "../src/engine/node";
 import { LinkMap, newLiveLink } from "../src/engine/nodeTypes";
 import { db } from "../src/engine/db";
 import { STORES, transact } from "../src/shared/idb";
-import type { EngineState, StoredGroup, StoredLink } from "../src/shared/types";
+import type { EngineState, StoredGroup, StoredLink, StoredMessage } from "../src/shared/types";
 // covers: core.peer-keys, chat.paired.send, groups.protocol.link-frames, groups.protocol.community-topology
 
 type Recorded = {
@@ -69,6 +69,7 @@ vi.mock("@ghostly/core", async (importOriginal) => {
     relayedTransports: string[] = [];
     start = vi.fn();
     stop = vi.fn(async () => {});
+    endCall = vi.fn(() => false);
     wake = vi.fn();
     expectPeer = vi.fn();
     depart = vi.fn();
@@ -309,6 +310,49 @@ describe("granular EngineState invalidation", () => {
     expectZeroRebuilds();
   });
 
+  it("an escrow's change rebuilds 0 chat views and 0 group views, and the state lists it changed", async () => {
+    const { node, chatA } = await seedMixedWorld();
+    const engine = await node.escrowOps.engine();
+    // A contract of chatA's, still proposed: a card naming an address for it is refused as spoofed.
+    (engine as unknown as { records: Map<string, unknown> }).records.set("esc_card0001", {
+      id: "esc_card0001",
+      linkId: chatA.id,
+      cardOwnerIsMe: false,
+      addressMismatch: false,
+      explorerUrls: [],
+      rejectedFrames: 0,
+      pollFailures: 0,
+      machine: {
+        id: "esc_card0001",
+        state: "proposed",
+        // Its proposer is chatA's contact: only the proposer's card is checked.
+        roles: { buyer: { peer: chatA.pairedPeerKey ?? chatA.peerPubKeyZ32, label: "Alice" }, seller: { peer: "*:seller" }, arbitrator: { peer: "*:arbitrator" } },
+        verifiedUtxos: [],
+        updatedAt: 1_700_000_000_000,
+      },
+    });
+    node.metaChanged();
+    const prev = flushScheduled(node);
+    expect(prev.escrows?.[0]).toMatchObject({ id: "esc_card0001", addressMismatch: false });
+
+    const fullEmit = vi.spyOn(node as unknown as { emitState(): void }, "emitState");
+    const viewOfSpy = vi.spyOn(node as unknown as { viewOf(live: unknown): unknown }, "viewOf");
+    const groupViewSpy = vi.spyOn(node as unknown as { groupStateView(...args: unknown[]): unknown }, "groupStateView");
+    const scheduleSpy = vi.spyOn(node as unknown as { scheduleState(ms: number): void }, "scheduleState");
+
+    const fromContact = { id: "card_1", linkId: chatA.id, sender: "peer", text: "", timestamp: 1 } as StoredMessage;
+    await node.escrowOps.onPeerCardObserved(fromContact, { kind: "escrow", id: "esc_card0001", state: "proposed", address: "tb1pspoofed" });
+    expect(fullEmit).not.toHaveBeenCalled();
+    expect(scheduleSpy).toHaveBeenCalled();
+    const next = flushScheduled(node);
+    expect(viewOfSpy).not.toHaveBeenCalled();
+    expect(groupViewSpy).not.toHaveBeenCalled();
+    for (let i = 0; i < prev.links.length; i++) expect(next.links[i]).toBe(prev.links[i]);
+    for (let j = 0; j < prev.groups.length; j++) expect(next.groups[j]).toBe(prev.groups[j]);
+    expect(next.escrows?.[0]).toMatchObject({ id: "esc_card0001", addressMismatch: true });
+    assertMatchesFreshState(node, next);
+  });
+
   it("per-chat mutations rebuild only the affected LinkView and 0 group views while matching getState()", async () => {
     const { node, baseline, chatA, chatB, chatC } = await seedMixedWorld();
     let prev = baseline;
@@ -415,8 +459,12 @@ describe("granular EngineState invalidation", () => {
     await node.setGroupTransport({ groupId: mesh1.id, transport: "webrtc/1" });
     expectOnlyGroupRebuilt(mesh1.id, true);
 
-    // 4. Renaming mesh1 via Groups engine
+    // 4. Renaming mesh1 via Groups engine. Its line in the history is stored after the rename returns
+    // (`Groups.metaChanged`): waited for, so that its change counts with mesh1's rename, not with the next step's.
+    const metaChanged = vi.spyOn(node["groups"] as unknown as { metaChanged(...args: unknown[]): Promise<void> }, "metaChanged");
     await node.renameGroup({ groupId: mesh1.id, name: "Mesh One Renamed" });
+    expect(metaChanged).toHaveBeenCalledTimes(1);
+    await metaChanged.mock.results[0]!.value;
     expectOnlyGroupRebuilt(mesh1.id);
 
     // 5. Renaming 16-member community comm1 via Communities engine

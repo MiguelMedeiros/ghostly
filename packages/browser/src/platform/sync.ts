@@ -1,6 +1,7 @@
 import {
   addMessages,
   advanceSessionReadTo,
+  anchorReadMark,
   deleteMessages,
   flushEngineUnreadCounts,
   getLastReadCount,
@@ -30,12 +31,14 @@ import {
   chatKeyChanges,
   sessionLinkParams,
   setSessionPeerNick,
+  storedPageRows,
   storedSession,
   updateSessionLabel,
   wasDeleted,
 } from "../../../../apps/ui/src/lib/storage";
 import { clearChatNotification } from "../../../../apps/ui/src/lib/notifications";
 import { stopAppsIn } from "../../../../apps/ui/src/lib/apps/open";
+import { activeProfileId, chosenProfileId } from "../../../../apps/ui/src/lib/profiles";
 import type { ChatMessage, ChatSession } from "../../../../apps/ui/src/lib/types";
 import type { AttachMark } from "../shared/rpc";
 import type { LinkView, ReactionNote, StoredMessage } from "../shared/types";
@@ -262,12 +265,13 @@ function mirrorMessages(linkId: string, messages: StoredMessage[], changes?: Lis
   const whole = engine.whole(linkId);
   let olderAnchored = false;
   if (!whole) {
-    // Only the chat's newest page from the engine (the extension's pages, at attach): when the session holds no
+    // Only the chat's newest page from the engine (every host's pages, at attach): when the session holds no
     // non-call rows yet on this page (`firstHeld(session) === Infinity`), anchor `older` from the stored read mark,
-    // or ask for the whole history when the page does not reach back far enough.
+    // or ask for the whole history when the page does not reach back far enough, or when the chat's stored record
+    // keeps a message from before the page (`storedBefore`): its whole history lets the record go to metadata only.
     if (firstHeld(session) === Infinity && firstHydration) {
       olderAnchored = anchorPartialOlder(session, messages);
-    } else if (!reachesBack(session, messages)) {
+    } else if (!reachesBack(session, messages) || storedBefore(session.id, messages)) {
       engine.askWhole(linkId);
     }
   }
@@ -384,6 +388,9 @@ function mirrorMessages(linkId: string, messages: StoredMessage[], changes?: Lis
     }
     if (session.messages.length !== before || (partial && whole)) changed = true;
   }
+  // The chat whole on this page for the first time: a read message deleted for everyone where no page held it (with no
+  // tab of the extension open) still had its place counted in the read mark, and a message after it read as read.
+  if ((firstHydration || partial) && whole && anchorReadMark(session)) changed = true;
   if (mirrorPeerNick(session, link)) changed = true;
   if (mirrorIdentityShare(session, link)) changed = true;
   if (dirty || added.length || changed) forget(session.id);
@@ -434,13 +441,27 @@ function reachesBack(session: ChatSession, page: StoredMessage[]): boolean {
   return firstHeld(session) !== Infinity && session.messages.every((m) => m.timestamp >= from || !!m.callEvent);
 }
 
+/**
+ * Whether the chat's `localStorage` record still keeps a message from before the engine's newest page of it (one
+ * mirrored there before the engine kept the chat): whether the engine holds it only its whole history tells, and the
+ * record lets it go once that comes (`setEngineMessages`). A newer one the page would have held; a call's line is the
+ * page's own.
+ */
+function storedBefore(sessionId: string, page: StoredMessage[]): boolean {
+  const from = page[0]?.timestamp;
+  return from !== undefined && storedPageRows(sessionId).some((m) => !m.callEvent && m.timestamp < from);
+}
+
 /** The time of the oldest message a session holds that is not a call's line; none, Infinity. */
 function firstHeld(session: ChatSession): number {
   return session.messages.find((m) => !m.callEvent)?.timestamp ?? Infinity;
 }
 
-/** Each chat's reaction note as the engine last said it, by link: what tells a take-back from a line kept from before. */
-const engineNotes = new Map<string, ReactionNote>();
+/**
+ * Each chat's reaction note as the engine last said it, by link, and from which connection's state (`engine.stateLost`):
+ * what tells a take-back from a line kept from before. A peer started again under this page (the extension's) never said it.
+ */
+const engineNotes = new Map<string, { note: ReactionNote; lost: number }>();
 
 /** The same reaction: who, on which message, which emoji, when (its line may quote an edit since). */
 const sameReaction = (a: ReactionNote | undefined, b: ReactionNote | undefined) =>
@@ -453,8 +474,9 @@ const sameReaction = (a: ReactionNote | undefined, b: ReactionNote | undefined) 
  */
 function noteReaction(session: ChatSession, link: LinkView): boolean {
   const note = link.lastReaction;
-  const said = engineNotes.get(link.id);
-  if (note) engineNotes.set(link.id, note);
+  const heard = engineNotes.get(link.id);
+  const said = heard && heard.lost === engine.stateLost ? heard.note : undefined;
+  if (note) engineNotes.set(link.id, { note, lost: engine.stateLost });
   else engineNotes.delete(link.id);
   const deleted = (n: ReactionNote | undefined) => !!n?.message && !!session.deletedIds?.includes(n.message);
   const shown = deleted(session.lastReaction) ? undefined : session.lastReaction;
@@ -760,6 +782,29 @@ function stopBlockedApps(): void {
   for (const link of engine.state?.links ?? []) if (link.blocked) stopAppsIn(link.id);
 }
 
+/**
+ * The keys of this side of the groups' edges at the last state that listed them all (`transfersRestored`), with the
+ * profile it ran. A key no edge and no link has any more is a group left, deleted here or switched away from (or the
+ * member whose edge was its last gone): what its members' apps opened from it kept on this device goes, as a deleted
+ * chat's does (their origins, their windows or tabs, their entries on the opened list).
+ */
+let edgeKeys: { prefix: string; keys: Set<string> } | undefined;
+
+function forgetEdgesGone(): void {
+  const state = engine.state;
+  // Starting, the engine lists only some. Another page's switch restarts the extension's peer on another profile.
+  if (!state?.transfersRestored || chosenProfileId() !== activeProfileId()) { edgeKeys = undefined; return; }
+  const prefix = getPrefix();
+  const keys = new Set((state.edges ?? []).map((edge) => edge.myPubKeyZ32));
+  const last = edgeKeys;
+  edgeKeys = { prefix, keys };
+  if (last?.prefix !== prefix) return;
+  for (const key of last.keys) {
+    if (keys.has(key) || state.links.some((link) => link.myPubKeyZ32 === key)) continue;
+    void forgetServicesOf({ tag: viewerTag(key) });
+  }
+}
+
 const MAX_READ_CURSOR_SKEW_MS = 60_000;
 let appliedCompanionPrefix = "";
 const appliedCompanionCursors = new Map<string, string>();
@@ -846,6 +891,7 @@ export function startSessionSync(): void {
   engine.onMessages(mirrorNew);
   engine.subscribe(() => {
     stopBlockedApps();
+    forgetEdgesGone();
     scrubLegacyMark();
     void reconcile(true);
     // A list mirrored already, into a session nothing wrote since, has nothing new (reconcile mirrors the link's names).

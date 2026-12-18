@@ -1,3 +1,23 @@
+diff --git a/node_modules/hyperdht/index.js b/node_modules/hyperdht/index.js
+index b545ef2..07e3045 100644
+--- a/node_modules/hyperdht/index.js
++++ b/node_modules/hyperdht/index.js
+@@ -86,6 +86,15 @@ class HyperDHT extends DHT {
+ 
+   static DEFAULTS = DEFAULTS
+ 
++  get _lastRandomPunch() {
++    if (this._lastRandomPunchAt === null) return 0;
++    return Date.now() - (performance.now() - this._lastRandomPunchAt);
++  }
++
++  set _lastRandomPunch(stamp) {
++    this._lastRandomPunchAt = stamp === 0 ? null : performance.now() - (Date.now() - stamp);
++  }
++
+   connect(remotePublicKey, opts) {
+     return connect(this, remotePublicKey, opts)
+   }
 diff --git a/node_modules/hyperdht/lib/nat.js b/node_modules/hyperdht/lib/nat.js
 index d696d7e..ad39308 100644
 --- a/node_modules/hyperdht/lib/nat.js

@@ -1,6 +1,9 @@
 // covers: payments.escrow.card
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   PlsEscrowError,
   buildSignedEscrowPsbtMetadata,
@@ -17,26 +20,30 @@ import type {
   EscrowSummaryView,
   EscrowView,
 } from "@ghostly/browser/engine/escrowOps";
+import { escrowExplorerTxUrl } from "@ghostly/browser/engine/escrowEsplora";
 import { ActiveEscrowBar } from "../../components/ActiveEscrowBar";
 import { ChatRow, type ChatRowProps } from "../../components/ChatRow";
 import { CreateEscrowModal } from "../../components/CreateEscrowModal";
 import { pickFeaturedEscrow, summaryToEscrowCard } from "../../components/escrowCard/activeBarModel";
 import { EscrowCard } from "../../components/EscrowCard";
 import {
-  ESCROW_CARD_LOCALES,
   escrowCardTranslatorFor,
+  loadEscrowCardLocale,
+  loadedEscrowCardLocale,
+  type EscrowCardDict,
 } from "../../components/escrowCard/i18n";
 import {
   MAX_ESCROW_EVIDENCE_BYTES,
   computeTextSha256Hex,
   evaluateEscrowCardSecurity,
+  formatEscrowSats,
   inspectActiveProposal,
   safeHttpsUrl,
   selectActionableProposal,
 } from "../../components/escrowCard/verify";
 import { MessageBubble } from "../../components/MessageBubble";
 import { previewText } from "../../lib/chatList";
-import { LANGUAGE_OPTIONS } from "../../lib/settings";
+import { LANGUAGE_OPTIONS, type Language } from "../../lib/settings";
 import { getUnreadCount, markSessionAsRead, saveSession } from "../../lib/storage";
 import {
   cardLabel,
@@ -46,8 +53,17 @@ import {
   plsEscrowPreviewLine,
   showsCard,
 } from "../../lib/statusCards";
+import { englishT, translateWith } from "../../locales/translate";
 import { linkView } from "../fakeEngine";
+import { LOCALES } from "../i18n/locales";
 import { renderApp } from "../render";
+
+// Every language's card strings, loaded the way the bar and the create dialog load the app language's with their
+// chunk: these tests render the card, and check its strings, in each.
+await Promise.all(LANGUAGE_OPTIONS.map((o) => loadEscrowCardLocale(o.value)));
+const ESCROW_CARD_LOCALES = Object.fromEntries(
+  LANGUAGE_OPTIONS.map((o) => [o.value, loadedEscrowCardLocale(o.value)]),
+) as Record<Language, EscrowCardDict>;
 
 const BUYER_SK = new Uint8Array(32).fill(0x11);
 const SELLER_SK = new Uint8Array(32).fill(0x22);
@@ -184,8 +200,7 @@ describe("EscrowCard status helpers and zero-spam MessageBubble filtering", () =
     expect(cardLine(parsed as EscrowCardModel)).toBe(
       "🔒 Landing page copy and SVG illustrations",
     );
-    const fakeT = ((k: string) => k) as never;
-    expect(cardLabel(fakeT, parsed as EscrowCardModel)).toContain("85,000 sats");
+    expect(cardLabel(englishT, parsed as EscrowCardModel)).toMatch(/Landing page copy and SVG illustrations\u2069? · 85,000 sats$/);
 
     // 1. Pure `card.kind === "escrow"` row (matching `statusCardText`) renders nothing in scrolling timeline when ingested in `state.escrows`
     const cardMsg = {
@@ -375,6 +390,35 @@ describe("EscrowCard status helpers and zero-spam MessageBubble filtering", () =
       }
       view.unmount();
     }
+  });
+});
+
+describe("a Protected Payment card's screen-reader label", () => {
+  const label = (language: Language, amountSats: number) =>
+    cardLabel(translateWith(LOCALES[language], language), makeCard({ amountSats }));
+  const sats = (language: Language, count: number) => translateWith(LOCALES[language], language)("wallet.sats.mainnet", { count });
+
+  it("groups the amount as the reader's language does, as the card shows it, never the English way", () => {
+    // "85,000" in French, Portuguese, Spanish or Italian reads as 85 point zero zero zero.
+    expect(label("pt", 85_000)).toMatch(/ · 85\.000 sats$/);
+    expect(label("es", 85_000)).toMatch(/ · 85\.000 sats$/);
+    expect(label("it", 85_000)).toMatch(/ · 85\.000 sats$/);
+    expect(label("fr", 85_000)).toMatch(/ · 85[\s\u202f]000 sats$/);
+    for (const language of ["fr", "pt", "es", "it"] as const) {
+      expect(label(language, 1_234_567)).not.toContain("1,234,567");
+      expect(label(language, 85_000)).toContain(` · ${formatEscrowSats(85_000, language)} ${sats(language, 85_000)}`);
+    }
+    expect(label("en", 85_000)).toMatch(/ · 85,000 sats$/);
+  });
+
+  it("says the word for the count in the reader's language: one sat, many sats", () => {
+    expect(label("en", 1)).toMatch(/ · 1 sat$/);
+    expect(label("en", 2)).toMatch(/ · 2 sats$/);
+    for (const language of LANGUAGE_OPTIONS.map((o) => o.value)) {
+      expect(label(language, 1)).toMatch(new RegExp(` · 1 ${sats(language, 1)}$`));
+      expect(label(language, 1_000)).toContain(` ${sats(language, 1_000)}`);
+    }
+    expect(sats("pt", 1)).toBe("sat");
   });
 });
 
@@ -616,6 +660,97 @@ describe("Role-aware interactive actions, QR funding sheet, WISP 406 confirmatio
     });
   });
 
+  it("confirms a deposit up to the fee its preview showed, and shows the new fee to confirm again when the wallet now asks more", async () => {
+    const joinedCard = makeCard({ state: "joined" });
+    const joinedView = makeView(joinedCard, { state: "joined", myRole: "buyer" });
+    const fundCalls: { confirmedOwner?: boolean; maxFeeSats?: number }[] = [];
+    // What the wallet asks at each preparation: 210 for the preview, 260 at the first confirm, 250 at the second.
+    const fees = [210, 260, 250];
+
+    const { user, engine } = renderApp(<EscrowCard card={joinedCard} linkId="group:grp_test" />);
+    engine.setState({ links: [linkView()], groups: [] });
+    engine.on("escrowStatus", () => joinedView);
+    engine.on("escrowFund", (params) => {
+      fundCalls.push(params);
+      const feeSats = fees.shift()!;
+      if (!params.confirmedOwner || (params.maxFeeSats !== undefined && feeSats > params.maxFeeSats)) {
+        return {
+          status: "approval_required",
+          escrow: joinedView,
+          preview: {
+            escrowId: joinedCard.id,
+            action: "fund",
+            network: "signet",
+            amountSats: 85_000,
+            feeSats,
+            outputs: [{ address: DERIVED_SIGNET.address, sats: 85_000 }],
+          },
+        } satisfies EscrowActionResult;
+      }
+      return {
+        status: "completed",
+        escrow: makeView(joinedCard, { state: "funded_mempool", confirmations: 0 }),
+        txid: "11".repeat(32),
+      } satisfies EscrowActionResult;
+    });
+
+    await user.click(await screen.findByTestId("escrow-action-fund"));
+    const modal = screen.getByTestId("escrow-fund-modal");
+    await user.click(within(modal).getByTestId("escrow-fund-wallet-btn"));
+    expect(await within(modal).findByTestId("escrow-fund-preview-fee")).toHaveTextContent("210 sats");
+
+    // The confirm names the fee shown; the wallet asks more now, so the sheet shows that fee and asks again.
+    await user.click(within(modal).getByTestId("escrow-wisp406-approve"));
+    await waitFor(() => expect(within(modal).getByTestId("escrow-fund-preview-fee")).toHaveTextContent("260 sats"));
+    expect(fundCalls[1]).toMatchObject({ confirmedOwner: true, maxFeeSats: 210 });
+    expect(screen.getByTestId("escrow-fund-modal")).toBeVisible();
+
+    // Confirmed at 260, a deposit priced at 250 goes out.
+    await user.click(within(modal).getByTestId("escrow-wisp406-approve"));
+    await waitFor(() => expect(screen.queryByTestId("escrow-fund-modal")).toBeNull());
+    expect(fundCalls).toHaveLength(3);
+    expect(fundCalls[2]).toMatchObject({ confirmedOwner: true, maxFeeSats: 260 });
+    // The first ask carries no cap: nothing was shown yet.
+    expect(fundCalls[0]).not.toHaveProperty("maxFeeSats");
+  });
+
+  it.each(LANGUAGE_OPTIONS.map((o) => o.value))(
+    "%s: the fund button and the funding sheet of a Mutinynet escrow name Mutinynet, never Signet",
+    async (lang) => {
+      const mutinynet = derivePlsEscrowTaproot({
+        buyerXonly: BUYER_XONLY,
+        sellerXonly: SELLER_XONLY,
+        arbitratorXonly: ARBITRATOR_XONLY,
+        quorum: 1,
+        termsHash: TERMS_HASH,
+        amountSats: 85_000,
+        sellerBondSats: 0,
+        timelockBlocks: 0,
+        collateralType: "taproot-v0",
+        network: "mutinynet",
+      });
+      const card = makeCard({ state: "joined", network: "mutinynet", address: mutinynet.address });
+      const { user, engine } = renderApp(<EscrowCard card={card} linkId="group:grp_test" />, {
+        language: lang,
+      });
+      engine.setState({ links: [linkView()], groups: [] });
+      engine.on("escrowStatus", () =>
+        makeView(card, { state: "joined", myRole: "buyer", recomputedAddress: mutinynet.address }),
+      );
+      const network = ESCROW_CARD_LOCALES[lang].network.mutinynet;
+
+      const fundBtn = await screen.findByTestId("escrow-action-fund");
+      expect(fundBtn).toHaveTextContent(network);
+      expect(fundBtn.textContent).not.toMatch(/Signet/);
+
+      await user.click(fundBtn);
+      const modal = screen.getByTestId("escrow-fund-modal");
+      expect(within(modal).getByRole("heading", { level: 2 })).toHaveTextContent(network);
+      expect(within(modal).getByTestId("escrow-fund-faucet-hint")).toHaveTextContent(network);
+      expect(modal.textContent).not.toMatch(/Signet/);
+    },
+  );
+
   it("displays pending 1-of-2 co-sign output breakdown to Seller and co-signs cooperative release", async () => {
     const utxo = {
       txid: "aa".repeat(32),
@@ -832,7 +967,9 @@ describe("8-locale i18n parity, RTL rendering, and narrow mobile overflow classe
           placeholders(enFlat.get(key) as string),
         );
         expect(str, `${lang}:${key} no em/en dashes`).not.toMatch(/[\u2013\u2014]/);
-        expect(str, `${lang}:${key} no raw bidi marks`).not.toMatch(
+        // Arabic may isolate a Latin token (\u2066…\u2069, written escaped in the JSON) so it is drawn left to right.
+        const marks = lang === "ar" ? str.replace(/\u2066[^\u2066\u2069]*\u2069/g, "") : str;
+        expect(marks, `${lang}:${key} no raw bidi marks`).not.toMatch(
           /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/,
         );
         if (lang === "fr") {
@@ -868,6 +1005,37 @@ describe("8-locale i18n parity, RTL rendering, and narrow mobile overflow classe
 });
 
 describe("Security & UX hardening invariants (< 3 keys, expectedContract, dispute_award, file bounds, scope, URLs)", () => {
+  it("a card's own address, terms and mismatch claim stop blocking once the engine has the escrow funded at its own address", () => {
+    const allKeys = { buyerXonly: BUYER_XONLY, sellerXonly: SELLER_XONLY, arbitratorXonly: ARBITRATOR_XONLY };
+    const expectedContract = {
+      network: "signet" as const,
+      collateralType: "taproot-v0" as const,
+      amountSats: 85_000,
+      sellerBondSats: 0,
+      timelockBlocks: 0,
+      termsHash: TERMS_HASH,
+    };
+    // The proposer edited its card: another address, other terms, and a mismatch it claims itself.
+    const edited = {
+      ...makeCard({ state: "proposed", address: SPOOFED_SIGNET_TAPROOT, amountSats: 1 }),
+      addressMismatch: true,
+      addressMismatchReason: "made up",
+    };
+    const input = { card: edited, roleKeys: allKeys, expectedContract, engineRecomputedAddress: DERIVED_SIGNET.address };
+
+    for (const effectiveState of ["funded_mempool", "funded_confirmed", "disputed", "settling"] as const) {
+      const funded = evaluateEscrowCardSecurity({ ...input, effectiveState });
+      expect(funded.blocked).toBe(false);
+      expect(funded.derivedAddress).toBe(DERIVED_SIGNET.address);
+    }
+    // Before funding, the card's address is what a depositor reads: it still blocks.
+    expect(evaluateEscrowCardSecurity({ ...input, effectiveState: "joined" }).blocked).toBe(true);
+    // The engine's own mismatch still blocks a funded escrow.
+    expect(
+      evaluateEscrowCardSecurity({ ...input, effectiveState: "funded_confirmed", engineAddressMismatch: true }).blocked,
+    ).toBe(true);
+  });
+
   it("blocks joined and funded_confirmed cards with address when fewer than 3 xonly keys are bound", async () => {
     const partialJoined = evaluateEscrowCardSecurity({
       card: makeCard({ state: "joined", address: DERIVED_SIGNET.address }),
@@ -1091,6 +1259,57 @@ describe("Security & UX hardening invariants (< 3 keys, expectedContract, disput
     });
   });
 
+  it("confirms a release naming the proposal its preview showed, and shows a proposal that took its place before confirming again", async () => {
+    const fundedCard = makeCard({ state: "funded_confirmed", confirmations: 2 });
+    const fundedView = makeView(fundedCard, { state: "funded_confirmed", myRole: "buyer", confirmations: 2 });
+    const preview = (outputs: { address: string; sats: number }[], proposalId?: string) => ({
+      escrowId: fundedCard.id,
+      action: "release" as const,
+      network: "signet" as const,
+      amountSats: 85_000,
+      feeSats: 200,
+      outputs,
+      ...(proposalId ? { proposalId } : {}),
+    });
+    const shown = [
+      preview([{ address: SELLER_PAYOUT, sats: 84_800 }], "sp_shown00001"),
+      preview([{ address: SELLER_PAYOUT, sats: 546 }, { address: BUYER_PAYOUT, sats: 84_254 }], "sp_swapped001"),
+    ];
+    const releaseCalls: { proposalId?: string; confirmedOwner?: boolean }[] = [];
+    const { user, engine } = renderApp(<EscrowCard card={fundedCard} linkId="group:grp_test" />);
+    engine.on("escrowStatus", () => fundedView);
+    engine.on("escrowRelease", (params) => {
+      releaseCalls.push(params);
+      // The engine co-signs only the open proposal the confirm names: by the first confirm another one is open.
+      const open = releaseCalls.length === 1 ? shown[0]! : shown[1]!;
+      if (params.confirmedOwner && params.proposalId === open.proposalId) {
+        return { status: "completed", escrow: fundedView, txid: "ee".repeat(32) } satisfies EscrowActionResult;
+      }
+      return { status: "approval_required", escrow: fundedView, preview: open } satisfies EscrowActionResult;
+    });
+
+    await user.click(await screen.findByTestId("escrow-action-release"));
+    const confirmModal = await screen.findByTestId("escrow-action-modal");
+    await waitFor(() =>
+      expect(within(confirmModal).getByTestId("escrow-confirm-output-0")).toHaveTextContent("84,800 sats"),
+    );
+    await user.click(within(confirmModal).getByTestId("escrow-confirm-submit"));
+
+    await waitFor(() => expect(releaseCalls).toHaveLength(2));
+    expect(releaseCalls[1]).toMatchObject({ proposalId: "sp_shown00001", confirmedOwner: true });
+    // Asked again: the modal now shows the proposal that is open.
+    await waitFor(() =>
+      expect(within(screen.getByTestId("escrow-action-modal")).getByTestId("escrow-confirm-output-0")).toHaveTextContent(
+        "546 sats",
+      ),
+    );
+    await user.click(within(screen.getByTestId("escrow-action-modal")).getByTestId("escrow-confirm-submit"));
+
+    await waitFor(() => expect(releaseCalls).toHaveLength(3));
+    expect(releaseCalls[2]).toMatchObject({ proposalId: "sp_swapped001", confirmedOwner: true });
+    await waitFor(() => expect(screen.queryByTestId("escrow-action-modal")).not.toBeInTheDocument());
+  });
+
   it("rejects empty (0 B) and > 100 MiB evidence files before calling file.arrayBuffer()", async () => {
     const fundedCard = makeCard({ state: "funded_confirmed", confirmations: 2 });
     const fundedView = makeView(fundedCard, {
@@ -1233,10 +1452,64 @@ describe("Security & UX hardening invariants (< 3 keys, expectedContract, disput
     expect(screen.getByTestId("escrow-card-title")).not.toHaveTextContent(
       "PRIVATE OTHER CHAT ESCROW TITLE",
     );
-    expect(screen.queryByTestId("escrow-settlement-link")).not.toBeInTheDocument();
+    expect(screen.getByTestId("escrow-settlement-link")).toHaveAttribute(
+      "href",
+      escrowExplorerTxUrl("signet", "ee".repeat(32)),
+    );
     expect(screen.getByTestId("escrow-settlement-txid")).toHaveAttribute(
       "translate",
       "no",
+    );
+  });
+
+  it("links the funding and settlement txids to the network's explorer, never to the sender's card.links", async () => {
+    const fundingTxid = "ab".repeat(32);
+    const settlementTxid = "cd".repeat(32);
+    const settledCard = makeCard({
+      state: "settled",
+      fundingTxid,
+      fundingVout: 0,
+      settlementTxid,
+      links: [
+        { label: "Funding TX", url: `https://fake-explorer.example/tx/${fundingTxid}` },
+        { label: "Settlement TX", url: `https://fake-explorer.example/tx/${settlementTxid}` },
+      ],
+    });
+    const roleKeys = {
+      buyerXonly: BUYER_XONLY,
+      sellerXonly: SELLER_XONLY,
+      arbitratorXonly: ARBITRATOR_XONLY,
+    };
+    const first = renderApp(
+      <EscrowCard card={settledCard} roleKeys={roleKeys} myRoleOverride="buyer" />,
+    );
+    expect(screen.getByTestId("escrow-settlement-link")).toHaveAttribute(
+      "href",
+      escrowExplorerTxUrl("signet", settlementTxid),
+    );
+    fireEvent.click(screen.getByTestId("escrow-details-toggle"));
+    expect(screen.getByRole("link", { name: `${fundingTxid}:0` })).toHaveAttribute(
+      "href",
+      escrowExplorerTxUrl("signet", fundingTxid),
+    );
+    first.unmount();
+
+    // The engine's own explorer URL for the txid (a custom esplora) is used when it has one.
+    const { engine } = renderApp(
+      <EscrowCard card={settledCard} linkId="group:grp_test" roleKeys={roleKeys} myRoleOverride="buyer" />,
+    );
+    engine.on("escrowStatus", () =>
+      makeView(settledCard, {
+        state: "settled",
+        settlementTxid,
+        explorerUrls: [`https://esplora.example/tx/${settlementTxid}`],
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("escrow-settlement-link")).toHaveAttribute(
+        "href",
+        `https://esplora.example/tx/${settlementTxid}`,
+      ),
     );
   });
 });
@@ -1522,6 +1795,22 @@ describe("ActiveEscrowBar sticky top contract bar, smart selection, 1-click Join
     await waitFor(() =>
       expect(screen.getByTestId("active-escrow-toggle")).toHaveFocus(),
     );
+  });
+
+  it("waits behind a phone-on-its-side keyboard, bar and restore pill alike, unless the keyboard is for a field in its dropdown", async () => {
+    sessionStorage.clear();
+    const indexCss = readFileSync(join(fileURLToPath(import.meta.url), "../../../index.css"), "utf8");
+    const landscapeKeyboard = /@media\s*\(pointer:\s*coarse\)\s+and\s+\(max-height:\s*500px\)\s*\{([\s\S]*?)\n\}/.exec(indexCss)?.[1] ?? "";
+    expect(landscapeKeyboard).toMatch(/html\[data-keyboard="true"\]\s+\.escrow-bar:not\(:focus-within\)[^{]*\{\s*display:\s*none;\s*\}/);
+
+    const { user, engine } = renderApp(<ActiveEscrowBar linkId="group:grp_sticky" />);
+    engine.on("escrowStatus", () => {
+      throw new Error("not yet");
+    });
+    engine.setState({ escrows: [makeSummary({ id: "esc_side_keyboard" })] });
+    expect(await screen.findByTestId("active-escrow-bar")).toHaveClass("escrow-bar");
+    await user.click(screen.getByTestId("active-escrow-minimize"));
+    expect(await screen.findByTestId("active-escrow-minimized-row")).toHaveClass("escrow-bar");
   });
 
   it("keeps the keyboard focus in the bar when a 1-click Join takes its button away", async () => {
@@ -2032,5 +2321,68 @@ describe("ActiveEscrowBar sticky top contract bar, smart selection, 1-click Join
     expect(barAlert).toHaveTextContent(ptTranslator("errors.duplicate_pubkey"));
     expect(screen.getByTestId("active-escrow-bar")).toHaveAttribute("data-expanded", "true");
     errBarRender.unmount();
+  });
+
+  it("Back (Android's back gesture) closes the open dropdown alone, the chat under it kept", async () => {
+    sessionStorage.clear();
+    history.replaceState(null, "", "#/group/grp_sticky");
+    const { user, engine, unmount } = renderApp(<ActiveEscrowBar linkId="group:grp_sticky" />);
+    engine.on("escrowStatus", () => {
+      throw new Error("not cached");
+    });
+    engine.setState({ escrows: [makeSummary()] });
+
+    const toggle = await screen.findByTestId("active-escrow-toggle");
+    await user.click(toggle);
+    const bar = screen.getByTestId("active-escrow-bar");
+    expect(bar).toHaveAttribute("data-expanded", "true");
+    await waitFor(() =>
+      expect(typeof (history.state as Record<string, unknown> | null)?.ghostlyLayer).toBe("number"),
+    );
+    // The focus on a control inside the dropdown: it unmounts with it, so the focus comes back to the toggle.
+    const inside = screen.getByTestId("active-escrow-dropdown").querySelector("button");
+    expect(inside).not.toBeNull();
+    inside!.focus();
+    expect(document.activeElement).toBe(inside);
+
+    history.back();
+    await waitFor(() => expect(bar).toHaveAttribute("data-expanded", "false"));
+    expect(location.hash).toBe("#/group/grp_sticky");
+    await waitFor(() => expect(document.activeElement).toBe(toggle));
+    unmount();
+  });
+});
+
+describe("the card's Copy of its deposit address", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    delete (document as { execCommand?: unknown }).execCommand;
+  });
+
+  // The address is pasted into a wallet next: a refused copy that said nothing left whatever the clipboard held
+  // (maybe another address) to be paid, and a screen reader never heard Copied either.
+  it("says Copied beside it, and Not copied when the platform refuses the copy", async () => {
+    const { user } = renderApp(
+      <EscrowCard
+        card={makeCard({ state: "joined" })}
+        roleKeys={{ buyerXonly: BUYER_XONLY, sellerXonly: SELLER_XONLY, arbitratorXonly: ARBITRATOR_XONLY }}
+        myRoleOverride="buyer"
+      />,
+    );
+    const strip = screen.getByTestId("escrow-verified-shield");
+    const copy = screen.getByTestId("escrow-copy-address");
+    const statuses = within(strip).queryAllByRole("status");
+    expect(statuses.length).toBeGreaterThan(0);
+
+    await user.click(copy);
+    const said = await within(strip).findByText("Copied!", { selector: "[role=status]" });
+    expect(statuses).toContain(said);
+    expect(copy).toHaveTextContent("Copied");
+
+    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new DOMException("Denied", "NotAllowedError"));
+    Object.defineProperty(document, "execCommand", { value: vi.fn(() => false), configurable: true });
+    await user.click(copy);
+    expect(await within(strip).findByText("Not copied", { selector: "[role=status]" })).toBeInTheDocument();
+    expect(copy).toHaveTextContent("Not copied");
   });
 });

@@ -1,8 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { groupName, INVITE_TAKEN, isZ32Key, MAX_GROUP_NAME_BYTES, MAX_GROUP_NAME_LENGTH, sanitizeDisplayText, type PairedTransport } from "@ghostly/core";
+import { GROUP_ID, groupName, INVITE_TAKEN, isZ32Key, MAX_GROUP_NAME_BYTES, MAX_GROUP_NAME_LENGTH, sanitizeDisplayText, type PairedTransport } from "@ghostly/core";
 import type { GhostlyNode } from "@ghostly/browser/engine/node";
 import { replyRef } from "@ghostly/browser/shared/replies";
-import type { EngineState, GroupView, LinkView, Settings, StoredMessage } from "@ghostly/browser/shared/types";
+import type { EngineState, GroupView, LinkView, PaymentView, Settings, StoredMessage } from "@ghostly/browser/shared/types";
 import { CliError, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
 import type { CallManager } from "./calls/manager";
@@ -89,6 +89,16 @@ export function str(params: Params, name: string, required = false): string | un
   }
   if (typeof value !== "string") throw new CliError("bad_request", `${name} must be a string`);
   return value;
+}
+/**
+ * An optional choice or filter whose absence means the widest default (every device, every chat, every type, a new
+ * secret): `undefined` when left out. Given as "" or blank (an unset variable in a script), it is refused naming the
+ * key, as the command line refuses the empty flag: `str` reads "" as left out, so the call went on with that default.
+ */
+export function optStr(params: Params, name: string): string | undefined {
+  const value = params[name];
+  if (typeof value === "string" && !value.trim()) throw new CliError("bad_request", `${name} is empty: give one, or leave ${name} out`);
+  return str(params, name);
 }
 /** A number in `[min, max]`; `whole` takes only whole ones (a count of messages), as the engine needs them. */
 export function num(params: Params, name: string, fallback: number, { min = 0, max = Number.MAX_SAFE_INTEGER, whole = false } = {}): number {
@@ -191,13 +201,24 @@ export function cleanName(name: string, max: number): string | undefined {
 }
 
 /**
+ * UTF-16 units of a name as given, per character of its bound, past which nothing of it is read: what cleaning drops
+ * (spaces, invisible characters) never takes that many, so a 64-character name is refused past 4096 units.
+ */
+export const RAW_PER_CHARACTER = 64;
+
+/**
  * `name` as `cleanName` stores it, or the one refusal every name kind gives (`bad_request`), so a chat's, the profile's
  * and a group's name read alike. `subject` starts the sentence ("A chat's name", "nick"); `empty` follows "needs a
  * character that shows" (what an empty name does instead, when it does something). Too long says the count as stored,
  * in code points as the engine counts, and the largest character of several code points in it (a joined emoji or a
- * flag counts as several): the person sees what to cut, and a bot reads `details.length` and `details.max`.
+ * flag counts as several): the person sees what to cut, and a bot reads `details.length` and `details.max`. A name
+ * far past `max` as given (`RAW_PER_CHARACTER` UTF-16 units a character) is refused before it is cleaned, counted as
+ * given: a 10 MiB name was cleaned whole first, seconds the daemon answered no one else.
  */
 export function shownName(name: string, max: number, subject: string, empty = ""): string {
+  if (name.length > max * RAW_PER_CHARACTER) {
+    throw new CliError("bad_request", `${subject} is up to ${max} characters as stored (this one is ${name.length} as given)`, { given: name.length, max });
+  }
   const clean = cleanName(name, Infinity) ?? "";
   const length = [...clean].length;
   if (length > max) {
@@ -244,14 +265,29 @@ export function findChat(links: readonly LinkView[], ref: string, groups: readon
  * command takes one by its id" named none, and `group auto on --from` takes chats.
  */
 function noChat(ref: string, groups: readonly GroupView[], onlyChat?: string): CliError {
-  // A name two groups share is still a group's: it read `No chat "Crew"`, as if nothing had it.
-  // Their ids too, as `findGroup`'s refusal carries them, for a script that reads them.
+  // A name two groups share is still a group's: it read `No chat "Crew"`, as if nothing had it. Their ids too, as
+  // `findGroup`'s refusal carries them, for a script that reads them. `bad_request` (exit 1), as `findGroup` refuses it
+  // for every group command: a name to make precise, not a thing missing (docs/CLI.md).
   const shared = groupsSharing(ref, groups);
-  if (shared) return new CliError("not_found", `${shownValue(ref)} names more than one group, not a chat${onlyChat ? `: ${onlyChat}` : ""} (ghostly chat list)`, { matches: shared });
+  if (shared) {
+    const refusal = new CliError("bad_request", `${shownValue(ref)} names more than one group, not a chat${onlyChat ? `: ${onlyChat}` : ""} (ghostly chat list)`, { matches: shared });
+    sharedNameRefusals.add(refusal);
+    return refusal;
+  }
   const group = groupNamed(ref, groups);
   if (group) return new CliError("not_found", `${shownValue(ref)} is a group, not a chat (ghostly chat list)`, { group: group.id });
   return new CliError("not_found", `No chat ${shownValue(ref)} (ghostly chat list)`);
 }
+
+/**
+ * `noChat`'s refusals of a name more than one group has. A name more than one chat has is refused with the same code
+ * and a `details.matches` too (`chatBy`, with the chats' ids), so a chat command with a group twin (`notAGroup`) tells
+ * the two apart here, and answers only the first with its twin.
+ */
+const sharedNameRefusals = new WeakSet<CliError>();
+
+/** Whether `error` is `noChat`'s refusal of a name more than one group has (no chat has it). */
+export const groupsNotChat = (error: unknown): boolean => error instanceof CliError && sharedNameRefusals.has(error);
 
 /** A chat or group ref as a next step shows it: as given, quoted only when it holds more than a word (see `shellWord`). */
 const shownRef = (place: RefPlace) => shellWord(place.ref, place.group ? "<group>" : "<chat>");
@@ -337,13 +373,18 @@ export function findOwnNamedChat(links: readonly LinkView[], ref: string, groups
   return chat.link;
 }
 
+/** The most distinct refs `call auto on --from` and `group auto on --from` (`call.auto`, `group.auto`) take at once. */
+export const AUTO_FROM_CHATS = 256;
+
 /**
  * `findOwnNamedChat` for each chat a grant names (`call auto` / `group auto on --from`), each chat once: a ref given twice
  * is read once, and a chat named by its id and its label too is kept once: 50,000 copies of one ref from a script were
- * each resolved (8 s of the daemon's thread), and `call auto` kept them all.
+ * each resolved (8 s of the daemon's thread), and `call auto` kept them all. More than `AUTO_FROM_CHATS` distinct refs
+ * are refused before any is read: each is a lookup over every chat.
  */
 export function findOwnNamedChats(links: readonly LinkView[], refs: readonly string[], groups: readonly GroupView[] = [], onlyChat?: string): LinkView[] {
   const unique = new Set(refs);
+  if (unique.size > AUTO_FROM_CHATS) throw new CliError("bad_request", `At most ${AUTO_FROM_CHATS} chats in --from; got ${unique.size}.`);
   const chats = new Map<string, LinkView>();
   for (const ref of unique) {
     const link = findOwnNamedChat(links, ref, groups, onlyChat);
@@ -381,6 +422,10 @@ export function findGroup(groups: readonly GroupView[], given: string): GroupVie
   if (!ref.trim()) throw new CliError("bad_request", `${shownValue(given)} names no group`);
   const exact = groups.find((group) => group.id === ref);
   if (exact) return exact;
+  // A group's id no group has (one left or forgotten since: a bot kept it from an event) is no group. Its former members
+  // know it, so one could name another group so and take every later command sent by it. Tested as names are read
+  // (cleaned, any case), so a space or an invisible character more is still only an id.
+  if (GROUP_ID.test(cleanName(ref, Infinity) ?? "")) throw new CliError("not_found", `No group ${shownValue(given)} (ghostly group list)`);
   const key = nameKey(ref);
   for (const among of [groups.filter((group) => !invitedOnly(group)), groups.filter(invitedOnly)]) {
     const found = among.filter((group) => namedAs(key, group.name) || group.id.startsWith(ref));
@@ -463,6 +508,9 @@ export async function startNamedChats(ctx: ApiContext, method: string, params: P
   const ofFile = file === undefined ? undefined : links.find((l) => file.startsWith(`${l.id}-in-`) || file.startsWith(`${l.id}-out-`));
   if (ofFile) await (read ? node(ctx).readDeferredChat(ofFile.id) : node(ctx).startDeferredChat(ofFile.id));
   if (read) return;
+  // A group's file named by its id alone (main.ts `groupFileOnly`): the group whose id it starts with.
+  const ofGroup = file === undefined ? undefined : groups.find((g) => file.startsWith(`group-${g.id}-in-`) || file.startsWith(`group-${g.id}-out-`));
+  if (ofGroup) node(ctx).startDeferredGroup(ofGroup.id);
   if (typeof params.group === "string") {
     try { node(ctx).startDeferredGroup(findGroup(groups, params.group).id); } catch { /* the call says so itself */ }
   }
@@ -490,6 +538,19 @@ export function ownChatOf(ctx: ApiContext, params: Params, s?: EngineState): Lin
  * names its chats by the ids its events give. Undefined for any other ref, which the whole list is read for.
  */
 const byId = (ctx: ApiContext, ref: string): LinkView | undefined => node(ctx).chatView(ref);
+
+/**
+ * The chat whose id `id` is, as it is now: what a command that changed it answers with (`chat rename`, `connect`,
+ * `disconnect`, `transport`). Its view alone (`byId`): each built every chat's view for one, 30-80 ms at 2,000 chats on
+ * a daemon. A chat gone meanwhile is read from the whole list, as before, for `findChat`'s answer.
+ */
+export const chatNow = (ctx: ApiContext, id: string): LinkView => byId(ctx, id) ?? findChat(state(ctx).links, id);
+
+/**
+ * Every payment as the state lists it (`payments`), the same record, without building every chat's view: `payment
+ * list --chat` and `chat request` read one chat's or one payment.
+ */
+export const paymentsOf = (ctx: ApiContext): Readonly<Record<string, PaymentView>> => node(ctx).desk.views();
 
 /** A chat of mine whose invite nobody took yet: no contact's key, so nothing goes out until they join. */
 export const nobodyJoined = (link: LinkView): boolean => !!(link.profile && link.inviteCode && !link.peerParticipationKey);
@@ -555,10 +616,14 @@ const TRANSPORT_TITLES: Record<PairedTransport, string> = { "webrtc/1": "WebRTC"
  * "Transport unavailable". Refused instead, saying whose app lacks it (`details.reason`, as a chat's wait says it).
  * This app's lack names the way out, as the contact's does: the transports both apps run, `auto`, and for an Iroh
  * whose relays did not answer, where they are set. It read "This app has no Iroh running", with no next step.
+ * One this app runs whose listener has not started yet, and has not failed to, is offered: the engine starts it for
+ * the choice (`setChatTransport`). A one-shot has just opened the chat, its HyperDHT listening 1 to 6 s later, and
+ * `chat transport <chat> hyperdht` was refused there every time as one this app has no HyperDHT for.
  */
 export function transportOffered(link: LinkView, transport: PairedTransport): void {
-  const mine = (link.deliveryMode === "dht" ? link.runnableTransports : undefined) ?? link.availableTransports;
   const title = TRANSPORT_TITLES[transport], error = link.transportErrors?.[transport];
+  const starts = !error && !!link.runnableTransports?.includes(transport);
+  const mine = (link.deliveryMode === "dht" || starts ? link.runnableTransports : undefined) ?? link.availableTransports;
   if (mine && !mine.includes(transport)) {
     const both = mine.filter((t) => !link.peerTransports?.length || link.peerTransports.includes(t)).map((t) => t.split("/")[0]);
     const choose = both.length ? `choose another (${both.join(", ")}), or auto` : "choose auto";
@@ -570,11 +635,18 @@ export function transportOffered(link: LinkView, transport: PairedTransport): vo
   if (link.peerTransports?.length && !link.peerTransports.includes(transport)) throw new CliError("refused", `Your contact's app doesn't have ${title}: choose another, or auto`, { reason: "contact-lacks", transport });
 }
 
-/** A chat or a group as `findChatOrGroup` reads it. `linkId` is what the engine calls it. `s`: as for `chatOf`. */
-export function chatOrGroup(ctx: ApiContext, ref: string, s?: EngineState): { id: string; linkId: string; group: boolean } {
-  const chat = s ? undefined : byId(ctx, ref);
+/**
+ * A chat or a group as `findChatOrGroup` reads it. `linkId` is what the engine calls it. A chat's id, or a group's as
+ * `group:<id>`, is built alone (`byId`, `groupById`); any other ref reads the whole list, from `listed`: a call naming
+ * several (`chat forward`) builds it once for all of them, and none when each is named by its id.
+ */
+export function chatOrGroup(ctx: ApiContext, ref: string, listed: () => EngineState = () => state(ctx)): { id: string; linkId: string; group: boolean } {
+  const chat = byId(ctx, ref);
   if (chat) return { id: chat.id, linkId: chat.id, group: false };
-  const { links, groups } = s ?? state(ctx);
+  const groupRef = groupPrefixed(ref);
+  const group = groupRef ? groupById(ctx, groupRef) : undefined;
+  if (group) return { id: group.id, linkId: `group:${group.id}`, group: true };
+  const { links, groups } = listed();
   const found = findChatOrGroup(links, groups, ref);
   return "group" in found ? { id: found.group.id, linkId: `group:${found.group.id}`, group: true } : { id: found.link.id, linkId: found.link.id, group: false };
 }
@@ -612,11 +684,16 @@ export const groupCalled = (group: GroupView) => group.name || "this group";
 export function notInYet(group: GroupView, ref: string, decline = false): string | undefined {
   if (group.status || !group.invitation) return undefined;
   const shown = shellWord(ref, group.id);
-  const { accepted, viaLink, takenBack } = group.invitation;
+  const { accepted, viaLink, takenBack, stage, unanswered } = group.invitation;
   if (takenBack && !decline) return `Its invitation to ${groupCalled(group)} was taken back: ghostly group decline ${shown} drops it`;
+  if (viaLink && stage === "replaced" && !decline) {
+    return `This link to ${groupCalled(group)} was replaced or turned off: ask someone in the group for the current link, then ghostly group join <link>, or ghostly group decline ${shown} drops it`;
+  }
   const why = decline ? `ghostly group decline ${shown} turns it down`
     : !accepted ? `ghostly group accept ${shown} joins it`
-    : viaLink ? "you opened its link, and no member's app has let you in"
+    : viaLink ? (unanswered
+      ? `you opened its link, and nobody let you in (ghostly group accept ${shown} knocks again)`
+      : "you opened its link, and no member's app has let you in")
     : "you accepted its invitation, and its admin has not let you in";
   return `You are not in ${groupCalled(group)} yet: ${why}`;
 }
@@ -659,9 +736,12 @@ export async function messageOf(ctx: ApiContext, linkId: string, ref: string, ke
  * `stopping` (a daemon's `ctx.stopping`): the daemon's stop ends it too, as a timeout with `details.reason:
  * "daemon-stopped"`, for a wait whose command did something (`file send --wait`) and answers with what it knows. A
  * wait that changes nothing is left to its connection's end, and its client asks it again (main.ts `READ_WAITS`).
+ *
+ * `first`: the check made now, before any state comes; by default on a state built for it. A wait that reads one
+ * thing of the engine reads it there and builds no state: a file's transfer, or `waitForChat`'s one chat's view.
  */
-export function waitForState<T>(ctx: ApiContext, check: (state: EngineState) => T | undefined, ms: number, what: string, stopping?: AbortSignal): Promise<T> {
-  const now = check(state(ctx));
+export function waitForState<T>(ctx: ApiContext, check: (state: EngineState) => T | undefined, ms: number, what: string, stopping?: AbortSignal, first: () => T | undefined = () => check(state(ctx))): Promise<T> {
+  const now = first();
   if (now !== undefined) return Promise.resolve(now);
   const closed = callGone();
   return new Promise<T>((resolve, reject) => {
@@ -691,3 +771,11 @@ export function waitForState<T>(ctx: ApiContext, check: (state: EngineState) => 
 /** How a wait ends whose client's connection closed (`callGone`): nobody reads it, the wait only stops. */
 export const connectionClosed = () => new CliError("interrupted", "The connection closed before the wait ended");
 
+/**
+ * `waitForState` on the chat whose id `linkId` is: `check` reads its view (undefined: none, removed). The first look
+ * builds that chat's view alone (`byId`): it built every chat's (30-80 ms at 2,000 chats, `chat wait`); a later look
+ * reads the chat in the state the engine pushed.
+ */
+export function waitForChat<T>(ctx: ApiContext, linkId: string, check: (link: LinkView | undefined) => T | undefined, ms: number, what: string, stopping?: AbortSignal): Promise<T> {
+  return waitForState(ctx, (s) => check(s.links.find((l) => l.id === linkId)), ms, what, stopping, () => check(byId(ctx, linkId)));
+}

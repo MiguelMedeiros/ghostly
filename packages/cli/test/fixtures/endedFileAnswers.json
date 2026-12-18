@@ -1,0 +1,683 @@
+{
+  "list": {
+    "ok": {
+      "chat": "chat-one",
+      "files": [
+        {
+          "messageId": "me_1700000000000",
+          "from": "me",
+          "timestamp": 1700000000000,
+          "file": {
+            "id": "chat-one-out-failed",
+            "name": "failed.bin",
+            "size": 12582912,
+            "mime": "application/octet-stream"
+          },
+          "transfer": {
+            "transferred": 8388608,
+            "size": 12582912,
+            "direction": "out",
+            "state": "failed",
+            "error": "The contact stopped answering",
+            "retry": true
+          }
+        },
+        {
+          "messageId": "me_1700000000001",
+          "from": "me",
+          "timestamp": 1700000000001,
+          "file": {
+            "id": "chat-one-out-declined",
+            "name": "declined.bin",
+            "size": 12582912,
+            "mime": "application/octet-stream"
+          },
+          "transfer": {
+            "transferred": 0,
+            "size": 12582912,
+            "direction": "out",
+            "state": "failed",
+            "error": "Declined by your contact"
+          }
+        },
+        {
+          "messageId": "me_1700000000002",
+          "from": "me",
+          "timestamp": 1700000000002,
+          "file": {
+            "id": "chat-one-out-cancelled",
+            "name": "cancelled.bin",
+            "size": 12582912,
+            "mime": "application/octet-stream"
+          },
+          "transfer": {
+            "transferred": 8388608,
+            "size": 12582912,
+            "direction": "out",
+            "state": "failed",
+            "error": "You cancelled it"
+          }
+        },
+        {
+          "messageId": "peer_wfailed",
+          "from": "peer",
+          "timestamp": 1700000000003,
+          "file": {
+            "id": "chat-one-in-failed",
+            "name": "wfailed.bin",
+            "size": 12582912,
+            "mime": "application/octet-stream"
+          },
+          "transfer": {
+            "transferred": 8388608,
+            "size": 12582912,
+            "direction": "in",
+            "state": "failed",
+            "error": "The file arrived damaged",
+            "retry": false
+          }
+        },
+        {
+          "messageId": "peer_wcancelled",
+          "from": "peer",
+          "timestamp": 1700000000004,
+          "file": {
+            "id": "chat-one-in-cancelled",
+            "name": "wcancelled.bin",
+            "size": 12582912,
+            "mime": "application/octet-stream"
+          },
+          "transfer": {
+            "transferred": 8388608,
+            "size": 12582912,
+            "direction": "in",
+            "state": "failed",
+            "error": "Cancelled by the sender"
+          }
+        },
+        {
+          "messageId": "peer_wdeclined",
+          "from": "peer",
+          "timestamp": 1700000000005,
+          "file": {
+            "id": "chat-one-in-declined",
+            "name": "wdeclined.bin",
+            "size": 12582912,
+            "mime": "application/octet-stream"
+          },
+          "transfer": {
+            "transferred": 0,
+            "size": 12582912,
+            "direction": "in",
+            "state": "failed",
+            "error": "You declined it"
+          }
+        }
+      ]
+    }
+  },
+  "chat-one-out-failed wait": {
+    "error": {
+      "code": "engine",
+      "message": "The contact stopped answering",
+      "details": {
+        "file": "chat-one-out-failed",
+        "chat": "chat-one",
+        "retry": true,
+        "reason": "failed",
+        "by": null
+      }
+    }
+  },
+  "chat-one-out-failed accept": {
+    "error": {
+      "code": "bad_request",
+      "message": "A file sent from here is not accepted or declined: file cancel stops it"
+    }
+  },
+  "chat-one-out-failed decline": {
+    "error": {
+      "code": "bad_request",
+      "message": "A file sent from here is not accepted or declined: file cancel stops it"
+    }
+  },
+  "chat-one-out-failed pause": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: The contact stopped answering (file resend sends it again)",
+      "details": {
+        "file": "chat-one-out-failed",
+        "chat": "chat-one",
+        "reason": "failed",
+        "by": null
+      }
+    }
+  },
+  "chat-one-out-failed resume": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: The contact stopped answering (file resend sends it again)",
+      "details": {
+        "file": "chat-one-out-failed",
+        "chat": "chat-one",
+        "reason": "failed",
+        "by": null
+      }
+    }
+  },
+  "chat-one-out-failed cancel": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: The contact stopped answering (file resend sends it again)",
+      "details": {
+        "file": "chat-one-out-failed",
+        "chat": "chat-one",
+        "reason": "failed",
+        "by": null
+      }
+    }
+  },
+  "chat-one-out-failed resend": {
+    "ok": {
+      "chat": "chat-one",
+      "file": "chat-one-out-failed",
+      "action": "resend",
+      "transfer": {
+        "transferred": 8388608,
+        "size": 12582912,
+        "direction": "out",
+        "state": "failed",
+        "error": "The contact stopped answering",
+        "retry": true
+      }
+    }
+  },
+  "chat-one-out-failed request": {
+    "error": {
+      "code": "bad_request",
+      "message": "A file sent from here is sent again: file resend"
+    }
+  },
+  "chat-one-out-declined wait": {
+    "error": {
+      "code": "engine",
+      "message": "Declined by your contact",
+      "details": {
+        "file": "chat-one-out-declined",
+        "chat": "chat-one",
+        "retry": false,
+        "reason": "declined",
+        "by": "contact"
+      }
+    }
+  },
+  "chat-one-out-declined accept": {
+    "error": {
+      "code": "bad_request",
+      "message": "A file sent from here is not accepted or declined: file cancel stops it"
+    }
+  },
+  "chat-one-out-declined decline": {
+    "error": {
+      "code": "bad_request",
+      "message": "A file sent from here is not accepted or declined: file cancel stops it"
+    }
+  },
+  "chat-one-out-declined pause": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: Declined by your contact (send it again: ghostly file send chat-one <path>)",
+      "details": {
+        "file": "chat-one-out-declined",
+        "chat": "chat-one",
+        "reason": "declined",
+        "by": "contact"
+      }
+    }
+  },
+  "chat-one-out-declined resume": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: Declined by your contact (send it again: ghostly file send chat-one <path>)",
+      "details": {
+        "file": "chat-one-out-declined",
+        "chat": "chat-one",
+        "reason": "declined",
+        "by": "contact"
+      }
+    }
+  },
+  "chat-one-out-declined cancel": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: Declined by your contact (send it again: ghostly file send chat-one <path>)",
+      "details": {
+        "file": "chat-one-out-declined",
+        "chat": "chat-one",
+        "reason": "declined",
+        "by": "contact"
+      }
+    }
+  },
+  "chat-one-out-declined resend": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: Declined by your contact (send it again: ghostly file send chat-one <path>)",
+      "details": {
+        "file": "chat-one-out-declined",
+        "chat": "chat-one",
+        "reason": "declined",
+        "by": "contact"
+      }
+    }
+  },
+  "chat-one-out-declined request": {
+    "error": {
+      "code": "bad_request",
+      "message": "A file sent from here is sent again: file resend"
+    }
+  },
+  "chat-one-out-cancelled wait": {
+    "error": {
+      "code": "engine",
+      "message": "You cancelled it",
+      "details": {
+        "file": "chat-one-out-cancelled",
+        "chat": "chat-one",
+        "retry": false,
+        "reason": "cancelled",
+        "by": "me"
+      }
+    }
+  },
+  "chat-one-out-cancelled accept": {
+    "error": {
+      "code": "bad_request",
+      "message": "A file sent from here is not accepted or declined: file cancel stops it"
+    }
+  },
+  "chat-one-out-cancelled decline": {
+    "error": {
+      "code": "bad_request",
+      "message": "A file sent from here is not accepted or declined: file cancel stops it"
+    }
+  },
+  "chat-one-out-cancelled pause": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: You cancelled it (send it again: ghostly file send chat-one <path>)",
+      "details": {
+        "file": "chat-one-out-cancelled",
+        "chat": "chat-one",
+        "reason": "cancelled",
+        "by": "me"
+      }
+    }
+  },
+  "chat-one-out-cancelled resume": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: You cancelled it (send it again: ghostly file send chat-one <path>)",
+      "details": {
+        "file": "chat-one-out-cancelled",
+        "chat": "chat-one",
+        "reason": "cancelled",
+        "by": "me"
+      }
+    }
+  },
+  "chat-one-out-cancelled cancel": {
+    "ok": {
+      "chat": "chat-one",
+      "file": "chat-one-out-cancelled",
+      "action": "cancel",
+      "transfer": {
+        "transferred": 8388608,
+        "size": 12582912,
+        "direction": "out",
+        "state": "failed",
+        "error": "You cancelled it"
+      }
+    }
+  },
+  "chat-one-out-cancelled resend": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: You cancelled it (send it again: ghostly file send chat-one <path>)",
+      "details": {
+        "file": "chat-one-out-cancelled",
+        "chat": "chat-one",
+        "reason": "cancelled",
+        "by": "me"
+      }
+    }
+  },
+  "chat-one-out-cancelled request": {
+    "error": {
+      "code": "bad_request",
+      "message": "A file sent from here is sent again: file resend"
+    }
+  },
+  "chat-one-in-failed wait": {
+    "error": {
+      "code": "engine",
+      "message": "The file arrived damaged",
+      "details": {
+        "file": "chat-one-in-failed",
+        "chat": "chat-one",
+        "retry": false,
+        "reason": "failed",
+        "by": null
+      }
+    }
+  },
+  "chat-one-in-failed save": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: The file arrived damaged (ask the contact to send it again)",
+      "details": {
+        "file": "chat-one-in-failed",
+        "chat": "chat-one",
+        "reason": "failed",
+        "by": null
+      }
+    }
+  },
+  "chat-one-in-failed accept": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: The file arrived damaged (ask the contact to send it again)",
+      "details": {
+        "file": "chat-one-in-failed",
+        "chat": "chat-one",
+        "reason": "failed",
+        "by": null
+      }
+    }
+  },
+  "chat-one-in-failed decline": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: The file arrived damaged (ask the contact to send it again)",
+      "details": {
+        "file": "chat-one-in-failed",
+        "chat": "chat-one",
+        "reason": "failed",
+        "by": null
+      }
+    }
+  },
+  "chat-one-in-failed pause": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: The file arrived damaged (ask the contact to send it again)",
+      "details": {
+        "file": "chat-one-in-failed",
+        "chat": "chat-one",
+        "reason": "failed",
+        "by": null
+      }
+    }
+  },
+  "chat-one-in-failed resume": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: The file arrived damaged (ask the contact to send it again)",
+      "details": {
+        "file": "chat-one-in-failed",
+        "chat": "chat-one",
+        "reason": "failed",
+        "by": null
+      }
+    }
+  },
+  "chat-one-in-failed cancel": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: The file arrived damaged (ask the contact to send it again)",
+      "details": {
+        "file": "chat-one-in-failed",
+        "chat": "chat-one",
+        "reason": "failed",
+        "by": null
+      }
+    }
+  },
+  "chat-one-in-failed resend": {
+    "error": {
+      "code": "bad_request",
+      "message": "A received file is asked for again: file request"
+    }
+  },
+  "chat-one-in-failed request": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: The file arrived damaged (ask the contact to send it again)",
+      "details": {
+        "file": "chat-one-in-failed",
+        "chat": "chat-one",
+        "reason": "failed",
+        "by": null
+      }
+    }
+  },
+  "chat-one-in-cancelled wait": {
+    "error": {
+      "code": "engine",
+      "message": "Cancelled by the sender",
+      "details": {
+        "file": "chat-one-in-cancelled",
+        "chat": "chat-one",
+        "retry": false,
+        "reason": "cancelled",
+        "by": "contact"
+      }
+    }
+  },
+  "chat-one-in-cancelled save": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: Cancelled by the sender (ask the contact to send it again)",
+      "details": {
+        "file": "chat-one-in-cancelled",
+        "chat": "chat-one",
+        "reason": "cancelled",
+        "by": "contact"
+      }
+    }
+  },
+  "chat-one-in-cancelled accept": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: Cancelled by the sender (ask the contact to send it again)",
+      "details": {
+        "file": "chat-one-in-cancelled",
+        "chat": "chat-one",
+        "reason": "cancelled",
+        "by": "contact"
+      }
+    }
+  },
+  "chat-one-in-cancelled decline": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: Cancelled by the sender (ask the contact to send it again)",
+      "details": {
+        "file": "chat-one-in-cancelled",
+        "chat": "chat-one",
+        "reason": "cancelled",
+        "by": "contact"
+      }
+    }
+  },
+  "chat-one-in-cancelled pause": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: Cancelled by the sender (ask the contact to send it again)",
+      "details": {
+        "file": "chat-one-in-cancelled",
+        "chat": "chat-one",
+        "reason": "cancelled",
+        "by": "contact"
+      }
+    }
+  },
+  "chat-one-in-cancelled resume": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: Cancelled by the sender (ask the contact to send it again)",
+      "details": {
+        "file": "chat-one-in-cancelled",
+        "chat": "chat-one",
+        "reason": "cancelled",
+        "by": "contact"
+      }
+    }
+  },
+  "chat-one-in-cancelled cancel": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: Cancelled by the sender (ask the contact to send it again)",
+      "details": {
+        "file": "chat-one-in-cancelled",
+        "chat": "chat-one",
+        "reason": "cancelled",
+        "by": "contact"
+      }
+    }
+  },
+  "chat-one-in-cancelled resend": {
+    "error": {
+      "code": "bad_request",
+      "message": "A received file is asked for again: file request"
+    }
+  },
+  "chat-one-in-cancelled request": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: Cancelled by the sender (ask the contact to send it again)",
+      "details": {
+        "file": "chat-one-in-cancelled",
+        "chat": "chat-one",
+        "reason": "cancelled",
+        "by": "contact"
+      }
+    }
+  },
+  "chat-one-in-declined wait": {
+    "error": {
+      "code": "engine",
+      "message": "You declined it",
+      "details": {
+        "file": "chat-one-in-declined",
+        "chat": "chat-one",
+        "retry": false,
+        "reason": "declined",
+        "by": "me"
+      }
+    }
+  },
+  "chat-one-in-declined save": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: You declined it (ask the contact to send it again)",
+      "details": {
+        "file": "chat-one-in-declined",
+        "chat": "chat-one",
+        "reason": "declined",
+        "by": "me"
+      }
+    }
+  },
+  "chat-one-in-declined accept": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: You declined it (ask the contact to send it again)",
+      "details": {
+        "file": "chat-one-in-declined",
+        "chat": "chat-one",
+        "reason": "declined",
+        "by": "me"
+      }
+    }
+  },
+  "chat-one-in-declined decline": {
+    "ok": {
+      "chat": "chat-one",
+      "file": "chat-one-in-declined",
+      "action": "decline",
+      "transfer": {
+        "transferred": 0,
+        "size": 12582912,
+        "direction": "in",
+        "state": "failed",
+        "error": "You declined it"
+      }
+    }
+  },
+  "chat-one-in-declined pause": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: You declined it (ask the contact to send it again)",
+      "details": {
+        "file": "chat-one-in-declined",
+        "chat": "chat-one",
+        "reason": "declined",
+        "by": "me"
+      }
+    }
+  },
+  "chat-one-in-declined resume": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: You declined it (ask the contact to send it again)",
+      "details": {
+        "file": "chat-one-in-declined",
+        "chat": "chat-one",
+        "reason": "declined",
+        "by": "me"
+      }
+    }
+  },
+  "chat-one-in-declined cancel": {
+    "ok": {
+      "chat": "chat-one",
+      "file": "chat-one-in-declined",
+      "action": "cancel",
+      "transfer": {
+        "transferred": 0,
+        "size": 12582912,
+        "direction": "in",
+        "state": "failed",
+        "error": "You declined it"
+      }
+    }
+  },
+  "chat-one-in-declined resend": {
+    "error": {
+      "code": "bad_request",
+      "message": "A received file is asked for again: file request"
+    }
+  },
+  "chat-one-in-declined request": {
+    "error": {
+      "code": "refused",
+      "message": "It ended: You declined it (ask the contact to send it again)",
+      "details": {
+        "file": "chat-one-in-declined",
+        "chat": "chat-one",
+        "reason": "declined",
+        "by": "me"
+      }
+    }
+  },
+  "engine": [
+    [
+      {
+        "linkId": "chat-one",
+        "fileId": "chat-one-out-failed",
+        "action": "resend"
+      }
+    ]
+  ]
+}
