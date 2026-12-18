@@ -59,6 +59,7 @@ vi.mock("@ghostly/core", async (importOriginal) => {
     wake = vi.fn();
     expectPeer = vi.fn();
     depart = vi.fn();
+    endCall = vi.fn(() => false);
     connect = vi.fn(async () => {});
     disconnect = vi.fn();
     sendFile = vi.fn(async (_wire: unknown, source: AsyncIterable<Uint8Array>) => { for await (const chunk of source) this.sent.push(chunk); });

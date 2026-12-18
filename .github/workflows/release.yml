@@ -216,6 +216,8 @@ jobs:
       # Each platform builds its own frontend: on Windows the platform swap once matched nothing and the app shipped the
       # old chat (ghostly#1864). Seconds; before anything is uploaded.
       - name: Desktop build carries its Desktop wiring
+        env:
+          VITE_BREEZ_API_KEY: ${{ secrets.VITE_BREEZ_API_KEY }}
         run: npm run build && npm run check:desktop-bundle
 
       # The AppImage tools and runtime, pinned by SHA-256 in tools/scripts/appimage-tools.mjs: the bundler downloads
@@ -237,6 +239,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ matrix.platform != 'ubuntu-22.04' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ matrix.platform != 'ubuntu-22.04' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           # The e2e suite's switch, empty here as in the web image: a release build refuses it anyway (apps/web/appsTestFlag.ts).
+          VITE_BREEZ_API_KEY: ${{ secrets.VITE_BREEZ_API_KEY }}
           VITE_APPS_TEST: ""
         with:
           # Updater bundles are made for releases only: an ordinary `tauri build`
@@ -328,6 +331,7 @@ jobs:
         run: npm run build:extension
         env:
           # The e2e suite's switch, empty here as in the web image: a release build refuses it anyway (apps/web/appsTestFlag.ts).
+          VITE_BREEZ_API_KEY: ${{ secrets.VITE_BREEZ_API_KEY }}
           VITE_APPS_TEST: ""
 
       - name: Package
@@ -409,6 +413,8 @@ jobs:
           context: .
           file: apps/web/Dockerfile
           push: true
+          secrets: |
+            "breez_key=${{ secrets.VITE_BREEZ_API_KEY }}"
           build-args: |
             GHOSTLY_BUILD=${{ steps.commit.outputs.sha }}
           # Only the version: `latest` moves once the release is published (web-latest.yml).

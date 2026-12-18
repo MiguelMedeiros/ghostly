@@ -4,6 +4,7 @@ import { EDIT_CAPABILITY, UPGRADE_CAPABILITY } from "@ghostly/core";
 import { traceLink, cutToUtf8Bytes, sanitizeNick } from "@ghostly/core";
 import { GROUP_WAKE_FRAME } from "@ghostly/core";
 import { pinIsNewer } from "@ghostly/core";
+import { sinceRepeat, waitLeft } from "@ghostly/core";
 import { canonicalJson } from "@ghostly/core";
 import { CAPS_LIMITS, CapsExchange, DHT_FILE_CAPABILITY, DHT_TEXT_CAPABILITY, HOLD_CAPABILITY, TRANSPORTS, automaticTransport, capsDescriptors, dialDescriptors, type CapsContent, type CapsRecord, type PairingCredentials } from "@ghostly/core";
 import { type PaymentRequest, type PaymentAsk, type Payment, type PaymentResult } from "@ghostly/core";
@@ -23,6 +24,15 @@ import { traceJoin } from "./joinTrace";
 import { DEFAULT_IROH_RELAYS, createIrohWebEndpoint, onPublicIrohRelay } from "../platform/irohWeb";
 import { RELAY_RETRY_MS, BLOCKED_GROUP_FRAMES, RELAY_HOLD_MS, RELAY_HOLD_RETRY_MS, NATIVE_SLOTS, IROH_WEB_SLOTS, IROH_WEB_OWN_RELAY_SLOTS, CHAT_NATIVE_SLOTS, NATIVE_RETRY_MS, NATIVE_FAILED_MAX_MS, ACTIVE_SLOT_RETRY_MS, NATIVE_HOLD_MS, PAIRED_TAKES_MS, NATIVE_GONE_MS, NATIVE_GONE_CHECK_MS, GONE_TRANSPORT, GROUP_ANCHOR_ANSWER_MS, GROUP_ANCHOR_PASSED_MS, GROUP_ANCHOR_CHECK_MS, RESUME_SPENT_MS, RTT_SAVE_MS, whileChat, type LiveLink, samePresence, STARTUP_QUIET_MS, START_SLICE_MS, RESUMES_AT_ONCE, newLiveLink, PAYMENT_METHODS, testNoEdit, receivedTextDetails } from "./nodeTypes";
 import type { GhostlyNode } from "./node";
+
+/**
+ * Whether a wait of `wait` set to end at `at` (`now + wait` when it was set) is over at `now`. One ending further off
+ * than `wait` was set before the device clock went back: it is over (`waitLeft`, counted from when it began), or it
+ * would last the whole step on top. A clock set forward only ends it early, once.
+ */
+function waitOver(at: number, wait: number, now: number): boolean {
+  return waitLeft(at - wait, wait, now) === 0;
+}
 
 
 export class TransportOps {
@@ -144,6 +154,13 @@ export class TransportOps {
    */
   async setTransportPreference({ linkId, preferred, fallback }: { linkId: string; preferred: PairedTransport; fallback: boolean }, chosen?: boolean): Promise<void> {
     if (typeof fallback !== "boolean") throw new Error("Transport unavailable");
+    // A pick out of DHT only that names a transport, still waiting for its listener (`setChatTransport`): the store
+    // names the pick already, while the link runs on what it had until the pick lands and refuses the switch meanwhile.
+    // The store took it all the same, and the chat came back with the other Fallback after a restart. Refused here,
+    // before anything is written; once the pick lands, the switch is taken. An Automatic pick that waits (an app with no
+    // WebRTC waits for every listener) is not: the link takes the switch once the transport Automatic names is up (the
+    // HyperDHT), and with none up the check below refuses it, before anything is written too.
+    if (this.leavingDhtOnly.has(linkId) && this.node.links.get(linkId)?.stored.preferredTransport !== undefined) throw new Error("Transport unavailable");
     this.resumeTurns.now(linkId);
     const live = this.node.links.get(linkId);
     // The transport the chat chose, its listener down for now (Iroh's relay out of reach): the chat waits for it
@@ -379,7 +396,8 @@ export class TransportOps {
     const changed = log.rtt(ms);
     if (changed) live.rttUnsaved = true;
     const now = Date.now();
-    if (live.rttUnsaved && (live.rttSavedAt === undefined || now - live.rttSavedAt >= RTT_SAVE_MS)) {
+    // A save dated after now was taken before the device clock went back: long ago, so the step stops no save.
+    if (live.rttUnsaved && (live.rttSavedAt === undefined || sinceRepeat(live.rttSavedAt, now) >= RTT_SAVE_MS)) {
       live.rttSavedAt = now;
       this.saveTransportLog(live, log, { relaxed: true });
     } else if (changed) this.saveTransportLog(live, log, { toDisk: false });
@@ -1633,7 +1651,10 @@ export class TransportOps {
   readonly relayHolds = new Map<string, number>();
 
   relayHeld(linkId: string, now: number): boolean {
-    const until = this.relayHolds.get(linkId);
+    let until = this.relayHolds.get(linkId);
+    // One further off than a hold lasts was set before the device clock went back: it holds a hold's length from now at
+    // most, and is kept so (capped again from each read's own now, it would last the whole step anyway).
+    if (until !== undefined && until - now > RELAY_HOLD_MS) this.relayHolds.set(linkId, until = now + RELAY_HOLD_MS);
     if (until !== undefined && now >= until) this.relayHolds.delete(linkId);
     return until !== undefined && now < until;
   }
@@ -1701,6 +1722,26 @@ export class TransportOps {
   }
 
 
+  /** Stamps found dated after now (`stateAge`), by chat or edge and by what they stamp: the stamp, and when it was first read so. */
+  private readonly aheadStamps = new WeakMap<LiveLink, Map<string, { stamp: number; at: number }>>();
+
+  /**
+   * How long a state that began at `since` (the contact last seen, the chat last used, paired, a listener up, an edge
+   * passed over) has held at `now`. One dated after now (the device clock went back since it was taken, or a message's
+   * time from a contact whose clock runs ahead) began when it was first read so, and its age runs on from there: read
+   * from the stamp alone it stays 0 for the whole step, and a contact gone, a chat quiet or a window over waits out the
+   * step on top of its own length.
+   */
+  stateAge(live: LiveLink, what: string, since: number, now: number): number {
+    let ahead = this.aheadStamps.get(live);
+    if (since <= now) { ahead?.delete(what); return now - since; }
+    if (!ahead) this.aheadStamps.set(live, ahead = new Map());
+    let first = ahead.get(what);
+    if (!first || first.stamp !== since || first.at > now) ahead.set(what, first = { stamp: since, at: now });
+    return now - first.at;
+  }
+
+
   /**
    * A group's edges that run native transports (`keepsGroupNative`), the one it keeps while it is not on screen first
    * (WISP 902 § Transports): to a hub, then, in a private group, the one the rule gives this member (`keptMeshPeer`:
@@ -1756,7 +1797,7 @@ export class TransportOps {
   readonly anchorPassedOver = new Map<string, number>();
 
   anchorPassed(live: LiveLink, now: number): boolean {
-    return now - (this.anchorPassedOver.get(live.stored.id) ?? -Infinity) < GROUP_ANCHOR_PASSED_MS;
+    return this.stateAge(live, "passed", this.anchorPassedOver.get(live.stored.id) ?? -Infinity, now) < GROUP_ANCHOR_PASSED_MS;
   }
 
   anchorCheckAt = 0;
@@ -1773,7 +1814,7 @@ export class TransportOps {
     const link = live.link;
     if (!link || link.isDataLinkOpen || !live.presence.online) return false;
     const up = (Object.keys(this.nativeFactories) as NativeTransport[]).filter(t => link.availableTransports.includes(t)).map(t => live.nativeUpAt?.[t] ?? now);
-    if (!up.length || now - Math.min(...up) < GROUP_ANCHOR_ANSWER_MS) return false;
+    if (!up.length || this.stateAge(live, "up", Math.min(...up), now) < GROUP_ANCHOR_ANSWER_MS) return false;
     return !this.chosenByPeer(live);
   }
 
@@ -1788,7 +1829,7 @@ export class TransportOps {
    */
   groupAnchorsAnswered(): void {
     const native = Object.keys(this.nativeFactories) as NativeTransport[], now = Date.now();
-    if (!native.length || now < this.anchorCheckAt) return;
+    if (!native.length || !waitOver(this.anchorCheckAt, GROUP_ANCHOR_CHECK_MS, now)) return;
     this.anchorCheckAt = now + GROUP_ANCHOR_CHECK_MS;
     const groups = new Set<string>();
     for (const live of this.node.links.values()) {
@@ -1986,7 +2027,7 @@ export class TransportOps {
         return anchors.get(groupId);
       };
       const onScreen = (other: LiveLink) => this.node.onScreen.has(other.stored.group ? `group:${other.stored.group}` : other.stored.id);
-      const used = (other: LiveLink) => this.lastUsed(other, viewOf);
+      const used = (other: LiveLink) => now - this.stateAge(other, "used", this.lastUsed(other, viewOf), now);
       // A group's edge past the one its group keeps while it is not on screen (`groupEdgesByRank`), and not one its
       // member keeps (`chosenByPeer`): that one this side answers as its own, past its own edges of other groups.
       const extra = (other: LiveLink) => !!other.stored.group && !other.stored.groupEntry && !onScreen(other) && anchorOf(other.stored.group) !== other
@@ -2018,7 +2059,8 @@ export class TransportOps {
         // Who may take one that is held: the chat in use (on screen, or a text going or coming in it), one paired in this
         // run and not live yet (as used when it was paired), an edge of the group on screen, and the one edge a group
         // keeps while it is not.
-        const paired = !group && live.pairedAt !== undefined && now - live.pairedAt < PAIRED_TAKES_MS ? live.pairedAt : undefined;
+        const pairedFor = !group && live.pairedAt !== undefined ? this.stateAge(live, "paired", live.pairedAt, now) : Infinity;
+        const paired = pairedFor < PAIRED_TAKES_MS ? now - pairedFor : undefined;
         const taking = group || this.node.onScreen.has(linkId) || inUse || paired !== undefined;
         const mine = taking && (inUse || onScreen(live)) ? now : Math.max(paired ?? 0, used(live));
         // First a group's edge past its group's one that carries no session, any chat taking it: the group stays
@@ -2028,9 +2070,10 @@ export class TransportOps {
         // Then, for one that may take, from the chat or group unused longest, once that is NATIVE_HOLD_MS and longer
         // than the one taking: not on screen, no text in it, nor its listener taken moments ago. Two used within that
         // time never take each other's (no ping-pong); one that lost its listener takes one again once it is in use.
-        // Past the chats' eight of Iroh's sixteen in a browser, only a chat's helps.
+        // Past the chats' eight of Iroh's sixteen in a browser, only a chat's helps. A take dated after now was before the
+        // device clock went back: long ago.
         const quiet = (other: LiveLink) => other !== live && (full || !other.stored.group) && !other.stored.groupEntry && !onScreen(other)
-          && now - (other.nativeTakenAt?.[key] ?? 0) >= NATIVE_HOLD_MS && used(other) <= now - NATIVE_HOLD_MS && used(other) < mine;
+          && sinceRepeat(other.nativeTakenAt?.[key] ?? 0, now) >= NATIVE_HOLD_MS && used(other) <= now - NATIVE_HOLD_MS && used(other) < mine;
         // One that carries no session first.
         const victim = groupVictim ?? (taking ? owners.filter(other => quiet(other) && other.link?.canReleaseEndpoint(key))
           .sort((a, b) => used(a) - used(b))[0] : undefined);
@@ -2227,7 +2270,7 @@ export class TransportOps {
     if (this.contactUnread(live)) return false;
     if (this.node.onScreen.has(live.stored.id)) return false;
     const seen = Math.max(live.onlineSeenAt ?? 0, this.node.openedAt.get(live.stored.id) ?? 0, live.lastMessageAt);
-    return now - seen >= NATIVE_GONE_MS;
+    return this.stateAge(live, "seen", seen, now) >= NATIVE_GONE_MS;
   }
 
   /** The last read of the contact's packet failed (the Pkarr relays out of reach), as its link says (`onDiscoveryError`). */
@@ -2244,7 +2287,7 @@ export class TransportOps {
    */
   releaseGoneListeners(): void {
     const now = Date.now();
-    if (!this.nativeFactories[GONE_TRANSPORT] || now < this.goneCheckAt) return;
+    if (!this.nativeFactories[GONE_TRANSPORT] || !waitOver(this.goneCheckAt, NATIVE_GONE_CHECK_MS, now)) return;
     this.goneCheckAt = now + NATIVE_GONE_CHECK_MS;
     for (const live of this.node.links.values()) {
       const link = live.link;
@@ -2284,7 +2327,7 @@ export class TransportOps {
     this.releaseGoneListeners();
     const now = Date.now();
     for (const [linkId, failed] of this.nativeFailed) {
-      if (now < failed.at || this.nativeRetrying.has(linkId)) continue;
+      if (!waitOver(failed.at, failed.wait, now) || this.nativeRetrying.has(linkId)) continue;
       if (!this.node.links.get(linkId)?.link) { this.nativeFailed.delete(linkId); continue; }
       // Not again while this start waits or is under way: with its relay out of reach each start takes 10 s to fail
       // (Iroh's online wait, the HyperDHT relay's open wait), and with 20 chats a start queued again every 15 s kept
@@ -2293,8 +2336,8 @@ export class TransportOps {
       this.nativeRetrying.add(linkId);
       void this.node.ensureNativeEndpoints(linkId).finally(() => this.nativeRetrying.delete(linkId));
     }
-    if (!this.groupNativeWaiting.size || Date.now() < this.groupNativeRetryAt) return;
-    this.groupNativeRetryAt = Date.now() + NATIVE_RETRY_MS;
+    if (!this.groupNativeWaiting.size || !waitOver(this.groupNativeRetryAt, NATIVE_RETRY_MS, now)) return;
+    this.groupNativeRetryAt = now + NATIVE_RETRY_MS;
     for (const linkId of [...this.groupNativeWaiting]) {
       if (!this.node.links.get(linkId)?.link) { this.groupNativeWaiting.delete(linkId); continue; }
       void this.node.ensureNativeEndpoints(linkId);

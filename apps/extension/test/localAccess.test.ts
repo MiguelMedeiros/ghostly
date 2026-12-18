@@ -459,4 +459,38 @@ describe("a share in one tab while another prunes the allowed addresses (Delete 
     expect(await targetsIn("ghostly")).toEqual(["http://localhost:7000", "http://localhost:9000"]);
     expect(await allowed()).toEqual(["http://localhost:9000", "http://localhost:7000"]);
   });
+
+  it("keeps the address of an app shared again in another tab while the last one there is taken off", async () => {
+    await shareIn("ghostly", "http://localhost:9000");
+    await (await host()).requestLocalAccess("http://localhost/*", "http://localhost:9000");
+    const services = await servicesPage();
+    // Tab A: its only app at that address went, and it is taking the address off the profile's list.
+    await unshareIn("ghostly", "http://localhost:9000");
+    const set = world.chrome.storage.local.set.bind(world.chrome.storage.local) as (items: Record<string, unknown>) => Promise<void>;
+    let open!: () => void;
+    let reached!: () => void;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    const at = new Promise<void>((resolve) => { reached = resolve; });
+    vi.spyOn(world.chrome.storage.local, "set").mockImplementationOnce((async (items: Record<string, unknown>) => { reached(); await gate; return set(items); }) as never);
+    const forgetting = (await host()).forgetLocalAccess!("http://localhost:9000");
+    await at;
+    // Tab B shares an app at the same address: Chrome says yes at once, and the address is still on the list.
+    const sharing = services.shareService("notes", "http://localhost:9000");
+    await settle();
+    open();
+    await Promise.all([forgetting, sharing]);
+    expect(await targetsIn("ghostly")).toEqual(["http://localhost:9000"]);
+    expect(await allowed()).toEqual(["http://localhost:9000"]);
+  });
+
+  it("keeps the address when the other tab's app there was added before it was taken off", async () => {
+    await shareIn("ghostly", "http://localhost:9000");
+    await (await host()).requestLocalAccess("http://localhost/*", "http://localhost:9000");
+    // Tab A's app went; tab B's share at the same address landed before A took the address off.
+    await unshareIn("ghostly", "http://localhost:9000");
+    await (await servicesPage()).shareService("notes", "http://localhost:9000");
+    await (await host()).forgetLocalAccess!("http://localhost:9000");
+    expect(await allowed()).toEqual(["http://localhost:9000"]);
+    expect([...world.hostAccess]).toEqual(LOOPBACK);
+  });
 });

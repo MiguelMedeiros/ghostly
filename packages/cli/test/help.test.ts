@@ -300,6 +300,81 @@ describe("help", () => {
     expect(one.stdout).toContain("Usage: ghostly file save [<chat>] <file>");
   });
 
+  it("help refuses a global option with no value and an unknown option, as every command does", async () => {
+    // `help -p` and `help --jsn chat` printed the whole command list with exit 0.
+    const unknown = (option: string, near?: string) => `Unknown option ${option} for ghostly help (${near ? `did you mean ${near}? ` : ""}ghostly help help)`;
+    for (const [args, message] of [
+      [["help", "-p"], "--profile needs a value"],
+      [["help", "--profile"], "--profile needs a value"],
+      [["help", "--home"], "--home needs a value"],
+      [["help", "chat", "-p"], "--profile needs a value"],
+      [["help", "--pretty", "chat", "--home"], "--home needs a value"],
+      [["help", "-x"], unknown("-x")],
+      [["help", "-x", "chat"], unknown("-x")],
+      [["help", "--json", "chat"], unknown("--json")],
+      [["help", "--jsn", "chat"], unknown("--jsn")],
+      [["help", "-q", "chat"], unknown("-q")],
+      [["help", "--porfile", "bot", "chat"], unknown("--porfile", "--profile")],
+      [["help", "chat", "--prety"], unknown("--prety", "--pretty")],
+      [["help", "send", "--wiat"], unknown("--wiat", "--wait")],
+      [["help", "send", "--reply", "m", "-p"], "--profile needs a value"],
+      [["help", "send", "--home=x", "--wiat"], unknown("--wiat", "--wait")],
+      [["help", "--wait", "send"], unknown("--wait")],
+      [["help", "--pretty=yes"], "--pretty takes no value"],
+    ] as const) {
+      const result = await ghostly([...args]);
+      expect(result.code, args.join(" ")).toBe(2);
+      expect(result.json, args.join(" ")).toEqual({ error: { code: "usage", message } });
+      expect(result.stdout, args.join(" ")).not.toContain("Usage: ghostly");
+    }
+    // The global options, and the topic's own after it (`help send --wait`, as `send --wait --help`), still go with it.
+    for (const [args, usage] of [
+      [["help", "--profile=ana"], "Usage: ghostly <command>"],
+      [["help", "-h", "chat"], "ghostly chat:"],
+      [["help", "chat", "--help"], "ghostly chat:"],
+      [["help", "send", "--wait"], "Usage: ghostly send "],
+      [["help", "send", "--wait", "sent", "-p", "ana"], "Usage: ghostly send "],
+      // An own option's value is taken as is, even when it starts with `-`, as on `send --reply -p --help`.
+      [["help", "send", "--reply", "-p"], "Usage: ghostly send "],
+      [["help", "send", "--reply", "-x"], "Usage: ghostly send "],
+      [["help", "send", "--reply", "--home"], "Usage: ghostly send "],
+      // So is a global option's, as on `send -p --wait --help`: the profile is named `--wait`.
+      [["help", "send", "-p", "--wait"], "Usage: ghostly send "],
+      [["help", "send", "-p", "--reply", "m"], "Usage: ghostly send "],
+      [["help", "-p", "--wait", "send"], "Usage: ghostly send "],
+      [["help", "--home", "--reply", "send"], "Usage: ghostly send "],
+      [["help", "chat", "history", "--limit", "5"], "Usage: ghostly chat history "],
+      [["help", "--", "-x"], "Usage: ghostly <command>"],
+    ] as const) {
+      const { code, stdout } = await ghostly([...args]);
+      expect(code, args.join(" ")).toBe(0);
+      expect(stdout, args.join(" ")).toContain(usage);
+    }
+  });
+
+  it("help takes the options of every row of its topic, and refuses an empty global value as the command does", async () => {
+    // `engine --list [--verbose]` is a row of its own: `help engine --list --verbose` blamed --list, the flag engine's
+    // help names, where `engine --list --verbose --help` answered the help.
+    for (const args of [["help", "engine", "--list"], ["help", "engine", "--list", "--verbose"], ["help", "engine", "--verbose"], ["help", "engine", "--yes"]]) {
+      const { code, stdout } = await ghostly(args);
+      expect(code, args.join(" ")).toBe(0);
+      expect(stdout, args.join(" ")).toContain("Usage: ghostly engine --list [--verbose]");
+    }
+    // `--profile="$P"` with P unset: the command refuses it, and help answered the help with exit 0.
+    for (const [args, message] of [
+      [["chat", "list", "--profile="], "--profile needs a profile name"],
+      [["help", "chat", "list", "--profile="], "--profile needs a profile name"],
+      [["help", "chat", "list", "-p", ""], "--profile needs a profile name"],
+      [["chat", "list", "--home="], "--home needs a folder"],
+      [["help", "chat", "list", "--home="], "--home needs a folder"],
+      [["help", "--home=", "chat"], "--home needs a folder"],
+    ] as const) {
+      const result = await ghostly([...args], { env: { GHOSTLY_HOME: home("help-empty-global") } });
+      expect(result.code, args.join(" ")).toBe(2);
+      expect(result.json, args.join(" ")).toEqual({ error: { code: "usage", message } });
+    }
+  });
+
   it("version --pretty is indented, as every command's answer is", async () => {
     for (const args of [["version", "--pretty"], ["--pretty", "version"], ["--version", "--pretty"], ["--pretty", "--version"]]) {
       const { code, stdout } = await ghostly(args);

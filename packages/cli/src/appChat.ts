@@ -1,7 +1,7 @@
 import { APP_DATA_MAX_BYTES, APP_SEND_LIMIT, STATUS_CARD_LIMITS, appCardId, type AppCard, type AppSendError } from "@ghostly/core";
 import { bool, chatOf, node, str, type ApiContext, type Method, type Params } from "./apiKit";
 import { peerVersion } from "./appEvents";
-import { servedApp, servedApps, type ServedApp } from "./appServe";
+import { refuseRevoked, servedApp, servedApps, type ServedApp } from "./appServe";
 import { CliError } from "./errors";
 import { isLive } from "./views";
 
@@ -28,6 +28,8 @@ async function engine<T>(run: () => T | Promise<T>): Promise<T> {
 export const APP_CHAT_METHODS: Record<string, Method> = {
   async "app.open"(ctx, params) {
     const { chat, live, app } = target(ctx, params);
+    // Its publisher may have revoked it since it was served: a card for it is one every client refuses.
+    await refuseRevoked(app);
     const peer = peerVersion(ctx.hub, chat, app.ref) ?? null;
     const before = await engine(() => node(ctx).appIsOpen({ linkId: chat, ref: app.ref }));
     await engine(() => node(ctx).appOpen({ linkId: chat, ref: app.ref, version: app.version }));

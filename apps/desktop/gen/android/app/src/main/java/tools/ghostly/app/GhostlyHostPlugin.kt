@@ -786,18 +786,16 @@ class GhostlyHostPlugin(private val activity: Activity) : Plugin(activity) {
     val connectivity = activity.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     try {
       connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-        private var last: Network? = null
+        private val reports = NetworkReports<Network>()
 
         override fun onAvailable(network: Network) {
-          // The first call names the network there was at start: nothing changed.
-          if (last != null && last != network) changed("available")
-          last = network
+          if (reports.available(network)) changed("available")
         }
 
         override fun onLost(network: Network) = changed("lost")
 
         override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
-          if (last == network) changed("addresses")
+          if (reports.linkProperties(network, properties.linkAddresses.map { it.toString() }.toSet())) changed("addresses")
         }
 
         private fun changed(what: String) = activity.runOnUiThread { received("network", what) }

@@ -4,9 +4,9 @@ import { BUTTON_ID, EDIT_CAPABILITY, MAX_EDITS_PER_MESSAGE, STATUS_CARD_LIMITS, 
 import { FORWARD_MESSAGES, FORWARD_MESSAGE_GONE, FORWARD_TARGETS, copyForForward, forwardError, forwardKind, type ForwardResult } from "./forwards";
 import { STATUS_IDLE_AFTER_MS, liveStatus, personStatus, type PersonStatus, type Presence, type StatusState } from "@ghostly/core";
 import { arrivalKey, claimedTime, heardTime, receivedTimestamp, shownTime, typingActivity, type TypingKind, type GroupMention } from "@ghostly/core";
-import { INVITE_TAKEN, sanitizeDisplayText } from "@ghostly/core";
+import { INVITE_TAKEN, sanitizeDisplayText, sinceRepeat } from "@ghostly/core";
 import { REACTION_LIMITS, ReactionWindow, queueReaction, validReactionNumber } from "@ghostly/core";
-import { COMMUNITY_PIN_FRAME, PIN_LIMITS, pinIsNewer, type WirePin } from "@ghostly/core";
+import { COMMUNITY_PIN_FRAME, PIN_LIMITS, nextPinNumber, pinIsNewer, type WirePin } from "@ghostly/core";
 import { parseLinkPreview, pairedMessageFrame, pairedMessageFits, pairedEditFits, PAIRED_FRAME_TOO_LARGE, MESSAGE_PACED, type LinkPreview, HOLD_LIMITS, MAX_DHT_TEXT_BYTES, heldFileBytes } from "@ghostly/core";
 import { GhostLink, utf8Encode, emptyLinkRecords, createRelayPayload, type Identity, DHT_TEXT_BYTES, DHT_MESSAGE_TTL, LIMITS, createChatInvite, createIdentity, decodeInviteCode, inviteOwnership, OwnInviteError, encodeInviteCode, identityFromSeedB64, randomBytes, toBase64Url, type LinkParams } from "@ghostly/core";
 import { SavedMessages } from "./saved";
@@ -800,9 +800,10 @@ export class ChatOps {
   takeInvite(): { mine: LinkParams; inviteCode: string } {
     // A spare warmed seconds ago is worse than fresh keys: the network is still putting its first packet,
     // and a second one under the key meanwhile is refused by relays and DHT alike (for ~4 s). One not warmed yet is
-    // fresh keys like any others.
+    // fresh keys like any others. A warm dated after now was before the device clock went back: long settled
+    // (`waitLeft`), or a cold invite went out for the whole step and the warmed one was never used.
     const now = Date.now(), warmedAt = this.spare?.warmedAt;
-    const spare = this.spare && (warmedAt === undefined || (now - warmedAt >= SPARE_INVITE_MIN_AGE_MS && now - this.spare.madeAt < SPARE_INVITE_MAX_AGE_MS)) ? this.spare : this.makeSpare();
+    const spare = this.spare && (warmedAt === undefined || (waitLeft(warmedAt, SPARE_INVITE_MIN_AGE_MS, now) === 0 && this.spareAge(this.spare, now) < SPARE_INVITE_MAX_AGE_MS)) ? this.spare : this.makeSpare();
     if (spare === this.spare) { this.spare = null; this.node.prepareSpare(SPARE_INVITE_WARM_AFTER_TAKE_MS); }
     return { mine: spare.mine, inviteCode: spare.inviteCode };
   }
@@ -831,6 +832,17 @@ export class ChatOps {
 
 
   /**
+   * How old the spare is, as of `now`. One made before the device clock went back is dated after now: it read as young
+   * for the whole step, kept and warmed every few minutes for the step on top of its 15 min. It is dated now instead, so
+   * it is replaced one span after the step is seen at the latest. A clock set forward only ages it early, once.
+   */
+  private spareAge(spare: SpareInvite, now: number): number {
+    if (spare.madeAt > now) spare.madeAt = now;
+    return now - spare.madeAt;
+  }
+
+
+  /**
    * One invite warmed and waiting (`after` ms from now), warmed again every so often while it waits (the relays forget).
    * Once too old for `takeInvite` to hand out, it is replaced by a new one, warmed at once: warming it on would spend
    * two puts every few minutes on keys nobody will use, and leave the next invite on cold keys. The timer set for its age
@@ -838,7 +850,7 @@ export class ChatOps {
    */
   prepareSpare(after = 0, aged = false): void {
     if (this.node.shuttingDown || !this.node.networkOn) return;
-    if (this.spare && after === 0 && (aged || Date.now() - this.spare.madeAt >= SPARE_INVITE_MAX_AGE_MS)) {
+    if (this.spare && after === 0 && (aged || this.spareAge(this.spare, Date.now()) >= SPARE_INVITE_MAX_AGE_MS)) {
       // Replaced unused, its two keys are nobody's: the transport forgets what it kept for them (one taken is a chat's,
       // `takeInvite`, and never gets here). Kept, they added 8 keys an hour to an idle daemon's relay bookkeeping.
       const keys = [identityFromSeedB64(this.spare.mine.seedB64), this.spare.inviteKey].map((identity) => identity.pubKeyZ32);
@@ -858,7 +870,7 @@ export class ChatOps {
       this.warmedKeys.set(identity.pubKeyZ32, Date.now());
       this.warmKey(identity);
     }
-    const untilAged = Math.max(0, spare.madeAt + SPARE_INVITE_MAX_AGE_MS - Date.now());
+    const untilAged = Math.max(0, SPARE_INVITE_MAX_AGE_MS - this.spareAge(spare, Date.now()));
     const aging = untilAged <= SPARE_INVITE_WARM_EVERY_MS;
     this.spareTimer = setTimeout(() => { this.spareTimer = null; if (this.spare === spare) this.node.prepareSpare(0, aging); }, aging ? untilAged : SPARE_INVITE_WARM_EVERY_MS);
   }
@@ -924,6 +936,10 @@ export class ChatOps {
     // Its files still moving end on the contact's side too, said on the session before it stops. Closed at once, the
     // channel lost those frames on their way, and the contact's transfers stayed under way for good.
     const filesEnded = this.node.fileDesk.drop(linkId);
+    // So is a call on in it, and one ringing here declined: deleted from a page other than the call's (another tab of
+    // the extension), the call page's own hang-up found no link to cross, and the contact's call went on until its
+    // media gave up.
+    const callEnded = live.link?.endCall({ declineRinging: true }) === true;
     // Gone before its link stops: the link's closing events find no chat to make an outbox or files for again, and
     // nothing the link hears until it stops is taken (`whileChat`). Nor is a row stored for the chat later on.
     this.node.links.delete(linkId);
@@ -946,7 +962,7 @@ export class ChatOps {
     this.reactions.forget(linkId);
     this.chatSearch.forget(linkId);
     this.forgetCardPresses(linkId);
-    if (filesEnded) setTimeout(() => void live.link?.stop(true), FILES_END_MS);
+    if (filesEnded || callEnded) setTimeout(() => void live.link?.stop(true), FILES_END_MS);
     else void live.link?.stop(true);
     void live.caps?.stop();
     this.node.appOps.unshareServicesOf(live.stored.peerPubKeyZ32);
@@ -1956,7 +1972,7 @@ export class ChatOps {
     // A waiting file of mine whose offer went on the DHT floor may be in the contact's chat (its bubble waits there for
     // the bytes): it left, and its removal goes, or the contact kept it as "Cancelled by the sender". So
     // may one whose offer is being said there now (a relay publication of seconds): its row says so only once it is done.
-    const onFloor = !!message.file && (message.fileOnFloor === "sent" || message.fileOnFloor === "seen" || this.node.fileOps.floorSaying.has(message.file.id));
+    const onFloor = this.fileOffered(message);
     if (!wireId || (message.delivery === "waiting" && !going && !onFloor)) { await this.node.forgetMessage(linkId, messageId, message); return { error: null }; }
     const removal: Removal = { id: messageId, wireId, e: removalNumber(message.edit?.seq), at: Date.now(), pending: true };
     live.stored = { ...live.stored, removals: withRemoval(live.stored.removals, removal) };
@@ -1972,6 +1988,33 @@ export class ChatOps {
     // the delete answers once it left, as before, so a one-shot that ends with this answer leaves no offer there.
     if (message.file?.id.startsWith(out)) await this.node.fileOps.leavingFloor.get(message.file.id.slice(out.length))?.catch(() => {});
     return { error: null };
+  }
+
+
+  /** Whether a file of mine may be in the contact's chat while it waits: its offer went on the DHT floor, or is being said there now. */
+  private fileOffered(message: StoredMessage): boolean {
+    return !!message.file && (message.fileOnFloor === "sent" || message.fileOnFloor === "seen" || this.node.fileOps.floorSaying.has(message.file.id));
+  }
+
+
+  /**
+   * A message of mine `ref` was deleted before it reached the contact: my pin of it goes with it, as the message does.
+   * One still standing here becomes my unpin, said as any unpin is: what the contact shows (my pin before it, or theirs)
+   * goes, as it would had the pin gone and then the message's removal. One a newer pin replaced here is not said at all.
+   */
+  async pinNeverSent(linkId: string, ref: string): Promise<void> {
+    const live = this.node.links.get(linkId);
+    if (!live || live.stored.group) return;
+    const { pin, pinOut } = live.stored, standing = pin?.id === ref && pin.by === "me";
+    if (!standing && pinOut?.id !== ref) return;
+    const unpin: StoredPin | undefined = standing ? { id: "", n: nextPinNumber(pin.n), by: "me", at: Date.now() } : undefined;
+    const patch = unpin ? { pin: unpin, pinOut: { id: "", n: unpin.n } } : { pinOut: undefined };
+    clearTimeout(this.pinTimers.get(linkId));
+    this.pinTimers.delete(linkId);
+    live.stored = { ...live.stored, ...patch };
+    await this.node.storage.patchLink(linkId, patch);
+    this.node.chatChanged(linkId);
+    if (unpin) this.flushPin(linkId);
   }
 
 
@@ -2123,6 +2166,10 @@ export class ChatOps {
     // line now, before the outbox sends one that still waits with it, not at a sweep that comes within `QUOTE_SWEEP_MS`.
     const unsent = message?.sender === "me" && message.delivery === "waiting";
     if (unsent) await this.quotePurges.purge(linkId, messageId, replyRef(message)).catch(() => {});
+    // One of mine that never reached the contact (Cancel sending, or a delete for everyone before it left: no removal
+    // of it goes) takes my pin of it along (`pinNeverSent`).
+    const neverSent = unsent && !this.fileOffered(message) && !live.stored.removals?.some(r => r.id === messageId) ? replyRef(message) : undefined;
+    if (neverSent) await this.pinNeverSent(linkId, neverSent).catch(() => {});
     // A text of mine still on the DHT floor, or an edit of it, leaves it (`withdrawDht`): the floor went on saying it for
     // minutes to a contact whose removal never goes there, and the chat's row kept its words. Awaited last, once the row
     // is gone: the floor's queue may hold a read of the away contact's mailbox (3 to 10 s), which the row waited out.
@@ -2315,8 +2362,9 @@ export class ChatOps {
     if (!state || !button) return { error: "That message has no such button", refused: true };
     if (!state.open) return { error: state.card.closed ? "These buttons are closed" : "You already answered", refused: true };
     const key = `${linkId}\n${messageId}`, now = Date.now();
-    // `paced`: nothing is wrong, the tap came too soon after the last one; an app says nothing of it.
-    if (now - (this.pressedAt.get(key) ?? -Infinity) < BUTTON_PRESS_MS) return { error: "One press a second", refused: true, paced: true };
+    // `paced`: nothing is wrong, the tap came too soon after the last one; an app says nothing of it. A last press dated
+    // after now (the device clock went back) is long ago, or every press would be refused for the whole step.
+    if (sinceRepeat(this.pressedAt.get(key) ?? -Infinity, now) < BUTTON_PRESS_MS) return { error: "One press a second", refused: true, paced: true };
     if (this.pressedAt.size > 500) this.pressedAt.clear();
     this.pressedAt.set(key, now);
     if (linkId.startsWith("group:")) return this.node.sendGroupMessage({ groupId: linkId.slice("group:".length), text: button.label, replyTo: messageId, button: button.id });
@@ -2855,9 +2903,11 @@ export class ChatOps {
     if (!invite) return;
     try {
       const identity = identityFromSeedB64(invite.seedB64);
-      // Warmed ahead of time (`takeInvite`): another empty packet now would only be one the relays queue.
-      if (Date.now() - (this.warmedKeys.get(identity.pubKeyZ32) ?? 0) < SPARE_INVITE_MAX_AGE_MS) return;
-      this.warmedKeys.set(identity.pubKeyZ32, Date.now());
+      // Warmed ahead of time (`takeInvite`): another empty packet now would only be one the relays queue. A warm dated
+      // after now was before the device clock went back: long over (`waitLeft`), or the key stayed cold for the step.
+      const now = Date.now();
+      if (waitLeft(this.warmedKeys.get(identity.pubKeyZ32) ?? 0, SPARE_INVITE_MAX_AGE_MS, now) > 0) return;
+      this.warmedKeys.set(identity.pubKeyZ32, now);
       this.warmKey(identity);
     } catch { /* a malformed invite warms nothing */ }
   }
@@ -3011,10 +3061,11 @@ export class ChatOps {
   /**
    * A chat stored before `peerSpoke` was kept, as the engine starts: the contact's oldest row left there in the joined
    * line's words is that line (as it was drawn before), and no later row of theirs is. Done once: the chat is marked.
-   * When `more` is true (older history precedes `messages`), walks oldest-first via `getMessagePageAfter`.
+   * When `more` is true (older history precedes `messages`), walks oldest-first via `getMessagePageAfter`: once, a walk
+   * that found none marks the chat (`joinLooked`).
    */
   async settleJoinLine(stored: StoredLink, messages: StoredMessage[], more = false): Promise<StoredLink> {
-    if (stored.peerSpoke || stored.group) return stored;
+    if (stored.peerSpoke || stored.group || (more && stored.joinLooked)) return stored;
     let first: StoredMessage | undefined;
     if (!more) {
       const at = messages.findIndex(contactJoinRow);
@@ -3028,7 +3079,13 @@ export class ChatOps {
         after = { timestamp: last.timestamp, id: last.id };
       }
     }
-    if (!first) return stored;
+    if (!first) {
+      if (!more) return stored;
+      // Their line coming later is taken as it is stored (`firstContactRow`), one synced from my other device at the next
+      // start (`contactRowSynced`).
+      await this.node.storage.patchLink(stored.id, { joinLooked: 1 }, true);
+      return { ...stored, joinLooked: 1 };
+    }
     if (!first.joinLine) {
       await this.node.storage.patchMessage(stored.id, first.id, () => ({ joinLine: true }));
       const inWindow = messages.findIndex(m => m.id === first!.id);
@@ -3036,6 +3093,18 @@ export class ChatOps {
     }
     await this.node.storage.patchLink(stored.id, { peerSpoke: true });
     return { ...stored, peerSpoke: true };
+  }
+
+
+  /**
+   * A row of a 1:1 chat stored from my other device, not through `storeNewMessage`: the contact's in the joined line's
+   * words, in a chat looked through already (`settleJoinLine`), has it looked through again at the next start.
+   */
+  async contactRowSynced(linkId: string, message: StoredMessage): Promise<void> {
+    const live = this.node.links.get(linkId);
+    if (!live?.stored.joinLooked || live.stored.peerSpoke || !contactJoinRow(message)) return;
+    live.stored = { ...live.stored, joinLooked: undefined };
+    await this.node.storage.patchLink(linkId, { joinLooked: undefined });
   }
 
 
@@ -3167,7 +3236,8 @@ export class ChatOps {
   messagePage(asked: Parameters<typeof node_messagePage>[1]): Promise<MessagePage> { return node_messagePage(this.node, asked); }
   statusCardIndex(): Promise<CardIndexRow[]> { return node_statusCardIndex(this.node); }
 
-  stopTimers(): void {
+  /** Resolves once the contacts' card updates still waiting for their pace are shown. */
+  stopTimers(): Promise<void> {
     if (this.spareTimer) { clearTimeout(this.spareTimer); this.spareTimer = null; }
     for (const timer of this.reactionTimers.values()) clearTimeout(timer);
     this.reactionTimers.clear();
@@ -3179,7 +3249,7 @@ export class ChatOps {
     for (const restore of this.cardRestores.values()) clearTimeout(restore.timer);
     this.cardRestores.clear();
     this.reactions.stop();
-    this.cardEdits.stop();
+    return this.cardEdits.stop();
   }
 
   stopOutboxes(): Promise<PromiseSettledResult<void>[]> {

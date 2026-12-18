@@ -49,7 +49,7 @@ import {
   type Signer,
 } from "@ghostly/core";
 import type { EngineState, GroupView, LinkView, PinView, Settings, StoredMessage, StoredPin } from "@ghostly/browser/shared/types";
-import { bool, callGone, list, num, onlyKeys, str, type Method } from "./apiKit";
+import { bool, callGone, list, num, onlyKeys, optStr, type Method } from "./apiKit";
 import { CliError, shownValue } from "./errors";
 import type { EventHub, GhostlyEvent } from "./events";
 import type { Runtime } from "./runtime/engine";
@@ -749,7 +749,7 @@ export class CompanionManager {
     const revokedIds = new Set(this.revokedIds);
     const newlyRevoked: string[] = [];
     for (const rawRevoke of options.revoke ?? []) {
-      const targetId = this.resolvePeerTarget(rawRevoke, peerById);
+      const targetId = this.resolvePeerTarget(rawRevoke, peerById, "--revoke");
       if (targetId === ownId) throw new CliError("bad_request", "Cannot revoke this profile's own companion device key");
       peerById.delete(targetId);
       revokedIds.add(targetId);
@@ -887,7 +887,7 @@ export class CompanionManager {
     const peerMap = new Map(this.peers.map((p) => [deviceKeyZ32(fromBase64Url(p.key)), p]));
     let targetIds: string[];
     if (options.device !== undefined) {
-      const resolved = this.resolvePeerTarget(options.device, peerMap);
+      const resolved = this.resolvePeerTarget(options.device, peerMap, "<device>");
       if (this.revokedIds.has(resolved)) {
         throw new CliError("refused", `Device ${resolved} has been revoked`, { reason: "deviceRevoked" });
       }
@@ -1023,7 +1023,7 @@ export class CompanionManager {
     };
   }
 
-  private resolvePeerTarget(raw: string, peerMap: ReadonlyMap<string, PersistedPeerDevice>): string {
+  private resolvePeerTarget(raw: string, peerMap: ReadonlyMap<string, PersistedPeerDevice>, label: string): string {
     const trimmed = raw.trim();
     if (!trimmed) throw new CliError("bad_request", "Device identifier cannot be empty");
     if (validZ32Key(trimmed)) return trimmed;
@@ -1036,7 +1036,11 @@ export class CompanionManager {
     const byName = [...peerMap.entries()].filter(([, p]) => p.name && p.name.toLowerCase() === trimmed.toLowerCase());
     if (byName.length === 1) return byName[0][0];
     if (byName.length > 1) throw new CliError("bad_request", `More than one enrolled device is named ${shownValue(raw)}: use its deviceId`);
-    return deviceKeyZ32(decodeDevicePublicKey(trimmed, "device"));
+    // Neither a key nor an enrolled device's name (a typo of one, mostly). Before: "device takes a 52-char … key", a flag
+    // nobody has, as bad_request.
+    // Shaped like a key but not one (a mistyped or cut deviceId): say what a key looks like, not that it is not enrolled.
+    if (/^[A-Za-z0-9_+/=-]{40,}$/.test(trimmed)) return deviceKeyZ32(decodeDevicePublicKey(trimmed, label));
+    throw new CliError("not_found", `No enrolled companion device ${shownValue(raw)} (ghostly companion status)`);
   }
 
   private waitUntil(predicate: () => boolean, timeoutMs: number): Promise<void> {
@@ -2649,7 +2653,8 @@ export class CompanionManager {
 
     if (!this.enabled) return;
 
-    if (event.type === "message.received" || event.type === "message.sent") {
+    // A refused payment's line (`chat.notice`) is a row of the chat as any other, kept as the contact's.
+    if (event.type === "message.received" || event.type === "message.sent" || event.type === "chat.notice") {
       const chat = typeof event.chat === "string" ? event.chat : "";
       const scope = `chat:${chat}`;
       if (!isCompanionScope(scope)) return;
@@ -2726,13 +2731,13 @@ export const COMPANION_METHODS: Record<string, Method> = {
 
   async "companion.on"(ctx, params) {
     onlyKeys(params, "companion.on", ["role", "deviceSetSecret", "devices", "revoke", "showSecret"]);
-    const roleRaw = str(params, "role");
+    const roleRaw = optStr(params, "role");
     if (roleRaw !== undefined && roleRaw !== "companion" && roleRaw !== "client") {
       throw new CliError("bad_request", `role must be companion or client, not ${shownValue(roleRaw)}`);
     }
     return ctx.companion.enable({
       role: roleRaw as CompanionRole | undefined,
-      deviceSetSecret: str(params, "deviceSetSecret"),
+      deviceSetSecret: optStr(params, "deviceSetSecret"),
       devices: list(params, "devices"),
       revoke: list(params, "revoke"),
       showSecret: bool(params, "showSecret"),
@@ -2748,7 +2753,7 @@ export const COMPANION_METHODS: Record<string, Method> = {
     onlyKeys(params, "companion.sync", ["device", "scopes", "timeout"]);
     const timeout = params.timeout === undefined ? undefined : num(params, "timeout", DEFAULT_SYNC_TIMEOUT_S, { min: 1, max: 3600 });
     return ctx.companion.sync({
-      device: str(params, "device"),
+      device: optStr(params, "device"),
       scopes: list(params, "scopes"),
       timeoutSeconds: timeout,
     });
