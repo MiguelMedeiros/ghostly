@@ -7,7 +7,7 @@ import { groupPayLineId, groupPayNoteId } from "@ghostly/browser/shared/groupPay
 import { DEFAULT_IROH_RELAYS } from "@ghostly/browser/platform/irohWeb";
 import { FORWARD_MESSAGES, FORWARD_TARGETS } from "@ghostly/browser/engine/forwards";
 import { checkGuardedSize, findSecret, guardText, secretWords } from "./secretGuard";
-import { DESTRUCTIVE_CALLS, ENGINE_METHODS, ENGINE_PARAMS, ENGINE_READS, READ_PARAMS, SECRET_RESULTS, engineParamsProblem, hideSecretFields } from "./engineMethods";
+import { DESTRUCTIVE_CALLS, ENGINE_METHODS, ENGINE_PARAMS, ENGINE_READS, READ_PARAMS, SECRET_RESULTS, engineParamsProblem, engineTakesLine, hideSecretFields } from "./engineMethods";
 import { asCliError, CliError, shownRelay, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
 import {
@@ -772,7 +772,10 @@ const METHODS: Record<string, Method> = {
     // a message named by its wire id (no row goes by it): then only a message never edited is known unchanged.
     const prior = await node(ctx).getMessage(link.id, messageId);
     const before = prior ? prior.edit?.seq ?? 0 : undefined;
-    const result = await node(ctx).editMessage({ linkId: link.id, messageId, text });
+    // A hold (`chat disconnect --hold`) is this side's DHT only for a while: an edit the DHT packet cannot carry waits
+    // for its end, as a text does, where a DHT only chosen for good refuses it.
+    const held = holdEnds(ctx, link.id) !== null;
+    const result = await node(ctx).editMessage({ linkId: link.id, messageId, text, ...(held && { held }) });
     if (result.error) throw await editRefused(ctx, link.id, messageId, { group: false, ref: str(params, "chat", true) }, dhtTooLong(ctx, link, result.error, "edit", str(params, "chat", true)), result);
     const id = result.messageId ?? messageId;
     let message = await node(ctx).getMessage(link.id, id);
@@ -783,7 +786,11 @@ const METHODS: Record<string, Method> = {
     if (wait === "confirmed" && message?.edit?.pending) message = await waitForEdit(ctx, link.id, id, ms);
     const confirmed = !!message && !message.edit?.pending;
     // Too long for the DHT packet as an edit: it waits for the live session (`note`), refused where none comes.
-    return { chat: link.id, messageId: id, edits: message?.edit?.seq ?? 0, confirmed, ...(unchanged && { unchanged: true }), ...(!confirmed && result.note && { note: result.note }), ...(!confirmed && keptForJoin(ctx, link.id, "the edit")) };
+    // Read again: a hold still on says when it ends; one that ended meanwhile leaves the engine's words.
+    // Only that chat's view, not every chat's (`state`).
+    const until = result.note ? holdEnds(ctx, link.id) : null;
+    const note = until !== null && node(ctx).chatView(link.id)?.deliveryMode === "dht" ? `Too long for the DHT packet as an edit: ${heldWords(until, str(params, "chat", true), "it goes", ctx.mode === "one-shot")}` : result.note;
+    return { chat: link.id, messageId: id, edits: message?.edit?.seq ?? 0, confirmed, ...(unchanged && { unchanged: true }), ...(!confirmed && note && { note }), ...(!confirmed && keptForJoin(ctx, link.id, "the edit")) };
   },
   /**
    * WISP 401 § Typing: said on the live session only, and a start only while `sendTyping` is on; it holds 6 s there.
@@ -1443,6 +1450,12 @@ const METHODS: Record<string, Method> = {
     const raw = params.params;
     if (raw !== undefined && (raw === null || typeof raw !== "object" || Array.isArray(raw))) throw new CliError("bad_request", "params must be an object");
     const args = raw as Params | undefined;
+    // A call given less than it takes failed with JavaScript's own TypeError, or did nothing and answered null. Said
+    // before --yes or --confirm-real is asked: a call that cannot run asked to confirm a deletion first.
+    const takes = ENGINE_PARAMS[method] ?? READ_PARAMS[method];
+    const wrong = (why: string, rawError?: string) => new CliError("bad_request", engineTakesLine(method, why), { takes, ...(rawError ? { rawError } : {}) });
+    const problem = engineParamsProblem(method, args);
+    if (problem) throw wrong(problem);
     // "Hide my IP from contacts" (`relayOnly`, WISP 100 § Relay only) is the apps' switch in Settings, Network, not the
     // CLI's yet: its WebRTC chat links (node-datachannel) still check from this machine's own sockets under the relay
     // policy, as its calls did (they are refused while it is on). Nobody turns it on through here until they keep to
@@ -1460,11 +1473,6 @@ const METHODS: Record<string, Method> = {
     const showSecret = bool(params, "showSecret");
     if (SECRET_RESULTS.has(method) && !showSecret) throw new CliError("confirm", `${method} answers with secrets: pass --show-secret (showSecret: true over the socket) to see them`);
     if (method === "clearProfileData") return clearProfile(ctx, bool(params, "force"));
-    // A call given less than it takes failed with JavaScript's own TypeError, or did nothing and answered null.
-    const takes = ENGINE_PARAMS[method] ?? READ_PARAMS[method];
-    const wrong = (why: string, rawError?: string) => new CliError("bad_request", `${method} takes ${takes || "no parameters"}: ${why} (ghostly engine --list --verbose)`, { takes, ...(rawError ? { rawError } : {}) });
-    const problem = engineParamsProblem(method, args);
-    if (problem) throw wrong(problem);
     // Removing the chat or putting it on DHT only is refused mid-call, as `chat remove` and `chat transport dht` are.
     const toDht = (method === "setChatTransport" && args?.transport === "dht") || (method === "setDeliveryMode" && args?.mode === "dht");
     if (typeof args?.linkId === "string") {

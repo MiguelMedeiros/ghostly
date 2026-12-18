@@ -321,6 +321,48 @@ describe("DataLink refuses signals it must not act on", () => {
     expect(a.pcs).toHaveLength(1);
   });
 
+  it("takes the answer to its new offer from a clock set back since its last signal: the answer names that offer", async () => {
+    const a = link("aaaa", "bbbb");
+    // The peer's clock ran five minutes ahead when its offer was taken, and the connection it made closed since.
+    const ahead = NOW + 5 * 60_000;
+    await a.dl.handleSignal(JSON.stringify(offerFrom({ ts: ahead })), seen(NOW - 1_000));
+    a.pc().channel.open();
+    a.pc().setConnectionState("failed");
+    expect(a.dl.state).toBe("idle");
+    // The peer's clock was set right; this side offers, and the peer answers it by its clock now.
+    vi.advanceTimersByTime(60_000);
+    await a.dl.connect();
+    const offer = parseRtcSignal(a.lastSignal())!;
+    await a.dl.handleSignal(JSON.stringify({ ...offerFrom({ t: "a", ts: NOW + 61_000, s: "active" }), o: offer.ts }));
+    expect(a.dl.state).toBe("connecting");
+    expect(a.pc().remoteDescription?.type).toBe("answer");
+    // Applied, it is not applied twice, nor taken as one made again.
+    await a.dl.handleSignal(JSON.stringify({ ...offerFrom({ t: "a", ts: NOW + 61_000, s: "active" }), o: offer.ts }));
+    expect(a.dl.state).toBe("connecting");
+    expect(a.pcs).toHaveLength(2);
+    // The offer the clock made while it ran ahead, fed again, is still older than what this link knows.
+    await a.dl.handleSignal(JSON.stringify(offerFrom({ ts: ahead })), seen(Date.now() - 1_000));
+    expect(a.dl.state).toBe("connecting");
+    expect(a.pcs).toHaveLength(2);
+  });
+
+  it("an answer fed again while the first copy is still being applied is dropped, not applied to a stable connection", async () => {
+    // A real connection in `stable` refuses a second answer.
+    const a = link("aaaa", "bbbb", (pc) => {
+      const apply = pc.setRemoteDescription.bind(pc);
+      pc.setRemoteDescription = async (description) => {
+        if (description.type === "answer" && pc.remoteDescription?.type === "answer") throw new Error("wrong state: stable");
+        await apply(description);
+      };
+    });
+    await a.dl.connect();
+    const offer = parseRtcSignal(a.lastSignal())!;
+    const answer = JSON.stringify({ ...offerFrom({ t: "a", ts: NOW + 1_000, s: "active" }), o: offer.ts });
+    await Promise.all([a.dl.handleSignal(answer), a.dl.handleSignal(answer)]);
+    expect(a.dl.state).toBe("connecting");
+    expect(a.pcs).toHaveLength(1);
+  });
+
   it("an offer from a clock nine minutes ahead does not let that clock's older offers back in", async () => {
     const b = link("bbbb", "aaaa");
     const ahead = NOW + 9 * 60_000;

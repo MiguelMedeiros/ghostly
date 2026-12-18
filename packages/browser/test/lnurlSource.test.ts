@@ -70,21 +70,28 @@ describe("a Lightning address as a payment destination", () => {
     await expect(other.destinationInvoice(again.id, 250)).rejects.toThrow(/asks for 251 sats, not the 250 sats/);
   });
 
-  it("keeps a resolution only for a while, and only so many", async () => {
-    const started = Date.now();
-    const clock = vi.spyOn(Date, "now").mockReturnValue(started);
+  it("keeps a resolution only for a while, whether the device clock was set back or forward meanwhile, and only so many", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
     try {
       const { fetch } = fakeFetch((sats) => testInvoice({ sats, descriptionHash: hash() }));
       const { lightning } = service(fetch, "mainnet");
       await lightning.start();
       const first = await lightning.resolveDestination("alice@ln.example.com");
-      clock.mockReturnValue(started + 11 * 60_000);
+      vi.advanceTimersByTime(11 * 60_000);
       await expect(lightning.destinationInvoice(first.id, 5)).rejects.toThrow(/resolved too long ago/);
       await expect(lightning.destinationInvoice("nope", 5)).rejects.toThrow(/resolved too long ago/);
+      // A clock set back an hour does not keep one longer, nor one set forward an hour drop one just made.
+      const back = await lightning.resolveDestination("alice@ln.example.com");
+      vi.setSystemTime(Date.now() - 3_600_000);
+      vi.advanceTimersByTime(11 * 60_000);
+      await expect(lightning.destinationInvoice(back.id, 5)).rejects.toThrow(/resolved too long ago/);
+      const forward = await lightning.resolveDestination("alice@ln.example.com");
+      vi.setSystemTime(Date.now() + 3_600_000);
+      await expect(lightning.destinationInvoice(forward.id, 5)).resolves.toMatchObject({ note: "alice@ln.example.com" });
       const ids: string[] = [];
       for (let i = 0; i < 21; i++) ids.push((await lightning.resolveDestination("alice@ln.example.com")).id);
       await expect(lightning.destinationInvoice(ids[0], 5)).rejects.toThrow(/resolved too long ago/);
       await expect(lightning.destinationInvoice(ids[20], 5)).resolves.toMatchObject({ note: "alice@ln.example.com" });
-    } finally { clock.mockRestore(); }
+    } finally { vi.useRealTimers(); }
   });
 });

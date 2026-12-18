@@ -92,8 +92,8 @@ describe("a chat request's invoice through the Cashu source", () => {
   });
 
   it("withdrawn, its quote is asked about no more until it expired, then once", async () => {
-    // Only the timers the wallet paces with: IndexedDB's own callbacks keep running.
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    // Only the timers and clocks the wallet paces with: IndexedDB's own callbacks keep running.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     const { lightning, closed } = setup();
     await lightning.start();
     await lightning.createInvoice(100, { paymentId: "req-1" });

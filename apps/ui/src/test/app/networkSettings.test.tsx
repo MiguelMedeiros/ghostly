@@ -221,6 +221,29 @@ describe("Settings, Network: Pkarr relays", () => {
     expect(screen.queryByTestId("network-saved")).toBeNull();
     expect(engine.callsTo("updateSettings")).toEqual([]);
   });
+
+  // The same for a query or a fragment: kept without them, so a relay that needs its `?key=` was asked without it.
+  it("refuses a relay with a query or a fragment in it, as the Iroh relays do, and saves nothing", async () => {
+    const { engine, user } = renderApp(<NetworkSettings />, { language: "pt" });
+    act(() => engine.update({ transport: { protocol: "Pkarr relays (HTTP) → Mainline DHT (BEP44)", relays: RELAYS }, settings: { relays: RELAYS } }));
+    engine.on("updateSettings", () => undefined);
+    const field = screen.getByTestId("network-relays");
+    for (const extra of ["https://relay.example.org/?key=abc", "https://relay.example.org/pkarr#main"]) {
+      await user.clear(field);
+      await user.type(field, `${RELAYS[0]}\n${extra}`);
+      await user.click(screen.getByTestId("network-save"));
+      expect(screen.getByTestId("network-error").textContent).toBe(lookup("pt", "errors.relays.notAddress")!.replace("{{address}}", extra));
+      expect(field).toHaveAttribute("aria-invalid", "true");
+      expect(field).toHaveFocus();
+    }
+    // Alone, too: the engine would have taken it without its query.
+    await user.clear(field);
+    await user.type(field, "https://relay.example.org/?key=abc");
+    await user.click(screen.getByTestId("network-save"));
+    expect(screen.getByTestId("network-error").textContent).toBe(lookup("pt", "errors.relays.notAddress")!.replace("{{address}}", "https://relay.example.org/?key=abc"));
+    expect(screen.queryByTestId("network-saved")).toBeNull();
+    expect(engine.callsTo("updateSettings")).toEqual([]);
+  });
 });
 
 describe("Settings, Network: the transport line", () => {
