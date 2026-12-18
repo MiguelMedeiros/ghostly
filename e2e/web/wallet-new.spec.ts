@@ -1,5 +1,6 @@
 import { chat, connect, createWallet, expect, getTestCoins, link, openChat, openWallet, showNetwork, test, useFakeProviders, type Peer } from "../support/fixtures";
 import { mockMainnetMints } from "../support/mint";
+import { BARK_GIVES_UP, defaultTestnetArks } from "../support/ark-mainnet";
 import { closePayments, openPayments, paymentCard } from "../support/payments";
 
 /**
@@ -9,8 +10,9 @@ import { closePayments, openPayments, paymentCard } from "../support/payments";
 
 const panelBalance = (p: Peer) => p.page.getByTestId("wallet-balance");
 
-test("a new profile has no wallet and says how to start; one choice makes Testnet Cashu and USDT", { tag: ["@network", "@feature:wallet.instances.create", "@feature:wallet.ready"] }, async ({ peer }) => {
-  const alice = await peer("first-run");
+test("a new profile has no wallet and says how to start; one choice makes the wallets that need no setup on Testnet", { tag: ["@network", "@feature:wallet.instances.create", "@feature:wallet.ready"] }, async ({ peer }) => {
+  // Testnet's Ark servers are not this test's: Mutinynet's is a recorded answer, Second's signet refuses.
+  const alice = await peer("first-run", { beforeOpen: defaultTestnetArks });
   await openWallet(alice);
   const first = alice.page.getByTestId("wallet-first");
   await expect(first).toContainText("Create your first wallet");
@@ -19,17 +21,21 @@ test("a new profile has no wallet and says how to start; one choice makes Testne
   await expect(alice.page.getByTestId("wallet-mode")).toHaveCount(0);
   await expect(alice.page.getByTestId("testnet-badge")).toHaveCount(0);
   await first.getByTestId("wallet-first-testnet").click();
+  // Bark's server refused: it says so, with Try again; what was made opens from there.
+  await expect(first.getByTestId("wallet-first-error-bark")).toBeVisible({ timeout: BARK_GIVES_UP });
+  await first.getByRole("button", { name: "Open what was made" }).click();
   const deck = alice.page.getByRole("tablist", { name: "Testnet wallets" });
   await expect(deck.getByTestId("wallet-card-cashu-testnet")).toBeVisible({ timeout: 90_000 });
   await expect(deck.getByTestId("wallet-card-usdt-testnet")).toBeVisible({ timeout: 90_000 });
+  await expect(deck.getByTestId("wallet-card-arkade-testnet")).toBeVisible({ timeout: 90_000 });
   await expect(deck.getByTestId("wallet-card-cashu-testnet").getByTestId("wallet-card-network")).toHaveText("Testnet");
   await expect(first).toHaveCount(0);
-  await expect(deck.locator("[role=tab]")).toHaveCount(3); // Cashu, Lightning through it, USDT
+  await expect(deck.locator("[role=tab]")).toHaveCount(4); // Cashu, Lightning through it, USDT, Ark
 });
 
 test("on a phone: a first setup whose Ethereum RPC does not answer says so in words, not the browser's", { tag: ["@feature:wallet.instances.create", "@feature:app.mobile-layout"] }, async ({ peer }) => {
-  test.setTimeout(120_000);
-  const alice = await peer("first-rpc-silent", { mobile: true, offlineMainnet: true });
+  test.setTimeout(240_000);
+  const alice = await peer("first-rpc-silent", { mobile: true, offlineMainnet: true, beforeOpen: defaultTestnetArks });
   // The test mint is down, and Sepolia's RPC takes the request and never answers: the app gives up after 15 s. The
   // card said the browser's words for that ("Fetch is aborted" in Safari, "signal timed out" here).
   await alice.context.route(/^https:\/\/testnut\.cashu\.space\//, (route) => route.abort("connectionrefused"));
@@ -37,20 +43,21 @@ test("on a phone: a first setup whose Ethereum RPC does not answer says so in wo
   await alice.page.getByTestId("mobile-tabs").getByRole("button", { name: "Wallets" }).click();
   const first = alice.page.getByTestId("wallet-first");
   await first.getByTestId("wallet-first-testnet").click();
-  // In a few words, what failed, then why and what is safe (lib/problemText.ts).
+  // In a few words, what failed, then why and what is safe (lib/problemText.ts). Said once every kind was tried.
   await expect(first.getByTestId("wallet-first-error-usdt")).toHaveText(
-    "Couldn't create the Testnet USDT wallet" + "ethereum-sepolia-rpc.publicnode.com did not answer in time. Nothing was saved. Try again.", { timeout: 60_000 });
+    "Couldn't create the Testnet USDT wallet" + "ethereum-sepolia-rpc.publicnode.com did not answer in time. Nothing was saved. Try again.", { timeout: 60_000 + BARK_GIVES_UP });
 });
 
 test("on a phone: a first setup that made nothing gives way to a wallet made with New", { tag: ["@feature:wallet.instances.create", "@feature:app.mobile-layout"] }, async ({ peer }) => {
+  test.setTimeout(240_000);
   const alice = await peer("first-fails-phone", { mobile: true, offlineMainnet: true });
   await useFakeProviders(alice);
-  // The test mint and Sepolia's RPC are down: the first setup makes neither.
-  for (const down of [/^https:\/\/testnut\.cashu\.space\//, /^https:\/\/ethereum-sepolia-rpc\.publicnode\.com/]) await alice.context.route(down, (route) => route.abort("connectionrefused"));
+  // The test mint, Sepolia's RPC and Testnet's Ark servers are down: the first setup makes none of them.
+  for (const down of [/^https:\/\/testnut\.cashu\.space\//, /^https:\/\/ethereum-sepolia-rpc\.publicnode\.com/, /^https:\/\/mutinynet\.arkade\.sh\//, /^https:\/\/(ark|esplora)\.signet\.2nd\.dev\//]) await alice.context.route(down, (route) => route.abort("connectionrefused"));
   await alice.page.getByTestId("mobile-tabs").getByRole("button", { name: "Wallets" }).click();
   const first = alice.page.getByTestId("wallet-first");
   await first.getByTestId("wallet-first-testnet").click();
-  await expect(first.getByTestId("wallet-first-error-cashu")).toBeVisible({ timeout: 60_000 });
+  await expect(first.getByTestId("wallet-first-error-cashu")).toBeVisible({ timeout: 60_000 + BARK_GIVES_UP });
   await expect(first.getByTestId("wallet-first-error-usdt")).toBeVisible({ timeout: 60_000 });
   // A Lightning wallet made with New instead: its card is on the page, chosen, and the setup is gone.
   await createWallet(alice, "lightning", "testnet", { provider: "fake-lightning", fill: async (form) => {
