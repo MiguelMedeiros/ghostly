@@ -625,6 +625,11 @@ export interface GroupView {
    * member key, so their earlier messages still say who wrote them. Absent when there are none.
    */
   formerNames?: Record<string, string>;
+  /**
+   * While I am in the group: how many messages I deleted for everyone no member was told of yet (nobody online, say).
+   * Leaving or deleting the group drops them, and the members keep those messages. Absent for none.
+   */
+  removalsPending?: number;
 }
 
 /** A member typing in a group: `kind` when it is not plain typing, and a bot's status line, sanitized as in a 1:1 chat. */

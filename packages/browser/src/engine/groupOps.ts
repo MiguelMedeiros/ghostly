@@ -239,7 +239,10 @@ export class GroupOps {
         }
         return updated;
       }
+      const before = this.groups.removalsPending(groupId);
       await this.groups.setRemovals(groupId, patched.list);
+      // Said to the group: its view's count of removals on their way goes down (`GroupView.removalsPending`).
+      if (this.groups.removalsPending(groupId) !== before) this.node.groupChanged(groupId);
       return patched.row;
     },
     changed: (chat, id) => this.node.messagesChanged(chat, [id]),

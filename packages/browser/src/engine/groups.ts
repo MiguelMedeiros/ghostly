@@ -1430,7 +1430,7 @@ export class Groups {
   }
 
   views(): GroupView[] {
-    return [...this.meshViews(), ...this.communities.views()].map(view => this.pinned(view))
+    return [...this.meshViews(), ...this.communities.views()].map(view => this.withRemovals(this.pinned(view)))
       .sort((a, b) => Math.max(b.lastMessageAt, b.createdAt) - Math.max(a.lastMessageAt, a.createdAt));
   }
 
@@ -1440,7 +1440,7 @@ export class Groups {
    */
   view(groupId: string): GroupView | undefined {
     const view = this.isCommunity(groupId) ? this.communities.view(groupId) : this.meshView(this.stored.get(groupId));
-    return view && this.pinned(view);
+    return view && this.withRemovals(this.pinned(view));
   }
 
   /** Whether this profile holds the group: listed here (`view`), as it is until it is left or deleted (`historyGone`). */
@@ -1451,6 +1451,17 @@ export class Groups {
     // as it came, so the same pin said again (a catch-up) is no newer, and shown as unpinned.
     const pin = pinView(this.pinShown(view.id));
     return pin ? { ...view, pin } : view;
+  }
+
+  /** My removals not said to the group yet, while I am in it: leaving or deleting the group drops them with its record. */
+  private withRemovals(view: GroupView): GroupView {
+    const pending = view.status === "active" ? this.removalsPending(view.id) : 0;
+    return pending ? { ...view, removalsPending: pending } : view;
+  }
+
+  /** How many of my removals in a group no member was told of yet (`Removal.pending`). */
+  removalsPending(groupId: string): number {
+    return this.removals(groupId).filter(r => r.pending).length;
   }
 
   /** Whether the group's pin names a message its author deleted for everyone (shown as unpinned: `pinned`). */
