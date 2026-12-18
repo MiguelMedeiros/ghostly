@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { CLIPBOARD_GUARD_SCRIPT } from "@ghostly/core";
 
@@ -6,7 +8,7 @@ import { CLIPBOARD_GUARD_SCRIPT } from "@ghostly/core";
 
 /** `ASYNC_CLIPBOARD_GUARD` of a Desktop viewer window (apps/desktop/src/viewer.rs), as every frame of it runs it. */
 const ASYNC_CLIPBOARD_GUARD = (() => {
-  const rust = readFileSync(new URL("../../../../desktop/src/viewer.rs", import.meta.url), "utf8");
+  const rust = readFileSync(join(fileURLToPath(import.meta.url), "../../../../../desktop/src/viewer.rs"), "utf8");
   const found = /const ASYNC_CLIPBOARD_GUARD: &str = r#"([\s\S]*?)"#;/.exec(rust);
   if (!found) throw new Error("ASYNC_CLIPBOARD_GUARD is not in viewer.rs");
   return found[1];
