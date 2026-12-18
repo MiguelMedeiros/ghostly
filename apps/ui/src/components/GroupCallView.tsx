@@ -4,6 +4,7 @@ import { mediaProblem, SCREEN_SHARE_ERROR_MS } from "@ghostly/react";
 import { CORNERS, useFloatingBox } from "../hooks/useFloatingBox";
 import type { CallDevices } from "../hooks/useCallDevices";
 import type { GroupCallError } from "../hooks/useGroupCall";
+import { useMediaRef } from "../hooks/useMediaRef";
 import { applySpeaker } from "../lib/mediaDevices";
 import { useI18n, type Translate, type TranslationKey } from "../contexts/I18nContext";
 import { useIsLocked } from "../contexts/LockScreenContext";
@@ -174,10 +175,12 @@ function useCallNews(participants: GroupCallParticipant[], connected: boolean, t
 
 /**
  * A track drawn in a <video>, muted: the sound plays from the participant's own <audio>. Under the lock screen nobody
- * sees it: the video lets go of its stream and has it back at the unlock, as the 1:1 call window's (CallOverlay).
+ * sees it: the video lets go of its stream and has it back at the unlock, as the 1:1 call window's (CallOverlay). It
+ * lets go for good as it leaves the page (`useMediaRef`): they leave, turn the camera off or stop sharing, or the call ends.
  */
 function TrackVideo({ track, fit, mirror }: { track: MediaStreamTrack; fit: "cover" | "contain"; mirror?: boolean }) {
   const ref = useRef<HTMLVideoElement>(null);
+  const media = useMediaRef(ref);
   const locked = useIsLocked();
   useEffect(() => {
     const video = ref.current;
@@ -193,7 +196,7 @@ function TrackVideo({ track, fit, mirror }: { track: MediaStreamTrack; fit: "cov
       // a track this browser cannot draw: the tile keeps its black
     }
   }, [track, locked]);
-  return <video ref={ref} autoPlay playsInline muted className={`absolute inset-0 w-full h-full bg-black ${fit === "contain" ? "object-contain" : "object-cover"}`} style={mirror ? { transform: "scaleX(-1)" } : undefined} />;
+  return <video ref={media} autoPlay playsInline muted className={`absolute inset-0 w-full h-full bg-black ${fit === "contain" ? "object-contain" : "object-cover"}`} style={mirror ? { transform: "scaleX(-1)" } : undefined} />;
 }
 
 /**
@@ -203,10 +206,12 @@ function TrackVideo({ track, fit, mirror }: { track: MediaStreamTrack; fit: "cov
  * plays: it keeps the stream, which Chrome plays to Web Audio only while an element holds it. A context that doesn't
  * run (WebKit starts none outside a gesture, iOS interrupts one) leaves the element playing, as close to the level as
  * it can (at most 1), and each move of the slider, a gesture, asks it to start again. An engine whose Web
- * Audio can't play on the speaker you chose stays at 1 there, and its slider stops there too (`volumeMaxOn`).
+ * Audio can't play on the speaker you chose stays at 1 there, and its slider stops there too (`volumeMaxOn`). The
+ * element gives its stream back as it leaves the page (`useMediaRef`), as the tile's <video> does.
  */
 function TrackAudio({ track, speaker, volume = 1, testId = "group-call-audio" }: { track: MediaStreamTrack; speaker?: string; volume?: number; testId?: string }) {
   const ref = useRef<HTMLAudioElement>(null);
+  const media = useMediaRef(ref);
   const boost = useRef<{ context: AudioContext; gain: GainNode; live: () => void } | null>(null);
   const [takesVolume] = useState(elementTakesVolume);
   const played = Math.min(volume, volumeMaxOn(speaker));
@@ -284,7 +289,7 @@ function TrackAudio({ track, speaker, volume = 1, testId = "group-call-audio" }:
     element.volume = Math.min(1, played);
     element.muted = played === 0;
   }, [played, throughGain, track]);
-  return <audio ref={ref} autoPlay className="hidden" data-testid={testId} />;
+  return <audio ref={media} autoPlay className="hidden" data-testid={testId} />;
 }
 
 /**
