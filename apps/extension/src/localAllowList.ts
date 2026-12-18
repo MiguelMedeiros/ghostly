@@ -46,28 +46,72 @@ export async function disallowLocalOrigin(ns: string, origin: string): Promise<v
 }
 
 /**
+ * The patterns Chrome took back whose addresses may still be on a list, once per take-back not finished: none of them
+ * is reached meanwhile. Written by the worker alone, one change at a time (`withdrawing`).
+ */
+const WITHDRAWN = "localAccessWithdrawn";
+
+async function withdrawn(): Promise<string[]> {
+  const list = (await chrome.storage.local.get(WITHDRAWN))[WITHDRAWN];
+  return Array.isArray(list) ? list.filter((p): p is string => typeof p === "string") : [];
+}
+
+let withdrawing: Promise<unknown> = Promise.resolve();
+
+function markWithdrawn(change: (list: string[]) => string[]): Promise<void> {
+  const run = withdrawing.then(async () => { await chrome.storage.local.set({ [WITHDRAWN]: change(await withdrawn()) }); });
+  withdrawing = run.catch(() => {});
+  return run;
+}
+
+/** Each of `done` once off `list`: a take-back of the same pattern that came since stays. */
+function without(list: string[], done: string[]): string[] {
+  const left = [...list];
+  for (const pattern of done) {
+    const at = left.indexOf(pattern);
+    if (at >= 0) left.splice(at, 1);
+  }
+  return left;
+}
+
+/**
  * Chrome no longer grants `patterns` (its site access taken back): every profile's addresses there go, not only the
  * running one's. Chrome grants a host for every profile at once, so one profile's later Allow would otherwise bring back
- * another's without its person's click. Under the lock: an Allow in a tab between the read and the write was lost.
+ * another's without its person's click. The patterns are marked withdrawn at once, and the lists are written under the
+ * lock (an Allow in a tab between the read and the write was lost): until then no address there answers allowed, even
+ * once Chrome grants the host again.
  */
-export function disallowLocalPatterns(patterns: string[]): Promise<void> {
-  const gone = new Set(patterns);
-  const atGone = (origin: string) => { try { return gone.has(localAccessPattern(origin)); } catch { return false; } };
-  return locked(async () => {
-    const lists = await chrome.storage.local.get(null);
-    const kept: Record<string, string[]> = {};
-    for (const [key, list] of Object.entries(lists)) {
-      if (!key.startsWith(ALLOWED_PREFIX) || !Array.isArray(list)) continue;
-      if (list.some((origin) => typeof origin === "string" && atGone(origin))) kept[key] = list.filter((origin): origin is string => typeof origin === "string" && !atGone(origin));
-    }
-    if (Object.keys(kept).length) await chrome.storage.local.set(kept);
-  });
+export async function disallowLocalPatterns(patterns: string[]): Promise<void> {
+  await markWithdrawn((list) => [...list, ...patterns]);
+  try {
+    await locked(async () => {
+      const gone = new Set(patterns);
+      const atGone = (origin: string) => { try { return gone.has(localAccessPattern(origin)); } catch { return false; } };
+      const lists = await chrome.storage.local.get(null);
+      const kept: Record<string, string[]> = {};
+      for (const [key, list] of Object.entries(lists)) {
+        if (!key.startsWith(ALLOWED_PREFIX) || !Array.isArray(list)) continue;
+        if (list.some((origin) => typeof origin === "string" && atGone(origin))) kept[key] = list.filter((origin): origin is string => typeof origin === "string" && !atGone(origin));
+      }
+      if (Object.keys(kept).length) await chrome.storage.local.set(kept);
+    });
+  } finally {
+    await markWithdrawn((list) => without(list, patterns));
+  }
+}
+
+/** The worker started again: the take-backs the last one marked and did not finish are finished. */
+export async function finishDisallowing(): Promise<void> {
+  const left = await withdrawn();
+  if (left.length) await disallowLocalPatterns([...new Set(left)]).finally(() => markWithdrawn((list) => without(list, left)));
 }
 
 /** May profile `ns`'s peer reach `origin` for a contact: allowed here by its person, and Chrome still grants the host. */
 export async function localOriginAllowed(ns: string, origin: string): Promise<boolean> {
   if (!(await allowedOrigins(ns)).includes(origin)) return false;
-  return chrome.permissions.contains({ origins: [localAccessPattern(origin)] }).catch(() => false);
+  const pattern = localAccessPattern(origin);
+  if ((await withdrawn()).includes(pattern)) return false;
+  return chrome.permissions.contains({ origins: [pattern] }).catch(() => false);
 }
 
 /**

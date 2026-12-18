@@ -503,7 +503,11 @@ describe("a share in one tab while another prunes the allowed addresses (Delete 
     let reached!: () => void;
     const gate = new Promise<void>((resolve) => { open = resolve; });
     const at = new Promise<void>((resolve) => { reached = resolve; });
-    vi.spyOn(world.chrome.storage.local, "set").mockImplementationOnce((async (items: Record<string, unknown>) => { reached(); await gate; return set(items); }) as never);
+    let gated = false;
+    vi.spyOn(world.chrome.storage.local, "set").mockImplementation((async (items: Record<string, unknown>) => {
+      if (!gated && "localAccessAllowed:" in items) { gated = true; reached(); await gate; }
+      return set(items);
+    }) as never);
     world.revokeHostAccess("http://127.0.0.1/*");
     await at;
     // Meanwhile the person allows an app at https://localhost in a tab.
