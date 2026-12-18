@@ -182,6 +182,24 @@ function watchIntervalMs(state: EscrowMachineState["state"], quietMs: number): n
   return state === "joined" ? 60 * 60_000 : 15 * 60_000;
 }
 
+/** The longest wait the watcher gives an escrow between two looks: its slowest pace, or the backoff after failures. */
+const MAX_WATCH_WAIT_MS = Math.max(60 * 60_000, MAX_BACKOFF_MS);
+
+/**
+ * When the watcher looks at `rec` next (undefined: never set). A time further off than the wait it was given is a
+ * device clock set back (NTP, a manual change): it is due now, not held for the whole step.
+ */
+function nextPollOf(rec: EscrowStoredRecord, now: number): number | undefined {
+  const at = rec.nextPollAt;
+  if (at === undefined) return undefined;
+  const given = rec.pollWaitMs;
+  const wait =
+    typeof given === "number" && Number.isFinite(given) && given >= 0
+      ? Math.min(given, MAX_WATCH_WAIT_MS)
+      : MAX_WATCH_WAIT_MS;
+  return at - now > wait ? now : at;
+}
+
 export type EscrowGatedAction = "fund" | "release" | "refund" | "arbitrate" | "sweep";
 
 export interface EscrowStoredRecord {
@@ -208,6 +226,8 @@ export interface EscrowStoredRecord {
   pollFailures: number;
   lastPolledAt?: number;
   nextPollAt?: number;
+  /** The wait `nextPollAt` was set with; a record stored without it is held to the longest wait the watcher gives. */
+  pollWaitMs?: number;
 }
 
 export interface PendingEscrowApproval {
@@ -2800,6 +2820,12 @@ export class EscrowOps {
       { allowMainnet: existing.machine.network === "bitcoin" },
     );
     if (!reduced.ok) {
+      // A party that joins before it reads every key signs in a second join, and its first can reach us after that
+      // one (or after the roles locked). Checked as the reducer checks it while the slot was open, and naming only the
+      // key, address and signature already bound, it is late, not wrong: accepted (hidden) and it changes nothing.
+      if (frame.op === "escrow.join" && this.isLateBoundJoin(existing, senderPeer, frame)) {
+        return { changed: false, accepted: true, pollNow: false, checkAutoSign: false };
+      }
       if (allowDefer && this.shouldDeferAgainstExisting(existing, senderPeer, frame, reduced)) {
         return { changed: false, accepted: false, deferred: true, pollNow: false, checkAutoSign: false };
       }
@@ -2844,6 +2870,24 @@ export class EscrowOps {
       !existing.addressMismatch;
 
     return { changed: true, accepted: true, pollNow, checkAutoSign };
+  }
+
+  private isLateBoundJoin(existing: EscrowStoredRecord, senderPeer: string, frame: EscrowJoinFrame): boolean {
+    const m = existing.machine;
+    const slot = m.roles[frame.role];
+    if (!slot || isUnpinnedEscrowPeer(slot.peer, frame.role) || slot.peer !== senderPeer || slot.xonly !== frame.xonly) {
+      return false;
+    }
+    if (frame.payoutAddress !== undefined && slot.payoutAddress === undefined) return false;
+    if (frame.contractSig !== undefined && slot.contractSig === undefined) return false;
+    if (frame.recomputedAddress !== undefined && m.recomputedAddress === undefined) return false;
+    const lastFrameTsByRoleOp = { ...m.lastFrameTsByRoleOp };
+    delete lastFrameTsByRoleOp[`${frame.role}:escrow.join`];
+    return reduceEscrowState(
+      { ...m, state: "proposed", lastFrameTsByRoleOp },
+      { type: "wire", authorPeer: senderPeer, frame },
+      { allowMainnet: m.network === "bitcoin" },
+    ).ok;
   }
 
   private async maybeAutoCompleteMyContractSig(escrowId: string): Promise<void> {
@@ -2976,7 +3020,8 @@ export class EscrowOps {
   private watchIntervalOf(rec: EscrowStoredRecord): number {
     const now = Date.now();
     let since = this.watchChangedAt.get(rec.id);
-    if (since === undefined || !Number.isFinite(since)) {
+    // A change dated after now is a clock set back: the quiet time counts from here, not from the step's end.
+    if (since === undefined || !Number.isFinite(since) || since > now) {
       since = now;
       this.watchChangedAt.set(rec.id, since);
     }
@@ -2994,7 +3039,10 @@ export class EscrowOps {
 
     const now = Date.now();
     const earliestDue = Math.min(
-      ...watchable.map((r) => (r.nextPollAt !== undefined ? Math.max(0, r.nextPollAt - now) : BASE_POLL_MS)),
+      ...watchable.map((r) => {
+        const at = nextPollOf(r, now);
+        return at !== undefined ? Math.max(0, at - now) : BASE_POLL_MS;
+      }),
     );
     const wait = delayMs !== undefined ? delayMs : Math.max(500, earliestDue);
     this.pollTimer = setTimeout(() => {
@@ -3007,9 +3055,11 @@ export class EscrowOps {
   private async runWatcherCycle(): Promise<void> {
     if (this.stopped || !this.node.networkOn) return;
     const now = Date.now();
-    const due = [...this.records.values()].filter(
-      (r) => this.isWatchable(r) && (r.nextPollAt === undefined || r.nextPollAt <= now),
-    );
+    const due = [...this.records.values()].filter((r) => {
+      if (!this.isWatchable(r)) return false;
+      const at = nextPollOf(r, now);
+      return at === undefined || at <= now;
+    });
     await Promise.allSettled(due.map((r) => this.pollEscrowNow(r.id, undefined, { coalesce: true })));
     if (!this.stopped) this.scheduleWatcher();
   }
@@ -3223,7 +3273,8 @@ export class EscrowOps {
       this.pollErrors.delete(record.id);
       record.pollFailures = 0;
       record.lastPolledAt = Date.now();
-      record.nextPollAt = Date.now() + this.watchIntervalOf(record);
+      record.pollWaitMs = this.watchIntervalOf(record);
+      record.nextPollAt = Date.now() + record.pollWaitMs;
       if (changed) this.node.metaChanged();
     } catch (err) {
       this.pollErrors.set(record.id, this.refreshErrorOf(err, network, esploraUrl, record.lastPolledAt));
@@ -3232,7 +3283,8 @@ export class EscrowOps {
         MAX_BACKOFF_MS,
         BASE_POLL_MS * 2 ** Math.min(4, record.pollFailures - 1),
       );
-      record.nextPollAt = Date.now() + Math.max(backoff, this.watchIntervalOf(record));
+      record.pollWaitMs = Math.max(backoff, this.watchIntervalOf(record));
+      record.nextPollAt = Date.now() + record.pollWaitMs;
     }
     return this.viewOf(record);
   }
@@ -3733,6 +3785,13 @@ export class EscrowOps {
     }
   }
 
+  /** Keeps a command's Esplora URL for `rec`'s watcher once it passes the check `escrowPropose` makes; else throws `invalid_frame`. */
+  private takeEsploraUrl(rec: EscrowStoredRecord, esploraUrl: string | undefined): void {
+    if (!esploraUrl) return;
+    this.esplora.resolveEndpoints(rec.machine.network, esploraUrl, { allowMainnet: rec.machine.network === "bitcoin" });
+    rec.esploraUrl = esploraUrl;
+  }
+
   async escrowPropose(params: EscrowProposeRequest): Promise<EscrowCommandResult> {
     if (params.role !== undefined && params.role !== "buyer") {
       throw new PlsEscrowError(
@@ -3899,8 +3958,8 @@ export class EscrowOps {
   async escrowJoin(params: EscrowJoinRequest): Promise<EscrowCommandResult> {
     const rec = await this.requireRecordAsync(params.id, params.linkId);
     this.assertNotMismatched(rec, true);
+    this.takeEsploraUrl(rec, params.esploraUrl);
     if (params.allowSharedAddress) rec.allowSharedAddress = true;
-    if (params.esploraUrl) rec.esploraUrl = params.esploraUrl;
 
     const mePeer = this.myPeerKeyIn(rec.linkId);
     if (!mePeer) throw new Error("Cannot resolve authenticated sender key for this chat or group");
@@ -4047,7 +4106,7 @@ export class EscrowOps {
   async escrowStatus(params: { id: string; linkId?: string; refresh?: boolean; esploraUrl?: string }): Promise<EscrowView> {
     await this.loadExistingMasterSeedHex().catch(() => {});
     const rec = await this.requireRecordAsync(params.id, params.linkId);
-    if (params.esploraUrl) rec.esploraUrl = params.esploraUrl;
+    this.takeEsploraUrl(rec, params.esploraUrl);
     if (params.refresh) {
       // A refresh that reached no explorer keeps the stored state and says so, instead of passing it off as fresh.
       const refreshError = await this.refreshFailure(rec.id, params.esploraUrl);
@@ -4068,8 +4127,8 @@ export class EscrowOps {
   async escrowFund(params: EscrowFundRequest): Promise<EscrowActionResult> {
     const rec = await this.requireRecordAsync(params.id, params.linkId);
     this.assertNotMismatched(rec, true);
+    this.takeEsploraUrl(rec, params.esploraUrl);
     if (params.allowSharedAddress) rec.allowSharedAddress = true;
-    if (params.esploraUrl) rec.esploraUrl = params.esploraUrl;
 
     const m = rec.machine;
     const policy: EscrowPolicyOptions = { allowMainnet: this.isMainnetBetaEnabled };
@@ -4460,7 +4519,7 @@ export class EscrowOps {
   ): Promise<EscrowActionResult> {
     const rec = await this.requireRecordAsync(params.id, params.linkId);
     this.assertNotMismatched(rec);
-    if (params.esploraUrl) rec.esploraUrl = params.esploraUrl;
+    this.takeEsploraUrl(rec, params.esploraUrl);
 
     const myRole = this.myRoleIn(rec);
     if (myRole !== "buyer" && myRole !== "seller") {
@@ -4828,7 +4887,7 @@ export class EscrowOps {
   async escrowArbitrate(params: EscrowArbitrateRequest): Promise<EscrowActionResult> {
     const rec = await this.requireRecordAsync(params.id, params.linkId);
     this.assertNotMismatched(rec);
-    if (params.esploraUrl) rec.esploraUrl = params.esploraUrl;
+    this.takeEsploraUrl(rec, params.esploraUrl);
 
     const myRole = this.myRoleIn(rec);
     if (myRole !== "arbitrator") {
@@ -5021,7 +5080,7 @@ export class EscrowOps {
     await this.loadExistingMasterSeedHex().catch(() => {});
     const rec = await this.requireRecordAsync(params.id, params.linkId);
     this.assertNotMismatched(rec);
-    if (params.esploraUrl) rec.esploraUrl = params.esploraUrl;
+    this.takeEsploraUrl(rec, params.esploraUrl);
 
     const m = rec.machine;
     const allowMainnet = m.network === "bitcoin";

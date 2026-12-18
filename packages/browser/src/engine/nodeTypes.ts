@@ -971,10 +971,14 @@ export function wireReply(message: StoredMessage): WireReply | undefined {
 }
 
 
-/** The chat is on the DHT by choice: this side's DHT only, or the contact's (its records say so). It goes live for neither. */
+/**
+ * The chat is on the DHT by choice: this side's DHT only, or the contact's (its records say so). It goes live for
+ * neither. `held`: this side's DHT only is a hold the host ends by itself (the CLI's `chat disconnect --hold`), so
+ * only the contact's counts.
+ */
 
-export function dhtByChoice(live: LiveLink | undefined): boolean {
-  return live?.stored.deliveryMode === "dht" || live?.link?.dhtDelivery?.peerMode === "dht";
+export function dhtByChoice(live: LiveLink | undefined, held = false): boolean {
+  return (!held && live?.stored.deliveryMode === "dht") || live?.link?.dhtDelivery?.peerMode === "dht";
 }
 
 

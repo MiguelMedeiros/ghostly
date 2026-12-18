@@ -901,7 +901,10 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     answer: holdForUnlock
       // The offer goes back to the engine for the chat the unlocked app opens, which answers it at once (lib/lockedRing).
       ? () => { if (chatLink?.id && ringing.signal) engine.keepCallOffer(chatLink.id, ringing.signal); handOverCall(sessionId, ringing.signal, incomingHasVideo); nav.conversation(chatPath(sessionId)); }
-      : () => { webrtc.acceptCall(incomingHasVideo); if (!visible) nav.conversation(chatPath(sessionId)); },
+      // A dialog left open under the lock (Add a device, Delete chat?) keeps its page, as with the card (`overDialog` below). The card
+      // only counts the dialogs it was raised over; no card is drawn while locked, so this reads every dialog open but
+      // the lock screen's own, which under the lock comes to the same ones.
+      : () => { webrtc.acceptCall(incomingHasVideo); if (!visible && !document.querySelector("dialog[open]:not([data-lock-screen])")) nav.conversation(chatPath(sessionId)); },
     decline: webrtc.rejectCall,
     // Not answered, the call turned into the other kind: the offer goes back the same way, and rings there.
     ringOn: holdForUnlock
@@ -1043,7 +1046,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     <div role="status" data-testid="wake-call" data-state={wakeCall.waking ? "waking" : "gave-up"}
       className="top-notice flex items-center gap-3 rounded-lg border border-border bg-panel-header px-4 py-2 text-sm text-text-primary shadow-xl">
       <span>{fillNames(t(wakeCall.waking ? "calls.waking" : "calls.wakeGaveUp"), { name: shownName })}</span>
-      {wakeCall.waking && <button type="button" onClick={cancelWake} data-testid="wake-call-cancel" className="text-accent hover:text-accent-hover cursor-pointer">{t("common.cancel")}</button>}
+      {wakeCall.waking && <button type="button" onClick={cancelWake} data-testid="wake-call-cancel" className="tap-target text-accent hover:text-accent-hover cursor-pointer">{t("common.cancel")}</button>}
     </div>
   );
   // A call could not use the microphone or camera (refused, or none there), or "Hide my IP from contacts" kept it from
@@ -1548,8 +1551,11 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         <IncomingCallNotification
           peerName={shownName}
           hasVideo={incomingHasVideo}
-          onAcceptAudio={() => { webrtc.acceptCall(false); if (!visible) nav.conversation(chatPath(sessionId)); }}
-          onAcceptVideo={() => { webrtc.acceptCall(true); if (!visible) nav.conversation(chatPath(sessionId)); }}
+          // Answered over a dialog left open, the page it was opened from stays under it: a question asked in the chat on
+          // screen (Delete chat?, Forward) would be left open in a page now hidden. The call's own window, pinned, is
+          // there once the dialog is closed.
+          onAcceptAudio={(overDialog) => { webrtc.acceptCall(false); if (!visible && !overDialog) nav.conversation(chatPath(sessionId)); }}
+          onAcceptVideo={(overDialog) => { webrtc.acceptCall(true); if (!visible && !overDialog) nav.conversation(chatPath(sessionId)); }}
           onReject={webrtc.rejectCall}
           // On a call in another chat: End and answer ends it first (useWebRTC), or Decline. Never two calls at once.
           onCall={webrtc.otherCallOn}
