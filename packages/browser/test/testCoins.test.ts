@@ -3,6 +3,7 @@ import { Amount, HttpResponseError, NetworkError, type Proof } from "@cashu/cash
 import { CashuWallet } from "../src/engine/wallet";
 import { TEST_MINT } from "../src/shared/mints";
 import { faucetError } from "../src/engine/paymentAdapters/testCoins";
+import { INVOICE_PACE } from "../src/engine/invoicePace";
 import type { StoredProof, StoredQuote, WalletTx } from "../src/shared/types";
 import { mint, resetDb, rows, seed } from "./fakes";
 // covers: wallet.testnet.receive-held, wallet.test-coins
@@ -85,8 +86,21 @@ describe("Receive on a test mint", () => {
   });
 
   it("an expired held quote goes away, never minted", async () => {
-    seed("quotes", [{ quote: "old", mint: TEST_MINT, amount: 100, invoice: "lnbcold", createdAt: 0, expiresAt: Date.now() - 120_000, held: true } satisfies StoredQuote]);
+    // Its window is counted on the monotonic clock: it moves with the timers here.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const hour = 3_600_000, now = Date.now();
+    const held = (quote: string, createdAt: number, expiresAt: number): StoredQuote => ({ quote, mint: TEST_MINT, amount: 100, invoice: `lnbc${quote}`, createdAt, expiresAt, held: true });
+    seed("quotes", [
+      held("old", now - 72 * hour, now - 71 * hour),
+      // From an earlier run, its 10 minutes gone by the wall clock only lately: that clock may have stepped forward while
+      // the app was closed, so its 10 minutes start again in this run.
+      held("lately", now - 20 * 60_000, now - 10 * 60_000),
+    ]);
     const { wallet } = setup([TEST_MINT]);
+    await wallet.checkQuotes();
+    expect(rows<StoredQuote>("quotes").map((q) => q.quote)).toEqual(["lately"]);
+    // Its 10 minutes and the minute's grace.
+    await vi.advanceTimersByTimeAsync(10 * 60_000 + INVOICE_PACE.expiryGraceMs + 1);
     await wallet.checkQuotes();
     expect(rows("quotes")).toEqual([]);
     expect(mint.mintProofsBolt11).not.toHaveBeenCalled();
