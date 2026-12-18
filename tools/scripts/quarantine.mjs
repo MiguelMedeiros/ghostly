@@ -32,10 +32,12 @@ function markFixes(line) {
   const [, opener] = LIKE_MARK.exec(line);
   if (opener !== "//") fixes.push("make it a // comment");
   if (!/quarantine\s*:/.test(line)) fixes.push("write quarantine in lowercase");
+  if (/quarantine\s+:/i.test(line)) fixes.push("write quarantine: with no space before the colon");
   const rest = line.slice(line.search(/quarantine\s*:/i)).replace(/^quarantine\s*:\s*/i, "");
   const issue = /^(\S*?)#?(\d+)/.exec(rest);
   if (!/^#\d+/.test(rest)) fixes.push(issue ? `write the issue as #${issue[2]}, not ${issue[0]}` : "write the issue as #<issue>");
   if (!/^\S*\d+\s+until\s+\S/.test(rest)) fixes.push("write until <YYYY-MM-DD> after the issue");
+  if (!fixes.length) fixes.push("write it exactly");
   return fixes;
 }
 
@@ -77,15 +79,18 @@ export function specMarks(file, text) {
     let at = -1;
     let like = -1;
     let far = -1;
-    // Up to the tag above at most: that tag's line is not this test's. Past the 5 lines, only to say how far it is.
+    // Up to the tag above at most: the lines above that tag are not this test's (a quarantine line on its own line, within
+    // the 5 lines, still is). Past the 5 lines, only to say how far it is.
     for (let j = i; j >= 0; j--) {
-      if (j < i && TAG.test(lines[j])) break;
+      const near = j >= i - NEAR;
+      if (!near && TAG.test(lines[j])) break;
       if (MARK.test(lines[j])) {
-        if (j >= i - NEAR) at = j;
+        if (near) at = j;
         else far = j;
         break;
       }
-      if (like < 0 && j >= i - NEAR && LIKE_MARK.test(lines[j])) like = j;
+      if (like < 0 && near && LIKE_MARK.test(lines[j])) like = j;
+      if (j < i && TAG.test(lines[j])) break;
     }
     if (at < 0 && like >= 0) return errors.push(`${file}:${i + 1}: @quarantine with a quarantine line it cannot read (line ${like + 1}): ${markFixes(lines[like]).join("; ")}, as ${FORM}`);
     if (at < 0 && far >= 0) {

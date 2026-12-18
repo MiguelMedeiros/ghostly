@@ -101,6 +101,23 @@ describe("quarantine marks", () => {
     expect(tagged("/* quarantine: #9001 until 2026-11-20 */")).toEqual(error("make it a // comment"));
     expect(tagged("// quarantine: #9001 till 2026-11-20")).toEqual(error("write until <YYYY-MM-DD> after the issue"));
     expect(tagged("/* Quarantine: 9001 */")).toEqual(error("make it a // comment; write quarantine in lowercase; write the issue as #9001, not 9001; write until <YYYY-MM-DD> after the issue"));
+    expect(tagged("// quarantine : #9001 until 2026-11-20")).toEqual(error("write quarantine: with no space before the colon"));
+  });
+
+  it("gives a quarantine line on a tag's line to that test, and still reads a line at most 5 lines above the next one", () => {
+    const text = ['test("a", { tag: ["@quarantine"] }, async () => {}); // quarantine: #5 until 2026-11-20', 'test("b", { tag: ["@quarantine"] }, async () => {});'].join("\n");
+    expect(specMarks("e2e/web/a.spec.ts", text)).toEqual({
+      entries: [
+        { where: "e2e/web/a.spec.ts:1", issue: 5, until: "2026-11-20" },
+        { where: "e2e/web/a.spec.ts:2", issue: 5, until: "2026-11-20" },
+      ],
+      errors: [],
+    });
+  });
+
+  it("does not take a quarantine line on a tag's line past the 5 lines as the next test's", () => {
+    const text = ['test("a", { tag: ["@quarantine"] }, async () => {}); // quarantine: #5 until 2026-11-20', "", "", "", "", "", 'test("b", { tag: ["@quarantine"] }, async () => {});'].join("\n");
+    expect(specMarks("e2e/web/a.spec.ts", text).errors).toEqual(["e2e/web/a.spec.ts:7: @quarantine without a `// quarantine: #<issue> until <YYYY-MM-DD>` line above it"]);
   });
 
   it("leaves a longer tag alone, as the gate does", () => {
