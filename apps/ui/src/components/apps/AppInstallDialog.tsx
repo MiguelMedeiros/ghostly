@@ -296,7 +296,8 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
   /** The contact who sent the card: "Sent by Ana". */
   sentBy?: string;
   onClose: () => void;
-  onInstalled?: (app: InstalledAppView) => void;
+  /** `update`: it replaced a version installed before (the screen's Update), rather than installing the app. */
+  onInstalled?: (app: InstalledAppView, update: boolean) => void;
   /** The button says "Install and open" (from a chat card, where installing opens it there). */
   openAfter?: boolean;
   /** Where the focus goes as the screen closes when the control that opened it is gone (a listing's Install, a row's Open). */
@@ -412,7 +413,8 @@ export function AppInstallDialog({ source, fetched, title, sentBy, onClose, onIn
         }
       });
       if (!app) return;
-      onInstalled?.(app);
+      // A read again installs only as the screen showed it (`sameScreen`): an update still.
+      onInstalled?.(app, preview.install === "update");
       onClose();
     } catch (e) {
       // It asks for more than this screen listed (the app uninstalled since it opened, a version that dropped a permission
