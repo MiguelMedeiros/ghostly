@@ -393,6 +393,8 @@ export class EnrollInviter extends Enrollment {
     const joiner = this.joiner;
     let slots: EnrollSlot[], ownSlot: number, turn: number, rev: number;
     const note: UnfinishedGrant = { key: toBase64Url(joiner.key), name: joiner.name, at: this.now() };
+    /** The record noted a grant to this key already, one that went out: that note stays whatever this one does. */
+    let notedBefore = false;
     if (!this.record) {
       ownSlot = 0;
       const own = { key: this.key.publicKey, name: turnName(this.options.name) || "Device" };
@@ -425,11 +427,22 @@ export class EnrollInviter extends Enrollment {
       if (!place) { await this.fail("failed", "failed", joiner.name); return this.view; }
       ({ turn, rev } = place);
       const kept = (this.record.unfinishedGrants ?? []).filter((grant) => grant.key !== note.key);
+      notedBefore = kept.length !== (this.record.unfinishedGrants ?? []).length;
       this.record = await amendDevice(this.options.profile, { unfinishedGrants: [...kept, note].slice(-MAX_UNFINISHED_GRANTS) });
     }
     // Ended while the record was read or written (the other device cancelled or went away, the ten minutes ran out): no
     // grant goes out, and the failure stays on the screen, which would otherwise wait on "Adding" with × and Escape off.
-    if (this.over) return this.view;
+    // Nor does the note stay: no device got `D`, and a note would list it as "Not finished" and move the set to a new
+    // `D` for nothing (`rotate.ts`). A write that fails leaves the note, and that move, which is safe.
+    if (this.over) {
+      if (!notedBefore) {
+        await amendDevice(this.options.profile, (current) => {
+          const left = (current.unfinishedGrants ?? []).filter((grant) => grant.key !== note.key);
+          return left.length === (current.unfinishedGrants ?? []).length ? null : { unfinishedGrants: left };
+        }).catch(() => {});
+      }
+      return this.view;
+    }
     this.crash("inviter:noted");
     this.granted = { slots, ownSlot, turn, rev };
     const settings = this.options.networkSettings?.();

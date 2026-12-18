@@ -11,6 +11,7 @@ import {
 } from "../src/devices/enroll";
 import { viewOf } from "../src/devices/gate";
 import { deviceSetView } from "../src/devices/links";
+import { newDeviceSecretDue } from "../src/devices/rotate";
 import { openTurnKeeper } from "../src/devices/setup";
 import { DEVICE_KEYS_DB, closeDeviceKeysDb, loadDeviceSigningKey } from "../src/devices/signingKey";
 import { firstRecord, type DeviceRecord } from "../src/devices/state";
@@ -519,6 +520,40 @@ describe("refusals", () => {
     await (async () => { const a = inviter(), b = joiner(); await toDigits(a, b); await a.confirm(true); await until(() => a.ended && b.ended); })();
     pipe = new Pipe();
     await droppedAtAnswer(inviter(), joiner({ profile: C, name: "Firefox" }));
+  });
+
+  /**
+   * The other device goes away while the grant is noted (the write a Desktop's file sees first): no grant went out, so
+   * the note goes too. Left there, it lists a device that got nothing as "Not finished" and moves the set to a new
+   * device secret for nothing.
+   */
+  async function droppedWhileNoted(a: EnrollInviter, b: EnrollJoiner): Promise<void> {
+    const files = new Map<string, string | null>();
+    let dropped = false;
+    setDeviceMirror({
+      read: async (profile) => files.get(profile) ?? null,
+      write: async (profile, record) => {
+        files.set(profile, record);
+        if (!dropped && profile === A && record?.includes('"unfinishedGrants":[{')) { dropped = true; pipe.drop(); }
+      },
+    });
+    await toDigits(a, b);
+    expect(await a.confirm(true)).toMatchObject({ step: "failed", reason: "dropped" });
+    expect(dropped).toBe(true);
+    expect(pipe.frames.some(({ frame }) => frame.t === ENROLL_GRANT)).toBe(false);
+    const record = await readDeviceRecord(A);
+    expect(record?.unfinishedGrants ?? []).toEqual([]);
+    expect(newDeviceSecretDue(record)).toBeNull();
+  }
+
+  it("an enrollment that ends while it notes the grant of the first device set keeps no note: no new device secret is due", async () => {
+    await droppedWhileNoted(inviter(), joiner());
+  });
+
+  it("an enrollment that ends while it notes the grant in a device set keeps no note: no new device secret is due", async () => {
+    await (async () => { const a = inviter(), b = joiner(); await toDigits(a, b); await a.confirm(true); await until(() => a.ended && b.ended); })();
+    pipe = new Pipe();
+    await droppedWhileNoted(inviter(), joiner({ profile: C, name: "Firefox" }));
   });
 
   /**
