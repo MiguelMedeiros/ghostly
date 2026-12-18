@@ -21,8 +21,6 @@ export type SecretFinding =
   | { kind: "mnemonic" | "nsec" | "bitcoin-key" | "private-key" | "hex-key" | "node-login" | "signer-link" }
   | { kind: "cashu"; amount: number | null; unit: string };
 
-export type SecretKind = SecretFinding["kind"];
-
 interface SeedWords {
   /** Each word's place in the list, as `words` spells it. */
   index: () => Map<string, number>;
