@@ -42,9 +42,12 @@ vi.mock("../../../../web/src/pwa/serviceWorker", async (importOriginal) => {
 
 const CODE = "ghostly1p" + "q".repeat(211);
 
+/** A worker that controls the page: the page tells it things (its language, `keepLanguageOffline`), nothing else. */
+const fakeWorker = () => ({ postMessage: () => {} });
+
 /** The page's worker, which the new version's worker replaces (`clients.claim()` in sw.ts). */
 class FakeContainer extends EventTarget {
-  controller: object | null = {};
+  controller: { postMessage: () => void } | null = fakeWorker();
 }
 
 describe("a tab that waits while another tab reloads into a new version", () => {
@@ -60,7 +63,7 @@ describe("a tab that waits while another tab reloads into a new version", () => 
     await screen.findByText("Ghostly is already open in another tab.", undefined, { timeout: 20_000 });
 
     // The other tab pressed Reload: its new worker takes every page, and its new page waits for the lock.
-    workers.controller = {};
+    workers.controller = fakeWorker();
     workers.dispatchEvent(new Event("controllerchange"));
     // A link reaches this tab then: it leaves the address, and no tab takes it.
     window.location.hash = `#/${CODE}`;
