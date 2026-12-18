@@ -42,6 +42,10 @@ describe("a call that rings while a device is being added", () => {
     await view.user.type(screen.getByTestId("device-add-password"), "a long password");
     await view.user.click(screen.getByTestId("device-add-next"));
     await screen.findByTestId("device-add-code");
+    // The code step takes the focus in an effect, which may run a task after the code is drawn: the focus to come back
+    // to is read once it is in the dialog, never the page's while that effect is still to run.
+    const dialog = screen.getByTestId("device-add");
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement | null));
     const before = document.activeElement;
 
     await act(async () => view.rerender(<Host ringing />));
