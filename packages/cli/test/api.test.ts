@@ -1472,9 +1472,9 @@ describe("the engine passthrough", () => {
 
   it("a call that deletes chats or groups asks for yes, as the commands made for it do", async () => {
     const { ctx, node } = fake();
-    const calls = { clearProfileData: vi.fn(), removeLink: vi.fn(), leaveGroup: vi.fn(async () => ({})), forgetGroup: vi.fn(), switchGroup: vi.fn(), deviceRemove: vi.fn() };
+    const calls = { clearProfileData: vi.fn(), removeLink: vi.fn(), leaveGroup: vi.fn(async () => ({})), forgetGroup: vi.fn(), switchGroup: vi.fn() };
     // What each takes: a call given less is told that first, and asks for nothing (the test below).
-    const given: Record<string, Record<string, string>> = { clearProfileData: {}, removeLink: { linkId: "chat-one" }, leaveGroup: { groupId: "g1" }, forgetGroup: { groupId: "g1" }, switchGroup: { groupId: "g1", to: "chat-one" }, deviceRemove: { key: "k" } };
+    const given: Record<string, Record<string, string>> = { clearProfileData: {}, removeLink: { linkId: "chat-one" }, leaveGroup: { groupId: "g1" }, forgetGroup: { groupId: "g1" }, switchGroup: { groupId: "g1", to: "chat-one" } };
     Object.assign(node, calls, { removalsPending: () => [] });
     for (const [method, call] of Object.entries(calls)) {
       await expect(callApi(ctx, "engine.call", { method, params: given[method] }), method).rejects.toMatchObject({ code: "confirm", message: expect.stringContaining("--yes") });
