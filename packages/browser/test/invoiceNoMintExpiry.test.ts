@@ -43,7 +43,7 @@ function fakeMint(expiry: number | null) {
 
 const storedQuotes = async () => wrap<StoredQuote[]>((await store(STORES.quotes, "readonly")).getAll());
 
-/** Fake timeouts and clock only: IndexedDB (fake-indexeddb) runs on the real `setImmediate`. A second at a time. */
+/** Fake timeouts and clocks only: IndexedDB (fake-indexeddb) runs on the real `setImmediate`. A second at a time. */
 async function run(ms: number): Promise<void> {
   for (let t = 0; t < ms; t += 1_000) await vi.advanceTimersByTimeAsync(1_000);
 }
@@ -61,7 +61,7 @@ async function perHour(asks: number[], hours: number): Promise<number[]> {
 let wallet: CashuWallet;
 beforeEach(async () => {
   await transact([STORES.quotes], (s) => s[STORES.quotes].clear());
-  vi.useFakeTimers({ now: Date.now(), toFake: ["setTimeout", "clearTimeout", "Date"] });
+  vi.useFakeTimers({ now: Date.now(), toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
 });
 afterEach(async () => {
   await wallet.stop();
