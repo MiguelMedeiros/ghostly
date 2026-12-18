@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { sinceRepeat } from "@ghostly/core";
 import { engine } from "@ghostly/browser/platform/engine";
 
 /** How often the page checks that its own clock did not jump (a sleep stops every timer). */
@@ -17,7 +18,7 @@ export function useWakeOnReturn(): void {
     let last = 0;
     // A last wake dated after now (the clock set back since) counts as long ago: the clock would hold the next one
     // for the whole step.
-    const sinceLast = () => { const since = Date.now() - last; return since < 0 ? Infinity : since; };
+    const sinceLast = () => sinceRepeat(last, Date.now());
     let wasHidden = document.visibilityState === "hidden";
     const wakeReturned = () => {
       wasHidden = false;

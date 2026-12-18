@@ -1203,10 +1203,12 @@ html[data-standalone="true"] {
    chat's header and the field took it all, and the field went under the keyboard. The pinned bar goes behind the
    keyboard, as the tab bar does, and the reply or edit bar says who and what on one line. So does the offline or
    reconnecting line under the header (`chat-banner`): with a reply the list was 0px tall and the field 6px under the
-   keyboard at 667×375. A call's "couldn't connect" note is one too: alone it put the field 28-48px under. */
+   keyboard at 667×375. A call's "couldn't connect" note is one too: alone it put the field 28-48px under. So is a
+   Protected Payment's bar or its Restore pill (`escrow-bar`), unless the keyboard is for a field in its open card. */
 @media (pointer: coarse) and (max-height: 500px) {
   html[data-keyboard="true"] .pinned-bar,
   html[data-keyboard="true"] .chat-banner { display: none; }
+  html[data-keyboard="true"] .escrow-bar:not(:focus-within) { display: none; }
   html[data-keyboard="true"] .composer-quote { margin-bottom: 4px; }
   html[data-keyboard="true"] .composer-quote .quote-body { flex-direction: row; align-items: baseline; gap: 6px; padding-block: 2px; }
   html[data-keyboard="true"] .composer-quote .quote-body > :first-child:not(:last-child) { flex-shrink: 0; max-width: 50%; }
@@ -1375,7 +1377,9 @@ html .toast-place.toast-place-page[data-at="top"] {
 
 /* A notice at the top of the window (a call that waits for the contact, a link that could not be used): in the middle,
    as wide as its words up to the window less 1rem a side (a fixed box at 50% with no width is laid out in the half
-   that is left to its right), and below the status bar an installed iPhone app draws under. */
+   that is left to its right), and below the status bar an installed iPhone app draws under. Centred, it keeps the larger
+   of the two side insets on both sides, as Backup's centred panel does (BackupProgress.tsx): on a phone on its side a
+   notice two lines long stays clear of the notch and the rounded corners. */
 .top-notice {
   position: fixed;
   top: calc(0.75rem + env(safe-area-inset-top));
@@ -1383,7 +1387,7 @@ html .toast-place.toast-place-page[data-at="top"] {
   translate: -50% 0;
   z-index: 60;
   width: max-content;
-  max-width: calc(100% - 2rem);
+  max-width: calc(100% - 2 * max(1rem, env(safe-area-inset-left), env(safe-area-inset-right)));
 }
 
 /*

@@ -235,6 +235,14 @@ export function installList(precache: readonly string[], languages: Readonly<Rec
 }
 
 /**
+ * The files of the language a page says it reads in (`keep-language`): none for English (in the entry), a language
+ * the build does not have, or anything that is not a language's name.
+ */
+export function languageFiles(languages: Readonly<Record<string, readonly string[]>>, language: unknown): readonly string[] {
+  return typeof language === "string" && Object.prototype.hasOwnProperty.call(languages, language) ? languages[language]! : [];
+}
+
+/**
  * What the build precaches: the app's page, its hashed files except the WebAssembly (wallets load theirs when
  * one is used, and they are most of the build's weight), the Desktop-only chunks and the optional ones (`leaveOut`), and the static
  * files beside it. Never the update check, the sign-in callback or the worker itself.

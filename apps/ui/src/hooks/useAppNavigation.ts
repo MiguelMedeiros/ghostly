@@ -9,7 +9,8 @@ import { afterLayers, pagesUnder, traversing } from "../lib/layerHistory";
 /**
  * What is left of a plan once the history has gone back: going back is asynchronous (the browser answers
  * with a popstate), so the replace and pushes wait for the location to change. Whichever mounted user of
- * the hook sees the change first runs them. A pop that never lands is not run on some later change.
+ * the hook sees the change first runs them. A pop that never lands is not run on some later change. Its time is
+ * counted on a clock that only goes forward: one set back would hold every move for the whole step.
  */
 let pending: { from: string; at: number; run: (navigate: NavigateFunction) => void } | null = null;
 const PENDING_MS = 1500;
@@ -25,7 +26,7 @@ function run(navigate: NavigateFunction, fromKey: string, steps: NavPlan) {
     for (const step of steps.push) nav(step.path, { state: step.state });
   };
   if (steps.back > 0) {
-    pending = { from: fromKey, at: Date.now(), run: rest };
+    pending = { from: fromKey, at: performance.now(), run: rest };
     traversing();
     // Over this page's entries from before a reload too (lib/layerHistory.ts).
     void navigate(-steps.back - pagesUnder());
@@ -48,12 +49,12 @@ export function useAppNavigation() {
     if (!pending || pending.from === location.key) return;
     const { run, at } = pending;
     pending = null;
-    if (Date.now() - at < PENDING_MS) run(navigate);
+    if (performance.now() - at < PENDING_MS) run(navigate);
   }, [location.key, navigate]);
 
   const stack = useMemo(() => stackOf(location.pathname, location.state), [location.pathname, location.state]);
   const to = useCallback((target: NavEntry[], state?: Record<string, unknown>) => {
-    if (pending && Date.now() - pending.at < PENDING_MS) return; // still on the way somewhere
+    if (pending && performance.now() - pending.at < PENDING_MS) return; // still on the way somewhere
     execute(navigate, location.key, plan(stack, target, state));
   }, [navigate, location.key, stack]);
 

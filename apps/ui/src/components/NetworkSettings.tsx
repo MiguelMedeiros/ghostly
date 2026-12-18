@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { irohRelayUrl, normalizeRelayUrl, relayUrlProblem } from "@ghostly/core";
+import { MAX_PKARR_RELAYS, irohRelayUrl, normalizeRelayUrl, relayUrlProblem } from "@ghostly/core";
 import { shownAddress } from "@ghostly/browser/shared/shownAddress";
 import { iceServerProblem } from "@ghostly/browser/shared/ice";
 import { hyperdhtRelayProblem } from "@ghostly/browser/shared/hyperdhtRelay";
@@ -63,8 +63,21 @@ function hostOf(relay: string): string {
   try { return new URL(relay).host; } catch { return relay; }
 }
 
+/** A relay with a user or password in it: the engine keeps it as `normalizeRelayUrl` spells it, without them, unsaid. */
+function withLogin(relay: string): boolean {
+  try { const url = new URL(relay); return !!(url.username || url.password); } catch { return false; }
+}
+
+/** A relay with a query or a fragment in it: kept without them too, unsaid (an Iroh relay's are refused). */
+function withQuery(relay: string): boolean {
+  try { const url = new URL(relay); return !!(url.search || url.hash); } catch { return false; }
+}
+
+/** A Pkarr relay as the engine keeps it, login, query and all. */
+const keptRelay = (relay: string) => !!normalizeRelayUrl(relay) && !withLogin(relay) && !withQuery(relay);
+
 function refusedField(message: string, irohRelays: readonly string[]): FieldName | undefined {
-  if (/^Enter at least one relay address/.test(message)) return "relays";
+  if (/^Enter at least one relay address|Pkarr relays$/.test(message)) return "relays";
   if (/Iroh relays$/.test(message)) return "iroh";
   // The refusal quotes the address as `shownAddress` says it (no login, cut at 32 characters).
   const address = /: (\S+)$/.exec(message)?.[1];
@@ -148,13 +161,24 @@ export function NetworkSettings() {
     // The engine keeps only the Pkarr relays it can read and drops the rest unsaid: a typo next to working relays is
     // named instead (with nothing usable at all, the engine's own "Enter at least one relay address" says it).
     const relayList = relays.split(/\s+/).filter(Boolean);
-    const badRelayLine = relayList.some(normalizeRelayUrl) ? relays.split("\n").find((line) => !line.trim().split(/\s+/).filter(Boolean).every(normalizeRelayUrl)) : undefined;
+    // A relay with a login is named too, as the push relay's is: the engine would keep it without its user and password.
+    // So is one with a query or a fragment, as an Iroh relay's is: kept without them.
+    const badRelayLine = relayList.some(normalizeRelayUrl) ? relays.split("\n").find((line) => !line.trim().split(/\s+/).filter(Boolean).every(keptRelay)) : undefined;
     const refused: Problems = {};
-    const relaysProblem = badRelayLine !== undefined ? relayUrlProblem(badRelayLine) : null;
+    // No more than the device record's copy of the settings holds, counted as the engine keeps them (each once). The
+    // relays saved now (over it before), in any order, are not new: another field's Save sends them again.
+    const keptRelays = new Set(relayList.map(normalizeRelayUrl).filter((url) => url !== null));
+    const savedRelays = new Set(network.relays.map(normalizeRelayUrl).filter((url) => url !== null));
+    const tooManyRelays = keptRelays.size > MAX_PKARR_RELAYS && (keptRelays.size !== savedRelays.size || [...keptRelays].some((url) => !savedRelays.has(url)));
+    const badLine = badRelayLine?.trim().split(/\s+/) ?? [];
+    const queried = badLine.every(normalizeRelayUrl) && !badLine.some(withLogin) ? badLine.find(withQuery) : undefined;
+    const relaysProblem = badRelayLine === undefined ? (tooManyRelays ? `Use at most ${MAX_PKARR_RELAYS} Pkarr relays` : null)
+      : queried ? `Not a relay address: ${queried}`
+      : badLine.every(normalizeRelayUrl) ? "Leave the user and password out of the address" : relayUrlProblem(badRelayLine);
     if (relaysProblem) refused.relays = errorText(relaysProblem, t);
     const relayProblem = relay ? hyperdhtRelayProblem(relay) : null;
     if (relayProblem) refused.hyperdht = errorText(relayProblem, t);
-    const pushProblem = push ? pushRelayProblem(push) : null;
+    const pushProblem = push ? pushRelayProblem(push, network.pushRelay) : null;
     if (pushProblem) refused.push = errorText(pushProblem, t);
     const serverProblem = server ? iceServerProblem(server) : null;
     if (server && serverProblem) refused[turnField(serverProblem, server)] = errorText(serverProblem, t);

@@ -219,3 +219,4 @@ From 1.2, in private groups and communities ([WISP 503 Group Files](wisps/503-gr
 - Forward and Share to list groups for files too.
 - An app from before 1.2 shows a line that names the file and says to update. Hubs carry the announcement, never the bytes.
 - From 1.12 a community can also hold group calls through the node its admin names ([WISP 602 Group Calls](wisps/602-group-calls.md)), joined from the web app, the extension, Android and the desktop app on macOS and Windows; not from the desktop app on Linux or the CLI yet.
+- From 1.18 a private group, and a community whose admin names no node, holds calls of up to 8 with everyone's devices linked directly ([WISP 603 Peer-to-Peer Group Calls](wisps/603-p2p-group-calls.md)), from the same apps. A private group past 16 members, on hubs, has its call button off.
