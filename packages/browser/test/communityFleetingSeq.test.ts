@@ -64,7 +64,9 @@ describe("a community's fleeting frames write its counter's row, not the record"
     // A call's heartbeat every 10 s: carol hears each one, in the call or not. What she would save within a second
     // (`persistSoon`, on a real timer the world's clock does not move) is written by the flush after each.
     const records = vi.spyOn(carol.store as Required<GroupStore>, "putGroup");
+    const rows = vi.spyOn(carol.store as Required<GroupStore>, "putGroupLive");
     const saves = () => records.mock.calls.filter(([g]) => g.id === id).length;
+    const rowSaves = () => rows.mock.calls.filter(([groupId]) => groupId === id).length;
     // Both kinds of hint: the call's presence (a join, then heartbeats) and a member saying which photos it holds.
     for (let i = 0; i < 30; i++) {
       if (i % 2) expect(alice.groups.sendP2PCallPresence(id, { action: i === 1 ? "join" : "heartbeat", sessionId: "alice-call", mic: true, camera: false, screen: false })).toBe(true);
@@ -73,13 +75,16 @@ describe("a community's fleeting frames write its counter's row, not the record"
       await carol.groups.flush();
     }
     expect(saves()).toBe(0);
+    expect(rowSaves()).toBe(0);
 
-    // A hint that brings a new name for its sender is saved: the name stays across the kill.
+    // A hint that brings a new name for its sender is saved, in the small row with the time it came from: the name
+    // stays across the kill.
     alice.nick = "Alice Lima";
     await alice.groups.communities.sendApp(id, { t: GROUP_HAVE_FRAME, ids: ["photo-named"] });
     await world.run(10_000);
     await carol.groups.flush();
-    expect(saves()).toBe(1);
+    expect(saves()).toBe(0);
+    expect(rowSaves()).toBe(1);
 
     // Killed: the numbers those frames spent were never written here, like those of a member away during the call.
     await world.restart(carol, true);
