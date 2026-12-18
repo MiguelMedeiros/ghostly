@@ -82,6 +82,27 @@ describe("quarantine marks", () => {
     ]);
   });
 
+  // A test() call over several lines, as Prettier writes it, can push the tag past the 5 lines: one error that names
+  // the limit and the line, not two that each say the other is missing.
+  it("names the 5-line limit for a quarantine line too far above its tag", () => {
+    const text = ["// quarantine: #9001 until 2026-11-20", "test(", '  "x",', "  {", '    annotation: { type: "issue" },', '    tag: ["@feature:chat.paired.send",', '      "@quarantine"] },', "  async () => {},", ");"].join("\n");
+    expect(specMarks("e2e/web/a.spec.ts", text)).toEqual({
+      entries: [],
+      errors: ["e2e/web/a.spec.ts:7: @quarantine with its quarantine line 6 lines above it (line 1): move it to at most 5 lines above the tag"],
+    });
+  });
+
+  it("says what is wrong in a quarantine line it cannot read", () => {
+    const tagged = (mark: string) => specMarks("e2e/web/a.spec.ts", [mark, 'test("x", { tag: ["@quarantine"] }, async () => {});'].join("\n"));
+    const error = (fix: string) => ({ entries: [], errors: [`e2e/web/a.spec.ts:2: @quarantine with a quarantine line it cannot read (line 1): ${fix}, as \`// quarantine: #<issue> until <YYYY-MM-DD>\``] });
+    expect(tagged("// quarantine: 9001 until 2026-11-20")).toEqual(error("write the issue as #9001, not 9001"));
+    expect(tagged("// quarantine: ghostly#9001 until 2026-11-20")).toEqual(error("write the issue as #9001, not ghostly#9001"));
+    expect(tagged("// Quarantine: #9001 until 2026-11-20")).toEqual(error("write quarantine in lowercase"));
+    expect(tagged("/* quarantine: #9001 until 2026-11-20 */")).toEqual(error("make it a // comment"));
+    expect(tagged("// quarantine: #9001 till 2026-11-20")).toEqual(error("write until <YYYY-MM-DD> after the issue"));
+    expect(tagged("/* Quarantine: 9001 */")).toEqual(error("make it a // comment; write quarantine in lowercase; write the issue as #9001, not 9001; write until <YYYY-MM-DD> after the issue"));
+  });
+
   it("leaves a longer tag alone, as the gate does", () => {
     const text = ['test("a", { tag: ["@quarantine-later", "@quarantine:x"] }, async () => {});', 'test("b @quarantined", async () => {});'].join("\n");
     expect(specMarks("e2e/web/a.spec.ts", text)).toEqual({ entries: [], errors: [] });
