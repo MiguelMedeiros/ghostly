@@ -2485,22 +2485,23 @@ export class Apps {
     if (this.checking && this.checkingSome && !refs) return this.checking.catch(() => {}).then(() => this.check(null));
     if (this.checking) return this.checking;
     this.checkingSome = refs !== null;
-    this.checking = this.checkNow(refs).then((results) => {
+    this.checking = this.checkNow(refs).then((checked) => {
       // No app installed: nothing was read, and nothing told (each Apps page visit asks for a check, and every page
       // would read its installed apps again for nothing).
-      if (!results) return [];
+      if (!checked) return [];
       // A version found removed or revoked stops where it runs: the pages hear of every check, the scheduled one too.
-      try { this.host.checked?.(results, true); } catch { /* a page's listener */ }
-      return results;
+      // The stores only when one was read: a check of link-only apps leaves every page's stores as they were.
+      try { this.host.checked?.(checked.results, checked.stores); } catch { /* a page's listener */ }
+      return checked.results;
     }).finally(() => { this.checking = null; });
     return this.checking;
   }
 
   /**
-   * The check's results, or null when no app is installed (nothing read). Of only `refs`: only the stores those apps'
-   * updates come from are read again, and what the other apps' checks keep is kept.
+   * The check's results, and whether any store was read again, or null when no app is installed (nothing read). Of only
+   * `refs`: only the stores those apps' updates come from are read again, and what the other apps' checks keep is kept.
    */
-  private async checkNow(refs: Set<string> | null = null): Promise<AppCheckResult[] | null> {
+  private async checkNow(refs: Set<string> | null = null): Promise<{ results: AppCheckResult[]; stores: boolean } | null> {
     const installed = await this.installed();
     const apps = refs ? installed.filter((a) => refs.has(a.ref)) : installed;
     if (!apps.length) {
@@ -2508,8 +2509,8 @@ export class Apps {
       this.unreachedRefs.clear();
       return null;
     }
-    if (refs) await this.readStores((await this.stores()).filter((s) => apps.some((a) => a.store === s.key)));
-    else await this.refreshStores();
+    const toRead = (await this.stores()).filter((s) => !refs || apps.some((a) => a.store === s.key));
+    await this.readStores(toRead);
     const stores = await this.stores();
     // A store not reached (the host's own trouble) may have removed an app or carry a revocation: no app is checked.
     const storesUnreached = stores.some((s) => this.unreachedStores.has(s.key));
@@ -2540,7 +2541,8 @@ export class Apps {
       // Each one judged with the revocations this profile kept as they are now, read once for every app (up to 1024 of
       // every app: once per app, a check read them again for each one).
       const kept = out.length ? await this.keptValue() : null;
-      return await Promise.all(out.map(async ({ app, outcome }) => ({ ref: app.ref, outcome, run: await this.runCheckOf(app, stores, kept) })));
+      const results = await Promise.all(out.map(async ({ app, outcome }) => ({ ref: app.ref, outcome, run: await this.runCheckOf(app, stores, kept) })));
+      return { results, stores: toRead.length > 0 };
     } finally {
       this.revocationSplits = null;
       this.revocationReads = null;
