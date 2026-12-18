@@ -314,7 +314,7 @@ describe("New, in the header", () => {
     engine.on("walletCreate", (params) => made(params.type, params.network));
     await user.click(await screen.findByTestId("wallet-add"));
     await user.click(screen.getByTestId("new-wallet-network-mainnet"));
-    expect(screen.getByTestId("new-wallet-type-spark")).toHaveTextContent("A Spark wallet (Breez) on Bitcoin, with your Breez API key.");
+    expect(screen.getByTestId("new-wallet-type-spark")).toHaveTextContent("A Spark wallet (Breez) on Bitcoin.");
     await user.click(screen.getByTestId("new-wallet-type-spark"));
     expect(engine.callsTo("walletCreate")).toEqual([]);
     expect(screen.getByTestId("new-wallet-step")).toHaveTextContent("Mainnet Spark");

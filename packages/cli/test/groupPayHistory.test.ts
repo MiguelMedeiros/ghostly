@@ -7,7 +7,6 @@ import { callApi, type ApiContext } from "../src/api";
 import { EventHub, type GhostlyEvent } from "../src/events";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
 import { pageOf } from "./support/messagePage";
-import { groupViewOf } from "./support/chatView";
 import { groupMessageJson, groupPayTwins, type MessageJson } from "../src/views";
 // covers: headless.groups
 
@@ -44,8 +43,10 @@ const plain: StoredMessage = { linkId: "group:g1", id: "anakey:1:3", text: "hell
 
 function fake(who: string, messages: StoredMessage[], payments: Record<string, Partial<PaymentView>>, group = groupOf(who)) {
   const node = {
-    getState: () => ({ links: [], groups: [group], settings: {}, transport: {}, payments }) as unknown as EngineState,
-    groupView: groupViewOf,
+    getState: vi.fn(() => ({ links: [], groups: [group], settings: {}, transport: {}, payments }) as unknown as EngineState),
+    // The engine's payments, the record its state lists (`PaymentDesk.views`).
+    desk: { views: () => payments },
+    groupView: (id: string) => (id === group.id ? group : undefined),
     messagePage: vi.fn(async (params: { limit?: number; before?: string | number }) => pageOf(messages, params)),
     getMessage: vi.fn(async (_chat: string, id: string) => messages.find((m) => m.id === id)),
   };
@@ -95,6 +96,15 @@ describe("a group payment note in group history", () => {
     const [newest] = await history(ctx, { limit: 1 });
     expect(newest).toMatchObject({ id: "edge1:peer_req12345", twinOf: "gpay:req12345" });
     expect(node.getMessage).toHaveBeenCalledWith("group:g1", "gpay:req12345");
+  });
+
+  it("reads the engine's payments alone for a page named by the group's id, never every chat's view", async () => {
+    // What a bot polls: each page holding a payment line built every chat's and group's view for the payments (~38 ms at
+    // 2,000 chats).
+    const { ctx, node } = fake("anakey", [noteLine("anakey"), edgeRequest], { req12345: { id: "req12345", kind: "request", direction: "in" } });
+    node.getState.mockClear();
+    expect((await history(ctx, { group: "g1" })).map((m) => m.twinOf ?? null)).toEqual([null, "gpay:req12345"]);
+    expect(node.getState).not.toHaveBeenCalled();
   });
 
   it("marks no twin of a note this profile does not have, nor a payment line no note is about", async () => {
