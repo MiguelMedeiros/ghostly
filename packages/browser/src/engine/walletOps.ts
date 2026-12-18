@@ -1,3 +1,4 @@
+import { buildBreezKey } from "./paymentAdapters/breezKey";
 import type { UsdtPrepared } from "./paymentAdapters/usdt";
 import { arkMode, barkMode, sparkMode, sparkNetworkFor, usdtMode } from "./paymentAdapters/walletModes";
 import { lazyArkWallet, lazyBarkWallet, lazyFedimintWallet, lazySparkWallet, lazyUsdtWallet } from "./paymentAdapters/lazyWallet";
@@ -1155,8 +1156,8 @@ export class WalletOps {
     for (const type of WALLET_TYPES) for (const network of WALLET_NETWORKS) {
       const view = networks[network];
       const base = { type, network, exists: has(type, network) };
-      // Spark on Mainnet runs on the person's own Breez API key: New asks for it.
-      if (type === "spark" && network === "mainnet") offers.push({ ...base, available: true, needs: "apiKey" });
+      // Self-hosted builds without a Breez key ask for one.
+      if (type === "spark" && network === "mainnet" && !buildBreezKey()) offers.push({ ...base, available: true, needs: "apiKey" });
       else if (type === "fedimint") offers.push({ ...base, available: true, needs: "invite" });
       else if (type === "lightning") {
         // A network takes several Lightning cards. The Cashu mints' one comes with a Cashu wallet, and is offered again

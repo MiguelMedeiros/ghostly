@@ -167,7 +167,8 @@ export function reviewHold(comments, sha, now, priority = false) {
   let asked = NaN;
   let approved = NaN;
   for (const c of comments ?? []) {
-    if (!REVIEWERS.has(c.author_association)) continue;
+    // A GitHub review a maintainer dismissed no longer stands, whatever its body says.
+    if (!REVIEWERS.has(c.author_association) || c.state === "DISMISSED") continue;
     const first = (c.body ?? "").trimStart().split("\n", 1)[0];
     const what = REVIEW_LINE.exec(first)?.[1].toLowerCase() ?? REVIEW_STATES[c.state];
     // A GitHub review not submitted yet has no time.

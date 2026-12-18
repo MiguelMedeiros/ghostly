@@ -33,7 +33,10 @@ export interface ChatJson {
    * or on a chat whose text goes by the DHT the DHT delivery's (its relays refusing the publish). Null when none.
    */
   connectionError: string | null;
-  /** How far the first pairing got (publishing, waiting, resolving, on-dht, live, …), while it is under way. */
+  /**
+   * How far the first pairing got (publishing, waiting, resolving, on-dht, live, …), while it is under way. `live` only
+   * while the session it opened is (`live`); null once that session ended, as after a restart.
+   */
   stage: string | null;
   verified: boolean;
   /**
@@ -56,6 +59,15 @@ export interface ChatJson {
 export function isLive(link: LinkView): boolean {
   if (link.textDelivery !== "stream" || link.dataLink !== "open") return false;
   return !link.profile || (link.pairing?.status === "ready" && !!link.pairing.transport);
+}
+
+/**
+ * The first pairing's progress while it says something of the chat now. The engine keeps it at `live` once the pairing
+ * opened a session, for the rest of the run: after that session ended, `stage` read "live" beside `live: false` until the
+ * next start, which reads none. So `live` counts only while the chat is live (`isLive`).
+ */
+export function pairingNow(link: LinkView, live = isLive(link)): LinkView["pairingProgress"] {
+  return link.pairingProgress?.stage === "live" && !live ? undefined : link.pairingProgress;
 }
 
 /**
@@ -93,7 +105,7 @@ export function chatJson(link: LinkView, showSecret?: boolean): ChatJson {
     text: link.textDelivery ?? (link.profile ? "unavailable" : "dht"),
     pairing: link.pairing?.status ?? null,
     connectionError: connectionError(link),
-    stage: link.pairingProgress?.stage ?? null,
+    stage: pairingNow(link, live)?.stage ?? null,
     verified: !!link.peerVerified,
     invite: link.pairing?.status === "ready" || !link.inviteCode ? null : showSecret === true ? link.inviteCode : "<hidden>",
     compatibility: !link.profile,
@@ -114,7 +126,7 @@ export function pinJson(pin: PinView | undefined) {
 export function chatDetailsJson(link: LinkView, showSecret?: boolean) {
   return {
     ...chatJson(link, showSecret),
-    progress: link.pairingProgress ?? null,
+    progress: pairingNow(link) ?? null,
     transports: { mine: link.availableTransports ?? [], peer: link.peerTransports ?? [], preferred: link.preferredTransport ?? null, fallback: link.transportFallback ?? null, automatic: link.transportAutomatic ?? null, relayed: link.relayedTransports ?? [] },
     wait: link.transportWait ?? null,
     lastAttempt: link.liveAttempt ?? null,
@@ -355,14 +367,17 @@ export function maybeReplacedLink(invitation: NonNullable<GroupView["invitation"
 }
 
 /**
- * A link join reads `status: "invited"` though nobody invited it: its `note` says that it knocks at the link and how to
- * stop it. Nothing for anything else.
+ * A link join reads `status: "invited"` though nobody invited it (or `status: "removed"` while a removed community
+ * member knocks to get back in): its `note` says that it knocks at the link, or why knocking stopped, and how to end it.
  */
 function knockNote(group: GroupView): { note: string } | undefined {
-  if (group.status || !group.invitation?.viaLink) return undefined;
-  const id = shellWord(group.id, group.id);
+  if ((group.status && group.status !== "removed") || !group.invitation?.viaLink) return undefined;
+  const id = shellWord(group.id, group.id), drop = group.status ? "stops it" : "drops it";
+  if (group.invitation.stage === "replaced") {
+    return { note: `This link was replaced or turned off: ask someone in the group for the current link, then ghostly group join <link>; ghostly group decline ${id} ${drop}` };
+  }
   return { note: group.invitation.unanswered
-    ? `You opened its link and nobody let you in: ghostly group accept ${id} knocks again, ghostly group decline ${id} drops it`
+    ? `You opened its link and nobody let you in: ghostly group accept ${id} knocks again, ghostly group decline ${id} ${drop}`
     : `You opened its link and knock until a member's app lets you in (stage says how far): ghostly group decline ${id} stops it` };
 }
 

@@ -81,7 +81,7 @@ export function asCliError(error: unknown): CliError {
   if (/other network|cross-network|network does not match/i.test(message)) return new CliError("refused", message);
   // A member asking for a group's admin-only change, one removed from the group (or gone) asking for any, an invitation
   // already answered, the admin given to a member who has left: not allowed, not the engine failing.
-  if (/^Only the admin |^You are no longer in this group$|^No invitation to (accept|decline)$|^This member has left the group\. Make someone else the admin\.$/.test(message)) return new CliError("refused", message);
+  if (/^Only the admin |^You are no longer in this group$|^No invitation to (accept|decline)$|^This invitation was taken back$|^This member has left the group\. Make someone else the admin\.$/.test(message)) return new CliError("refused", message);
   // `group invite` to a contact whose app is closed: try again once they are online.
   if (message === "This contact is not connected right now. Invite them when they are online.") return new CliError("unavailable", message);
   // A community's engine says why the profile is out of the group in its own words (removed, left, not counted when two
@@ -116,6 +116,8 @@ const ENGINE_CODES: Record<string, ErrorCode> = {
   invalidMintUrl: "bad_request", mintNotHttps: "bad_request", invalidMaxFee: "bad_request",
   notEnoughSats: "refused", notEnoughForFee: "refused", mintsNoAnyAmount: "refused", ecashAlreadySpent: "refused", ecashFeeTakesAll: "refused", lightningRefused: "refused", contactNoWallet: "refused", contactNoPayments: "refused",
   serviceShareFull: "refused",
+  // A request that already has a payment of mine (a review approved or sent, ecash on its way) is not paid twice.
+  requestHasPayment: "refused", requestPaymentInFlight: "refused",
 };
 /** `details.reason` of an engine error a bot tells apart from others of its code. */
 const ENGINE_REASONS: Record<string, string> = { contactNoWallet: "contact_no_wallet", contactNoPayments: "contact_payments_off" };

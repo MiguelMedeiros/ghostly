@@ -299,6 +299,11 @@ export interface ChatFilesHost {
   resend?(record: FileTransferRecord, sent: number): boolean;
   now?(): number;
   /**
+   * The monotonic clock the files are paced by (`FilePace`): a chunk's round trip to its confirm. Not the wall clock: the
+   * device clock set back an hour mid-upload read a round trip of 1 ms, and a 1 Gbit/s upload went at a ninth of its rate.
+   */
+  elapsed?(): number;
+  /**
    * Receiving, a confirm goes every `FILE_LIMITS.ackEveryBytes` stored, or `FILE_LIMITS.ackWaitMs` after the first
    * bytes it would confirm, not whenever the writes are all done (nearly every chunk). Not for a group's edges: on a
    * shared uplink an edge's window goes down to a chunk (`FileUplink.floor`), far less than a confirm's worth.
@@ -687,6 +692,8 @@ export class ChatFiles {
    */
   private readonly unsaid = new Set<string>();
   private attached = false;
+  /** What arrives is held where it stands (`holdIncoming`): its idle time does not count, as with no session. */
+  private incomingHeld = false;
   private peerRoomValue: number | null = null;
   /** What the chat's files may have in flight, sized by the path. */
   private readonly pace = new FilePace();
@@ -712,6 +719,8 @@ export class ChatFiles {
   baseRtt(): number { return this.pace.base; }
 
   private now(): number { return this.host.now?.() ?? Date.now(); }
+
+  private elapsed(): number { return this.host.elapsed?.() ?? performance.now(); }
 
   /** Records kept from before a restart. Nothing is sent until `attach`. */
   restore(records: FileTransferRecord[]): void {
@@ -788,7 +797,22 @@ export class ChatFiles {
     const incoming = entry.in!;
     entry.record.idleMs = undefined;
     incoming.quietState = entry.record.state;
-    incoming.quietFrom = this.attached ? this.now() : undefined;
+    incoming.quietFrom = this.idleCounts ? this.now() : undefined;
+  }
+
+  /** Whether an incoming file's idle time counts now: while a session is open and what arrives is not held. */
+  private get idleCounts(): boolean { return this.attached && !this.incomingHeld; }
+
+  /**
+   * What arrives is held where it stands, or goes on: the host answers its contact nothing (a contact blocked there), as
+   * if this app were closed. Its idle time stops counting meanwhile, as with no session: a week of the contact blocked,
+   * its session open, ended a file it held "The offer expired" and dropped its part, so unblocked it could not go on.
+   */
+  holdIncoming(held: boolean): void {
+    if (this.incomingHeld === held) return;
+    this.incomingHeld = held;
+    const now = this.now();
+    for (const entry of this.unended) if (entry.in) this.foldIdle(entry, now);
   }
 
   /**
@@ -804,7 +828,7 @@ export class ChatFiles {
   private foldIdle(entry: Entry, now: number): number {
     const idle = this.idleFor(entry, now);
     entry.record.idleMs = idle || undefined;
-    entry.in!.quietFrom = this.attached ? now : undefined;
+    entry.in!.quietFrom = this.idleCounts ? now : undefined;
     return idle;
   }
 
@@ -846,7 +870,7 @@ export class ChatFiles {
     for (const id of this.unsaid) if (this.send({ t: "pf-abort", id })) this.unsaid.delete(id);
     // The idle time of what arrives counts again from now: none while no session was open (WISP 501 § Consent).
     const now = this.now();
-    for (const entry of this.unended) if (entry.in) { entry.record.idleMs = this.idleFor(entry, now) || undefined; entry.in.quietFrom = now; entry.in.quietState = entry.record.state; }
+    for (const entry of this.unended) if (entry.in) { entry.record.idleMs = this.idleFor(entry, now) || undefined; entry.in.quietFrom = this.idleCounts ? now : undefined; entry.in.quietState = entry.record.state; }
     clearInterval(this.sweeper);
     this.sweeper = setInterval(() => this.sweep(), FILE_LIMITS.sweepEveryMs);
     // A headless app (the CLI) is not kept running for it.
@@ -1140,7 +1164,7 @@ export class ChatFiles {
         out.sent += chunk.length;
         this.moving.add(entry);
         if (out.sends[out.sends.length - 1]?.generation !== generation) out.sends.length = 0;
-        out.sends.push({ end: out.next, at: this.now(), flight: Math.max(this.inFlight(), Math.min(this.refill, this.pace.limit(this.floor()))), generation });
+        out.sends.push({ end: out.next, at: this.elapsed(), flight: Math.max(this.inFlight(), Math.min(this.refill, this.pace.limit(this.floor()))), generation });
       }
     } catch (error) {
       if (generation === out.generation) {
@@ -1620,7 +1644,7 @@ export class ChatFiles {
         // The last chunk this confirms says how long the path took (one sent before a resync says nothing).
         let sample: Outgoing["sends"][number] | undefined;
         while (out.sends.length && out.sends[0].end <= frame.offset) sample = out.sends.shift();
-        if (sample?.generation === out.generation) this.pace.paced(sample.at, sample.flight, this.now(), this.floor(), this.host.uplink?.lowestBase());
+        if (sample?.generation === out.generation) this.pace.paced(sample.at, sample.flight, this.elapsed(), this.floor(), this.host.uplink?.lowestBase());
         this.changed(outgoing, true);
         this.wakeHeld();
         if (record.confirmed === record.file.size) void this.sendSum(outgoing);

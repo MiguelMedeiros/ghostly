@@ -4,6 +4,7 @@ import { act, configure, screen, waitFor } from "@testing-library/react";
 import type { DeviceSetView } from "@ghostly/browser/devices/links";
 import type { EnrollView } from "@ghostly/browser/devices/enroll";
 import { DevicesSection } from "../../components/devices/DevicesSection";
+import { AddDeviceHost } from "../../components/devices/AddDeviceHost";
 import { DEVICE_SET_EVERY_MS } from "../../lib/devices";
 import { hashPassword } from "../../lib/settings";
 import { renderApp } from "../render";
@@ -30,7 +31,7 @@ async function enrolled(from: number) {
   const names = ["MacBook", "iPhone", "iPad", "Linux"];
   let count = from;
   let view: EnrollView = waiting;
-  const { user, engine } = renderApp(<DevicesSection />);
+  const { user, engine } = renderApp(<><DevicesSection /><AddDeviceHost /></>);
   engine.on("deviceSet", () => ({ state: "active", devices: names.slice(0, count).map(device) }) as DeviceSetView);
   engine.on("deviceHandoffView", () => null);
   engine.on("deviceEnrollInvite", () => waiting);

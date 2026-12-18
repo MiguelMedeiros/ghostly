@@ -6,5 +6,5 @@
  */
 export function FieldError({ id, testId, children }: { id: string; testId?: string; children?: string | null }) {
   if (!children) return null;
-  return <p id={id} data-testid={testId} className="mt-1 text-xs text-danger break-words">{children}</p>;
+  return <p id={id} data-testid={testId} className="mt-1 text-xs text-danger-ink break-words">{children}</p>;
 }
