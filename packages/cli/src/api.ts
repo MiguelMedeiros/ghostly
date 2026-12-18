@@ -328,6 +328,18 @@ function noRemovalOnItsWay(ctx: ApiContext, linkIds: readonly string[], clearing
 }
 
 /**
+ * The same for a group: my removals not said to it yet go with its record on `group leave` / `group forget` (and the
+ * engine's `leaveGroup` / `forgetGroup`), and the members kept the message for good. A group I am out of waits on none.
+ */
+function noGroupRemovalOnItsWay(ctx: ApiContext, groupId: string, leaving: boolean): void {
+  const pending = node(ctx).removalsPending({ linkId: `group:${groupId}` });
+  if (!pending.length) return;
+  const n = pending.length, one = n === 1;
+  const [now, then, go] = leaving ? ["leaving the group", "leave it then", "leave"] : ["forgetting the group", "forget it then", "forget it"];
+  throw new CliError("confirm", `${one ? "A message you deleted for everyone has" : `${n} messages you deleted for everyone have`} not been sent to the group yet: ${now} now leaves ${one ? "it" : "them"} on the members' devices. Keep this profile online until a member is reachable (ghostly daemon --detach) and ${then}, or pass --force (force: true over the socket) to ${go} now`, { messages: pending });
+}
+
+/**
  * Stages a one-shot `group join` stops waiting at. The link was replaced: knocking again does not get in. The group
  * has no room yet (`full`, or `blocked` while it waits for every member's app to take more than eight): the engine
  * goes on knocking until there is room, which a minute's wait seldom sees, so it says that the knock goes on only
@@ -1391,6 +1403,7 @@ const METHODS: Record<string, Method> = {
   async "group.leave"(ctx, params) {
     const group = groupOf(ctx, params);
     if (!bool(params, "yes")) throw new CliError("confirm", "Leaving a group deletes its history and files on this device; pass --yes (yes: true over the socket) to go on");
+    if (!bool(params, "force")) noGroupRemovalOnItsWay(ctx, group.id, true);
     const ref = str(params, "group", true);
     const { admin } = await node(ctx).leaveGroup({ groupId: group.id }).catch((error) => { throw leaveRefused(ctx, group, ref, error); });
     // The member who became the admin, named from the roster read before leaving: the group is gone from the state now.
@@ -1400,6 +1413,7 @@ const METHODS: Record<string, Method> = {
   async "group.forget"(ctx, params) {
     const group = groupOf(ctx, params, "chat remove <chat> --yes");
     if (!bool(params, "yes")) throw new CliError("confirm", "Forgetting a group deletes its history on this device; pass --yes (yes: true over the socket) to go on");
+    if (!bool(params, "force")) noGroupRemovalOnItsWay(ctx, group.id, false);
     // A community's admin nobody is connected to is refused, as its leave is.
     await node(ctx).forgetGroup({ groupId: group.id }).catch((error) => { throw nobodyForLeave(ctx, group, str(params, "group", true), error) ?? error; });
     return { forgotten: group.id };
@@ -1474,6 +1488,7 @@ const METHODS: Record<string, Method> = {
       }
       else if (toDht) noCallOn(ctx, args.linkId, "put the chat on DHT only");
     }
+    if ((method === "leaveGroup" || method === "forgetGroup") && typeof args?.groupId === "string" && !bool(params, "force")) noGroupRemovalOnItsWay(ctx, args.groupId, method === "leaveGroup");
     if (args && ENGINE_SENDS.has(method) && !bool(params, "force")) await guardEngineSend(ctx, method, args);
     if (method === "getMessages") return node(ctx).getMessages(str(args ?? {}, "linkId", true));
     if (method === "getState") return showSecret ? state(ctx) : hideStateSecrets(state(ctx));
