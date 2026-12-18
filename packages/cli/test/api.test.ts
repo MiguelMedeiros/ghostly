@@ -1853,6 +1853,25 @@ describe("settings", () => {
     }
   });
 
+  it("ask to leave out the user and password of an Iroh or HyperDHT relay that is right without them, as of a Pkarr relay", async () => {
+    // The engine's "not a relay address" named the address without them: one it then takes.
+    const { ctx, node } = fake();
+    const refusals: [Record<string, unknown>, string][] = [
+      [{ irohRelays: ["https://iroh.example.org", "https://alice:s3cret@iroh.lan"] }, "irohRelays: leave the user and password out of the address: https://iroh.lan"],
+      [{ irohRelays: ["https://alice@iroh.lan/"] }, "irohRelays: leave the user and password out of the address: https://iroh.lan/"],
+      [{ hyperdhtRelay: "wss://alice:s3cret@relay.lan" }, "hyperdhtRelay: leave the user and password out of the address: wss://relay.lan"],
+    ];
+    for (const [patch, said] of refusals) {
+      await expect(callApi(ctx, "settings.set", patch)).rejects.toMatchObject({ code: "bad_request", message: said });
+    }
+    expect(node.updateSettings).not.toHaveBeenCalled();
+    // Wrong without them too: the engine's words name what else is wrong.
+    for (const patch of [{ irohRelays: ["ftp://alice:s3cret@iroh.lan"] }, { irohRelays: ["https://alice:s3cret@iroh.lan/?token=t0k"] }, { hyperdhtRelay: "wss://alice:s3cret@relay.lan/#t0k" }]) {
+      node.updateSettings.mockRejectedValueOnce(new Error("Not a relay address"));
+      await expect(callApi(ctx, "settings.set", patch)).rejects.toMatchObject({ code: "bad_request", message: expect.not.stringContaining("leave the user") });
+    }
+  });
+
   it("name the Pkarr relay it can't use, as the app's Settings does, and ask for one only for an empty list", async () => {
     // The engine says "Enter at least one relay address" for any list it can't use: the one given went unnamed.
     const { ctx, node } = fake();

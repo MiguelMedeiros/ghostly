@@ -16,11 +16,18 @@ const HOUR = 60 * 60_000;
 const packets = new Map<string, SignedPacket>();
 /** The warm-ups: an empty packet goes out by `publishPayload`, dated a day back. */
 const warms: string[] = [];
+/**
+ * The profile's DID goes out by `publishPayload` too, 15 s after the start (`FIRST_PUBLISH_MS`): inside the quiet the
+ * tests wait out, it read as a third key warmed before the clock moved. It is no warm. Every node here loads the same
+ * DID from the database, and the last test's publish can land in the next one's start: kept for the whole file.
+ */
+const notWarms = new Set<string>();
 const transport = {
   publish: async (identity: Parameters<typeof createRelayPayload>[0], records: Parameters<typeof createRelayPayload>[1]) => {
     packets.set(identity.pubKeyZ32, parseRelayPayload(identity.pubKeyZ32, createRelayPayload(identity, records)));
   },
   publishPayload: async (key: string, payload: Uint8Array) => {
+    if (notWarms.has(key)) return;
     warms.push(key);
     const packet = parseRelayPayload(key, payload);
     if (!packets.has(key) || packets.get(key)!.timestampMicros < packet.timestampMicros) packets.set(key, packet);
@@ -38,6 +45,7 @@ async function started(): Promise<GhostlyNode> {
   vi.stubGlobal("RTCPeerConnection", undefined);
   const node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() }, { transport, automaticWallets: false, nativeTransports: {} });
   await node.start();
+  notWarms.add(node.did.id.slice("did:dht:".length));
   return node;
 }
 

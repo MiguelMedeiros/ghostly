@@ -397,7 +397,7 @@ export function VideoBubble({ file, sender, peerName: named }: { file: ChatFile;
                   </button>
                   {/* A group's video (WISP 503) is downloaded or not: nothing to decline. On a phone 44 px tall, as a file's
                       Decline: a bare word took taps on 16 px. */}
-                  {!group && <button type="button" data-testid="video-decline" onClick={() => act("decline")} className="touch:min-h-11 touch:px-3text-[12px] text-white/90 underline bg-transparent border-none cursor-pointer">{t("chat.file.decline")}</button>}
+                  {!group && <button type="button" data-testid="video-decline" onClick={() => act("decline")} className="touch:min-h-11 touch:px-3 text-[12px] text-white/90 underline bg-transparent border-none cursor-pointer">{t("chat.file.decline")}</button>}
                 </>
               ) : showRing ? (
                 <ProgressRing percent={percent} paused={transfer?.stage === "paused" || transfer?.stage === "waiting" || !!transfer?.stalled} name={file.name}
