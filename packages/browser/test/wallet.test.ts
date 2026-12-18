@@ -89,10 +89,17 @@ describe("Lightning in: mint quotes", () => {
   });
 
   it("drops an expired quote only once the mint says it is unpaid", async () => {
-    seed("quotes", [quote(), quote({ quote: "fresh", expiresAt: Date.now() + 60_000 })]);
+    const hour = 3_600_000, now = Date.now();
+    seed("quotes", [
+      quote({ createdAt: now - 72 * hour, expiresAt: now - 71 * hour }),
+      quote({ quote: "fresh", expiresAt: now + 60_000 }),
+      // From an earlier run, its hour gone by the wall clock only lately: that clock may have stepped forward while the
+      // app was closed, so its hour starts again in this run.
+      quote({ quote: "lately", createdAt: now - 2 * hour, expiresAt: now - hour }),
+    ]);
     mint.checkMintQuoteBolt11.mockResolvedValue({ state: "UNPAID" });
-    await setup().wallet["pollQuotes"]();
-    expect(rows<StoredQuote>("quotes").map((q) => q.quote)).toEqual(["fresh"]);
+    await setup().wallet["pollQuotes"](true);
+    expect(rows<StoredQuote>("quotes").map((q) => q.quote).sort()).toEqual(["fresh", "lately"]);
   });
 
   it("keeps an expired quote when the mint cannot be asked", async () => {

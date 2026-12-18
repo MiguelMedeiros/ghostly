@@ -1,3 +1,5 @@
+import { decodeBolt11 } from "@ghostly/core";
+
 /**
  * How often an open invoice of ours is asked about, at its Cashu mint or at a Lightning card's source (agents#2447).
  * Someone pays an invoice soon after it is shown, or not at all: it is asked about every few seconds at first, then
@@ -30,6 +32,19 @@ export const INVOICE_PACE = {
   /** Due this close to now counts as due: a timer may fire a moment before the clock reads its time. */
   dueSlackMs: 250,
 } as const;
+
+/**
+ * How long an invoice of ours can be paid from when it was made here (`createdAt`, this device's clock): its expiry
+ * (`expiresAt`, the mint's or the node's clock) less the invoice's own timestamp, or its own expiry when longer. Read
+ * against this device's clock, the expiry alone dropped a quote still payable when the device ran ahead of the mint by
+ * more than what was left of its life, and the payment made to it stayed at the mint. Null: it does not expire.
+ */
+export function invoiceLifetime(invoice: string, expiresAt: number | null, createdAt: number): number | null {
+  const decoded = decodeBolt11(invoice);
+  if (!decoded) return expiresAt === null ? null : expiresAt - createdAt;
+  const own = (decoded.expiresAt - decoded.createdAt) * 1000;
+  return expiresAt === null ? own : Math.max(own, expiresAt - decoded.createdAt * 1000);
+}
 
 export interface PacedInvoice {
   createdAt: number;
