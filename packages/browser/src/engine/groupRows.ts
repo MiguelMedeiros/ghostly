@@ -140,10 +140,10 @@ function marks(light: GroupLight, now: GroupLight, of: string): boolean {
  * A community's the same: every message I sent wrote its whole membership history before it went (130 KB at 250
  * members, 300 KB after 300 joins and removals, about 1 MB at the chain's cap), and every second with messages coming in
  * wrote it again. The small row holds what a message changes: my counter under its commit (`seqH`), what I saw, the
- * names, and the frames I hand on that no message row holds (`store`, `lasting`) or that are mine not yet said or heard.
+ * names and the time of the frame each came from (`nickAt`), and the frames I hand on that no message row holds (`store`, `lasting`) or that are mine not yet said or heard.
  * The reservation goes by commit: `seqReserved.e` is `seqH`, and the record is written whole before I send under another.
  */
-const LIVE_COMMUNITY = ["seq", "seqH", "seen", "nicks", "store", "lasting", "unheard", "alone", "unsaid"] as const;
+const LIVE_COMMUNITY = ["seq", "seqH", "seen", "nicks", "nickAt", "store", "lasting", "unheard", "alone", "unsaid"] as const;
 
 type CommunityLive = Pick<CommunityState, (typeof LIVE_COMMUNITY)[number]>;
 
@@ -166,7 +166,7 @@ function communityKey(group: StoredGroup): string {
 
 function communityLiveOf(group: StoredGroup): GroupLive {
   const s = group.community!;
-  const state: CommunityLive = { seq: s.seq, seqH: s.seqH, seen: s.seen, nicks: s.nicks, store: s.store, ...(s.lasting && { lasting: s.lasting }),
+  const state: CommunityLive = { seq: s.seq, seqH: s.seqH, seen: s.seen, nicks: s.nicks, ...(s.nickAt && { nickAt: s.nickAt }), store: s.store, ...(s.lasting && { lasting: s.lasting }),
     ...(s.unheard && { unheard: s.unheard }), ...(s.alone && { alone: s.alone }), ...(s.unsaid && { unsaid: s.unsaid }) };
   return { top: topOf(s), state, ...(group.came && { came: group.came }) };
 }
@@ -298,7 +298,8 @@ export class GroupRows {
     if (live.came) group.came = live.came; else delete group.came;
     const merged = { ...state };
     for (const field of LIVE_COMMUNITY) delete (merged as Partial<CommunityState>)[field];
-    group.community = Object.assign(merged, row);
+    // A row of a build from before holds no `nickAt`: the record's.
+    group.community = Object.assign(merged, state.nickAt && { nickAt: state.nickAt }, row);
     // Else an app from before took a reaction or a pin since, from the record: the record counts. No build wrote this
     // row for a community before this one.
     const recorded = group.large ?? [], of = markOf(JSON.stringify(lightOf(group, recorded)));
