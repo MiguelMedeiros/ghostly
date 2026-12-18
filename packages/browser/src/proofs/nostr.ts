@@ -1,6 +1,6 @@
 import type { BunkerPointer, BunkerSigner } from 'nostr-tools/nip46';
-import type { SimplePool } from 'nostr-tools/pool';
-import { generateSecretKey } from 'nostr-tools/pure';
+import type { AbstractSimplePool } from 'nostr-tools/pool';
+import { generateSecretKey, verifyEvent } from 'nostr-tools/pure';
 import type { NostrProofEvent } from '@ghostly/core';
 import { SignerTimeout } from './contract';
 
@@ -28,6 +28,23 @@ export function parseProofBunker(input: string): BunkerPointer {
   return { pubkey: uri.hostname, relays, secret: uri.searchParams.get('secret') };
 }
 /**
+ * The WebSocket a bunker's relays are opened with, closed at most once. Node's WebSocket fires `error` again from a
+ * `close()` made while it still connects, and nostr-tools' relay closes from its `error` handler: a relay that refuses
+ * the connection recursed to "Maximum call stack size exceeded", thrown out of the event as an uncaught exception.
+ * A browser's WebSocket closes as before.
+ */
+let onceClosing: typeof WebSocket | undefined;
+function closingOnce(): typeof WebSocket {
+  return onceClosing ??= class extends WebSocket {
+    #closing = false;
+    override close(...args: Parameters<WebSocket['close']>): void {
+      if (this.#closing) return;
+      this.#closing = true;
+      super.close(...args);
+    }
+  };
+}
+/**
  * Runs `work` with the person's Nostr signer: the page's NIP-07 extension, or a NIP-46 bunker. `permissions`
  * is what the bunker is asked for (NIP-46 `connect`): the identity proof's `sign_event:30078` by default;
  * the social layer asks for the kinds it publishes. `timeoutMs`: how long the person has to approve, 2 minutes by default
@@ -36,7 +53,7 @@ export function parseProofBunker(input: string): BunkerPointer {
 export async function withNostrSigner<T>(options: { bunker?: string; signal: AbortSignal; onAuth(url: string): void; permissions?: string; appName?: string; timeoutMs?: number }, work: (signer: NostrSigner) => Promise<T>): Promise<T> {
   options.signal.throwIfAborted();
   let signer: BunkerSigner | undefined;
-  let pool: SimplePool | undefined;
+  let pool: AbstractSimplePool | undefined;
   let clientKey: Uint8Array | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let abort: (() => void) | undefined;
@@ -67,11 +84,13 @@ export async function withNostrSigner<T>(options: { bunker?: string; signal: Abo
       if (options.bunker) {
         const bp = parseProofBunker(options.bunker);
         // Loaded here, not with the app: the NIP-46 signer and its relay pool are only for a bunker.
-        const [{ BunkerSigner }, { SimplePool }] = await Promise.all([import('nostr-tools/nip46'), import('nostr-tools/pool')]);
+        const [{ BunkerSigner }, { AbstractSimplePool }] = await Promise.all([import('nostr-tools/nip46'), import('nostr-tools/pool')]);
         if (closed) throw new Error('Signer request cancelled');
-        pool = new SimplePool(); clientKey = generateSecretKey();
-        // No timeout of nostr-tools' own (30 s since 2.26): the person approves on their phone, within the wait above.
-        signer = BunkerSigner.fromBunker(clientKey, bp, { pool, skipSwitchRelays: true, timeout: 0, onauth: url => {
+        // SimplePool's own settings, with the WebSocket closed once (above).
+        pool = new AbstractSimplePool({ verifyEvent, websocketImplementation: closingOnce(), maxWaitForConnection: 3_000 }); clientKey = generateSecretKey();
+        // No timeout of nostr-tools' own (30 s since 2.26, 5 minutes once the signer sends an approval page): the person
+        // approves on their phone or that page, within the wait above (the CLI's --timeout, up to an hour).
+        signer = BunkerSigner.fromBunker(clientKey, bp, { pool, skipSwitchRelays: true, timeout: 0, authTimeout: 0, onauth: url => {
           try { const u = new URL(url); if (!closed && u.protocol === 'https:' && !u.username && !u.password) options.onAuth(u.href); } catch { /* Invalid signer URL: never navigate. */ }
         } });
         await signer.sendRequest('connect', [bp.pubkey, bp.secret ?? '', options.permissions ?? 'sign_event:30078', JSON.stringify({ name: options.appName ?? 'Ghostly — optional conversation proof' })]);

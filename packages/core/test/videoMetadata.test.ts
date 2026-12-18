@@ -331,11 +331,13 @@ describe("withoutVideoMetadata", () => {
       }
     }
 
-    // Fragmented: the track's table in `moov` holds none of it, its samples are in a fragment's run, zeroed there.
+    // Fragmented: the track's table in `moov` holds none of it, its samples are in a fragment's run, zeroed there. The
+    // run gives its one sample's duration, size and flags, as the track has no `trex` defaults: a reader refuses a run
+    // without them.
     const u32 = (n: number) => Buffer.from([n >>> 24, (n >> 16) & 255, (n >> 8) & 255, n & 255]);
     const fragmented = await repack(false, "fragmented");
     const moof = (offset: number) => box("moof", box("mfhd", u32(0), u32(99)),
-      box("traf", box("tfhd", u32(0x20000), u32(0)), box("trun", u32(0x201), u32(1), u32(offset), u32(sample.length))));
+      box("traf", box("tfhd", u32(0x20000), u32(0)), box("trun", u32(0x701), u32(1), u32(offset), u32(1000), u32(sample.length), u32(0))));
     const tail = Buffer.concat([moof(moof(0).length + 8), box("mdat", sample)]);
     for (const handler of ["text", "sbtl", "subt", "clcp"]) {
       const file = Buffer.concat([withMovie(fragmented, [], Buffer.alloc(0), handler), tail]);

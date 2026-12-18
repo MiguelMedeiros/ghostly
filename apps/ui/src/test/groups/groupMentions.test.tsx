@@ -347,6 +347,26 @@ describe("mentions in the bubbles", () => {
     expect(chip.firstChild?.textContent).toBe("@");
     expect(chip.querySelector("bdi")).toHaveTextContent("بوب Bob");
   });
+
+  // The link blue on its own tint read under 4.5:1 on every light theme's bubbles; in forced colours the tint is gone.
+  it("draws a mention of me in the theme's text colour on light themes and outlines it in forced colours, the others as before", async () => {
+    for (const profile of ["mesh", "community"] as const) {
+      const view = openGroup(active({ profile }), [
+        stored({ id: "in", member: ALICE, text: "@me and @Bob", mentioned: true, mentions: [{ k: ME, o: 0, l: 3 }, { k: BOB, o: 8, l: 4 }] }),
+        stored({ id: "out", sender: "me", text: "note to @me", mentions: [{ k: ME, o: 8, l: 3 }] }),
+      ]);
+      const chips = await screen.findAllByTestId("mention");
+      expect(chips.map(c => [c.dataset.key, c.dataset.me])).toEqual([[ME, "true"], [BOB, undefined], [ME, "true"]]);
+      for (const mine of [chips[0], chips[2]]) {
+        // The chip's shape and tint stay; only the ink is the theme's own on light themes.
+        for (const name of ["rounded", "px-0.5", "font-semibold", "bg-link/20", "text-link", "in-data-[theme=light]:text-text-primary",
+          "forced-colors:outline-1", "forced-colors:outline-[color:Highlight]"]) expect(mine).toHaveClass(name);
+      }
+      expect(chips[1].className).not.toMatch(/bg-link|in-data-|forced-colors|outline/);
+      expect(chips[1]).toHaveClass("font-semibold");
+      view.unmount();
+    }
+  });
 });
 
 describe("an unread mention in the chat list", () => {

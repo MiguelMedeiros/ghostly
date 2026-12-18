@@ -18,6 +18,25 @@ function jump(id: string) {
 }
 
 /**
+ * Jumps to a message and puts the keyboard's focus on its row, a stop of its own only while it holds that focus: Tab goes
+ * on from there into its buttons. Not in the page: the rows around it first, then go.
+ */
+function land(id: string) {
+  const focus = () => {
+    if (!jumpToMessage(id)) return false;
+    const row = [...document.querySelectorAll<HTMLElement>("[data-message-id]")].find((el) => el.dataset.messageId === id);
+    if (!row) return false;
+    if (!row.hasAttribute("tabindex")) {
+      row.tabIndex = -1;
+      row.addEventListener("blur", () => row.removeAttribute("tabindex"), { once: true });
+    }
+    row.focus({ preventScroll: true });
+    return true;
+  };
+  if (!focus() && revealMessage(id)) requestAnimationFrame(focus);
+}
+
+/**
  * Where a match no longer among `now` stood in it: the place of the first one older than it (`before`, newest first, as
  * the matches were while it was among them) that still is, or the end. Matches that came since are newer, before it.
  * -1 when it was never among `before`.
@@ -117,13 +136,15 @@ export function useChatSearch({ messages, chat, active, t, returnFocus }: { mess
   // The match being read is the newest one from the render the new words come in, not after it.
   const current = pick.term === term ? pick.id : (results[0] ?? null);
 
+  /** Alt+Enter before the pause was over: the focus goes to the newest match of the words it searched. */
+  const landing = useRef(false);
   // New words: the newest match. A message coming in meanwhile moves nothing.
   useEffect(() => {
     const first = latest.current[0] ?? null;
     setPick({ term, id: first });
-    if (!first) return;
+    if (!first) { landing.current = false; return; }
     // Its own task: drawing every row (a long chat still drawing its older ones) cannot happen inside an effect.
-    const timer = setTimeout(() => jump(first), 0);
+    const timer = setTimeout(() => { (landing.current ? land : jump)(first); landing.current = false; }, 0);
     return () => clearTimeout(timer);
   }, [term]);
 
@@ -176,11 +197,19 @@ export function useChatSearch({ messages, chat, active, t, returnFocus }: { mess
   }, [current, query, term]);
   const older = useCallback(() => step(1), [step]);
   const newer = useCallback(() => step(-1), [step]);
+  /**
+   * The keyboard to the match being read (Alt+Enter): the focus on its row, the search left open. Enter and Shift+Enter
+   * keep the focus in the field, Escape gives it back to where it was before the search. Nothing found: it stays.
+   */
+  const focusMatch = useCallback(() => {
+    if (query.trim() && query !== term) { landing.current = true; setTerm(query); return; }
+    if (current && index >= 0) land(current);
+  }, [current, index, query, term]);
 
   /** The words to mark in a message: the search's, when that message is one of its matches. */
   const highlight = useCallback((id: string) => (found.has(id) ? term : undefined), [found, term]);
 
-  return { open, show, close, dismiss, query, setQuery, term, results, index, place, current, match, older, newer, highlight, inputRef };
+  return { open, show, close, dismiss, query, setQuery, term, results, index, place, current, match, older, newer, focusMatch, highlight, inputRef };
 }
 
 export type ChatSearch = ReturnType<typeof useChatSearch>;

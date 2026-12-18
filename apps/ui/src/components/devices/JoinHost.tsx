@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { readDeviceInvite } from "@ghostly/core";
 import { useI18n, type TranslationKey } from "../../contexts/I18nContext";
 import { DEVICE_LINK_EVENT, JOIN_OPEN_EVENT, failureKey, takeDeviceLink, takeJoinRequest, type JoinRequest } from "../../lib/devices";
@@ -14,18 +14,25 @@ import { JoinProfileDialog } from "./JoinProfileDialog";
  *   screen "Add this phone to <profile>", in whatever profile this is: the dialog makes a new profile for the code
  *   when this one holds something, never puts it into one in use;
  * - in a profile made for a code (`joinInNewProfile`), once it starts, straight on to the digits.
- * Each opening replaces the last: a second code read while one shows takes its place.
+ * Each opening replaces the last: a second code read while one shows takes its place. Not once a join finishes
+ * (`onHold`): this device is a standby already, and only that dialog says how it ended and opens the standby screen.
+ * The newest opening waits until it lets go, and opens then if the page is still there.
  */
 export function JoinHost({ standby = false }: { standby?: boolean }) {
   const { t } = useI18n();
-  const [open, setOpen] = useState<{ request: JoinRequest; key: number } | null>(() => {
+  const [open, setOpen] = useState<{ request: JoinRequest; key: number; held?: boolean; next?: JoinRequest } | null>(() => {
     const request = standby ? null : takeJoinRequest(activeProfileId());
     return request ? { request, key: 0 } : null;
   });
   const [invalid, setInvalid] = useState<TranslationKey | null>(null);
+  const hold = useCallback((held: boolean) => setOpen((last) => {
+    if (!last) return last;
+    if (held) return { ...last, held: true };
+    return last.next ? { request: last.next, key: last.key + 1 } : { request: last.request, key: last.key };
+  }), []);
 
   useEffect(() => {
-    const show = (request: JoinRequest) => setOpen((last) => ({ request, key: (last?.key ?? 0) + 1 }));
+    const show = (request: JoinRequest) => setOpen((last) => (last?.held ? { ...last, next: request } : { request, key: (last?.key ?? 0) + 1 }));
     const onOpen = (event: Event) => show((event as CustomEvent<{ request: JoinRequest }>).detail.request);
     const onLink = () => {
       const link = takeDeviceLink();
@@ -56,7 +63,7 @@ export function JoinHost({ standby = false }: { standby?: boolean }) {
       </div>
     )}
     {open && (
-      <JoinProfileDialog key={open.key} request={open.request} standby={standby} onClose={close}
+      <JoinProfileDialog key={open.key} request={open.request} standby={standby} onClose={close} onHold={hold}
         onRestore={() => { close(); window.location.hash = "#/profile"; }} />
     )}
   </>;

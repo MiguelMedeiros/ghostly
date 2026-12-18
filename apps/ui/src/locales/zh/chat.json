@@ -33,7 +33,9 @@
     "blocked": "你已屏蔽此联系人",
     "body": "对方将无法再给你打电话或发送任何内容，也不会收到任何提示。聊天会保留。可在此菜单或“设置 → 隐私与安全”中取消屏蔽。",
     "confirm": "屏蔽",
-    "title": "屏蔽 {{name}}？"
+    "failed": "未能屏蔽联系人",
+    "title": "屏蔽 {{name}}？",
+    "unblockFailed": "未能取消屏蔽联系人"
   },
   "compat": {
     "burned": "聊天已销毁",
@@ -432,6 +434,7 @@
     "count": "第 {{current}} 个，共 {{total}} 个",
     "found": "{{position}}：{{name}}，{{text}}",
     "info": "搜索保存在此设备上的消息和文件名。不会向外发送任何内容。",
+    "keys": "Enter：较旧的结果。Shift+Enter：较新的结果。{{alt}}Enter：转到找到的消息。",
     "newer": "较新的结果 (Shift+Enter)",
     "none": "无结果",
     "older": "较早的结果 (Enter)",

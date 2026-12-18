@@ -586,6 +586,8 @@ export interface RelayTransportOptions {
   pushPingIntervalMs?: number;
   /** Optional stream idle timeout in ms (`PUSH_IDLE_TIMEOUT_MS` by default; `0` disables). */
   pushIdleTimeoutMs?: number;
+  /** Least time between two openings of an SSE push stream for keys watched later (`PUSH_SSE_REOPEN_GAP_MS`). */
+  pushSseReopenGapMs?: number;
   /** Custom WebSocket factory for push streams; pass `null` to disable WebSocket and use SSE directly. */
   createWebSocket?: ((url: string) => RelayWebSocketLike) | null;
   /** Optional observer invoked whenever a relay's push connection state changes. */
@@ -687,6 +689,20 @@ function withinSkew(timestamp: bigint): boolean {
 }
 
 /**
+ * How far ahead of this clock a packet dated past the skew may be and still be got past, when it holds a key on every
+ * relay: a device whose clock ran an hour ahead for a moment (a wrong time zone, a manual change set right) dated a
+ * group's beacon or lobby an hour ahead, and each relay refused (409) every other member's packet of the key, dated
+ * now, for that hour. Within this, a writer refused everywhere dates past it (`publishDated`), and a reader takes a
+ * packet so dated the first time it sees it (`RelayTransport.newer`). Further ahead, both keep to the skew as before.
+ */
+export const PKARR_RECOVER_AHEAD_MS = 24 * 3_600_000;
+
+/** A packet date past the skew, but no further ahead than `PKARR_RECOVER_AHEAD_MS`, with room for one after it in 64 bits. */
+function recoverable(timestamp: bigint): boolean {
+  return !withinSkew(timestamp) && timestamp <= BigInt(Date.now() + PKARR_RECOVER_AHEAD_MS) * 1000n && timestamp < (1n << 64n) - 1n;
+}
+
+/**
  * A read the relays failed (or left alone for failing before), when its caller has another path to ask
  * (`RelayTransport.resolve` with `keptOnFailure` false): `kept` is the newest packet the relays gave for the key before.
  */
@@ -710,8 +726,14 @@ export class RelayTransport implements PkarrTransport {
    * caught up with the other one: minutes, or an hour. Only up to `PKARR_FUTURE_SKEW_MS` ahead of this clock
    * (`withinSkew`): a packet one holder of a shared key dated further ahead must not date every later one of this
    * device past it (past 64 bits, unsignable; else ahead of every reader's clock, never taken over one dated now).
+   * One that holds the key on every relay is still got past, once refused everywhere (`PKARR_RECOVER_AHEAD_MS`).
    */
   private readonly seenTimestamp = new Map<string, bigint>();
+  /**
+   * Per key, the latest date past the skew (within `PKARR_RECOVER_AHEAD_MS`) of a packet read there: one dated later
+   * still is new to this client, and is preferred to one dated now (`newer`); one read again is not.
+   */
+  private readonly aheadSeen = new Map<string, bigint>();
   /**
    * The last packet this client put under a key that a relay took. A read the budget holds back answers the newer of
    * it and the last one read: a hub that wrote its own beacon entry since it last read the beacon must not see that
@@ -866,6 +888,7 @@ export class RelayTransport implements PkarrTransport {
     reconnectMaxMs: number;
     pingIntervalMs?: number;
     idleTimeoutMs?: number;
+    sseReopenGapMs?: number;
     createWebSocket: ((url: string) => RelayWebSocketLike) | null;
     onRelayState?: (event: RelayPushStateEvent) => void;
   };
@@ -900,6 +923,7 @@ export class RelayTransport implements PkarrTransport {
       reconnectMaxMs: Math.max(10, options.pushReconnectMaxMs ?? PUSH_RECONNECT_MAX_MS),
       pingIntervalMs: options.pushPingIntervalMs,
       idleTimeoutMs: options.pushIdleTimeoutMs,
+      sseReopenGapMs: options.pushSseReopenGapMs,
       createWebSocket: options.createWebSocket === undefined ? defaultPushWebSocket(options.fetch !== undefined) : options.createWebSocket,
       onRelayState: options.onPushState,
     };
@@ -1142,7 +1166,7 @@ export class RelayTransport implements PkarrTransport {
     if (this.closed) return;
     const key = packet.pubKeyZ32;
     const prev = this.newest.get(key);
-    const next = newerPacket(prev, packet)!;
+    const next = this.newer(key, prev, packet);
     const changed = !prev || next.timestampMicros !== prev.timestampMicros;
     this.sawTimestamp(key, packet.timestampMicros);
     this.newest.set(key, next);
@@ -1179,7 +1203,7 @@ export class RelayTransport implements PkarrTransport {
     const gone = new Set(keys);
     if (gone.size === 0) return;
     for (const key of gone) {
-      for (const perKey of [this.lastTimestamp, this.seenTimestamp, this.newest, this.written]) perKey.delete(key);
+      for (const perKey of [this.lastTimestamp, this.seenTimestamp, this.newest, this.written, this.aheadSeen]) perKey.delete(key);
       this.pushedUnread.delete(key);
     }
     // Per relay and key (`${relay} ${key}`), on the relays set now and any set before.
@@ -1284,10 +1308,28 @@ export class RelayTransport implements PkarrTransport {
     }
     const timestamp = this.nextTimestamp(key);
     let redated: Promise<boolean> | undefined;
+    // A packet dated past the skew, but within `PKARR_RECOVER_AHEAD_MS`, that a relay which refused this one holds: the
+    // date the next try goes just past, if every relay refuses this one (`publishDated`'s catch).
+    let restartAt: bigint | undefined;
     const conflict = (relay: string, read?: () => Promise<bigint | null>) => {
       if (again || redated) return;
       redated = (async () => {
         const held = read ? await read().catch(() => null) : await this.heldAt(relay, key, asker(options, true));
+        if (held !== null && held >= timestamp && recoverable(held)) restartAt = held;
+        // This client's dates under the key still follow a packet it put while its clock ran ahead past the skew, and
+        // this relay, one that lets a packet dated now replace one dated past the skew (the self-hosted Pkarr relay),
+        // holds one dated now and refuses them. The relays that keep the packet dated latest (Pkarr's) may have taken
+        // this one: that relay still gets the records, at once, dated by this clock, and so do this client's next packets
+        // under the key. Without this, on the default relays, that relay kept a packet dated now from before for as long
+        // as the clock had been ahead, and a reader that read it there went back to it.
+        if (held !== null && held < timestamp && withinSkew(held) && !withinSkew(timestamp)) {
+          // A later publication of this key went out meanwhile: it is dated past this one, and redates the same way.
+          if (this.lastTimestamp.get(key) !== timestamp) return true;
+          traceLink(key, "publish-redated", { aheadMs: Number((held - timestamp) / 1000n), relay, clockRanAhead: true });
+          this.lastTimestamp.set(key, held);
+          await this.publishDated(identity, records, put, options, true, elsewhere);
+          return true;
+        }
         // Not dated later than this one: the relay was still putting another packet. The caller tries again, as before.
         // Dated too far ahead to follow (`seenTimestamp`): that relay keeps it, the others take this one.
         if (held === null || held < timestamp || !withinSkew(held)) return false;
@@ -1303,7 +1345,20 @@ export class RelayTransport implements PkarrTransport {
     catch (error) {
       // Refused everywhere, and somewhere for a later-dated packet: what the publication dated past it did is the answer.
       const pending = redated as Promise<boolean> | undefined;
-      if (!pending || !(await pending.catch((later: unknown) => { throw laterRound(error, later); }))) throw error;
+      if (pending && await pending.catch((later: unknown) => { throw laterRound(error, later); })) return;
+      // Refused everywhere while a relay holds a packet dated past the skew (within `PKARR_RECOVER_AHEAD_MS`): a clock,
+      // here or where another writer of the key is, ran that far ahead for a moment (a wrong time zone, a manual change
+      // set right), and every relay that keeps the packet dated latest took it, so none takes a packet dated now until
+      // this clock passes it, an hour or more. Only when refused everywhere: when a relay took this packet dated now,
+      // readers find it there, and dating past a packet dated ahead whenever some relay holds one would have two writers
+      // date past each other's packets in turn. Once, the records go again dated just past it; this client's next packets
+      // under the key follow (`nextTimestamp`), and readers take a packet dated ahead the first time they see it
+      // (`newer`). Not when a later publication of the key went out meanwhile.
+      const held = restartAt as bigint | undefined;
+      if (held === undefined || again || this.lastTimestamp.get(key) !== timestamp) throw error;
+      traceLink(key, "publish-redated", { aheadMs: Number((held - timestamp) / 1000n), clockRanAhead: true });
+      this.lastTimestamp.set(key, held);
+      await this.publishDated(identity, records, put, options, true, elsewhere).catch((later: unknown) => { throw laterRound(error, later); });
     }
   }
 
@@ -1434,6 +1489,24 @@ export class RelayTransport implements PkarrTransport {
   /** A packet under this key was read (on a relay, or by the CLI on the DHT): its time, for `nextTimestamp`. */
   sawTimestamp(pubKeyZ32: string, timestamp: bigint): void {
     if (withinSkew(timestamp) && timestamp > (this.seenTimestamp.get(pubKeyZ32) ?? 0n)) this.seenTimestamp.set(pubKeyZ32, timestamp);
+  }
+
+  /**
+   * The packet this client keeps for a key, of the one it kept and one just read: `newerPacket`, except for a packet
+   * dated past the skew but within `PKARR_RECOVER_AHEAD_MS` that this client has not seen before (none read here was
+   * dated as late). Relays keep the packet dated latest, so one dated an hour ahead holds a key on every relay until a
+   * writer dates past it (`publishDated`): read now for the first time, it came after the one kept, whatever its date
+   * says, and is taken. Read again, it is not new: a packet dated now, read since on another relay, stays over it, so
+   * a packet dated ahead still never keeps a later one from being taken. Anyone who can sign under the key can put a
+   * packet dated now too: taking a new one dated ahead gives no signer more than that.
+   */
+  private newer(key: string, known: SignedPacket | undefined, packet: SignedPacket): SignedPacket {
+    const at = packet.timestampMicros;
+    if (recoverable(at) && at > (this.aheadSeen.get(key) ?? 0n)) {
+      this.aheadSeen.set(key, at);
+      if (known && withinSkew(known.timestampMicros)) return packet;
+    }
+    return newerPacket(known, packet)!;
   }
 
   /**
@@ -1791,7 +1864,7 @@ export class RelayTransport implements PkarrTransport {
         if (withinSkew(outcome.packet.timestampMicros)) {
           this.pushSubscriber?.recordKnownSeq(pubKeyZ32, outcome.packet.timestampMicros);
         }
-        this.newest.set(pubKeyZ32, newerPacket(this.newest.get(pubKeyZ32), outcome.packet)!);
+        this.newest.set(pubKeyZ32, this.newer(pubKeyZ32, this.newest.get(pubKeyZ32), outcome.packet));
         this.missing.delete(pubKeyZ32);
       } else {
         this.missing.delete(pubKeyZ32);

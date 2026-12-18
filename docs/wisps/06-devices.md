@@ -396,12 +396,13 @@ Checked against every order, for two and three devices (`A` released turn `N + 1
 | Taker and a forcing device, `b > c` | `B`, then `C` | `C`'s put is refused as lower; it reads `other` and does not start; `B` is active |
 | The same slots | `C`, then `B` | If `B`'s read before its put showed `C`'s record, `B` yields without putting and `C` is active. If not, `B`'s packet replaces `C`'s; `B` no longer sees `C`'s record and reads `mine`, `C` reads `other`, and `B` is active |
 | Two forcing devices, no taker | Either order | The higher slot reads `mine`, the lower `other` |
+| Two forcing devices at one turn, the sources split past `T` | Either order: the DHT's `cas` refuses the second put and a relay takes it, or one put times out at one relay | Each source keeps a different record, so each device sees the other's record at its turn and, `taking`, yields whatever the sequences: both read `other` and nobody is active. The person presses Take over again (below). Not yielding here would turn some splits with one active device into two active devices when a settle read times out, and no device can tell alone which split it is in |
 | Three devices at one turn (`B`, `C`, `D`) | Any of the six orders | Each pair is one of the rows above, so only the highest sequence that was put can read `mine` |
 | A forcing device whose read already showed `B`'s record | `B`, then `C` at turn `N + 2` | `B` reads `other` if it is still settling. If `B` was already active, this is a forced takeover of a live device: detected, not prevented, as before |
 | Two restored copies in one free slot (an equal sequence) | Either order | Relays keep the larger packet, so both read the same one: its writer is active and the other stops. Where sources keep different packets for longer than `T` (DHT nodes do), both can read `mine`: detected at the next read |
 | Relays only, or Desktop and web mixed | | The same rows. On Desktop `cas` refuses, on the DHT, a put over a record it did not read, so a Desktop that loses often learns it before the wait; it still waits, because a web device's put through a relay can replace its record without any refusal |
 
-**Some honest device can always start.** Among devices that raised one turn, the one with the highest sequence reads `mine` once its sources answer. If it is gone before it settles, the others have read `other` and nobody is active: the person presses the button again on one of them, which reads the stale record, takes the turn above it and settles alone. A releaser whose taker is gone takes over at `N + 2`, as before.
+**Some honest device can always start.** Among devices that raised one turn, the one with the highest sequence reads `mine` once its sources answer. If it is gone before it settles, the others have read `other` and nobody is active: the person presses the button again on one of them, which reads the stale record, takes the turn above it and settles alone. The same press ends the case where two forcing devices both read `other` because the sources kept different records. A releaser whose taker is gone takes over at `N + 2`, as before.
 
 **What this changes for the person.** The last step of every handoff and of every takeover now takes about half a minute in which no device is active, shown as "Checking which device is active". The measurements force it: without the wait, two devices can both start, and nothing tells them for up to ten minutes. An ordinary start of the active device does not wait, and neither does a release from a device to itself: that device is active throughout, puts, reads again after `T`, and stops only if the read is not `mine`.
 
@@ -769,7 +770,7 @@ A wallet type is in one of three classes in a given release:
 | **On-chain (BDK)**, Testnet only today | Moves | Phrase, public changeset and coin reservations move | Two spends of one coin: the chain takes one. A failed payment, no loss | The stored `scanned` flag is reset so the wallet does a full scan: a frozen copy with `scanned: true` never rescans and would hand out used addresses (`bdk.ts`). Reservations are dropped; a saved signed transaction is parked, not broadcast |
 | **USDT** | **Stays home** in phase 1 | When it moves: seed and journal move exactly; the journal holds the only nonce guard (`persistence.ts`) | Two transactions at one nonce | Saved signed bytes are **never broadcast again**. Without the journal nothing guards the nonce, so sending stays off until the person confirms the account's last transaction on chain |
 
-Since a new profile gets Mainnet Cashu and USDT by itself, the phone in phase 1 has ecash and remote Lightning, and shows USDT as "On <device>".
+A new app profile gets Mainnet Cashu and USDT, plus Spark in builds with Breez access. In phase 1 the phone has ecash and remote Lightning, and shows USDT as "On <device>".
 
 ### Wallets that stay home
 
@@ -958,6 +959,7 @@ Unit and engine:
 - a bundle made before enrollment, restored in this version, finds the record; a bundle with a device set and no record on the network is not started;
 - removal: a kill at each of its five steps; a staying device that was off becomes `moving` and takes the signed frame from the remover and, forwarded, from a third device; a `set-update` signed by the removed device, by an unlisted key or by nobody is refused; a forged tombstone leads to enrollment and nothing else; a tombstone signed by another slot than the device a reader believes active removes no device, and the active device it stops starts a set of its own; two `moving` devices that both start their own set end with one running; the tombstones and the frame survive a handoff;
 - a third device forces the turn a taker holds a release for: the taker yields when a read shows it the other record, in either slot order; when it never sees it (its higher sequence replaced it), the forcing device reads `other`; one device is active in every order;
+- two standbys force the same turn and the sources split (the DHT's `cas` refuses one put while the relay takes it; on web, one put times out at one of two relays): both read `other` and stay `standby`, never both active, and a second Take over on one of them starts it;
 - an invalid record with a high `rev` does not block the active device's next put; `behind` ends after three rounds.
 
 End to end:

@@ -9,6 +9,7 @@ import type { EscrowNetwork, EscrowRole, EscrowState } from "@ghostly/core/plsEs
 import type { EscrowView } from "@ghostly/browser/engine/escrowOps";
 import { engine } from "@ghostly/browser/platform/engine";
 import { useAppNavigation } from "../hooks/useAppNavigation";
+import { useBackCloses } from "../hooks/useDismiss";
 import { focusLost } from "../lib/focus";
 import { useEngineValue } from "../lib/engineState";
 import { isolate } from "../lib/ownStatus";
@@ -30,6 +31,7 @@ import {
 import {
   evaluateEscrowCardSecurity,
   formatEscrowSats,
+  pastMainnetOptIn,
   selectActionableProposal,
   type EscrowRoleKeysInput,
   type ExpectedEscrowContractParams,
@@ -196,14 +198,10 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
     | EscrowNetwork
     | undefined;
   const isMainnet = currentNetwork === "bitcoin";
-  const isFundedOrLater =
-    effectiveState === "funded_mempool" ||
-    effectiveState === "funded_confirmed" ||
-    effectiveState === "settling" ||
-    effectiveState === "disputed" ||
-    effectiveState === "settled";
+  // Cancelled too: nobody joins or funds it any more, so the Beta being off has nothing to hold back.
+  const pastOptIn = pastMainnetOptIn(effectiveState);
   const allowMainnetForSecurity = isMainnet
-    ? mainnetBetaEnabled || isFundedOrLater
+    ? mainnetBetaEnabled || pastOptIn
     : mainnetBetaEnabled;
 
   const security = useMemo(() => {
@@ -246,7 +244,7 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
   const mainnetNeedsEnable =
     isMainnet &&
     !mainnetBetaEnabled &&
-    !isFundedOrLater &&
+    !pastOptIn &&
     security.code === "mainnet_disabled";
   const hardSecurityAlert = security.blocked && !mainnetNeedsEnable;
 
@@ -289,6 +287,15 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
       document.removeEventListener("pointerdown", onPointerDown);
     };
   }, [expanded]);
+
+  // Android's back gesture (the browser's Back) closes the open dropdown alone, as every sheet's: the chat stays.
+  useBackCloses(() => {
+    setExpanded(false);
+    // After the dropdown unmounts: a control inside it that held the focus has dropped it to the body by then.
+    requestAnimationFrame(() => {
+      if (focusLost()) toggleBtnRef.current?.focus({ preventScroll: true });
+    });
+  }, expanded && Boolean(featured));
 
   const myRole: EscrowRole | undefined = scopedView?.myRole ?? featured?.myRole;
   const myXonly = myRole && roleKeys
@@ -592,7 +599,7 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
       <div
         dir={dir}
         data-testid="active-escrow-minimized-row"
-        className="w-full min-w-0 shrink-0 border-b border-border bg-panel-header/95 px-3 py-1 max-md:px-2 flex items-center justify-end"
+        className="escrow-bar w-full min-w-0 shrink-0 border-b border-border bg-panel-header/95 px-3 py-1 max-md:px-2 flex items-center justify-end"
       >
         <button
           ref={restorePillRef}
@@ -638,7 +645,7 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
       data-network={effectiveNetwork}
       data-blocked={hardSecurityAlert ? "true" : undefined}
       data-expanded={expanded ? "true" : "false"}
-      className={`relative z-20 w-full min-w-0 shrink-0 border-b ${
+      className={`escrow-bar relative z-20 w-full min-w-0 shrink-0 border-b ${
         hardSecurityAlert
           ? "border-danger/50 bg-danger/10"
           : effectiveState === "settled"
