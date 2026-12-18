@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StoredService } from "@ghostly/browser/shared/types";
 import { settle, type FakeWorld } from "./fakeChrome";
 import { engineControl, resetEngine } from "./fakeEngine";
-import { PEER, bootExtension, engine } from "./extension";
+import { PEER, bootExtension, engine, restartServiceWorker } from "./extension";
 
 // covers: services.stop
 
@@ -80,5 +80,42 @@ describe("site access to a local host taken back, for a profile not running", ()
     expect(await host.requestLocalAccess!("http://127.0.0.1/*", "http://127.0.0.1:3400")).toBe(true);
     expect(await allowed("", "http://127.0.0.1:3400")).toBe(true);
     expect(await allowed(WORK, "http://127.0.0.1:5000"), "Work's person never allowed it again").toBe(false);
+  });
+
+  it("refuses that host's addresses at once, while a share in another tab still holds the lists", async () => {
+    await world.within("page", async () => (await import("../src/localAllowList.ts")).allowLocalOrigin(WORK, "http://127.0.0.1:5000"));
+    // Another tab is adding its app under the lock the lists are written under.
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    const holding = world.within("page", () => navigator.locks.request("ghostly-local-access", () => gate));
+    world.revokeHostAccess("http://127.0.0.1/*");
+    await settle();
+    // The running profile's person allows an app at that host again: Chrome grants it for every profile at once.
+    const host = await world.load("page", async () => (await import("../src/host.ts")).extensionHost);
+    const allowing = host.requestLocalAccess!("http://127.0.0.1/*", "http://127.0.0.1:3400");
+    await settle();
+    expect(await allowed(WORK, "http://127.0.0.1:5000"), "Work's person never allowed it again").toBe(false);
+    const offscreen = { id: world.chrome.runtime.id, url: world.chrome.runtime.getURL("offscreen.html") };
+    expect(await world.sendMessageFrom(offscreen, { target: "background", type: "local-access-allowed", profile: WORK, origin: "http://127.0.0.1:5000" }), "the peer is not let reach it").toBe(false);
+    open();
+    await holding;
+    expect(await allowing).toBe(true);
+    await settle();
+    expect(await listed(WORK)).toEqual([]);
+    expect(await allowed("", "http://127.0.0.1:3400")).toBe(true);
+    expect(await world.sendMessageFrom(offscreen, { target: "background", type: "local-access-allowed", profile: "", origin: "http://127.0.0.1:3400" })).toBe(true);
+  });
+
+  it("finishes a take-back the stopped worker had not, once it starts again", async () => {
+    // The worker marked http://127.0.0.1 taken back and stopped before writing the lists; Chrome grants it again since.
+    await world.chrome.storage.local.set({ [`localAccessAllowed:${WORK}`]: ["http://127.0.0.1:5000", "http://localhost:3400"], localAccessWithdrawn: ["http://127.0.0.1/*"] });
+    expect(await allowed(WORK, "http://127.0.0.1:5000")).toBe(false);
+    await restartServiceWorker(world);
+    await settle();
+    expect(await listed(WORK)).toEqual(["http://localhost:3400"]);
+    expect((await world.chrome.storage.local.get("localAccessWithdrawn")).localAccessWithdrawn).toEqual([]);
+    // Its person allows it again: it is reached.
+    await world.within("page", async () => (await import("../src/localAllowList.ts")).allowLocalOrigin(WORK, "http://127.0.0.1:5000"));
+    expect(await allowed(WORK, "http://127.0.0.1:5000")).toBe(true);
   });
 });

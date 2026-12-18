@@ -410,7 +410,8 @@ describe("a folder kept past the page (File System Access)", () => {
     const listed = webLinkedFiles({ text: () => text, store }).list(REF, "Reader");
     const sheet = await shown("[data-testid=app-files-again]");
     const box = sheet.querySelector<HTMLElement>("[role=dialog]")!;
-    expect(box.className).toMatch(/(^| )max-h-\[\d+dvh\]( |$)/);
+    // No taller than the window, nor than its layer leaves past a phone's notch and home bar.
+    expect(box.className).toMatch(/(^| )max-h-\[min\(\d+dvh,100%\)\]( |$)/);
     expect(box.className).toMatch(/(^| )overflow-y-auto( |$)/);
     // A name with no space breaks anywhere rather than running past the box.
     expect(box.querySelector("h2")!.className).toContain("[overflow-wrap:anywhere]");
