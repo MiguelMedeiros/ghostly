@@ -28,6 +28,8 @@ export interface NostrSocialHost {
   /** Tests: a socket factory and a clock. */
   makeSocket?: (url: string) => WebSocket;
   now?: () => number;
+  /** Tests: the monotonic clock drafts age by (default `performance.now()`). */
+  monotonic?: () => number;
 }
 
 const OWN_KEY = "nostrSocial";
@@ -36,6 +38,7 @@ const HEX64 = /^[a-f0-9]{64}$/;
 const MAX_DRAFTS = 8;
 const PROFILE_SOURCE = "Nostr profile (kind 0, signed by this key, self-described)";
 
+/** `at` is on the monotonic clock: a draft lives only in memory, so a device clock step must not move its age. */
 interface Draft { subject: string; template: EventTemplate; at: number; kind: "note" | "follow" | "unfollow" | "profile" }
 type Follows = NonNullable<NostrContactCache["follows"]>;
 type Notes = NonNullable<NostrContactCache["notes"]>;
@@ -61,6 +64,7 @@ export class NostrSocial {
   constructor(private host: NostrSocialHost) {}
 
   private get now() { return Math.floor((this.host.now?.() ?? Date.now()) / 1000); }
+  private draftClock(): number { return this.host.monotonic?.() ?? performance.now(); }
   private get settings() { return effectiveNostrSettings(this.host.settings()); }
   private readOptions(): RelayReadOptions {
     return { makeSocket: this.host.makeSocket, signal: AbortSignal.timeout(20_000) };
@@ -420,10 +424,11 @@ export class NostrSocial {
       template = profileTemplate(await this.current(request.subject, KIND_PROFILE), request.fields, now);
       summary = "Update your profile"; kind = "profile";
     } else throw new Error("Unknown action");
-    for (const [id, d] of this.drafts) if (Date.now() - d.at > DRAFT_TTL_MS) this.drafts.delete(id);
+    const at = this.draftClock();
+    for (const [id, d] of this.drafts) if (at - d.at > DRAFT_TTL_MS) this.drafts.delete(id);
     while (this.drafts.size >= MAX_DRAFTS) this.drafts.delete(this.drafts.keys().next().value!);
     const draftId = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
-    this.drafts.set(draftId, { subject: request.subject, template, at: Date.now(), kind });
+    this.drafts.set(draftId, { subject: request.subject, template, at, kind });
     const what = kind === "note" ? "This note" : kind === "profile" ? "Your profile" : "Your follow list";
     const notice = `${what} will be public on Nostr: sent to ${relays.join(", ")}, readable by anyone, kept by relays for as long as they like. Deleting later is a request relays may ignore. The relays learn your IP address.`;
     return { draftId, subject: request.subject, template, notice, summary, relays };
@@ -432,7 +437,7 @@ export class NostrSocial {
   /** The draft, signed by the person's signer, checked against exactly what was drafted, then sent. */
   async publish({ draftId, event }: { draftId: string; event: unknown }): Promise<NostrPublishResult> {
     const draft = this.drafts.get(draftId);
-    if (!draft || Date.now() - draft.at > DRAFT_TTL_MS) throw new Error("This draft is too old. Start again.");
+    if (!draft || this.draftClock() - draft.at > DRAFT_TTL_MS) throw new Error("This draft is too old. Start again.");
     this.requirePublication(draft.subject);
     const signed = checkedEvent(event, 16 * 1024, this.host.now?.() ?? Date.now());
     if (!signed) throw new Error("The signer did not return a valid signed event");
