@@ -245,6 +245,8 @@ export async function serve(port: MessagePort, data: unknown, send: ServiceSend,
     stop.abort();
   }, ANSWER_BY_MS);
   let release: (() => void) | null = null;
+  // The wait for the frame to read an event stream on (below).
+  let unreadFor: ReturnType<typeof setTimeout> | undefined;
   try {
     // Its turn on the link, after the app's requests sent before it: none past the room this page keeps for them.
     release = await holdRoom(jar, heldBytes(request), stop.signal);
@@ -291,6 +293,20 @@ export async function serve(port: MessagePort, data: unknown, send: ServiceSend,
       }
       return ahead;
     };
+    // An event stream stays open on the link through quiet spells while this page waits on it (`stream`), and the page
+    // waits on it until the frame is `ANSWER_AHEAD_BYTES` behind: one whose frame read nothing of what went ahead for
+    // `READ_STALL_MS` is let go before that, as past it, or a quiet stream the frame never reads keeps the request's
+    // place for minutes. One timer at a time, from the first chunk the frame has not read: none while it is caught up.
+    const events = request.flow && answer.headers.some(([name, value]) => name.toLowerCase() === "content-type" && /^\s*text\/event-stream\s*(;|$)/i.test(value));
+    const watchRead = (from: number) => {
+      unreadFor = setTimeout(() => {
+        unreadFor = undefined;
+        if (stop.signal.aborted || lost || aheadNow() === 0) return;
+        if (read > from) return watchRead(read);
+        // The link's request goes, which ends the body here: the frame gets the error, and the place goes on.
+        stop.abort();
+      }, READ_STALL_MS);
+    };
     for await (const chunk of body) {
       if (stop.signal.aborted) break;
       const bytes = ownsBuffer(chunk) ? chunk : chunk.slice();
@@ -301,6 +317,7 @@ export async function serve(port: MessagePort, data: unknown, send: ServiceSend,
         unread.push({ end: sent, counted });
       }
       post({ type: "chunk", bytes }, [bytes.buffer]);
+      if (events && unreadFor === undefined) watchRead(read);
       // Not read on from the link until the frame takes what went ahead: left unread there, the engine lets it go.
       while (request.flow && aheadNow() > ANSWER_AHEAD_BYTES && !stop.signal.aborted && !lost) {
         const before = read;
@@ -324,6 +341,7 @@ export async function serve(port: MessagePort, data: unknown, send: ServiceSend,
   } finally {
     release?.();
     clearTimeout(late);
+    clearTimeout(unreadFor);
     view?.removeEventListener("abort", pageGone);
     port.close();
   }
