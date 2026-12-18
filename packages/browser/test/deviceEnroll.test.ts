@@ -597,6 +597,41 @@ describe("refusals", () => {
     await droppedWhileNoted(inviter(), joiner({ profile: C, name: "Firefox" }));
   });
 
+  it("an enrollment that ends while it notes the grant again, for a device whose earlier grant went out, keeps that note: a new device secret is still due", async () => {
+    // A first set with one device, so the next enrollments take the amend path.
+    await (async () => { const a = inviter(), b = joiner({ profile: C, name: "Firefox" }); await toDigits(a, b); await a.confirm(true); await until(() => a.ended && b.ended); })();
+    // The grant goes out to B, which stops holding it before it writes anything: noted, and B keeps its key.
+    pipe = new Pipe();
+    const a1 = inviter(), b1 = joiner({ crash: "joiner:grant-received" });
+    await toDigits(a1, b1); await a1.confirm(true);
+    await until(() => a1.ended, 5_000);
+    expect(pipe.frames.some(({ frame }) => frame.t === ENROLL_GRANT)).toBe(true);
+    const keyB = await keyOf(B);
+    expect((await readDeviceRecord(A))!.unfinishedGrants?.map((grant) => grant.key)).toEqual([keyB]);
+    await restart();
+    // B tries again with the same key, and the link drops while A notes the grant again. Armed only after the digits:
+    // A's record already holds B's key, so an earlier write would drop the link before the note.
+    pipe = new Pipe();
+    const files = new Map<string, string | null>();
+    let dropped = false, armed = false;
+    setDeviceMirror({
+      read: async (profile) => files.get(profile) ?? null,
+      write: async (profile, record) => {
+        files.set(profile, record);
+        if (armed && !dropped && profile === A && record?.includes(keyB)) { dropped = true; pipe.drop(); }
+      },
+    });
+    const a2 = inviter(), b2 = joiner();
+    await toDigits(a2, b2);
+    expect(await keyOf(B)).toBe(keyB);
+    armed = true;
+    expect(await a2.confirm(true)).toMatchObject({ step: "failed", reason: "dropped" });
+    expect(dropped).toBe(true);
+    const record = await readDeviceRecord(A);
+    expect(record?.unfinishedGrants?.map((grant) => grant.key)).toEqual([keyB]);
+    expect(newDeviceSecretDue(record)).toMatchObject({ why: "unfinished-grant", keys: [keyB] });
+  });
+
   /**
    * The cancel landed while the new device stored the grant: it sends no done, so the active device never lists it. Its
    * end stays the cancel's, with Scan a new code, never "Finishing…" for good; the grant it stored goes, and a new code
