@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { CallState } from "../lib/types";
 import { CORNERS, useFloatingBox, type Corner } from "../hooks/useFloatingBox";
@@ -85,6 +85,22 @@ const MINI_KEY = "ghostly_call_mini";
  */
 export const CALL_BUTTON = "border border-field-border bg-surface-hover text-text-primary";
 
+/**
+ * A ref for one of the call's <video>s or its <audio> that takes the stream back from the element as it leaves the page:
+ * the call ends, or the camera is turned off. Left holding the stream, WebKitGTK kept its player for as long as the
+ * page lived, with its GStreamer threads and sockets: two threads and nine sockets more after each video call on Linux.
+ */
+function useMediaRef<T extends HTMLMediaElement>(ref: RefObject<T | null>): (element: T | null) => (() => void) | undefined {
+  return useCallback((element: T | null) => {
+    ref.current = element;
+    if (!element) return undefined;
+    return () => {
+      element.srcObject = null;
+      if (ref.current === element) ref.current = null;
+    };
+  }, [ref]);
+}
+
 /** Corner grips of a floating box; they show when the pointer is over it. */
 function Grips({ handleProps }: { handleProps: (corner: Corner) => Record<string, unknown> }) {
   return (
@@ -131,6 +147,9 @@ export function CallOverlay({
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
   const remoteAudioRef = useRef<HTMLAudioElement>(null);
+  const localVideo = useMediaRef(localVideoRef);
+  const remoteVideo = useMediaRef(remoteVideoRef);
+  const remoteAudio = useMediaRef(remoteAudioRef);
   const [duration, setDuration] = useState(0);
 
   // The call can shrink into a floating window, so the chat underneath stays usable.
@@ -335,12 +354,12 @@ export function CallOverlay({
       <p role="status" className="sr-only" data-testid="call-state-spoken">{callState !== "connected" ? "" : reconnecting ? t("calls.reconnecting") : t("calls.connected")}</p>
 
       {/* Remote audio: the only element that plays the peer's sound */}
-      <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" data-testid="remote-audio" />
+      <audio ref={remoteAudio} autoPlay playsInline className="hidden" data-testid="remote-audio" />
 
       {/* Remote video (always rendered, visibility controlled). Muted: it shows the same stream as the <audio>, and
           with both playing it the peer's voice came out twice. */}
       <video
-        ref={remoteVideoRef}
+        ref={remoteVideo}
         autoPlay
         playsInline
         muted
@@ -433,7 +452,7 @@ export function CallOverlay({
         >
           {!mini && <Grips handleProps={selfView.handleProps} />}
           <video
-            ref={localVideoRef}
+            ref={localVideo}
             autoPlay
             playsInline
             muted
