@@ -606,7 +606,7 @@ export function ProtectedPaymentView({
 
           // The recipient, and the mediator when one is picked, join on accepting the invitation; a new member gets no
           // history (WISP 900), so the request waits for them. A retry invites again only who is neither in nor invited.
-          const invitees = [{ linkId: activeContactSeller.linkId, name: activeContactSeller.name }];
+          const invitees = [{ linkId: activeContactSeller.linkId, name: othersName(activeContactSeller.name, t) }];
           if (activeContactArb?.kind === "contact" && activeContactArb.contactLinkId) {
             invitees.push({ linkId: activeContactArb.contactLinkId, name: activeContactArb.label });
           }

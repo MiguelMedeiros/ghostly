@@ -1,5 +1,5 @@
 // covers: apps.pls-escrow-studio
-import { screen } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { GroupMemberView } from "@ghostly/browser/shared/types";
 import { PlsEscrowStudio } from "../../miniapps/plsEscrowStudio/PlsEscrowStudio";
@@ -73,5 +73,15 @@ describe("Protected Payment from a 1:1 chat with a contact named You", () => {
     expect(plain(screen.getByTestId("pls-protected-arb-pill"))).toContain("Auto arbitrator: “You”");
     await user.click(screen.getByTestId("pls-protected-arb-pill"));
     expect(texts("pls-protected-arb-option")).toContain("“You”");
+  });
+
+  it("quotes them in the notice that waits for them to join the new group", async () => {
+    fakeEngine.on("createGroup", async () => ({ groupId: "grp-new" }));
+    fakeEngine.on("inviteToGroup", async () => undefined);
+    fakeEngine.setState({ settings: { nick: "Ana" } as never, links: [contact("link-you", "You", "y")], groups: [] });
+    const { user } = renderApp(<PlsEscrowStudio chat={{ linkId: "link-you", contactName: "You" }} onClose={vi.fn()} />, { route: "/chat/link-you" });
+    fireEvent.change(screen.getByTestId("pls-protected-description"), { target: { value: "Logo files" } });
+    await user.click(screen.getByTestId("pls-protected-submit"));
+    await waitFor(() => expect(plain(screen.getByTestId("pls-protected-waiting"))).toContain("goes to “You” as soon as"));
   });
 });
