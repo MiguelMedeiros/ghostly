@@ -355,7 +355,7 @@ function noGroupRemovalOnItsWay(ctx: ApiContext, groupId: string, leaving: boole
   if (!pending.length) return;
   const n = pending.length, one = n === 1;
   const [now, then, go] = leaving ? ["leaving the group", "leave it then", "leave"] : ["forgetting the group", "forget it then", "forget it"];
-  throw new CliError("confirm", `${one ? "A message you deleted for everyone has" : `${n} messages you deleted for everyone have`} not been sent to the group yet: ${now} now leaves ${one ? "it" : "them"} on the members' devices. Keep this profile online until a member is reachable (ghostly daemon --detach) and ${then}, or pass --force (force: true over the socket) to ${go} now`, { messages: pending });
+  throw new CliError("confirm", `${one ? "A message you deleted for everyone has" : `${n} messages you deleted for everyone have`} not reached the members yet: ${now} now leaves ${one ? "it" : "them"} on the members' devices. Keep this profile online until a member is reachable (ghostly daemon --detach) and ${then}, or pass --force (force: true over the socket) to ${go} now`, { messages: pending });
 }
 
 /**

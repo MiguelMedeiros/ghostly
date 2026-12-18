@@ -2227,12 +2227,15 @@ export class Groups {
   }
 
   /**
-   * My removals not said to the group yet, by id, while I am in it: leaving or forgetting the group now drops them, and
-   * the members keep the message. Out of it, nothing of mine goes to it any more, and nothing waits on its going.
+   * My removals no member took yet, by id, as `removalsPending` counts them, while I am in the group with others in it:
+   * leaving or forgetting the group now drops them, and the members keep the message. Out of it, or alone in it (as
+   * LeaveGroupDialog says nothing then), nobody is left to take them, and nothing waits on their going.
    */
   removalIdsPending(groupId: string): string[] {
-    const pending = this.removals(groupId).filter(r => r.pending).map(r => r.id);
-    return pending.length && this.view(groupId)?.status === "active" ? pending : [];
+    const pending = this.removals(groupId).filter(r => r.pending || r.reached === false).map(r => r.id);
+    if (!pending.length) return [];
+    const view = this.view(groupId);
+    return view?.status === "active" && view.members.some(m => !m.me) ? pending : [];
   }
 
   async setRemovals(groupId: string, removals: Removal[]): Promise<void> {

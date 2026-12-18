@@ -1121,7 +1121,7 @@ describe("group leave", () => {
       ["engine.call", { method: "leaveGroup", params: { groupId: "g1" }, yes: true }], ["engine.call", { method: "forgetGroup", params: { groupId: "g1" }, yes: true }],
     ] as const) {
       await expect(callApi(ctx, method, params), `${method} ${JSON.stringify(params)}`).rejects.toMatchObject({
-        code: "confirm", message: expect.stringMatching(/^A message you deleted for everyone has not been sent to the group yet: .+ or pass --force \(force: true over the socket\)/), details: { messages: ["g1:me:4"] },
+        code: "confirm", message: expect.stringMatching(/^A message you deleted for everyone has not reached the members yet: .+ or pass --force \(force: true over the socket\)/), details: { messages: ["g1:me:4"] },
       });
     }
     expect(leaveGroup).not.toHaveBeenCalled();
@@ -1137,7 +1137,7 @@ describe("group leave", () => {
     const { ctx, node } = fake();
     Object.assign(node, { leaveGroup: vi.fn(async () => ({})) });
     node.removalsPending.mockReturnValue(["g1:me:4", "g1:me:5"]);
-    await expect(callApi(ctx, "group.leave", { group: "g1", yes: true })).rejects.toMatchObject({ code: "confirm", message: expect.stringMatching(/^2 messages you deleted for everyone have not been sent to the group yet: leaving the group now leaves them on the members' devices/) });
+    await expect(callApi(ctx, "group.leave", { group: "g1", yes: true })).rejects.toMatchObject({ code: "confirm", message: expect.stringMatching(/^2 messages you deleted for everyone have not reached the members yet: leaving the group now leaves them on the members' devices/) });
   });
 });
 
