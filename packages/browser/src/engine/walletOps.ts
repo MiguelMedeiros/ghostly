@@ -693,6 +693,8 @@ export class WalletOps {
       }
       await this.desk.start();
     } finally { this.walletsOpening = false; }
+    // A Wallet page opened while they loaded reached the ones not loaded yet as nothing: they hear of it now.
+    if (this.walletPageOpen) this.walletPage({ open: true, wallet: this.walletPageCard });
     await this.node.refreshWallet();
     // A run that stays off the network (`NodeOptions.offline`: a one-shot that only reads the store) asks the mints
     // nothing: their info, keysets and keys (three requests a read) and the polls went out, and no answer was waited for.

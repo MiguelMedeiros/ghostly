@@ -174,6 +174,29 @@ describe("a profile's default Mainnet wallets, made by themselves", () => {
     expect(vi.mocked(made.createDefaultNow).mock.calls).toEqual([[false]]);
   });
 
+  it("a quiet wallet made while the Wallet page is open is read while it stays open, the one whose card it shows ended", async () => {
+    let release!: (on: boolean) => void;
+    const { node } = peer({ defaultWallets: () => new Promise<boolean>((resolve) => { release = resolve; }) });
+    const ops = node["walletOps"] as unknown as Record<"arkWallets" | "barkWallets", Record<"mainnet", { shown(open: boolean, chosen?: boolean): void }>>;
+    await node.start();
+    await vi.waitFor(() => expect(release).toBeDefined());
+    node.walletPage({ open: true, wallet: "bark:mainnet" });
+    const ark = vi.spyOn(ops.arkWallets.mainnet, "shown"), bark = vi.spyOn(ops.barkWallets.mainnet, "shown");
+    release(true);
+    await vi.waitFor(() => expect(node["settings"].walletSetup).toEqual({ version: WALLET_SETUP_VERSION, left: [] }));
+    expect(ark.mock.calls).toEqual([[true, false]]);
+    expect(bark.mock.calls).toEqual([[true, true]]);
+  });
+
+  it("a Wallet page opened before the wallets started: the quiet ones hear of it once they did", async () => {
+    const { node } = peer();
+    const ops = node["walletOps"] as unknown as Record<"arkWallets" | "barkWallets" | "sparkWallets", Record<"mainnet", { shown(open: boolean, chosen?: boolean): void }>>;
+    node.walletPage({ open: true, wallet: "spark:mainnet" });
+    const shown = (["arkWallets", "barkWallets", "sparkWallets"] as const).map((kind) => vi.spyOn(ops[kind].mainnet, "shown"));
+    await node.start();
+    expect(shown.map((spy) => spy.mock.calls)).toEqual([[[true, false]], [[true, false]], [[true, true]]]);
+  });
+
   it("the record is the engine's: a settings patch cannot write it", async () => {
     const { node } = peer();
     await node.start();
