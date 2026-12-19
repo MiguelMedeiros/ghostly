@@ -189,7 +189,7 @@ export function EvidenceTab({
             type="file"
             multiple
             onChange={(e) => void handleFilesSelected(e)}
-            className="block w-full min-w-0 max-md:min-h-[44px] text-xs text-text-secondary file:me-3 file:min-h-9 max-md:file:min-h-[44px] file:rounded-lg file:border file:border-border file:bg-surface-alt file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-text-primary hover:file:bg-surface-hover file:cursor-pointer"
+            className="block w-full min-w-0 touch:min-h-[44px] text-xs text-text-secondary file:me-3 file:min-h-9 touch:file:min-h-[44px] file:rounded-lg file:border file:border-border file:bg-surface-alt file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-text-primary hover:file:bg-surface-hover file:cursor-pointer"
           />
           {fileError && (
             <Notice tone="error" testId="pls-evidence-file-error">
