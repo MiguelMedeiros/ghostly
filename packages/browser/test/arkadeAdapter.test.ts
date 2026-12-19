@@ -59,10 +59,11 @@ const ark = vi.hoisted(() => {
     /** This wallet's coins as `getVtxos({ withRecoverable: true })` lists them, and the recoveries asked for. */
     coins: [] as Array<{ txid: string; vout: number; value: number; isSwept: boolean; expiresAt?: Date }>,
     recoveries: 0,
+    coinReads: 0,
     created: [] as Array<Record<string, unknown>>,
     identities: [] as Array<{ isMainnet: boolean }>,
     reset() {
-      Object.assign(server, { info: { network: "signet", signerPubkey: "02" + "a".repeat(64) }, balance: 100_000, fee: 3, submits: [], finalizes: [], vtxos: [], tamper: undefined, sendError: undefined, submitFails: false, finalizeFails: 0, recoveryTxid: undefined, coins: [], recoveries: 0, respond: server.defaultRespond, created: [], identities: [], walletState: { settings: { hasPendingTx: false } } });
+      Object.assign(server, { info: { network: "signet", signerPubkey: "02" + "a".repeat(64) }, balance: 100_000, fee: 3, submits: [], finalizes: [], vtxos: [], tamper: undefined, sendError: undefined, submitFails: false, finalizeFails: 0, recoveryTxid: undefined, coins: [], recoveries: 0, coinReads: 0, respond: server.defaultRespond, created: [], identities: [], walletState: { settings: { hasPendingTx: false } } });
       server.pending.clear();
       server.contracts = [{ script: server.own, type: "default", params: { pubKey: "11".repeat(32) } }];
     },
@@ -111,7 +112,11 @@ const ark = vi.hoisted(() => {
     }
     async getContractManager() { return { getContracts: async () => server.contracts }; }
     readonly dustAmount = 330n;
-    async getVtxos() { return server.coins.map((c) => ({ ...c })); }
+    // Each call is one read of the indexer; `withRecoverable: false` leaves out what the SDK counts as recoverable.
+    async getVtxos(filter?: { withRecoverable?: boolean }) {
+      server.coinReads++;
+      return server.coins.filter((c) => filter?.withRecoverable !== false || !sdk.canRecoverOnchain(c, { timestamp: new Date() })).map((c) => ({ ...c }));
+    }
     async getVtxoManager() {
       // As the SDK's: swept coins (and past-expiry ones: it cannot tell) together under the dust limit make no batch.
       const taken = () => server.coins.filter((c) => c.isSwept || (!!c.expiresAt && c.expiresAt <= new Date())).reduce((sum, c) => sum + c.value, 0);
@@ -240,6 +245,27 @@ describe("expired coins", () => {
     server.coins.push({ txid: "d".repeat(64), vout: 0, value: 400, isSwept: true, expiresAt: past });
     expect(await adapter.expired()).toEqual({ recoverable: 731, sweeping: 0, small: 0 });
     await expect(adapter.recover()).resolves.toBe("c".repeat(64));
+  });
+  it("a refresh's expired coins and first expiry come from one read of the coins, a later expiry reads them again", async () => {
+    const adapter = await connect();
+    const past = new Date(Date.now() - 60_000), later = new Date(Date.now() + 60_000), latest = new Date(Date.now() + 120_000);
+    server.coins = [
+      { txid: "a".repeat(64), vout: 0, value: 700, isSwept: false, expiresAt: latest },
+      { txid: "b".repeat(64), vout: 0, value: 300, isSwept: false, expiresAt: past },
+      { txid: "c".repeat(64), vout: 0, value: 50, isSwept: true, expiresAt: past },
+    ];
+    // The wallet's 10 s refresh asks both, one after the other.
+    expect(await adapter.expired()).toEqual({ recoverable: 0, sweeping: 350, small: 0 });
+    expect(await adapter.expiresAt(), "a coin past its expiry or swept is no longer the next to expire").toBe(latest.getTime());
+    expect(server.coinReads, "one indexer read for the two").toBe(1);
+    server.coins.push({ txid: "d".repeat(64), vout: 0, value: 400, isSwept: false, expiresAt: later });
+    expect(await adapter.expiresAt(), "asked alone, it reads the coins now").toBe(later.getTime());
+    expect(server.coinReads).toBe(2);
+    // A recovery's check leaves nothing behind for a later expiry to take.
+    await expect(adapter.recover()).rejects.toThrow("once the Ark server has swept");
+    server.coins = [server.coins[0]];
+    expect(await adapter.expiresAt()).toBe(latest.getTime());
+    expect(server.coinReads).toBe(4);
   });
 });
 

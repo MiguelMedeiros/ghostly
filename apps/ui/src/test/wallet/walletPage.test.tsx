@@ -234,6 +234,62 @@ describe("the first-run wallet setup's Try again and Skip, from the keyboard", (
   });
 });
 
+// covers: wallet.instances.first-run
+describe("the first-run wallet setup's rows while it goes on with other kinds", () => {
+  /*
+   * A default wallet that could not be made gets its row at once, and the setup goes on with the next kinds (Bark last,
+   * which takes up to a minute and a half to give up on a server out of reach). "Creating…" is said only on the row
+   * whose wallet is being made: a row the run has passed keeps "Try … again", disabled until the run ends.
+   */
+  const offers = (): WalletOffer[] => (["cashu", "bark"] as const).flatMap((type) => (["mainnet", "testnet"] as const).map((network) => ({ type, network, available: true })));
+  const failed = (...types: ("cashu" | "bark")[]): WalletSetupView["failed"] =>
+    types.map((type) => ({ type, network: "mainnet", reason: `Could not reach ${type === "cashu" ? "mint.example" : "ark.example"}` }));
+
+  function setup(view: WalletSetupView) {
+    const rendered = renderApp(<Wallet />);
+    const show = (next: WalletSetupView) => act(() => { rendered.engine.update({ wallet: walletView({ offers: offers(), setup: next }) }); });
+    show(view);
+    return { ...rendered, show };
+  }
+
+  it("a failed Cashu row keeps Try Mainnet Cashu again, disabled, while the setup makes Bark", async () => {
+    setup({ running: true, failed: failed("cashu"), making: "bark" });
+    const retry = await screen.findByTestId("wallet-setup-retry-cashu");
+    expect(retry).toHaveTextContent("Try Mainnet Cashu again");
+    expect(retry).not.toHaveTextContent("Creating");
+    expect(retry).toBeDisabled();
+    expect(screen.getByTestId("wallet-setup-skip-cashu")).toBeDisabled();
+  });
+
+  it("says Creating on the row the setup is making again, and on that one alone", async () => {
+    const { show } = setup({ running: true, failed: failed("cashu", "bark"), making: "cashu" });
+    expect(await screen.findByTestId("wallet-setup-retry-cashu")).toHaveTextContent("Creating…");
+    expect(screen.getByTestId("wallet-setup-retry-bark")).not.toHaveTextContent("Creating");
+    // On to Bark: Cashu's row has its words back, Bark's is the one being made.
+    show({ running: true, failed: failed("cashu", "bark"), making: "bark" });
+    await waitFor(() => expect(screen.getByTestId("wallet-setup-retry-cashu")).not.toHaveTextContent("Creating"));
+    expect(screen.getByTestId("wallet-setup-retry-bark")).toHaveTextContent("Creating…");
+    // Between two kinds, nothing is being made.
+    show({ running: true, failed: failed("cashu", "bark") });
+    await waitFor(() => expect(screen.getByTestId("wallet-setup-retry-bark")).not.toHaveTextContent("Creating"));
+    expect(screen.getByTestId("wallet-setup-retry-cashu")).not.toHaveTextContent("Creating");
+  });
+
+  it("a pressed Try again says Creating on its own row while the engine makes it, not on the other rows", async () => {
+    let done: () => void = () => {};
+    const { user, engine, show } = setup({ running: false, failed: failed("cashu", "bark") });
+    engine.on("walletSetupRetry", () => new Promise<void>((resolve) => { done = resolve; }));
+    await user.click(await screen.findByTestId("wallet-setup-retry-cashu"));
+    show({ running: true, failed: failed("cashu", "bark"), making: "cashu" });
+    await waitFor(() => expect(screen.getByTestId("wallet-setup-retry-cashu")).toHaveTextContent("Creating…"));
+    expect(screen.getByTestId("wallet-setup-retry-bark")).toHaveTextContent(/^Try .* again$/);
+    expect(screen.getByTestId("wallet-setup-retry-bark")).toBeDisabled();
+    show({ running: false, failed: failed("cashu", "bark") });
+    await act(async () => done());
+    expect(screen.getByTestId("wallet-setup-retry-cashu")).toHaveTextContent("Try Mainnet Cashu again");
+  });
+});
+
 // covers: wallet.deck
 describe("the Wallets page on an engine state", () => {
   /**
@@ -271,6 +327,17 @@ describe("the Wallets page on an engine state", () => {
     sentAgain({ wallet: walletView(everyWallet({ mints: [mint(REAL_MINT, 2_500)], balance: 2_500 })) });
     expect(await screen.findByTestId("wallet-panel")).toHaveTextContent("2,500");
     expect(commits() - before).toBeGreaterThanOrEqual(1);
+  });
+
+  it("tells the engine it is open and which card it shows, and that it closed: a quiet default wallet is read only meanwhile", async () => {
+    fakeEngine.setState({ wallet: walletView(everyWallet()) });
+    const { unmount } = renderApp(<Routes><Route path="/wallet" element={<Wallet />} /></Routes>, { route: "/wallet" });
+    expect(await screen.findByTestId("wallet-panel")).toBeInTheDocument();
+    await waitFor(() => expect(fakeEngine.callsTo("walletPage")).toContainEqual({ open: true, wallet: expect.stringMatching(/^[a-z]+:(mainnet|testnet)/) }));
+    expect(fakeEngine.callsTo("walletPage")[0]).toEqual({ open: true });
+    unmount();
+    await waitFor(() => expect(fakeEngine.callsTo("walletPage").slice(-1)).toEqual([{ open: false }]));
+    expect(fakeEngine.callsTo("walletPage").filter((c) => !c.open)).toHaveLength(1);
   });
 });
 

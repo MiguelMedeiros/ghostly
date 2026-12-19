@@ -464,6 +464,30 @@ describe("group link", () => {
     expect(enableGroupLink).not.toHaveBeenCalled();
   });
 
+  // A community's admin who turned its link off and ran `group link` to look at it got a new link, and joining was on
+  // again for anyone a member handed it to, without a word. A community's link is on from its creation, so off is the
+  // admin's doing: only --reset (`reset` or `on: true` over the socket) turns it on again.
+  it("leaves a community's link the admin turned off as it is, and says how to make a new one", async () => {
+    const { ctx, node } = fake();
+    const enableGroupLink = vi.fn(async () => ({ link: LINK })), groupLinkTaken = vi.fn(() => 0);
+    Object.assign(node, { enableGroupLink, groupLinkTaken });
+    const off = (profile: "community" | "mesh") => { node.getState = () => ({ links: [], groups: [{ ...group, profile, status: "active", entryLink: undefined }], settings: {}, transport: {} }) as unknown as EngineState; };
+    off("community");
+    await expect(callApi(ctx, "group.link", { group: "Crew" })).rejects.toMatchObject({ code: "refused",
+      message: "The link is off: nobody can join with it, and the link shared before will not work again. ghostly group link g1 --reset makes a new one to share (reset: true over the socket)" });
+    expect(enableGroupLink).not.toHaveBeenCalled();
+    // The command line asks for no more than a look: `on` goes only with --off.
+    expect(COMMANDS["group link"].params!(parseArgs(["Crew"], COMMANDS["group link"].options!), { group: "Crew" })).toEqual({ group: "Crew", reset: false });
+    expect(COMMANDS["group link"].params!(parseArgs(["Crew", "--off"], COMMANDS["group link"].options!), { group: "Crew" })).toEqual({ group: "Crew", on: false, reset: false });
+    // Asked for in so many words, it is on again, as a new link (a reset says whether an edge took it yet).
+    expect(await callApi(ctx, "group.link", { group: "Crew", reset: true })).toEqual({ group: "g1", link: LINK, url: expect.stringMatching(/#\/join\//), sent: false, edges: 0 });
+    expect(await callApi(ctx, "group.link", { group: "Crew", on: true })).toEqual({ group: "g1", link: LINK, url: expect.stringMatching(/#\/join\//) });
+    // A private group starts with no link: there `group link` is how it is turned on.
+    off("mesh");
+    expect(await callApi(ctx, "group.link", { group: "Crew" })).toEqual({ group: "g1", link: LINK, url: expect.stringMatching(/#\/join\//) });
+    expect(enableGroupLink.mock.calls).toEqual([[{ groupId: "g1", reset: true }], [{ groupId: "g1" }], [{ groupId: "g1" }]]);
+  });
+
   // A community's new link (or the link turned off) reaches the members as a commit, through an edge: a one-shot's
   // engine stopped before any took it, exit 0, and every member kept letting people in with the old link.
   describe("a community's link replaced or turned off", () => {
@@ -511,7 +535,7 @@ describe("group link", () => {
   });
 
   it("says in its help that it prints the link, and that anyone who has it can join", () => {
-    expect(COMMANDS["group link"].summary).toBe("Print the group's link (anyone who has it can join); --reset: a new one, the old one stops working; --off");
+    expect(COMMANDS["group link"].summary).toBe("Print the group's link (anyone who has it can join), turning a private group's on; --reset: a new one, the old one stops working (a community's link that is off: on again); --off");
     expect(COMMANDS["group create"].summary).toContain("anyone who has its link can join");
   });
 });
@@ -873,7 +897,7 @@ describe("a group not joined yet, said the same by every command", () => {
     return ctx;
   }
 
-  it("names the way in, or out for leave, keeping each command's code", async () => {
+  it("names the way in, or out for leave, all refused", async () => {
     for (const [held, ref, message, out] of [
       [invited, "Lab group", "You are not in Lab group yet: ghostly group accept 'Lab group' joins it", "You are not in Lab group yet: ghostly group decline 'Lab group' turns it down"],
       [knocking, knocking.id, "You are not in this group yet: you opened its link, and no member's app has let you in", `You are not in this group yet: ghostly group decline ${knocking.id} turns it down`],
@@ -883,13 +907,29 @@ describe("a group not joined yet, said the same by every command", () => {
     ] as const) {
       const ctx = notIn(held);
       const pinMessage = message.replace(`'${ref}'`, `group:${held.id}`).replace(`accept ${ref}`, `accept group:${held.id}`).replace(`decline ${ref}`, `decline group:${held.id}`);
-      await expect(callApi(ctx, "group.send", { group: ref, text: "hi" }), ref).rejects.toMatchObject({ code: "unavailable", message });
+      await expect(callApi(ctx, "group.send", { group: ref, text: "hi" }), ref).rejects.toMatchObject({ code: "refused", message });
       await expect(callApi(ctx, "group.react", { group: ref, message: "m1", emoji: "👍" }), ref).rejects.toMatchObject({ code: "refused", message });
       await expect(callApi(ctx, "chat.pin", { chat: `group:${held.id}`, message: "m1" }), ref).rejects.toMatchObject({ code: "refused", message: pinMessage });
       await expect(callApi(ctx, "group.typing", { group: ref }), ref).rejects.toMatchObject({ code: "refused", message });
       await expect(callApi(ctx, "group.rotate", { group: ref }), ref).rejects.toMatchObject({ code: "refused", message });
-      await expect(callApi(ctx, "group.leave", { group: ref, yes: true }), ref).rejects.toMatchObject({ code: "engine", message: out });
+      // Refused before --yes is asked: nothing would be deleted.
+      for (const yes of [true, false]) await expect(callApi(ctx, "group.leave", { group: ref, yes }), ref).rejects.toMatchObject({ code: "refused", message: out });
     }
+  });
+
+  it("a community knocked at is still left with --yes: its engine forgets the knock", async () => {
+    // Only a private group not in yet is refused before the engine: a community's leave forgets a knock and answers
+    // left. Refused, it pointed at `group decline`, which for a member knocking back in says to leave it instead.
+    const community = { ...knocking, profile: "community" } as unknown as GroupView;
+    const ctx = notIn(community);
+    const node = (ctx as unknown as { runtime: { server: { node: Record<string, unknown> } } }).runtime.server.node;
+    const leaveGroup = vi.fn(async () => ({}));
+    Object.assign(node, { leaveGroup });
+    // It deletes what the knock kept, so --yes is still asked first.
+    await expect(callApi(ctx, "group.leave", { group: community.id }), "no --yes").rejects.toMatchObject({ code: "confirm" });
+    expect(leaveGroup).not.toHaveBeenCalled();
+    await expect(callApi(ctx, "group.leave", { group: community.id, yes: true })).resolves.toEqual({ left: community.id });
+    expect(leaveGroup).toHaveBeenCalledWith({ groupId: community.id });
   });
 
   it("edit and delete --everyone say it too, not that the message is not there", async () => {
@@ -917,13 +957,13 @@ describe("a group not joined yet, said the same by every command", () => {
   it("an admin alone online is told the command that hands the role on", async () => {
     const { ctx, node } = fake();
     Object.assign(node, { leaveGroup: vi.fn(async () => { throw new Error("You are the admin and nobody else in the group is online to take over. Try again when a member is, or make someone the admin first."); }) });
-    await expect(callApi(ctx, "group.leave", { group: "Crew", yes: true })).rejects.toMatchObject({ code: "engine",
+    await expect(callApi(ctx, "group.leave", { group: "Crew", yes: true })).rejects.toMatchObject({ code: "unavailable",
       message: "You are the admin and nobody else in Crew is online to take over: try again when a member is, or make one the admin first (ghostly group admin Crew <member key>)" });
   });
 
   describe("a community nobody is connected to", () => {
     // Found in a bug hunt: a one-shot's `group leave` has no edge yet, so a community's leave was always refused with the
-    // engine's "Try again in a moment", code `engine`, which no retry could pass.
+    // engine's "Try again in a moment", code `engine`, which no retry could pass; it answers `unavailable` now, a state that changes, as a contact not connected is.
     const NOBODY = "Nobody in the group is connected right now to take your leave. Try again in a moment.";
     const community = (isAdmin: boolean, connected: number) => ({ ...group, profile: "community", status: "active", isAdmin, community: { hub: false, hubs: 0, connected },
       members: group.members.map((m) => ({ ...m, role: m.me === isAdmin ? "admin" : "member", online: m.me || connected > 0 })) }) as unknown as GroupView;
@@ -935,15 +975,15 @@ describe("a group not joined yet, said the same by every command", () => {
       return { ctx: { ...ctx, mode } as ApiContext, ...engine };
     }
 
-    it("a leave says it waits for a member online, with the step a one-shot needs", async () => {
+    it("a leave says it waits for a member online, with the step a one-shot needs, as unavailable", async () => {
       for (const isAdmin of [true, false]) {
-        await expect(callApi(held(community(isAdmin, 0), "one-shot", true).ctx, "group.leave", { group: "Crew", yes: true })).rejects.toMatchObject({ code: "engine",
+        await expect(callApi(held(community(isAdmin, 0), "one-shot", true).ctx, "group.leave", { group: "Crew", yes: true })).rejects.toMatchObject({ code: "unavailable",
           message: "Nobody in Crew is connected to take your leave, and a command without a daemon has no connection yet: keep this profile online (ghostly daemon --detach), then ghostly group leave Crew --yes once a member is (ghostly group show Crew says who is)" });
-        await expect(callApi(held(community(isAdmin, 0), "daemon", true).ctx, "group.leave", { group: "Crew", yes: true })).rejects.toMatchObject({ code: "engine",
+        await expect(callApi(held(community(isAdmin, 0), "daemon", true).ctx, "group.leave", { group: "Crew", yes: true })).rejects.toMatchObject({ code: "unavailable",
           message: "Nobody in Crew is connected to take your leave: try again when a member is online (ghostly group show Crew says who is)" });
       }
       // The admin's forget is the same leave first, refused the same way.
-      await expect(callApi(held(community(true, 0), "daemon", true).ctx, "group.forget", { group: "Crew", yes: true })).rejects.toMatchObject({ code: "engine",
+      await expect(callApi(held(community(true, 0), "daemon", true).ctx, "group.forget", { group: "Crew", yes: true })).rejects.toMatchObject({ code: "unavailable",
         message: "Nobody in Crew is connected to take your leave: try again when a member is online (ghostly group show Crew says who is)" });
     });
   });
@@ -953,11 +993,11 @@ describe("a group not joined yet, said the same by every command", () => {
     const link = `https://ghostly.tools/#/join/${encodeGroupEntryLink({ g: id, host: createIdentity().pubKeyZ32 })}`;
     const answer = (error: Error) => ({ getState: () => ({ links: [], groups: [], settings: {}, transport: {} }) as unknown as EngineState, joinGroupByLink: vi.fn(async () => { throw error; }) });
     const ctx = (node: ReturnType<typeof answer>) => ({ runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, mode: "daemon", version: "test" }) as unknown as ApiContext;
-    await expect(callApi(ctx(answer(new Error("You are out of this group and its history is still here. Delete it from this device to join with a link."))), "group.join", { link })).rejects.toMatchObject({ code: "engine",
+    await expect(callApi(ctx(answer(new Error("You are out of this group and its history is still here. Delete it from this device to join with a link."))), "group.join", { link })).rejects.toMatchObject({ code: "refused",
       message: `You are out of this group and its history is still here: ghostly group forget ${id} --yes deletes it from this device, then join with the link` });
     // The engine says this only of an invitation taken back (a live one goes on with the link), which `group accept`
     // refuses: before, the line offered `ghostly group accept` first.
-    await expect(callApi(ctx(answer(new Error("You have an invitation to this group. Answer it first."))), "group.join", { link })).rejects.toMatchObject({ code: "engine",
+    await expect(callApi(ctx(answer(new Error("You have an invitation to this group. Answer it first."))), "group.join", { link })).rejects.toMatchObject({ code: "refused",
       message: `Its invitation to this group was taken back: ghostly group decline ${id} drops it, then join with the link` });
   });
 });

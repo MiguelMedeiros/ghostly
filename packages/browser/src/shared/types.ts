@@ -1199,6 +1199,11 @@ export interface WalletSetupRecord {
 export interface WalletSetupView {
   running: boolean;
   failed: { type: WalletType; network: WalletNetwork; reason: string }[];
+  /**
+   * The kind being made right now, while the setup runs: absent between kinds and once it ends. Held in memory only,
+   * never stored, so a restart in the middle of a run never leaves a kind shown as being made.
+   */
+  making?: WalletType;
 }
 
 export interface WalletView {
@@ -2198,6 +2203,11 @@ export interface LinkView {
   lastReaction?: ReactionNote;
   /** The chat's pin (WISP 400 § Pinned message): `id` "" once unpinned; absent when nothing was ever pinned. */
   pin?: PinView;
+  /**
+   * How many of my messages deleted for everyone have a removal not with the contact yet (`engine/removals.ts`):
+   * deleting the chat now drops it, and the contact keeps the message. Absent for none.
+   */
+  removalsPending?: number;
   id: string;
   myPubKeyZ32: string;
   peerPubKeyZ32: string;

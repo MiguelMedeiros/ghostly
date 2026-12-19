@@ -97,7 +97,8 @@ export function ReactAction({ onOpen, anchorRef, open }: { onOpen: () => void; a
 /**
  * The quick bar: six reactions and "+" for any emoji (the composer's emoji panel). The one I chose is marked, and
  * choosing it again takes it back. `onDetails`: a Details button too (a long press opens the bar on phones, where it
- * used to open the details). On a phone the Copy / Details / Select rows are 48 px tall, as a menu's rows (MenuItem).
+ * used to open the details). The Copy / Details / Select rows are a menu's rows (MenuItem): 48 px tall in a phone's
+ * sheet, 44 in a wide touch screen's popover.
  */
 export function ReactionBar(props: ReactionBarProps) {
   // Closed, it is nothing: every message that takes a reaction has one.
@@ -166,25 +167,25 @@ function OpenReactionBar({ open, onClose, anchorRef, current, onReact, align, on
       </div>
       {onCopy && (
         <button type="button" data-testid="reaction-bar-copy" data-menu-item onClick={() => { onClose(); onCopy(); }}
-          className="mt-1 w-full px-3 py-2 max-md:min-h-12 text-start text-sm text-text-secondary hover:bg-surface-hover cursor-pointer border-t border-border">
+          className="mt-1 w-full px-3 py-2 max-md:min-h-12 md:pointer-coarse:min-h-11 text-start text-sm text-text-secondary hover:bg-surface-hover cursor-pointer border-t border-border">
           {t("common.copy")}
         </button>
       )}
       {onCopy && onCopyOriginal && (
         <button type="button" data-testid="reaction-bar-copy-original" data-menu-item onClick={() => { onClose(); onCopyOriginal(); }}
-          className="w-full px-3 py-2 max-md:min-h-12 text-start text-sm text-text-secondary hover:bg-surface-hover cursor-pointer border-t border-border">
+          className="w-full px-3 py-2 max-md:min-h-12 md:pointer-coarse:min-h-11 text-start text-sm text-text-secondary hover:bg-surface-hover cursor-pointer border-t border-border">
           {t("chat.sentTranslation.copyOriginal")}
         </button>
       )}
       {onDetails && (
         <button type="button" data-testid="reaction-bar-details" data-menu-item onClick={() => { onClose(); onDetails(); }}
-          className={`${onCopy ? "" : "mt-1 "}w-full px-3 py-2 max-md:min-h-12 text-start text-sm text-text-secondary hover:bg-surface-hover cursor-pointer border-t border-border`}>
+          className={`${onCopy ? "" : "mt-1 "}w-full px-3 py-2 max-md:min-h-12 md:pointer-coarse:min-h-11 text-start text-sm text-text-secondary hover:bg-surface-hover cursor-pointer border-t border-border`}>
           {t("chat.message.details")}
         </button>
       )}
       {onSelect && (
         <button type="button" data-testid="reaction-bar-select" data-menu-item onClick={() => { onClose(); onSelect(); }}
-          className="w-full px-3 py-2 max-md:min-h-12 text-start text-sm text-text-secondary hover:bg-surface-hover cursor-pointer border-t border-border">
+          className="w-full px-3 py-2 max-md:min-h-12 md:pointer-coarse:min-h-11 text-start text-sm text-text-secondary hover:bg-surface-hover cursor-pointer border-t border-border">
           {t("chat.forward.select")}
         </button>
       )}

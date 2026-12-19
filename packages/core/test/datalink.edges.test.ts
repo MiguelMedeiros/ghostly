@@ -374,6 +374,18 @@ describe("DataLink refuses signals it must not act on", () => {
     expect(b.dl.state).toBe("open");
   });
 
+  it("answers again within the offerer's attempt however this device's clock is set meanwhile", async () => {
+    const b = link("bbbb", "aaaa", () => {}, { offerStanding: () => true });
+    await b.dl.handleSignal(JSON.stringify(offerFrom()), seen(NOW - 1_000));
+    // Set two minutes ahead, as an NTP step does: by the wall clock the offerer's attempt is over.
+    vi.setSystemTime(Date.now() + 2 * 60_000);
+    vi.advanceTimersByTime(30_000);
+    b.pc().setConnectionState("failed");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(b.dl.state).toBe("connecting");
+    expect(b.pcs).toHaveLength(2);
+  });
+
   it("answers again within the offerer's attempt as this clock counts it, whatever the offer's own time", async () => {
     const b = link("bbbb", "aaaa", () => {}, { offerStanding: () => true });
     // The offerer's clock is ten minutes behind: by its `ts` the attempt would have ended long ago.
@@ -1067,6 +1079,31 @@ describe("DataLink says what each attempt showed about direct connections (direc
     expect(a.dl.state).toBe("idle");
     expect(onDirect).not.toHaveBeenCalled();
     expect(onAnswerReplaced).toHaveBeenCalledOnce();
+  });
+
+  // The spans this link waits on are its own, so a step of the device clock (an NTP step, automatic date and time
+  // turned on) moves none of them: a minute back made every failure for the next minute a refused answer, offered
+  // again at once with nothing said, and an answered offer given up then said nothing either.
+  it("a clock set back while an answer connects changes nothing: a failure half a minute on is the network's, not a refused answer", async () => {
+    const onDirect = vi.fn(), onAnswerReplaced = vi.fn();
+    const a = link("aaaa", "bbbb", gathering(SRFLX), { onDirect, onAnswerReplaced });
+    await a.dl.connect();
+    await a.dl.handleSignal(answerTo(parseRtcSignal(a.lastSignal())!));
+    vi.setSystemTime(Date.now() - 60_000);
+    vi.advanceTimersByTime(30_000);
+    a.pc().setConnectionState("failed");
+    expect(a.dl.state).toBe("idle");
+    expect(onAnswerReplaced).not.toHaveBeenCalled();
+    expect(onDirect.mock.calls).toEqual([["no-path"]]);
+
+    const closed = vi.fn();
+    const b = link("aaaa", "bbbb", gathering(SRFLX), { onDirect: closed });
+    await b.dl.connect();
+    await b.dl.handleSignal(answerTo(parseRtcSignal(b.lastSignal())!));
+    vi.setSystemTime(Date.now() - 60_000);
+    vi.advanceTimersByTime(STALLED_EVIDENCE_MS);
+    b.dl.close();
+    expect(closed.mock.calls).toEqual([["no-path"]]);
   });
 
   // Chromium's pre-answer DTLS race: an answerer answers this side's offer and sends its early `ClientHello`, then

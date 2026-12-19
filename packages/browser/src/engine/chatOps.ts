@@ -1675,6 +1675,8 @@ export class ChatOps {
           if (live && removal) {
             if (removal.e !== seq) return;
             live.stored = { ...live.stored, removals: live.stored.removals!.filter(r => r.id !== messageId) };
+            // The chat's view counts the removals on their way (Delete chat says so): one fewer now.
+            this.node.chatChanged(linkId);
             // Relaxed: a confirmation lost to a power cut only says the removal again, which the contact takes once.
             await this.writeDeletions(linkId, { removals: live.stored.removals }, true);
             return;

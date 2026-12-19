@@ -154,8 +154,8 @@ const answering = (busy: boolean, describedBy?: string) => ({ "aria-disabled": b
 /** An answer button's props. `describedBy`: the id of the group's name, on a chat list row, where the button is not in the row's open button. */
 type AnswerProps = Pick<ReturnType<typeof useInvitationAnswer>, "busy" | "answer"> & { describedBy?: string };
 
-/** A chat list row's answer buttons: small on a desktop; a thumb's height on a phone, where the list is the home screen. */
-const ROW_BUTTON = "px-3 py-1 text-xs max-md:min-h-11 max-md:px-4";
+/** A chat list row's answer buttons: small on a desktop; a thumb's height on any touch screen (a phone, where the list is the home screen, or a tablet). */
+const ROW_BUTTON = "px-3 py-1 text-xs touch:min-h-11 touch:px-4";
 
 /**
  * Accept and Decline, small (a chat list row) or a thumb's height (the invitation's own page). `blocked`: its contact is

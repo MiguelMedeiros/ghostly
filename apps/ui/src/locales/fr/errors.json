@@ -309,6 +309,12 @@
     "contactAwayNext": "Invitez-le quand il sera en ligne.",
     "currentLink": "Ce groupe se rejoint avec son lien actuel",
     "editEmpty": "Une modification ne peut pas être vide",
+    "editEmptyNext": "Supprimez plutôt le message.",
+    "editEveryoneBeforeAdmin": "Une modification ne peut pas mentionner tout le monde dans un message envoyé avant que vous soyez l'admin",
+    "editEveryoneBeforeAdminNext": "Envoyez un nouveau message pour mentionner tout le monde.",
+    "editJoinNotice": "Une modification ne peut pas ressembler à un avis d'arrivée",
+    "editJoinNoticeNext": "Changez ses premiers mots.",
+    "editOldKey": "Ce message ne peut plus être modifié",
     "editOwnOnly": "Seuls vos propres messages peuvent être modifiés",
     "editTooLong": "Trop long pour être modifié dans ce groupe",
     "editTooMany": "Ce message a été modifié trop de fois",
@@ -362,12 +368,15 @@
     "nothingToSend": "Rien à envoyer",
     "offline": "Vous êtes hors ligne",
     "offlineNext": "Passez en ligne dans Services, puis réessayez.",
+    "oldKeyNext": "Il a été envoyé avant que vous soyez retiré du groupe puis réinvité.",
     "outKeptNext": "Supprimez-le de cet appareil, puis rouvrez le lien.",
     "paymentsOff": "Les paiements sont désactivés dans ce groupe",
     "picture": "Cette image ne peut pas être utilisée",
     "pictureNext": "Essayez une autre image.",
     "privateNotCommunity": "Ce lien mène à l'un de vos groupes privés",
     "privateNotCommunityNext": "Ouvrez-le depuis la liste des discussions.",
+    "removeOldKey": "Ce message ne peut plus être supprimé pour tous",
+    "removeOwnOnly": "Seuls vos propres messages peuvent être supprimés pour tous",
     "removed": "Vous ne faites plus partie de ce groupe",
     "shareLinkInstead": "Partagez le lien du groupe avec cette personne : quiconque l'ouvre rejoint le groupe",
     "tooLong": "Le message dépasse 16 Kio"
@@ -1009,7 +1018,8 @@
   "turn": {
     "enterAddress": "Saisissez l'adresse du serveur TURN",
     "needsLogin": "Un serveur TURN a besoin de son identifiant et de son mot de passe",
-    "notAddress": "« {{address}} » n'est pas une adresse TURN ou STUN (turn:host:port)"
+    "notAddress": "« {{address}} » n'est pas une adresse TURN ou STUN (turn:host:port)",
+    "useShorter": "Utilisez une adresse de serveur TURN plus courte"
   },
   "verify": {
     "closed": "La connexion s'est fermée",

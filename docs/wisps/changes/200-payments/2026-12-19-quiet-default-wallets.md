@@ -1,0 +1,1 @@
+Quiet default wallets: an Ark, Bark or Spark wallet the setup made that is still empty and was never opened is read only on demand (once at start at most, while the user looks at the wallet page, when its server's event stream reports coins, or when a payment needs it), until it has held something or the user opened it.

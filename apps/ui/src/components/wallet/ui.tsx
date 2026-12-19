@@ -115,7 +115,7 @@ export function Spinner({ size = 14 }: { size?: number }) {
   );
 }
 
-export const input = "w-full min-w-0 bg-surface-alt text-text-primary px-3 py-2 max-md:min-h-11 rounded-lg border border-field-border text-sm placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent";
+export const input = "w-full min-w-0 bg-surface-alt text-text-primary px-3 py-2 touch:min-h-11 rounded-lg border border-field-border text-sm placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent";
 
 export type Action = "receive" | "send" | "history";
 const ACTION_ICON: Record<Action, ReactNode> = {
@@ -141,7 +141,7 @@ export function Actions({ value, onChange, actions = ["receive", "send"] }: { va
       <div className={`grid gap-2 grid-cols-[repeat(var(--actions),minmax(0,1fr))] ${three ? "@max-[19rem]/actions:grid-cols-1" : ""}`} style={{ "--actions": actions.length } as React.CSSProperties} role="tablist">
         {actions.map((action) => (
           <button key={action} type="button" role="tab" aria-selected={value === action} data-testid={`wallet-${action === "send" ? "send" : action}`} onClick={() => onChange(action)}
-            className={`flex items-center justify-center gap-2 ${stack} min-w-0 px-2 py-2.5 min-h-10 max-md:min-h-11 rounded-xl text-sm font-semibold transition-colors cursor-pointer border ${value === action ? `bg-accent text-on-accent border-accent ${chosenInForcedColors}` : "bg-surface text-text-secondary border-border hover:text-text-primary hover:border-border-bright"}`}>
+            className={`flex items-center justify-center gap-2 ${stack} min-w-0 px-2 py-2.5 min-h-10 touch:min-h-11 rounded-xl text-sm font-semibold transition-colors cursor-pointer border ${value === action ? `bg-accent text-on-accent border-accent ${chosenInForcedColors}` : "bg-surface text-text-secondary border-border hover:text-text-primary hover:border-border-bright"}`}>
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">{ACTION_ICON[action]}</svg>
             <span className="truncate max-w-full">{i18n ? i18n.t(ACTION_KEY[action]) : ACTION_LABEL[action]}</span>
           </button>

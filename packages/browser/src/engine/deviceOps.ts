@@ -2017,8 +2017,9 @@ export class DeviceOps {
     const byItself = (wallet: { type: string; network: string; card?: string }) => wallet.network === "mainnet"
       && ((DEFAULT_WALLETS as readonly string[]).includes(wallet.type) || (wallet.type === "lightning" && wallet.card === CASHU_CARD));
     if ((this.node.walletView.wallets ?? []).some((wallet) => !byItself(wallet))) return "in-use";
-    // A balance not read yet says 0 for what it never read.
-    const unread = (view: { configured: boolean; locked: boolean; read?: true } | undefined) => !!view?.configured && (view.locked || !view.read);
+    // A balance not read yet says 0 for what it never read. A quiet default wallet (empty, never opened, no payment
+    // target given out) is read only when it is needed: it holds nothing.
+    const unread = (view: { configured: boolean; locked: boolean; read?: true; quiet?: true } | undefined) => !!view?.configured && !view.quiet && (view.locked || !view.read);
     return networks.some((network) => !!network && [network.usdt, network.ark, network.bark, network.spark].some(unread)) ? "loading" : null;
   }
 

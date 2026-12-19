@@ -797,6 +797,19 @@ function sameRecord(now: InstalledApp | undefined, was: InstalledApp | undefined
     && now.bytes === was.bytes && now.equivocation?.digest === was.equivocation?.digest;
 }
 
+/**
+ * The record written with the store its updates come from now (`store`: a store's key; none, from anywhere), for a
+ * write that does not set it (the update check: the app pinned, moved or unpinned meanwhile). A newer version waiting
+ * on it was found under the store the record had: pinned or moved since, it was found under another rule and does not
+ * wait (as `versionRecord` keeps one only while the store is unchanged; Update would say the store no longer lists it);
+ * unpinned since, it waits (a valid newer version is one under that rule too, as `removeStore` keeps it). Both callers
+ * call it only when the store changed, so `store === found` is a defensive case: the rule unchanged, it would wait.
+ */
+function storedUnder(app: InstalledApp, store: string | undefined): InstalledApp {
+  const { store: found, pending, ...rest } = app;
+  return { ...rest, ...(store !== undefined && { store }), ...(pending && (store === undefined || store === found) && { pending }) };
+}
+
 /** Whether two records of an app differ in nothing but `checkedAt`. */
 function sameExceptChecked(a: InstalledApp, b: InstalledApp): boolean {
   try { return canonicalJson({ ...a, checkedAt: 0 }) === canonicalJson({ ...b, checkedAt: 0 }); } catch { return false; }
@@ -993,6 +1006,14 @@ export class Apps {
    * commit): by store key, with that URL. The same bytes there again are not checked whole at every refresh.
    */
   private readonly behindReads = new Map<string, { url: string; index: AppStoreIndex; digest: string }>();
+  /**
+   * The index a held store's URL served at its last read when it was refused (a bad signature, dated too far ahead of a
+   * late clock...), by `<store key> <url>`, with its signature file: the same bytes under the same signature are refused
+   * again by their digest, not read whole at every refresh. One refused for its `expires` alone is refused so only while
+   * that is still too far ahead; then it is read whole, never taken from here. At most `REFUSED_READS_KEPT`, the oldest
+   * going first; a store's go when it is removed.
+   */
+  private readonly refusedIndexes = new Map<string, { digest: string; sig: string; read: Extract<AppStoreRead, { ok: false }> }>();
   /** `ghostly-revoke.json` files checked, by the SHA-256 of their bytes and the app read (`<digest> <ref>`): that app's revocations in it, and the bytes the list counts for. */
   private readonly revocationFiles = new Map<string, { revocations: SignedAppRevocation[]; bytes: number }>();
   /**
@@ -1331,7 +1352,8 @@ export class Apps {
    * is kept there at the write.
    * `pinned` is for the update check, the writers that only keep revocations and Install's writes that keep the installed
    * version (its mark of another bundle, its files brought back), which do not set the record's store: one
-   * changed since `was` (pinned, moved or unpinned meanwhile) is the one written. "version": the write brings a version found under the store as it was, so
+   * changed since `was` (pinned, moved or unpinned meanwhile) is the one written, with an update waiting only under the
+   * rule it was found under (`storedUnder`). "version": the write brings a version found under the store as it was, so
    * the record pinned or moved meanwhile is not written at all.
    * "store": Install's new version or pin, whose store its screen judged against `was`: a store changed since is judged again.
    */
@@ -1346,8 +1368,7 @@ export class Apps {
       if (!sameRecord(now, was)) return;
       if (pinned && now && now.store !== was?.store) {
         if (pinned === "store" || (pinned === "version" && now.store !== undefined)) return;
-        const { store: _s, ...rest } = app;
-        app = { ...rest, ...(now.store !== undefined && { store: now.store }) };
+        app = storedUnder(app, now.store);
       }
       const had = new Set((was?.revocations ?? []).map((r) => canonicalJson(r)));
       app = withRevocations(app, (now?.revocations ?? []).filter((r) => !had.has(canonicalJson(r))));
@@ -1740,18 +1761,37 @@ export class Apps {
     ]);
     // The index held, or the one this URL served last time it was behind (`behindReads`): checked whole then.
     const known = held?.index && held.digest !== undefined ? [{ index: held.index, digest: held.digest }, ...(behind ? [behind] : [])] : [];
-    if (known.length) {
-      const digest = toBase64Url(await sha256Paced(indexBytes));
+    // Or the one it served last time it was refused (`refusedIndexes`).
+    const refusedAt = held ? `${heldKey ?? ""} ${url}` : undefined;
+    let digest: string | undefined;
+    if (known.length || refusedAt !== undefined) {
+      digest = toBase64Url(await sha256Paced(indexBytes));
       const same = known.find((k) => k.digest === digest);
       if (same) return { ok: true, store: { index: same.index, digest, expired: same.index.expires < this.nowS() } };
+      const refused = refusedAt !== undefined ? this.refusedIndexes.get(refusedAt) : undefined;
+      if (refused?.digest === digest && refused.sig === toBase64Url(sigBytes)) {
+        const { read } = refused;
+        if (read.reason !== "expires-too-far" || read.signed!.index.expires > this.nowS() + APP_STORE_LIMITS.expiresAheadS) return read;
+      }
     }
     const steps = readAppStoreSteps(indexBytes, sigBytes, this.nowS(), heldKey, this.checkedRevocations);
     const pause = pacer(REVOCATIONS_SLICE_MS);
     for (;;) {
       const step = steps.next();
-      if (step.done) return step.value;
+      if (step.done) {
+        if (refusedAt !== undefined) this.keepRefusedIndex(refusedAt, digest!, sigBytes, step.value);
+        return step.value;
+      }
       await pause();
     }
+  }
+
+  /** `refusedIndexes`: keeps a refused read of `at`, or drops what was kept there when the read was taken. */
+  private keepRefusedIndex(at: string, digest: string, sigBytes: Uint8Array, read: AppStoreRead): void {
+    this.refusedIndexes.delete(at);
+    if (read.ok) return;
+    this.refusedIndexes.set(at, { digest, sig: toBase64Url(sigBytes), read });
+    if (this.refusedIndexes.size > REFUSED_READS_KEPT) this.refusedIndexes.delete(this.refusedIndexes.keys().next().value!);
   }
 
   /**
@@ -2037,6 +2077,7 @@ export class Apps {
     if (!held) return;
     this.behindReads.delete(key);
     for (const missed of this.listingMisses.keys()) if (missed.startsWith(`${key} `)) this.listingMisses.delete(missed);
+    for (const at of this.refusedIndexes.keys()) if (at.startsWith(`${key} `)) this.refusedIndexes.delete(at);
     // Its index's revocations stay with the apps they stop (an index held from before they were kept at each read).
     await this.keepStoreRevocations(held);
     // What it last took is judged at the write: a newer index a read or Add took meanwhile is the one an add-back may not
@@ -2830,9 +2871,17 @@ export class Apps {
     const carried = stopping(versions, storesRevoking(stores, app.ref));
     const merged = new Map([...stays, ...stopping(versions, revocations ?? []), ...carried].map((r) => [canonicalJson(r), r]));
     // Removed meanwhile: not put back, and the files this check fetched go too. Pinned, moved or unpinned meanwhile: the
-    // record keeps the store it has at the write.
+    // record keeps the store it has at the write, and an update this check found under the store it looked at waits
+    // only under that rule (`storedUnder`): its files go once the record without it is written.
     const current = await this.app(app.ref);
-    if (current?.store !== stored.store) { const { store: _s, ...rest } = app; app = { ...rest, ...(current?.store !== undefined && { store: current.store }) }; }
+    if (current?.store !== stored.store) {
+      const found = app.pending;
+      app = storedUnder(app, current?.store);
+      if (found && !app.pending) {
+        dropped.push(found);
+        if (outcome === "ask") outcome = "none";
+      }
+    }
     // None of its publisher's files answered (no network on the device, the host's own trouble), or a store did not:
     // not marked checked, so the check at start does not take it as fresh and the scheduled one tries again soon. One
     // not there is an answer; a file at a commit is none (it cannot hold anything new). An update held because one of
@@ -2845,7 +2894,11 @@ export class Apps {
     // the check at start.
     const idle = sameExceptChecked(app, stored) && (unreached || this.checkedWithin(stored.checkedAt, APP_CHECK_TIMINGS.freshMs / 2));
     const put = idle ? sameRecord(current, stored) : await this.putAppIfUnchanged(app, stored, "kept");
-    for (const files of [...dropped, ...(!put && wrote ? [wrote] : [])]) await this.removeUnusedBundle(app.ref, files.bytes, files.digest);
+    // The files this check fetched go unless the record written holds them (installed or waiting): a write of their version
+    // refused (the app pinned meanwhile) leaves them unnamed even when the record is written.
+    const named = put && wrote && (app.digest === wrote.digest || app.pending?.digest === wrote.digest);
+    const unused = new Map([...dropped, ...(wrote && !named ? [wrote] : [])].map((files) => [files.digest, files]));
+    for (const files of unused.values()) await this.removeUnusedBundle(app.ref, files.bytes, files.digest);
     if (!put) return null;
     return { app, outcome, ...(unreached && { unreached: true as const }) };
   }
