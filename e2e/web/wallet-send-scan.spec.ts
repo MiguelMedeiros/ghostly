@@ -94,21 +94,26 @@ test.describe("Send scans a QR", () => {
     await expect(page.getByTestId("wallet-send-scan-stop")).toBeVisible();
     await expect.poll(() => preview.evaluate((video: HTMLVideoElement) => video.videoWidth > 0 && !video.paused)).toBe(true);
     await expect(page.getByTestId("wallet-pay-input")).not.toBeFocused();
+    // The preview lets go of its stream once the camera stops, so the stream is kept before, to see its tracks ended after.
+    const held = (video: HTMLVideoElement) => { (window as unknown as { camera: MediaStream }).camera = video.srcObject as MediaStream; };
+    const released = (video: HTMLVideoElement) => video.srcObject === null && (window as unknown as { camera: MediaStream }).camera.getTracks().every((track) => track.readyState === "ended");
 
     await page.evaluate(() => navigator.clipboard.writeText("shop@example.com"));
+    await preview.evaluate(held);
     await page.getByTestId("wallet-send-paste").click();
     await expect(page.getByTestId("wallet-pay-input")).toHaveValue("shop@example.com");
     await expect(page.getByTestId("wallet-send-camera")).toBeVisible();
     await expect(preview).toBeHidden();
-    expect(await preview.evaluate((video: HTMLVideoElement) => (video.srcObject as MediaStream | null)?.getTracks().every((track) => track.readyState === "ended") ?? true), "the camera is off").toBe(true);
+    expect(await preview.evaluate(released), "the camera is off, and the preview let go of it").toBe(true);
 
     // Started again, then the person taps the field to type: the camera goes, and does not stay above the keyboard.
     await page.getByTestId("wallet-send-camera").click();
     await expect.poll(() => preview.evaluate((video: HTMLVideoElement) => video.videoWidth > 0 && !video.paused)).toBe(true);
+    await preview.evaluate(held);
     await page.getByTestId("wallet-pay-input").click();
     await expect(page.getByTestId("wallet-send-camera")).toBeVisible();
     await expect(preview).toBeHidden();
-    expect(await preview.evaluate((video: HTMLVideoElement) => (video.srcObject as MediaStream | null)?.getTracks().every((track) => track.readyState === "ended") ?? true), "the camera is off").toBe(true);
+    expect(await preview.evaluate(released), "the camera is off, and the preview let go of it").toBe(true);
   });
 
   test("on a phone, Scan, Paste and Choose image read whole in every language", { tag: ["@feature:wallet.cashu.send-scan", "@feature:app.i18n"] }, async ({ peer }) => {
