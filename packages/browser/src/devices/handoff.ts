@@ -291,6 +291,15 @@ function mergedAttempts(record: DeviceRecord, carried: unknown, now: number): De
   return { handoffAttempts: given };
 }
 
+/**
+ * How far the giver's clock ran ahead of this device's when its release came (`c`, its clock at the send): the
+ * deadlines its clock stamped in the profile (a queued text's 7 days) are read by it once the profile runs here
+ * (`releaseClockAhead`). A release with no clock (an older giver) leaves none, and one kept from an earlier release goes.
+ */
+function releaseClock(carried: unknown, now: number): DevicePatch {
+  return { releaseClockAhead: Number.isSafeInteger(carried) && (carried as number) >= 0 ? (carried as number) - now : undefined };
+}
+
 /** One session of a handoff with the other device: its own X25519 key, the other's hello, and the stream key. */
 class Session {
   readonly ephemeral = handoffEphemeral();
@@ -864,7 +873,7 @@ export class HandoffGiver {
     // Released already: the same release again, to the taker it names (WISP 06 § States and events).
     if (this.phase === "released" || (record.state === "standby" && record.handoff?.release)) {
       const release = record.handoff?.release;
-      if (release && release.to === from && request.id === record.handoff?.id) this.out({ ...handoffReleaseFrame(release), ...(record.handoffAttempts ? { a: record.handoffAttempts } : {}) }, from);
+      if (release && release.to === from && request.id === record.handoff?.id) this.out({ ...handoffReleaseFrame(release), ...(record.handoffAttempts ? { a: record.handoffAttempts } : {}), c: this.now() }, from);
       return;
     }
     const busy = (why: HandoffBusyReason, retry = 30) => this.out(handoffBusyFrame(why, retry), from);
@@ -1147,7 +1156,8 @@ export class HandoffGiver {
     this.bundleMade = null;
     this.phase = "released";
     // The wrong passwords counted here go with the profile: a device does not get fresh tries on each new active one.
-    this.out({ ...handoffReleaseFrame(release), ...(record.handoffAttempts ? { a: record.handoffAttempts } : {}) });
+    // This device's clock goes with it (`c`), at each send: the taker reads the deadlines this clock stamped by it.
+    this.out({ ...handoffReleaseFrame(release), ...(record.handoffAttempts ? { a: record.handoffAttempts } : {}), c: this.now() });
     this.changed();
     // On standby durably: no Breez SDK runs here (the gate), and none of the wallets that moved opens here again.
     await this.dropBreez();
@@ -1930,7 +1940,9 @@ export class HandoffTaker {
     if (this.timer) clearTimeout(this.timer);
     const record = await this.ports.records.read();
     if (!record || !takes(record.state)) return;
-    const taking = await this.ports.records.move("taking", { handoff: { ...record.handoff!, step: "install", release, at: this.now() }, ...mergedAttempts(record, frame.a, this.now()) });
+    const taking = await this.ports.records.move("taking", {
+      handoff: { ...record.handoff!, step: "install", release, at: this.now() }, ...mergedAttempts(record, frame.a, this.now()), ...releaseClock(frame.c, this.now()),
+    });
     this.phase = "installing";
     this.changed();
     await this.install(taking);

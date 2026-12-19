@@ -218,6 +218,8 @@ export class Outbox {
   private readonly boot?: () => number;
   /** The wall, monotonic and boot clocks when this outbox began: `clock` counts on from there. */
   private readonly origin: { wall: number; monotonic: number; boot?: number };
+  /** How far the clock of the device the profile moved from ran ahead of this one's, in the first run after the move (`moved`). */
+  private readonly clockAhead?: number;
   constructor(private store: OutboxStore,
     private send: (message: StoredMessage) => Promise<string | null | NotSent>,
     private timeoutMs: number | ((message: StoredMessage) => number) = 20_000,
@@ -226,6 +228,8 @@ export class Outbox {
       resender?: Resender; policy?: Partial<ResendPolicy>; now?: () => number; monotonic?: () => number;
       /** Default `bootClock()`; null: none. */
       boot?: (() => number) | null;
+      /** The first run after a move: how far the old device's clock ran ahead of this one's (ms). */
+      clockAhead?: number;
     } = {}) {
     this.resender = options.resender ?? { ready: () => true };
     this.policy = { ...RESEND_POLICY, ...options.policy };
@@ -233,6 +237,16 @@ export class Outbox {
     this.monotonic = options.monotonic ?? (() => performance.now());
     this.boot = options.boot === undefined ? bootClock() : options.boot ?? undefined;
     this.origin = { wall: this.now(), monotonic: this.monotonic(), boot: this.boot?.() };
+    if (options.clockAhead) this.clockAhead = options.clockAhead;
+  }
+
+  /**
+   * A deadline the old device's clock stamped, as this clock reads it: in the first run after a move to a device whose
+   * clock ran ahead, the gap between the two clocks was taken for time that passed, and 8 days ahead failed every text
+   * still waiting to go at once. Never more than a window from now, as `pastDeadline` holds one.
+   */
+  private moved(stamped: number): number {
+    return this.clockAhead ? Math.min(stamped - this.clockAhead, this.now() + this.policy.windowMs) : stamped;
   }
 
   /**
@@ -278,13 +292,20 @@ export class Outbox {
   async recover(messages?: StoredMessage[]): Promise<void> {
     // A row stored by someone else while this read was on its way may not be in it.
     const at = this.writes ? undefined : this.stamp;
-    for (const message of messages ?? await this.store.read()) {
+    for (let message of messages ?? await this.store.read()) {
       // Held items have their own durable queue and are picked up by the store-and-forward engine.
       if (message.via === "hold" || message.sender !== "me") continue;
+      // The first run after a move: a deadline the old device's clock stamped is stored as this clock reads it, once,
+      // so a later start reads it the same way.
+      const stamped = message.resendUntil, delivery = message.delivery;
+      if (stamped !== undefined && (delivery === "queued" || delivery === "waiting") && this.moved(stamped) !== stamped) {
+        message = { ...message, resendUntil: this.moved(stamped) };
+        await this.store.update(message.id, delivery, message.deliveryError, { resendUntil: message.resendUntil });
+      }
       if (message.delivery === "queued") { await this.queue(message, message.deliveryError ?? "Not confirmed yet."); continue; }
       if (message.delivery === "waiting") { this.schedule(message.id); continue; }
       if (message.delivery !== "sending" && message.delivery !== "sent") continue;
-      const until = this.pendingUntil?.(message);
+      const pending = this.pendingUntil?.(message), until = pending && this.moved(pending);
       if (until && until > this.now()) {
         // A row already sent as it would be (a start finds them so while the contact is away) is not written again, as
         // `queue` leaves a queued one: on the engine a write marks the chat's history changed, and the CLI host's start
