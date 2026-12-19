@@ -11,6 +11,7 @@ import {
 } from "../src/devices/enroll";
 import { viewOf } from "../src/devices/gate";
 import { deviceSetView } from "../src/devices/links";
+import { newDeviceSecretDue } from "../src/devices/rotate";
 import { openTurnKeeper } from "../src/devices/setup";
 import { DEVICE_KEYS_DB, closeDeviceKeysDb, loadDeviceSigningKey } from "../src/devices/signingKey";
 import { firstRecord, type DeviceRecord } from "../src/devices/state";
@@ -560,6 +561,75 @@ describe("refusals", () => {
     await (async () => { const a = inviter(), b = joiner(); await toDigits(a, b); await a.confirm(true); await until(() => a.ended && b.ended); })();
     pipe = new Pipe();
     await droppedAtAnswer(inviter(), joiner({ profile: C, name: "Firefox" }));
+  });
+
+  /**
+   * The other device goes away while the grant is noted (the write a Desktop's file sees first): no grant went out, so
+   * the note goes too. Left there, it lists a device that got nothing as "Not finished" and moves the set to a new
+   * device secret for nothing.
+   */
+  async function droppedWhileNoted(a: EnrollInviter, b: EnrollJoiner): Promise<void> {
+    const files = new Map<string, string | null>();
+    let dropped = false;
+    setDeviceMirror({
+      read: async (profile) => files.get(profile) ?? null,
+      write: async (profile, record) => {
+        files.set(profile, record);
+        if (!dropped && profile === A && record?.includes('"unfinishedGrants":[{')) { dropped = true; pipe.drop(); }
+      },
+    });
+    await toDigits(a, b);
+    expect(await a.confirm(true)).toMatchObject({ step: "failed", reason: "dropped" });
+    expect(dropped).toBe(true);
+    expect(pipe.frames.some(({ frame }) => frame.t === ENROLL_GRANT)).toBe(false);
+    const record = await readDeviceRecord(A);
+    expect(record?.unfinishedGrants ?? []).toEqual([]);
+    expect(newDeviceSecretDue(record)).toBeNull();
+  }
+
+  it("an enrollment that ends while it notes the grant of the first device set keeps no note: no new device secret is due", async () => {
+    await droppedWhileNoted(inviter(), joiner());
+  });
+
+  it("an enrollment that ends while it notes the grant in a device set keeps no note: no new device secret is due", async () => {
+    await (async () => { const a = inviter(), b = joiner(); await toDigits(a, b); await a.confirm(true); await until(() => a.ended && b.ended); })();
+    pipe = new Pipe();
+    await droppedWhileNoted(inviter(), joiner({ profile: C, name: "Firefox" }));
+  });
+
+  it("an enrollment that ends while it notes the grant again, for a device whose earlier grant went out, keeps that note: a new device secret is still due", async () => {
+    // A first set with one device, so the next enrollments take the amend path.
+    await (async () => { const a = inviter(), b = joiner({ profile: C, name: "Firefox" }); await toDigits(a, b); await a.confirm(true); await until(() => a.ended && b.ended); })();
+    // The grant goes out to B, which stops holding it before it writes anything: noted, and B keeps its key.
+    pipe = new Pipe();
+    const a1 = inviter(), b1 = joiner({ crash: "joiner:grant-received" });
+    await toDigits(a1, b1); await a1.confirm(true);
+    await until(() => a1.ended, 5_000);
+    expect(pipe.frames.some(({ frame }) => frame.t === ENROLL_GRANT)).toBe(true);
+    const keyB = await keyOf(B);
+    expect((await readDeviceRecord(A))!.unfinishedGrants?.map((grant) => grant.key)).toEqual([keyB]);
+    await restart();
+    // B tries again with the same key, and the link drops while A notes the grant again. Armed only after the digits:
+    // A's record already holds B's key, so an earlier write would drop the link before the note.
+    pipe = new Pipe();
+    const files = new Map<string, string | null>();
+    let dropped = false, armed = false;
+    setDeviceMirror({
+      read: async (profile) => files.get(profile) ?? null,
+      write: async (profile, record) => {
+        files.set(profile, record);
+        if (armed && !dropped && profile === A && record?.includes(keyB)) { dropped = true; pipe.drop(); }
+      },
+    });
+    const a2 = inviter(), b2 = joiner();
+    await toDigits(a2, b2);
+    expect(await keyOf(B)).toBe(keyB);
+    armed = true;
+    expect(await a2.confirm(true)).toMatchObject({ step: "failed", reason: "dropped" });
+    expect(dropped).toBe(true);
+    const record = await readDeviceRecord(A);
+    expect(record?.unfinishedGrants?.map((grant) => grant.key)).toEqual([keyB]);
+    expect(newDeviceSecretDue(record)).toMatchObject({ why: "unfinished-grant", keys: [keyB] });
   });
 
   /**

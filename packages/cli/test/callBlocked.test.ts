@@ -39,9 +39,12 @@ function daemon(hold = false) {
   const events: { type: string; fields: Record<string, unknown> }[] = [];
   const waiting: (() => void)[] = [];
   const release = () => { for (const go of waiting.splice(0)) go(); };
+  const reads = {
+    getState: state, chatView: (id: string) => state().links.find((l) => l.id === id), getSettings: () => state().settings,
+  };
   const calls = new CallManager({
     engine: {
-      getState: state, chatView: (id) => state().links.find((l) => l.id === id), getSettings: () => state().settings,
+      ...reads,
       setCallSignal: ({ linkId, signal }) => {
         signals.push({ chat: linkId, signal });
         if (hold) return new Promise<void>((resolve) => waiting.push(resolve));
@@ -50,6 +53,7 @@ function daemon(hold = false) {
     emit: (type, _id, fields) => { events.push({ type, fields }); }, profileDir: dir, stack: async () => "no media in this test",
   });
   const node = {
+    ...reads,
     setContactBlocked: async ({ peerPubKeyZ32, blocked }: { peerPubKeyZ32: string; blocked: boolean }) => {
       for (const link of links) if (link.peerPubKeyZ32 === peerPubKeyZ32) link.blocked = blocked ? true : undefined;
     },
@@ -77,6 +81,15 @@ describe("a contact blocked while its call rings here", () => {
     expect(calls.list()).toMatchObject([{ chat: "chat-bob", state: "ringing" }]);
     // No decline: as if this side were closed.
     expect(signals.filter(({ signal }) => signal && JSON.parse(signal).t === "h")).toEqual([]);
+    await calls.stopAll();
+  });
+
+  it("stops the ring when blocked by `contact block`, too", async () => {
+    const { ctx, calls } = daemon();
+    ring(calls, "chat-ana");
+    ring(calls, "chat-bob");
+    await callApi(ctx, "contact.block", { chat: "ana" });
+    expect(calls.list()).toMatchObject([{ chat: "chat-bob", state: "ringing" }]);
     await calls.stopAll();
   });
 });

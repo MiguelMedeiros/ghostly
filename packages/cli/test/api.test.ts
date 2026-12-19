@@ -43,6 +43,7 @@ function fake(messages: StoredMessage[] = []) {
     setChatTransport: vi.fn(async () => undefined),
     setTyping: vi.fn(),
     setGroupTyping: vi.fn(),
+    removalsPending: vi.fn((_: { linkId: string }): string[] => []),
   };
   const ctx = {
     runtime: { server: { node }, paths: { name: "default" } },
@@ -1096,12 +1097,47 @@ describe("group leave", () => {
     expect(await callApi(ctx, "group.leave", { group: "g1", yes: true })).toEqual({ left: "g1", admin: { key: "abce9999yy", name: "Bo" } });
   });
 
-  it("the command takes --yes and its help says what goes", () => {
+  it("the command takes --yes and --force, and its help says what goes", () => {
     const command = COMMANDS["group leave"]!;
-    expect(command.usage).toBe("group leave <group> --yes");
+    expect(command.usage).toBe("group leave <group> --yes [--force]");
     expect(command.summary).toMatch(/history and files/);
-    expect(command.params!(parseArgs(["g1", "--yes"], command.options ?? {}), { group: "g1" })).toEqual({ group: "g1", yes: true });
-    expect(command.params!(parseArgs(["g1"], command.options ?? {}), { group: "g1" })).toEqual({ group: "g1", yes: false });
+    expect(command.params!(parseArgs(["g1", "--yes"], command.options ?? {}), { group: "g1" })).toEqual({ group: "g1", yes: true, force: false });
+    expect(command.params!(parseArgs(["g1"], command.options ?? {}), { group: "g1" })).toEqual({ group: "g1", yes: false, force: false });
+    expect(command.params!(parseArgs(["g1", "--yes", "--force"], command.options ?? {}), { group: "g1" })).toEqual({ group: "g1", yes: true, force: true });
+    const forget = COMMANDS["group forget"]!;
+    expect(forget.usage).toBe("group forget <group> --yes [--force]");
+    expect(forget.params!(parseArgs(["g1", "--yes", "--force"], forget.options ?? {}), { group: "g1" })).toEqual({ group: "g1", yes: true, force: true });
+  });
+
+  // A delete for everyone not said to the group yet went with the group's record on leave or forget, as it did with a
+  // chat's row before `chat remove` asked for --force: the members kept the message for good.
+  it("leave and forget, and the engine's own calls, are refused while a delete for everyone waits to be said, until --force", async () => {
+    const { ctx, node } = fake();
+    const leaveGroup = vi.fn(async () => ({})), forgetGroup = vi.fn(async () => undefined);
+    Object.assign(node, { leaveGroup, forgetGroup });
+    node.removalsPending.mockImplementation(({ linkId }) => (linkId === "group:g1" ? ["g1:me:4"] : []));
+    for (const [method, params] of [
+      ["group.leave", { group: "g1", yes: true }], ["group.forget", { group: "g1", yes: true }],
+      ["engine.call", { method: "leaveGroup", params: { groupId: "g1" }, yes: true }], ["engine.call", { method: "forgetGroup", params: { groupId: "g1" }, yes: true }],
+    ] as const) {
+      await expect(callApi(ctx, method, params), `${method} ${JSON.stringify(params)}`).rejects.toMatchObject({
+        code: "confirm", message: expect.stringMatching(/^A message you deleted for everyone has not reached the members yet: .+ or pass --force \(force: true over the socket\)/), details: { messages: ["g1:me:4"] },
+      });
+    }
+    expect(leaveGroup).not.toHaveBeenCalled();
+    expect(forgetGroup).not.toHaveBeenCalled();
+    expect(await callApi(ctx, "group.leave", { group: "g1", yes: true, force: true })).toEqual({ left: "g1" });
+    expect(await callApi(ctx, "group.forget", { group: "g1", yes: true, force: true })).toEqual({ forgotten: "g1" });
+    await callApi(ctx, "engine.call", { method: "forgetGroup", params: { groupId: "g1" }, yes: true, force: true });
+    expect(leaveGroup).toHaveBeenCalledOnce();
+    expect(forgetGroup).toHaveBeenCalledTimes(2);
+  });
+
+  it("several waiting are counted", async () => {
+    const { ctx, node } = fake();
+    Object.assign(node, { leaveGroup: vi.fn(async () => ({})) });
+    node.removalsPending.mockReturnValue(["g1:me:4", "g1:me:5"]);
+    await expect(callApi(ctx, "group.leave", { group: "g1", yes: true })).rejects.toMatchObject({ code: "confirm", message: expect.stringMatching(/^2 messages you deleted for everyone have not reached the members yet: leaving the group now leaves them on the members' devices/) });
   });
 });
 
@@ -1817,6 +1853,25 @@ describe("settings", () => {
     }
   });
 
+  it("ask to leave out the user and password of an Iroh or HyperDHT relay that is right without them, as of a Pkarr relay", async () => {
+    // The engine's "not a relay address" named the address without them: one it then takes.
+    const { ctx, node } = fake();
+    const refusals: [Record<string, unknown>, string][] = [
+      [{ irohRelays: ["https://iroh.example.org", "https://alice:s3cret@iroh.lan"] }, "irohRelays: leave the user and password out of the address: https://iroh.lan"],
+      [{ irohRelays: ["https://alice@iroh.lan/"] }, "irohRelays: leave the user and password out of the address: https://iroh.lan/"],
+      [{ hyperdhtRelay: "wss://alice:s3cret@relay.lan" }, "hyperdhtRelay: leave the user and password out of the address: wss://relay.lan"],
+    ];
+    for (const [patch, said] of refusals) {
+      await expect(callApi(ctx, "settings.set", patch)).rejects.toMatchObject({ code: "bad_request", message: said });
+    }
+    expect(node.updateSettings).not.toHaveBeenCalled();
+    // Wrong without them too: the engine's words name what else is wrong.
+    for (const patch of [{ irohRelays: ["ftp://alice:s3cret@iroh.lan"] }, { irohRelays: ["https://alice:s3cret@iroh.lan/?token=t0k"] }, { hyperdhtRelay: "wss://alice:s3cret@relay.lan/#t0k" }]) {
+      node.updateSettings.mockRejectedValueOnce(new Error("Not a relay address"));
+      await expect(callApi(ctx, "settings.set", patch)).rejects.toMatchObject({ code: "bad_request", message: expect.not.stringContaining("leave the user") });
+    }
+  });
+
   it("name the Pkarr relay it can't use, as the app's Settings does, and ask for one only for an empty list", async () => {
     // The engine says "Enter at least one relay address" for any list it can't use: the one given went unnamed.
     const { ctx, node } = fake();
@@ -1837,6 +1892,13 @@ describe("settings", () => {
     // One with a user and password in it: the engine kept it without them, unsaid (exit 0), so a relay that needs them
     // was asked without them. Refused as the app's Settings refuses it, and named without them.
     await expect(callApi(ctx, "settings.set", { relays: ["https://relay.example.org", "https://alice:s3cret@relay.lan"] })).rejects.toMatchObject({ code: "bad_request", message: "relays: leave the user and password out of the address: https://relay.lan" });
+    expect(node.updateSettings).not.toHaveBeenCalled();
+    // One with a query or a fragment: kept without it, unsaid (exit 0), as the app's Settings no longer does. Named
+    // without it, where a relay's token rides.
+    for (const relay of ["https://relay.lan/?token=s3cret", "https://relay.lan/#s3cret", " https://relay.lan/pkarr?key=s3cret "]) {
+      await expect(callApi(ctx, "settings.set", { relays: ["https://relay.example.org", relay] })).rejects.toMatchObject({ code: "bad_request", message: expect.stringMatching(/^relays: leave the \?query and #fragment out of the address: https:\/\/relay\.lan\/(pkarr)?$/) });
+      await expect(callApi(ctx, "settings.set", { relays: [relay] })).rejects.not.toMatchObject({ message: expect.stringContaining("s3cret") });
+    }
     expect(node.updateSettings).not.toHaveBeenCalled();
     await callApi(ctx, "settings.set", { relays: ["https://relay.example.org", " "] });
     expect(node.updateSettings).toHaveBeenLastCalledWith({ settings: { relays: ["https://relay.example.org", " "] } });

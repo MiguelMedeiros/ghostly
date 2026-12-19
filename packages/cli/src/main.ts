@@ -328,11 +328,15 @@ const NO_HISTORY_WRITES: ReadonlySet<string> = new Set([
  * unstarted, looks the id up, and starts them only when it names something (api.ts `startOnceFound`). Each started every
  * saved chat first, then said not_found for a typo: with 20 chats, 20 relay requests and 0.4-0.7 s more. So do the
  * escrow actions that name an escrow (its contract is found in the store's escrow blocks, an unstarted chat's too): an
- * unknown id took 1.5 s and 31 relay requests with 500 chats, 0.4 s and 27 with 10.
+ * unknown id took 1.5 s and 31 relay requests with 500 chats, 0.4 s and 27 with 10. So do the group commands that talk
+ * over a 1:1 chat as well as the group (not `oneGroupOnly`): their group, and the member or chat they name, are looked
+ * up first. With 12 invites and 7 groups saved, a group, member or chat that was none, an accept of a group this
+ * profile is in, or an invitation over a chat nobody joined, each asked the relay 34 times (33 keys) to be refused.
  */
 const LOOKED_UP_FIRST: ReadonlySet<string> = new Set([
   "identity.remove", "service.enable", "service.remove", "payment.reclaim", "call.hangup",
   "escrow.fund", "escrow.release", "escrow.refund", "escrow.dispute", "escrow.arbitrate", "escrow.cancel", "escrow.sweep",
+  "group.accept", "group.decline", "group.invite", "group.remove", "group.admin",
 ]);
 
 /** Whether a one-shot for this call looks the id it names up before any saved chat or group starts (`LOOKED_UP_FIRST`). */
@@ -359,7 +363,7 @@ const READS: ReadonlySet<string> = new Set([
   "status", "profile.get", "settings.get", "events.replay", "companion.status", "chat.list", "chat.get", "chat.history", "chat.details",
   "group.list", "group.get", "group.history", "file.list", "wallet.list", "wallet.history", "payment.list", "identity.list", "identity.providers",
   "identity.contact", "service.list", "service.peer", "call.list", "app.served", "x401.credential.list", "saved.list", "status.get",
-  "escrow.list", "escrow.market.list",
+  "contact.blocked", "escrow.list", "escrow.market.list",
 ]);
 
 /** Whether a one-shot for this call opens the profile offline; test/readOnlyCommands.test.ts names every table command. */
@@ -391,6 +395,8 @@ const LOCAL_WRITES: ReadonlySet<string> = new Set([
   // relay. A one-shot waits for no session, so online it would only show this device to the contacts for a moment; the
   // daemon says it at once, and any process that runs the profile online says it on each chat's next session.
   "status.set", "status.clear",
+  // A block is this profile's settings: each blocked contact is told not to wake the app on its next session.
+  "contact.block", "contact.unblock",
 ]);
 
 /**
@@ -744,7 +750,7 @@ export const SPECIAL: [usage: string, summary: string, options?: Record<string, 
   }],
   ["settings get [--show-secret]", "The profile's settings: each key settings set takes with its value in effect (unset: the default)", { "show-secret": o("boolean", "Show credentials too") }],
   ["settings set <key> <json-value> [--force]", "Change one: relays, irohRelays, hyperdhtRelay, iceServers, publicProfiles, online, shareProfile, sendTyping, autoDownloads, serveFiles, daemonPresence, nick, escrowAutoApproveSats, escrowOwnerChat, escrowMainnetBeta. daemonPresence true: contacts see this profile online while a daemon runs it (off by default). hyperdhtRelay is kept for the apps: this CLI's own HyperDHT does not dial through it. <json-value> - (or none, piped) reads it from stdin: a TURN password stays out of ps; pipe it, a terminal is refused", { force: o("boolean", "Set a nick even if it looks like a seed, a key or ecash") }],
-  ["engine <method> [json-params | -] [--confirm-real] [--show-secret] [--yes] [--force]", "Any call of the app's engine, with its own parameters (engine --list --verbose names them)", { "confirm-real": o("boolean", "Confirm a Mainnet (real money) spend"), "show-secret": o("boolean", "Print a call's secrets"), yes: o("boolean", "Confirm a call that deletes chats or groups"), force: o("boolean", "Send a text that looks like a secret, or remove a chat (or clear the profile) while a delete for everyone has not reached the contact") }],
+  ["engine <method> [json-params | -] [--confirm-real] [--show-secret] [--yes] [--force]", "Any call of the app's engine, with its own parameters (engine --list --verbose names them)", { "confirm-real": o("boolean", "Confirm a Mainnet (real money) spend"), "show-secret": o("boolean", "Print a call's secrets"), yes: o("boolean", "Confirm a call that deletes chats or groups"), force: o("boolean", "Send a text that looks like a secret, or remove a chat (or clear the profile) while a delete for everyone has not reached the contact, or leave or forget a group while one has not reached the members") }],
   // --list names the row, in its usage: no text, so it is no line of the Options.
   ["engine --list [--verbose]", "The engine's calls", { list: o("boolean", ""), verbose: o("boolean", "With what each call takes: { linkId, label }, ? for an optional one") }],
   ["call pipe [<chat|call>]", "A call's audio on stdin/stdout: raw s16le mono PCM at the call's rate (e.g. with sox or ffmpeg)"],
@@ -2323,6 +2329,21 @@ export const APP_WORDS: Readonly<Record<string, string>> = {
   "group pin": "pin <group> <message>",
   "group unpin": "pin <group> --remove",
   "group members": "group show <group>",
+  // `group send` and its kin are under `group`; a chat's are top-level, so `chat send` names them.
+  "chat send": "send <chat> [text...]",
+  "chat edit": "edit <chat> <message>",
+  "chat react": "react <chat> <message> <emoji>",
+  "chat typing": "typing <chat>",
+  "chat pin": "pin <chat> <message>",
+  "chat forward": "forward <chat> <message> --to <chat>",
+  "chat file": "file send <chat> <path>",
+  "chat delete": "chat remove <chat> --yes",
+  "group delete": "group forget <group> --yes",
+  "group file": "file send <group> <path>",
+  "chat unpin": "pin <chat> --remove",
+  "chat reply": "send <chat> --reply <message>",
+  "group forward": "forward <group> <message> --to <chat|group>",
+  "group reply": "group send <group> --reply <message>",
 };
 
 /** The app's search (in a chat and in the chat list), which the CLI does not have: `chat history` and jq do it. */

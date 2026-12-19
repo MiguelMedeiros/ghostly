@@ -273,6 +273,7 @@ describe("sharing the screen from inside a call", () => {
 
     expect(screen.queryByTestId("share-screen-off")).toBeNull();
     await user.keyboard("{Enter}");
+    await user.keyboard(" ");
     expect(onToggleScreenShare).not.toHaveBeenCalled();
     expect(screen.getByTestId("share-screen-off")).toHaveTextContent("Screen sharing is not available on Linux yet");
     expect(screen.getByTestId("share-screen-off")).toHaveAttribute("role", "alert");
@@ -334,6 +335,34 @@ describe("the contact's name on the call screens", () => {
     unmount();
     overlay({ peerName: "Ana!" });
     expect(screen.getByText("Ana!")).toHaveAttribute("dir", "auto");
+  });
+
+  // A long name is cut with "…" in the call window (the ringing card shows it whole): its title shows all of it.
+  it("can be read whole in the call window when it is cut", () => {
+    const name = "عبدالرحمنبنمحمدبنعبداللهالقحطاني";
+    overlay({ peerName: name });
+    expect(screen.getByText(name)).toHaveClass("truncate");
+    expect(screen.getByText(name)).toHaveAttribute("title", name);
+  });
+});
+
+describe("the call screens' words", () => {
+  // The Spanish window and buttons said "Llamada de audio", the chat's lines "Llamada de voz …": one thing, one name.
+  it("in Spanish, call a voice call the same in the window as in the chat's lines", () => {
+    overlay({}, { language: "es" });
+    expect(screen.getByTestId("call-status")).toHaveTextContent(/^Llamada de voz/);
+  });
+
+  // In Arabic "Calling" and "Connecting" were nearly the same words: the two states could not be told apart.
+  it("in Arabic, tell Calling from Connecting", () => {
+    // "جاري" and "جارٍ" are one word spelled two ways: what tells the states apart is what comes after it.
+    const words = () => screen.getByTestId("call-status").textContent!.trim().split(/\s+/).slice(1).join(" ");
+    const { rerender } = overlay({ callState: "offering" }, { language: "ar" });
+    const calling = words();
+    rerender(<CallOverlay callState="connecting" localStream={null} remoteStream={null} isMuted={false} isVideoOff canSendVideo remoteHasVideo={false}
+      callStartedAt={Date.now()} peerName="Ana" onHangUp={vi.fn()} onToggleMute={vi.fn()} onToggleVideo={vi.fn()} />);
+    expect(calling).not.toBe("");
+    expect(words()).not.toBe(calling);
   });
 });
 

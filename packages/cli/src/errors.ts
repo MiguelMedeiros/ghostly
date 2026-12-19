@@ -230,3 +230,26 @@ export function secretFileError(error: unknown, file: string, flag: string, hold
   if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP" || code === "ENAMETOOLONG") return new CliError(local!.code, `${flag} names no file: give the path of the file that holds ${holds}`);
   return local;
 }
+
+/**
+ * A received file this device had no room for, as the engine's record says it: core's `storeFailure` writes "Could not
+ * store the file: QuotaExceededError…" (a write's ENOSPC, or the profile store's own refusal), the name kept on
+ * purpose for the app's matcher (errorText.ts), so the stored text stays as it is and only the CLI says it otherwise.
+ */
+const STORED_NO_ROOM = /^Could not store the file: QuotaExceededError\b/;
+/**
+ * The CLI's no-room words for such a file: nothing here goes on with it. A chat's comes again only when the contact
+ * sends it again (`file request` of it is refused: it ended); a group's when asked for again (`file request`).
+ */
+export const FILE_NO_ROOM = "No room left on the disk for this file: free some space, then ask the contact to send it again";
+export const GROUP_FILE_NO_ROOM = "No room left on the disk for this file: free some space, then ask for it again (file request)";
+
+/**
+ * A failed transfer's error as the CLI says it: a received file the disk had no room for in the CLI's words with
+ * `reason: "no_space"`, as every other full disk (`localFileError`); any other in its own words. Before, `file wait`,
+ * `file list` and `file.failed` showed Node's raw "ENOSPC: no space left on device, write" or the DOM class name.
+ * `group`: the file is a group's, whose way on is `file request`.
+ */
+export function transferFailure(error: string | undefined, group: boolean): { error: string | undefined; reason?: "no_space" } {
+  return error !== undefined && STORED_NO_ROOM.test(error) ? { error: group ? GROUP_FILE_NO_ROOM : FILE_NO_ROOM, reason: "no_space" } : { error };
+}
