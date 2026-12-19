@@ -60,6 +60,8 @@ export class EditQueue {
   private readonly origin: { wall: number; monotonic: number; boot?: number };
   /** Per message: when its pending edit (by `at`) is given up, in this session's time (`givenUp`). */
   private readonly deadlines = new Map<string, { at: number; until: number }>();
+  /** Per message: this session's time and the wall clock when it was last told (`edited`), so `givenUp` counts from there. */
+  private readonly told = new Map<string, { session: number; wall: number }>();
   /** Per message: the edit number last sent, when, and how many times that number went. */
   private sent = new Map<string, { seq: number; at: number; attempts: number; receiptMs: number }>();
   /** When a card that goes again last went (`CARD_RESTORE_GAP_MS`). */
@@ -94,15 +96,19 @@ export class EditQueue {
   }
 
   /**
-   * Past the resend window: a window from when the edit was made, read off this session's clock (the wall clock as the
-   * queue began plus the time that passed) when the row is first seen, then counted on the session's own time. A clock
-   * set forward gave an edit up before it ever went, and one set back kept it pending for the window plus the step.
+   * Past the resend window: a window from when the edit was made, then counted on the session's own time. An edit told
+   * in this session (`edited`) was made when it was told, less its age on the wall clock then (none for a fresh one);
+   * one first seen in storage is read off this session's clock (the wall clock as the queue began plus the time that
+   * passed). A clock set forward gave an edit up before it ever went, and one set back kept it pending for the window
+   * plus the step, or, read off this session's clock, gave up an edit made after the step early.
    */
   private givenUp(message: StoredMessage): boolean {
-    const at = message.edit!.at, now = this.session();
+    const at = message.edit!.at, now = this.session(), window = this.policy.windowMs;
     let held = this.deadlines.get(message.id);
     if (held?.at !== at) {
-      held = { at, until: now + Math.max(0, Math.min(this.policy.windowMs, at + this.policy.windowMs - now)) };
+      const told = this.told.get(message.id);
+      this.told.delete(message.id);
+      held = { at, until: told ? told.session - Math.max(0, Math.min(window, told.wall - at)) + window : now + Math.max(0, Math.min(window, at + window - now)) };
       this.deadlines.set(message.id, held);
     }
     return held.until <= now;
@@ -151,6 +157,8 @@ export class EditQueue {
   /** This row has an edit to send (it was just written so): the next look reads it. */
   edited(id: string): void {
     this.known.set(id, ++this.tick);
+    this.told.set(id, { session: this.session(), wall: this.now() });
+    this.deadlines.delete(id);
   }
 
   /**
@@ -173,7 +181,7 @@ export class EditQueue {
     const rows: StoredMessage[] = [];
     (ids.length ? await read(ids) : []).forEach((m, i) => {
       if (m && waits(m)) { rows.push(m); if (m.wireId) this.wires.set(m.id, m.wireId); }
-      else if ((this.known.get(ids[i]) ?? 0) <= asOf) { this.known.delete(ids[i]); this.wires.delete(ids[i]); this.dhtIds.delete(ids[i]); this.deadlines.delete(ids[i]); }
+      else if ((this.known.get(ids[i]) ?? 0) <= asOf) { this.known.delete(ids[i]); this.wires.delete(ids[i]); this.dhtIds.delete(ids[i]); this.deadlines.delete(ids[i]); this.told.delete(ids[i]); }
     });
     return { rows: rows.sort((a, b) => a.timestamp - b.timestamp) };
   }

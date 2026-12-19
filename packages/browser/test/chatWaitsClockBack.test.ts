@@ -156,6 +156,34 @@ describe("an edit not confirmed within the resend window", () => {
     });
   });
 
+  for (const [name, back] of [["3 days", 3 * DAY], ["a window and a day", WINDOW + DAY]] as const) {
+    it(`made after the clock was set back ${name} in this session, goes, and is given up a window after it was made`, async () => {
+      await scenario(0, async () => {
+        const message = row(), { queue, sent, settled, ready } = edits(message);
+        message.edit = { ...message.edit!, pending: undefined };
+        await queue.flush();
+        vi.setSystemTime(Date.now() - back);
+        await vi.advanceTimersByTimeAsync(HOUR);
+        Object.assign(message, row(Date.now()));
+        queue.edited(message.id);
+        ready.now = true;
+        await queue.flush();
+        expect([sent.length, settled]).toEqual([1, []]);
+        ready.now = false;
+        await vi.advanceTimersByTimeAsync(WINDOW - 60_000);
+        ready.now = true;
+        await queue.flush();
+        expect(settled).toEqual([]);
+        ready.now = false;
+        await vi.advanceTimersByTimeAsync(60_000);
+        ready.now = true;
+        await queue.flush();
+        queue.stop();
+        expect(settled).toEqual(["me_1"]);
+      });
+    });
+  }
+
   it("one made longer ago than the window is given up at once, the clock not stepped", async () => {
     await scenario(0, async () => {
       const { queue, sent, settled, ready } = edits(row(T0 - WINDOW - 1));
