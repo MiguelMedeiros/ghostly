@@ -2196,6 +2196,11 @@ export interface LinkView {
   lastReaction?: ReactionNote;
   /** The chat's pin (WISP 400 § Pinned message): `id` "" once unpinned; absent when nothing was ever pinned. */
   pin?: PinView;
+  /**
+   * How many of my messages deleted for everyone have a removal not with the contact yet (`engine/removals.ts`):
+   * deleting the chat now drops it, and the contact keeps the message. Absent for none.
+   */
+  removalsPending?: number;
   id: string;
   myPubKeyZ32: string;
   peerPubKeyZ32: string;

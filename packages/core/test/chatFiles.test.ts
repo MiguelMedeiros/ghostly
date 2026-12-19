@@ -1316,6 +1316,24 @@ describe("files/3 between two chats", { timeout: 30_000 }, () => {
     expect(w.b.records.get("in:eio-0001")?.error).toBe("Could not store the file: EIO: i/o error, write (not ENOSPC)");
   });
 
+  it("a file whose last bytes the disk had no room for when they were flushed for the check ends as no room, not damaged", async () => {
+    const id = "tail-001";
+    const w = wire();
+    // The app's storage gathers writes up to 256 KiB (`FileAppender`): a smaller file, or a larger one's last part,
+    // first reaches the disk at the flush before the digest check.
+    const disk = new Disk(false);
+    const open = disk.target.bind(disk);
+    disk.target = () => ({ ...open(), flush: async () => { throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" }); } });
+    w.b.disks.set(id, disk);
+    w.attach();
+    send(w, file(id, 100_000));
+    await until(() => state(w.a, "out", id) === "failed");
+    expect(w.b.records.get(`in:${id}`)?.error).toBe("Could not store the file: QuotaExceededError: ENOSPC: no space left on device, write");
+    expect(w.b.sent).toContainEqual({ t: "pf-refuse", id, why: "no-room" });
+    expect(w.a.records.get(`out:${id}`)?.error).toBe("Not enough space on your contact's device");
+    expect(disk.discarded).toBe(true);
+  });
+
   it("at most three files arrive at once from one contact; the others wait their turn", async () => {
     const w = wire();
     w.attach();
