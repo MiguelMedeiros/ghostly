@@ -374,7 +374,7 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
       preview: { escrowId: "esc_gate00003", action: "release", feeSats: 150, outputs: [] },
     }));
     const ctx = {
-      runtime: { server: { node: { getState: () => baseEngineState(), escrowRefund, escrowRelease } } },
+      runtime: { server: { node: { getState: () => baseEngineState(), escrowStatus: async () => ({ network: "mutinynet" }), escrowRefund, escrowRelease } } },
     } as unknown as ApiContext;
     const call = (method: string, params: Record<string, unknown>) =>
       callApi(ctx, method, { escrow: "esc_gate00003", ...params }).catch((err: unknown) => err as CliError);
@@ -448,6 +448,7 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
     });
     const node = {
       getState: () => baseEngineState(), chatView: chatViewOf, groupView: groupViewOf,
+      escrowStatus: async () => ({ network: "mutinynet" }),
       escrowFund: engine("fund"), escrowRelease: engine("release"), escrowRefund: engine("refund"),
       escrowArbitrate: engine("arbitrate"), escrowSweepPayout: engine("sweep"), escrowPropose: engine("propose"),
       escrowMarketPost: engine("post"),
