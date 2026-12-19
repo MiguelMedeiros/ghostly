@@ -95,6 +95,8 @@ A reader that takes edits applies it as the live frame does ([401](401-paired-ch
 
 The author sends an edit on the floor only after its message's receipt, since the reader must have the message to find it. The element costs about 40 bytes of the packet: a text near 256 bytes does not fit with it, and its edit waits for a live session instead, never going without the element. It takes the floor's one text slot like any text, with the same retries and expiry; a confirmation of the same edit on the live session ends them.
 
+An edit on the floor carries no link preview ([401](401-paired-chat.md#link-previews)): a reader takes it as an edit without one, and drops the message's preview. When the edited message has a preview on the author's side, the author marks it due and, once the chat is live with a contact that takes edits, says the same text again as a live edit under the next number, with the preview, as a card that went as its text does ([405](405-status-cards.md)). An edit that goes again so never goes on the floor itself. A message whose preview was removed needs nothing: the floor already dropped it.
+
 A removal ([400](400-chat.md#delete-for-everyone), revision 2026-10-18) never goes on the floor: the pair has no room to say it, and an older reader would show its fallback as the new text. It waits for the live session. A text on the floor whose id a reader holds a tombstone for is receipted and taken as the copy already there.
 
 ## Forwards
