@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, linkSync, lstatSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -159,6 +159,23 @@ describe("listen --cursor", () => {
       stderr.mockRestore();
     }
     expect(failed).toHaveLength(1);
+    expect(lstatSync(cursor).isFIFO()).toBe(true);
+  });
+
+  // Reading a pipe waits for a writer: a start with one where the cursor goes hung there, with no word, --since or not.
+  it.skipIf(process.platform === "win32")("a pipe where the cursor goes is refused at the start too, never read", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ghostly-cursor-")), cursor = join(dir, "bot.cursor");
+    execFileSync("mkfifo", [cursor]);
+    for (const since of [undefined, 0]) {
+      // A writer comes after a while, so a start that reads the pipe takes its number (and fails here) instead of
+      // waiting for ever; one that refuses it leaves the writer waiting, stopped below.
+      const writer = spawn("sh", ["-c", `sleep 1; printf 7 > "$0"`, cursor], { stdio: "ignore" });
+      try {
+        expect(() => startAt(since, cursor, () => {})).toThrow(expect.objectContaining({ code: "bad_request", message: `${cursor} is not a file: name a file` }));
+      } finally {
+        writer.kill("SIGKILL");
+      }
+    }
     expect(lstatSync(cursor).isFIFO()).toBe(true);
   });
 });

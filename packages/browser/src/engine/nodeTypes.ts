@@ -691,9 +691,9 @@ export interface NodeOptions {
   /** Create and connect the Ark, Bark, Spark and USDT wallets at start. Default: on; tests without a network turn it off. */
   automaticWallets?: boolean;
   /**
-   * A new profile gets its default Mainnet wallets by itself (Cashu, USDT, and Bitcoin on-chain where it runs on
-   * Mainnet), in the background, once (see `WalletSetup`). Default: off. The apps turn it on, except under test (the
-   * host decides, before the peer starts); the CLI and the unit tests never do.
+   * Every profile gets the default Mainnet wallets it does not have yet by itself (`DEFAULT_WALLETS`: the ones made in
+   * one click), in the background, each kind once (see `WalletSetup`). Default: off. The apps turn it on, except under
+   * test (the host decides, before the peer starts); the CLI and the unit tests never do.
    */
   defaultWallets?: boolean | (() => boolean | Promise<boolean>);
   /** Where this engine runs, for the wallet providers that only work on some platforms. Default: web. */
