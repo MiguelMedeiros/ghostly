@@ -864,7 +864,7 @@ export function ProtectedPaymentView({
                     setSellerPickerOpen((v) => !v);
                     setArbPickerOpen(false);
                   }}
-                  className="inline-flex items-center justify-center gap-1 max-w-full min-h-[28px] max-md:min-h-[44px] px-1 rounded-md cursor-pointer hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                  className="inline-flex items-center justify-center gap-1 max-w-full min-h-[28px] touch:min-h-[44px] px-1 rounded-md cursor-pointer hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
                 >
                   <span
                     data-testid="pls-protected-seller-name"
@@ -915,7 +915,7 @@ export function ProtectedPaymentView({
                     focusTargetNext.current = "seller";
                     setSellerPickerOpen(false);
                   }}
-                  className={`min-h-[34px] max-md:min-h-[44px] rounded-full border px-3 py-1 text-xs font-semibold cursor-pointer [overflow-wrap:anywhere] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
+                  className={`min-h-[34px] touch:min-h-[44px] rounded-full border px-3 py-1 text-xs font-semibold cursor-pointer [overflow-wrap:anywhere] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
                     chosen
                       ? `border-accent bg-accent/15 text-accent font-bold ${chosenInForcedColors}`
                       : "border-border-bright bg-surface text-text-secondary hover:bg-surface-hover hover:text-text-primary"
@@ -942,7 +942,7 @@ export function ProtectedPaymentView({
                     setArbPickerOpen((v) => !v);
                     setSellerPickerOpen(false);
                   }}
-                  className="inline-flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 max-w-full min-h-[36px] max-md:min-h-[44px] rounded-full border border-border-bright bg-surface-alt px-3.5 py-1.5 text-xs text-text-secondary cursor-pointer hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                  className="inline-flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 max-w-full min-h-[36px] touch:min-h-[44px] rounded-full border border-border-bright bg-surface-alt px-3.5 py-1.5 text-xs text-text-secondary cursor-pointer hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
                 >
                   <span aria-hidden="true">🛡️</span>
                   <span className="font-medium text-text-primary [overflow-wrap:anywhere]">
@@ -999,7 +999,7 @@ export function ProtectedPaymentView({
                         focusTargetNext.current = "arb";
                         setArbPickerOpen(false);
                       }}
-                      className={`min-h-[34px] max-md:min-h-[44px] rounded-full border px-3 py-1 text-xs font-semibold cursor-pointer [overflow-wrap:anywhere] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
+                      className={`min-h-[34px] touch:min-h-[44px] rounded-full border px-3 py-1 text-xs font-semibold cursor-pointer [overflow-wrap:anywhere] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
                         chosen
                           ? `border-accent bg-accent/15 text-accent font-bold ${chosenInForcedColors}`
                           : "border-border-bright bg-surface text-text-secondary hover:bg-surface-hover hover:text-text-primary"
@@ -1074,7 +1074,7 @@ export function ProtectedPaymentView({
                 data-testid={`pls-protected-chip-${preset}`}
                 aria-pressed={active}
                 onClick={() => amountField.change(formatAmount(preset, language))}
-                className={`min-w-0 min-h-[34px] max-md:min-h-[44px] rounded-full border px-2 py-1 text-xs font-semibold cursor-pointer break-words focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
+                className={`min-w-0 min-h-[34px] touch:min-h-[44px] rounded-full border px-2 py-1 text-xs font-semibold cursor-pointer break-words focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
                   active
                     ? `border-accent bg-accent/15 text-accent font-bold ${chosenInForcedColors}`
                     : "border-border-bright bg-surface-alt text-text-secondary hover:bg-surface-hover hover:text-text-primary"
