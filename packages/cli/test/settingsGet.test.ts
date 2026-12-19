@@ -60,7 +60,9 @@ describe("settings get", () => {
     // Each key of the table is set at least once.
     expect([...new Set(values.map(([key]) => key))].sort()).toEqual(Object.keys(SETTABLE).sort());
     for (const [key, value] of values) {
-      const set = ok(await ghostly(["--home", dir, "settings", "set", key, JSON.stringify(value)]));
+      // Raising escrowAutoApproveSats and clearing escrowOwnerChat loosen the escrow owner gate: the owner's --confirm.
+      const confirm = key === "escrowAutoApproveSats" || key === "escrowOwnerChat" ? ["--confirm"] : [];
+      const set = ok(await ghostly(["--home", dir, "settings", "set", key, JSON.stringify(value), ...confirm]));
       expect(set[key], `settings set ${key}`).toEqual(value);
       const shown = ok(await ghostly(["--home", dir, "settings", "get"]));
       expect(shown[key], `settings get after ${key} ${JSON.stringify(value)}`).toEqual(value);
