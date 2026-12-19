@@ -43,6 +43,7 @@ function fake(messages: StoredMessage[] = []) {
     setChatTransport: vi.fn(async () => undefined),
     setTyping: vi.fn(),
     setGroupTyping: vi.fn(),
+    removalsPending: vi.fn((_: { linkId: string }): string[] => []),
   };
   const ctx = {
     runtime: { server: { node }, paths: { name: "default" } },
@@ -1096,12 +1097,47 @@ describe("group leave", () => {
     expect(await callApi(ctx, "group.leave", { group: "g1", yes: true })).toEqual({ left: "g1", admin: { key: "abce9999yy", name: "Bo" } });
   });
 
-  it("the command takes --yes and its help says what goes", () => {
+  it("the command takes --yes and --force, and its help says what goes", () => {
     const command = COMMANDS["group leave"]!;
-    expect(command.usage).toBe("group leave <group> --yes");
+    expect(command.usage).toBe("group leave <group> --yes [--force]");
     expect(command.summary).toMatch(/history and files/);
-    expect(command.params!(parseArgs(["g1", "--yes"], command.options ?? {}), { group: "g1" })).toEqual({ group: "g1", yes: true });
-    expect(command.params!(parseArgs(["g1"], command.options ?? {}), { group: "g1" })).toEqual({ group: "g1", yes: false });
+    expect(command.params!(parseArgs(["g1", "--yes"], command.options ?? {}), { group: "g1" })).toEqual({ group: "g1", yes: true, force: false });
+    expect(command.params!(parseArgs(["g1"], command.options ?? {}), { group: "g1" })).toEqual({ group: "g1", yes: false, force: false });
+    expect(command.params!(parseArgs(["g1", "--yes", "--force"], command.options ?? {}), { group: "g1" })).toEqual({ group: "g1", yes: true, force: true });
+    const forget = COMMANDS["group forget"]!;
+    expect(forget.usage).toBe("group forget <group> --yes [--force]");
+    expect(forget.params!(parseArgs(["g1", "--yes", "--force"], forget.options ?? {}), { group: "g1" })).toEqual({ group: "g1", yes: true, force: true });
+  });
+
+  // A delete for everyone not said to the group yet went with the group's record on leave or forget, as it did with a
+  // chat's row before `chat remove` asked for --force: the members kept the message for good.
+  it("leave and forget, and the engine's own calls, are refused while a delete for everyone waits to be said, until --force", async () => {
+    const { ctx, node } = fake();
+    const leaveGroup = vi.fn(async () => ({})), forgetGroup = vi.fn(async () => undefined);
+    Object.assign(node, { leaveGroup, forgetGroup });
+    node.removalsPending.mockImplementation(({ linkId }) => (linkId === "group:g1" ? ["g1:me:4"] : []));
+    for (const [method, params] of [
+      ["group.leave", { group: "g1", yes: true }], ["group.forget", { group: "g1", yes: true }],
+      ["engine.call", { method: "leaveGroup", params: { groupId: "g1" }, yes: true }], ["engine.call", { method: "forgetGroup", params: { groupId: "g1" }, yes: true }],
+    ] as const) {
+      await expect(callApi(ctx, method, params), `${method} ${JSON.stringify(params)}`).rejects.toMatchObject({
+        code: "confirm", message: expect.stringMatching(/^A message you deleted for everyone has not reached the members yet: .+ or pass --force \(force: true over the socket\)/), details: { messages: ["g1:me:4"] },
+      });
+    }
+    expect(leaveGroup).not.toHaveBeenCalled();
+    expect(forgetGroup).not.toHaveBeenCalled();
+    expect(await callApi(ctx, "group.leave", { group: "g1", yes: true, force: true })).toEqual({ left: "g1" });
+    expect(await callApi(ctx, "group.forget", { group: "g1", yes: true, force: true })).toEqual({ forgotten: "g1" });
+    await callApi(ctx, "engine.call", { method: "forgetGroup", params: { groupId: "g1" }, yes: true, force: true });
+    expect(leaveGroup).toHaveBeenCalledOnce();
+    expect(forgetGroup).toHaveBeenCalledTimes(2);
+  });
+
+  it("several waiting are counted", async () => {
+    const { ctx, node } = fake();
+    Object.assign(node, { leaveGroup: vi.fn(async () => ({})) });
+    node.removalsPending.mockReturnValue(["g1:me:4", "g1:me:5"]);
+    await expect(callApi(ctx, "group.leave", { group: "g1", yes: true })).rejects.toMatchObject({ code: "confirm", message: expect.stringMatching(/^2 messages you deleted for everyone have not reached the members yet: leaving the group now leaves them on the members' devices/) });
   });
 });
 

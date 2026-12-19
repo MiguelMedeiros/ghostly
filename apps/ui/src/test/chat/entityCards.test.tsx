@@ -501,6 +501,39 @@ describe("identity cards", () => {
     await waitFor(() => expect(screen.getByTestId("entity-identity-badge")).toHaveTextContent("Your Ghostly DID"));
   });
 
+  it("draws its pill's words in the bubble's own text colour on my own message, forwarded too, and only there", async () => {
+    // On the sent bubble the pills' accent, amber and grey words read at 2.7-4.2:1 (ui/mutedInk.test.ts); the card on a
+    // contact's message keeps them.
+    const ink = () => screen.getByTestId("entity-identity-badge").getAttribute("class")!.split(" ").filter(c => /^text-(?!\[)/.test(c));
+    const dht = `did:dht:${toZ32(randomBytes(32))}`;
+    const own = bubble(dht, { mine: true });
+    act(() => own.engine.update({ did: { id: dht } as never }));
+    await waitFor(() => expect(screen.getByTestId("entity-identity-badge")).toHaveTextContent("Your Ghostly DID"));
+    expect(ink()).toEqual(["text-text-primary"]);
+    own.unmount();
+    for (const shown of [{ mine: true }, { mine: true, forwarded: 1 }]) {
+      const { unmount } = bubble(DID_KEY, shown);
+      expect(screen.getByTestId("entity-identity-badge")).toHaveTextContent("Not proved in your chats");
+      expect(ink()).toEqual(["text-text-primary"]);
+      unmount();
+    }
+    const theirs = bubble(dht);
+    act(() => theirs.engine.update({ did: { id: dht } as never }));
+    await waitFor(() => expect(screen.getByTestId("entity-identity-badge")).toHaveTextContent("Your Ghostly DID"));
+    expect(ink()).toEqual(["text-accent"]);
+    theirs.unmount();
+    const unproved = bubble(DID_KEY);
+    expect(ink()).toHaveLength(1);
+    expect(ink()).not.toContain("text-text-primary");
+    unproved.unmount();
+    // A contact's proof of it, on my own message (last: the chat it makes stays for the rest of the test).
+    const proved = bubble(DID_KEY, { mine: true });
+    proved.engine.update({ links: [linkView({ peerPubKeyZ32: "peer", identities: { support: true, shared: [], received: [receivedView({ provider: "did", subject: DID_KEY })] } })] });
+    ensureSession({ seedB64: "s", peerPubKeyB64: "peer", encKeyB64: "k" });
+    await waitFor(() => expect(screen.getByTestId("entity-identity")).toHaveAttribute("data-standing", "verified"));
+    expect(ink()).toEqual(["text-text-primary"]);
+  });
+
   it("asks nothing for a Pubky key until the tap, and then only the Pkarr relays", async () => {
     const key = toZ32(randomBytes(32));
     const asked: string[] = [];

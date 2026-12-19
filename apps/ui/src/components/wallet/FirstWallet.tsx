@@ -3,27 +3,29 @@ import type { WalletNetwork, WalletOffer, WalletPlatform, WalletType } from "../
 import { DEFAULT_WALLETS } from "@ghostly/browser/engine/walletSetup";
 import { useI18n } from "../../contexts/I18nContext";
 import { fillNodes } from "../../lib/fillNodes";
+import { listText } from "../../lib/listText";
 import { WalletMark } from "../WalletCards";
 import { Button, Notice } from "./ui";
 import { WALLET_NAME as NAME } from "./names";
 import { problemText, type Problem } from "../../lib/problemText";
 
-/** What the first setup makes: payments over Lightning (Cashu) and a dollar token, each ready in one click. */
-const FIRST: WalletType[] = ["cashu", "usdt"];
 /**
- * On Mainnet, the wallets a new profile gets by itself: these two, and Bitcoin on-chain where a Mainnet on-chain wallet
- * is made in one click here (not yet: until then it is skipped, as the setup skips it). Testnet: these two.
+ * What the first setup makes on the network chosen: the default wallets (`DEFAULT_WALLETS`, what every profile gets by
+ * itself on Mainnet), each ready in one click. A kind New says asks for something there (a form, a key) or cannot be
+ * made there is left to New.
  */
-const firstKinds = (network: WalletNetwork, offers: WalletOffer[] = []): WalletType[] => network === "testnet" ? FIRST
-  : DEFAULT_WALLETS.filter((type) => FIRST.includes(type) || offers.some((o) => o.type === type && o.network === network && o.available && !o.needs));
+const firstKinds = (network: WalletNetwork, offers: WalletOffer[] = []): WalletType[] => DEFAULT_WALLETS.filter((type) => {
+  const offer = offers.find((o) => o.type === type && o.network === network);
+  return !offers.length || (!!offer && offer.available && !offer.needs);
+});
 
 /**
- * A profile with no wallet yet: not a dead end. One choice, the network, and the first wallets are made: Cashu over
- * Lightning and USDT, each checked before its card appears. Any other kind is one click away under New.
+ * A profile with no wallet yet: not a dead end. One choice, the network, and the first wallets are made: the ones
+ * that need no setup, each checked before its card appears. Any other kind is one click away under New.
  */
 export function FirstWallet({ wallet, offers, onNew, onStart, onMade }: {
   wallet: WalletPlatform;
-  /** What New can make: Mainnet's Bitcoin on-chain joins the first wallets where it is made in one click. */
+  /** What New can make: the first wallets are the default ones New makes in one click on that network. */
   offers?: WalletOffer[];
   onNew: () => void;
   /** The setup began: the page keeps this in view until it ends, though the first card may already be there. */
@@ -66,11 +68,11 @@ export function FirstWallet({ wallet, offers, onNew, onStart, onMade }: {
   return (
     <section ref={section} className="space-y-4 rounded-2xl border border-border bg-panel-header p-5" data-testid="wallet-first" aria-labelledby="wallet-first-title">
       <div className="flex items-center gap-2 text-text-muted">
-        {FIRST.map((type) => <span key={type} className={`wallet-card-${type} grid place-items-center w-9 h-9 rounded-lg`} style={{ color: "rgb(var(--card-rgb))", background: "rgba(var(--card-rgb), .14)" }} aria-hidden="true"><WalletMark rail={type} /></span>)}
+        {DEFAULT_WALLETS.map((type) => <span key={type} className={`wallet-card-${type} grid place-items-center w-9 h-9 rounded-lg`} style={{ color: "rgb(var(--card-rgb))", background: "rgba(var(--card-rgb), .14)" }} aria-hidden="true"><WalletMark rail={type} /></span>)}
       </div>
       <div className="space-y-1">
         <h2 id="wallet-first-title" className="text-base font-medium text-text-primary">{t("wallet.first.title")}</h2>
-        <p className="text-sm text-text-secondary">{t("wallet.first.text")}</p>
+        <p className="text-sm text-text-secondary">{t("wallet.first.text", { wallets: listText(DEFAULT_WALLETS.map((type) => NAME[type]), t) })}</p>
       </div>
       <div className="flex flex-wrap gap-2">
         {/* Busy, not disabled, while it works: a disabled button drops the keys' focus to the page, and it stayed there on a failure. */}
