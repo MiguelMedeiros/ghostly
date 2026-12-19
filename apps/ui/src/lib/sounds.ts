@@ -1,3 +1,4 @@
+import { cueAudioSession, cuesQuiet, holdAudioForCalls } from "./audioSession";
 import { followSpeaker } from "./mediaDevices";
 import { loadSettings } from "./settings";
 import { SoundGate, type SoundKind } from "./soundGate";
@@ -169,7 +170,9 @@ function idleLater(): void {
   const ctx = context;
   idleTimer = setTimeout(() => {
     idleTimer = undefined;
-    if (ctx === context && !playing.size && !ringing && release === "suspend" && ctx.state === "running") void ctx.suspend?.().catch(() => {});
+    if (ctx === context && !playing.size && !ringing && release === "suspend" && ctx.state === "running") {
+      void ctx.suspend?.().then(() => { if (ctx.state !== "running") cuesQuiet(); }).catch(() => {});
+    }
   }, SOUNDS_IDLE_MS);
 }
 
@@ -177,6 +180,8 @@ function idleLater(): void {
 async function awake(ctx: AudioContext): Promise<boolean> {
   clearTimeout(idleTimer);
   idleTimer = undefined;
+  // Mixed with what another app plays, not taking the audio from it (lib/audioSession.ts).
+  cueAudioSession();
   if (ctx.state !== "running") await ctx.resume().catch(() => {});
   return ctx.state === "running";
 }
@@ -218,7 +223,7 @@ export function installAudioGestures(): () => void {
         const ctx = context;
         const started = () => { if (ctx.state === "running") { unlocked = true; idleLater(); } };
         if (ctx.state === "running") started();
-        else void ctx.resume().then(started).catch(()=>{});
+        else { cueAudioSession(); void ctx.resume().then(started).catch(()=>{}); }
       }
       // Only what a chat plays first is warmed: every other sound is fetched and decoded the first time it plays, not
       // on a newcomer's first keystroke (all of them were 27 files and several MiB of decoded audio kept for the session).
@@ -230,8 +235,10 @@ export function installAudioGestures(): () => void {
   document.addEventListener("keydown",unlock,true);
   window.addEventListener("settings-updated",mute);
   window.addEventListener("storage",mute);
+  const unholdCalls = holdAudioForCalls();
   return () => {
     listening = false;
+    unholdCalls();
     unfollowSpeaker?.();
     unfollowSpeaker = null;
     document.removeEventListener("pointerdown",unlock,true);
