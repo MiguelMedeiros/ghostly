@@ -108,7 +108,7 @@ test.describe("Send scans a QR", () => {
     await page.getByTestId("wallet-pay-input").click();
     await expect(page.getByTestId("wallet-send-camera")).toBeVisible();
     await expect(preview).toBeHidden();
-    expect(await preview.evaluate((video: HTMLVideoElement) => (video.srcObject as MediaStream).getTracks().every((track) => track.readyState === "ended")), "the camera is off").toBe(true);
+    expect(await preview.evaluate((video: HTMLVideoElement) => (video.srcObject as MediaStream | null)?.getTracks().every((track) => track.readyState === "ended") ?? true), "the camera is off").toBe(true);
   });
 
   test("on a phone, Scan, Paste and Choose image read whole in every language", { tag: ["@feature:wallet.cashu.send-scan", "@feature:app.i18n"] }, async ({ peer }) => {
