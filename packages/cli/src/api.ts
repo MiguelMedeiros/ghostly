@@ -7,8 +7,8 @@ import { groupPayLineId, groupPayNoteId } from "@ghostly/browser/shared/groupPay
 import { DEFAULT_IROH_RELAYS, irohRelayProblem } from "@ghostly/browser/platform/irohWeb";
 import { FORWARD_MESSAGES, FORWARD_TARGETS } from "@ghostly/browser/engine/forwards";
 import { checkGuardedSize, findSecret, guardText, secretWords } from "./secretGuard";
-import { DESTRUCTIVE_CALLS, ENGINE_METHODS, ENGINE_PARAMS, ENGINE_READS, READ_PARAMS, SECRET_RESULTS, engineParamsProblem, engineTakesLine, hideSecretFields } from "./engineMethods";
-import { asCliError, CliError, shownRelay, shownValue } from "./errors";
+import { DESTRUCTIVE_CALLS, ENGINE_METHODS, ENGINE_PARAMS, ENGINE_READS, READ_PARAMS, SECRET_RESULTS, SINGLE_DEVICE_REFUSED, engineParamsProblem, engineTakesLine, hideSecretFields } from "./engineMethods";
+import { asCliError, CliError, shownRelay, shownValue, singleDeviceRefusal } from "./errors";
 import { shellWord } from "./shellWord";
 import {
   bool, chatNow, chatOf, chatOrGroup, contactKeyOf, dhtOnly, findChatOrGroup, findGroup, groupById, groupCalled, groupNameOf, groupOf, groupPrefixed, groupsNotChat, inCall, inviteTaken, keptForJoin, list, messageOf, noMessage, nobodyJoined, node, notInYet, notInYetError, num, oneOf, oneShotWaits, onlyKeys, paymentsOf, settingsOf, sharedGroupIds, shownName, sinceSeq, somebodyJoined, startNamedChats as startChats, state, str, transportOffered, waitForChat, waitForState,
@@ -1499,6 +1499,11 @@ const METHODS: Record<string, Method> = {
     const raw = params.params;
     if (raw !== undefined && (raw === null || typeof raw !== "object" || Array.isArray(raw))) throw new CliError("bad_request", "params must be an object");
     const args = raw as Params | undefined;
+    // A CLI profile is on this one device only (`singleDevice`): a call that would add, remove, move or take over a
+    // device is refused in one wording, before its `--yes` or its parameters are asked for, and no device code can be
+    // used here. The engine said `ready` to that, and refused each of the others in its own words.
+    if (SINGLE_DEVICE_REFUSED.has(method)) throw singleDeviceRefusal();
+    if (method === "deviceEnrollReady") return "single";
     // A call given less than it takes failed with JavaScript's own TypeError, or did nothing and answered null. Said
     // before --yes or --confirm-real is asked: a call that cannot run asked to confirm a deletion first.
     const takes = ENGINE_PARAMS[method] ?? READ_PARAMS[method];
