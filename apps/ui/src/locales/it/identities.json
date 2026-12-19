@@ -914,6 +914,7 @@
     "rejected": "Non verificata dal tuo contatto",
     "stopping": "Interruzione…"
   },
+  "signInWindowOpen": "La finestra di accesso è ancora aperta: chiudila. Accedere lì ora non serve a nulla.",
   "status": {
     "expired": "Scaduta",
     "previousKey": "Da una chiave precedente",

@@ -912,6 +912,7 @@
     "rejected": "Not verified by your contact",
     "stopping": "Stopping…"
   },
+  "signInWindowOpen": "The sign-in window is still open: close it. Signing in there now does nothing.",
   "status": {
     "expired": "Expired",
     "previousKey": "From a previous key",
