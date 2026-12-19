@@ -31,7 +31,7 @@
   },
   "block": {
     "blocked": "Você bloqueou este contato",
-    "body": "Essa pessoa não poderá mais ligar nem enviar nada para você, e nada avisa a ela. A conversa fica. Desbloqueie por este menu ou em Ajustes → Privacidade e segurança.",
+    "body": "Essa pessoa não poderá mais ligar nem enviar nada para você, nem abrir os apps que você compartilha, e nada avisa a ela. A conversa fica. Um novo convite da mesma pessoa é um novo contato. Desbloqueie por este menu ou em Ajustes → Privacidade e segurança.",
     "confirm": "Bloquear",
     "failed": "Contato não bloqueado",
     "title": "Bloquear {{name}}?",

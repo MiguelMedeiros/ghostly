@@ -31,7 +31,7 @@
   },
   "block": {
     "blocked": "You blocked this contact",
-    "body": "They can no longer call you or send you anything, and nothing tells them. The chat stays. Unblock them from this menu or in Settings → Privacy & security.",
+    "body": "They can no longer call you or send you anything, nor reach the apps you share, and nothing tells them. The chat stays. A new invite from the same person is a new contact. Unblock them from this menu or in Settings → Privacy & security.",
     "confirm": "Block",
     "failed": "Contact not blocked",
     "title": "Block {{name}}?",
