@@ -4,7 +4,7 @@ import type { IdentityProofView, LinkView } from "@ghostly/browser/shared/types"
 import type { ApprovalRequest } from "@ghostly/browser/proofs/contract";
 import { Block, Button, Notice, Row } from "../wallet/ui";
 import { Deck } from "../deck/Deck";
-import { addableProviders, contactName, profileSince, providerOf, sharedStatus, useEngineValue, useNewProof, usePeerChats } from "../../lib/identities";
+import { addableProviders, contactName, profileSince, providerOf, sharedStatus, signInWindowLeftOpen, useEngineValue, useNewProof, usePeerChats } from "../../lib/identities";
 import { contactTag } from "../../lib/publicKeyLabel";
 import { chatPath } from "../../lib/url";
 import { useI18n } from "../../contexts/I18nContext";
@@ -231,7 +231,7 @@ export function IdentityProofsSection({ onAdd }: { onAdd?: (returnTo?: RefObject
               {removing === p.id ? <>
                 <Button variant="danger" data-testid="identity-proof-remove-confirm" loading={busyHere} onClick={e => { handOff.current = { from: e.currentTarget, to: [CHOSEN] }; remove(p); }}>{revoking === p.id ? t("identities.card.revoking") : takingDown === p.id ? t("identities.waiting") : t("identities.mine.removeConfirm")}</Button>
                 {removal.failed === p.id && !busyHere && <Button data-testid="identity-proof-remove-anyway" onClick={e => { handOff.current = { from: e.currentTarget, to: ['[data-testid="identity-proof-remove-confirm"]'] }; remove(p, false); }}>{t("identities.mine.removeAnyway")}</Button>}
-                <Button disabled={revoking === p.id} onClick={e => { handOff.current = { from: e.currentTarget, to: [REMOVE] }; keep(); setRemoving(null); setRemoval({}); }}>{t("identities.mine.keep")}</Button>
+                <Button disabled={revoking === p.id} onClick={e => { handOff.current = { from: e.currentTarget, to: [REMOVE] }; keep(); setRemoving(null); setRemoval({}); if (signInWindowLeftOpen()) setError(t("identities.signInWindowOpen")); }}>{t("identities.mine.keep")}</Button>
               </> : <Button data-testid="identity-proof-remove" onClick={() => setRemoving(p.id)}>{t("identities.mine.remove")}</Button>}
             </Row>
             {removing === p.id && <Block testId="identity-proof-remove-notes">

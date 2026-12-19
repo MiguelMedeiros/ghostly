@@ -1,10 +1,10 @@
 // covers: settings.network.relays, settings.network.turn, push.wake.send, devices.gate
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MAX_ICE_SERVERS, MAX_PKARR_RELAYS, MAX_PUSH_RELAY_LENGTH, newDeviceSetSecret } from "@ghostly/core";
+import { MAX_ICE_SERVERS, MAX_PKARR_RELAYS, MAX_PUSH_RELAY_LENGTH, createIdentity, enrollGrantFrame, newDeviceSetSecret, readEnrollGrant } from "@ghostly/core";
 import { GhostlyNode } from "../src/engine/node";
 import { db } from "../src/engine/db";
-import { saveDeviceNetwork } from "../src/devices/network";
+import { deviceNetworkOf, saveDeviceNetwork } from "../src/devices/network";
 import { firstDeviceSet } from "../src/devices/setup";
 import { DEVICE_KEYS_DB, closeDeviceKeysDb } from "../src/devices/signingKey";
 import { closeDevicesDb, enrollDevice, readDeviceRecord } from "../src/devices/store";
@@ -101,6 +101,29 @@ describe("the network settings the device record's copy holds", () => {
     await expect(engine.updateSettings({ settings: { pushRelay: longer } })).rejects.toThrow(`Use a shorter relay address: ${shownAddress(longer)}`);
     expect(engine.getSettings()).toEqual(kept);
     expect(pushRelayProblem(over.pushRelay, over.pushRelay)).toBeNull();
+  });
+
+  it("Settings takes a Pkarr relay or TURN server address as long as the copy and a grant hold, and asks for a shorter one past it", async () => {
+    const relay = (length: number) => { const base = "https://r.example.org/"; return base + "a".repeat(length - base.length); };
+    const turn = (length: number) => { const base = "turn:t.example.org:3478, turn:"; return { urls: base + "a".repeat(length - base.length - ".example.org".length) + ".example.org", username: "u", credential: "c" }; };
+    const engine = await started();
+    await engine.updateSettings({ settings: { relays: [relay(2048)], iceServers: [turn(2048)] } });
+    const long = relay(2049);
+    await expect(engine.updateSettings({ settings: { relays: [long] } })).rejects.toThrow(`Use a shorter relay address: ${shownAddress(long)}`);
+    await expect(engine.updateSettings({ settings: { iceServers: [turn(2049)] } })).rejects.toThrow("Use a shorter TURN server address");
+    expect(engine.getSettings()).toMatchObject({ relays: [relay(2048)], iceServers: [turn(2048)] });
+    // What Settings took, a new device takes from the grant: adding a device works.
+    const [a, b] = [createIdentity(), createIdentity()];
+    const grant = enrollGrantFrame({ d: newDeviceSetSecret(), set: [{ key: a.publicKey, name: "A" }, { key: b.publicKey, name: "B" }], turn: 1, rev: 0, network: deviceNetworkOf(engine.getSettings()) });
+    expect(readEnrollGrant(JSON.parse(JSON.stringify(grant)), a.publicKey, b.publicKey)?.network).toMatchObject({ relays: [relay(2048)], iceServers: [turn(2048)] });
+  });
+
+  it("a Pkarr relay or TURN server address saved longer before, sent again as kept, is taken", async () => {
+    const relay = `https://r.example.org/${"a".repeat(2100)}`, server = { urls: `turn:${"a".repeat(2100)}.example.org:3478`, username: "u", credential: "c" };
+    const engine = await started({ relays: [relay], iceServers: [server] });
+    await engine.updateSettings({ settings: { relays: [relay], readRelays: true } });
+    await engine.updateSettings({ settings: { iceServers: [{ ...server, credential: "new" }] } });
+    expect(engine.getSettings()).toMatchObject({ relays: [relay], readRelays: true, iceServers: [{ ...server, credential: "new" }] });
   });
 
   it("the copy holds each of them at its cap, and is refused one past it", async () => {

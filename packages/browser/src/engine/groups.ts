@@ -238,10 +238,13 @@ export const metaKey = (e: number, r: number) => `#m${e}.${r}`;
  */
 export class FramesTaken {
   private readonly counts = new Map<string, number>();
+  /** `taken`: told of each frame taken (a removal of mine reached the group: `Groups.frameTaken`). */
+  constructor(private readonly taken?: (groupId: string, key: string) => void) {}
   add(groupId: string, key: string): void {
     const at = `${groupId}\n${key}`;
     this.counts.set(at, (this.counts.get(at) ?? 0) + 1);
     if (this.counts.size > 2048) this.counts.delete(this.counts.keys().next().value!);
+    this.taken?.(groupId, key);
   }
   count(groupId: string, key: string): number { return this.counts.get(`${groupId}\n${key}`) ?? 0; }
 }
@@ -1168,7 +1171,7 @@ export class Groups {
   /** Community groups (`group-community/1`) live in their own engine; this class routes to it. */
   readonly communities: Communities;
   /** My messages and edits an edge of a private group took. */
-  private readonly frames = new FramesTaken();
+  private readonly frames = new FramesTaken((groupId, key) => this.frameTaken(groupId, key));
   /** Each member's messages in the order that member wrote them, though catch-up answers race (WISP 400, requirement 10). */
   private readonly authorOrder: GroupAuthorOrder;
   /** The lines of each history among the messages of their moment (`GroupLineOrder`). */
@@ -1209,6 +1212,8 @@ export class Groups {
     this.typings = new GroupTypings(host);
     this.meshCalls = new GroupMeshCalls(host, () => this.now());
     this.communities.calls = this.meshCalls;
+    this.communities.frameTaken = (groupId, key) => this.frameTaken(groupId, key);
+    this.communities.editCarried = (groupId, frame, key) => this.editCarried(groupId, frame, key);
     // Rows placed again: the "@"s `MentionsBack` keeps may no longer go newest first.
     const placedAgain = host.placeAgain && (async (linkId: string, ids: readonly string[]) => {
       try { await host.placeAgain!(linkId, ids); } finally { forgetMentions(this.marks, linkId.slice(MESSAGE_LINK("").length)); }
@@ -1430,7 +1435,7 @@ export class Groups {
   }
 
   views(): GroupView[] {
-    return [...this.meshViews(), ...this.communities.views()].map(view => this.pinned(view))
+    return [...this.meshViews(), ...this.communities.views()].map(view => this.withRemovals(this.pinned(view)))
       .sort((a, b) => Math.max(b.lastMessageAt, b.createdAt) - Math.max(a.lastMessageAt, a.createdAt));
   }
 
@@ -1440,7 +1445,7 @@ export class Groups {
    */
   view(groupId: string): GroupView | undefined {
     const view = this.isCommunity(groupId) ? this.communities.view(groupId) : this.meshView(this.stored.get(groupId));
-    return view && this.pinned(view);
+    return view && this.withRemovals(this.pinned(view));
   }
 
   /** Whether this profile holds the group: listed here (`view`), as it is until it is left or deleted (`historyGone`). */
@@ -1451,6 +1456,50 @@ export class Groups {
     // as it came, so the same pin said again (a catch-up) is no newer, and shown as unpinned.
     const pin = pinView(this.pinShown(view.id));
     return pin ? { ...view, pin } : view;
+  }
+
+  /** My removals no member took yet, while I am in the group: leaving or deleting the group drops them with its record. */
+  private withRemovals(view: GroupView): GroupView {
+    const pending = view.status === "active" ? this.removalsPending(view.id) : 0;
+    return pending ? { ...view, removalsPending: pending } : view;
+  }
+
+  /**
+   * How many of my removals in a group no member (or hub) took yet: not handed to the group (`Removal.pending`), or
+   * handed while no edge was open (`Removal.reached`). A removal kept before that flag counts as reached.
+   */
+  removalsPending(groupId: string): number {
+    return this.removalsWaiting(groupId).length;
+  }
+
+  /**
+   * `removalsPending`'s removals: in a private group, only those a member still in it can take (`editHasReaders`). One
+   * nobody left can open (deleted while alone in the group, its readers gone, its epoch's key gone) waits for nothing.
+   */
+  private removalsWaiting(groupId: string): Removal[] {
+    const session = this.isCommunity(groupId) ? undefined : this.sessions.get(groupId);
+    return this.removals(groupId).filter(r => (r.pending || r.reached === false) && (!session || session.editHasReaders(r.id)));
+  }
+
+  /**
+   * My frame `key` was taken by an edge: a removal of mine it carries reached the group, and is no longer counted. `key`
+   * is its `editKey`, or (a community's, after a restart forgot what the frame carried) the frame's id (`Removal.frame`).
+   */
+  private frameTaken(groupId: string, key: string): void {
+    const group = this.record(groupId), removal = group?.removals?.find(r => r.reached === false && (editKey(r.id, r.e) === key || r.frame === key));
+    if (!group || !removal) return;
+    const { reached: _reached, frame: _frame, ...reached } = removal;
+    group.removals = group.removals!.map(r => r === removal ? reached : r);
+    this.saveSoon(group);
+    this.host.emit(undefined, groupId);
+  }
+
+  /** A community's edit of mine went in my frame `frame`: a removal not reached yet keeps that id, across restarts. */
+  private editCarried(groupId: string, frame: string, key: string): void {
+    const group = this.record(groupId), removal = group?.removals?.find(r => r.reached === false && editKey(r.id, r.e) === key);
+    if (!group || !removal || removal.frame === frame) return;
+    group.removals = group.removals!.map(r => r === removal ? { ...removal, frame } : r);
+    this.saveSoon(group);
   }
 
   /** Whether the group's pin names a message its author deleted for everyone (shown as unpinned: `pinned`). */
@@ -2184,6 +2233,18 @@ export class Groups {
   /** My removals on their way in a group (`engine/removals.ts`), a private group's or a community's. */
   removals(groupId: string): readonly Removal[] {
     return this.record(groupId)?.removals ?? [];
+  }
+
+  /**
+   * My removals no member took yet, by id, as `removalsPending` counts them, while I am in the group with others in it:
+   * leaving or forgetting the group now drops them, and the members keep the message. Out of it, or alone in it (as
+   * LeaveGroupDialog says nothing then), nobody is left to take them, and nothing waits on their going.
+   */
+  removalIdsPending(groupId: string): string[] {
+    const pending = this.removalsWaiting(groupId).map(r => r.id);
+    if (!pending.length) return [];
+    const view = this.view(groupId);
+    return view?.status === "active" && view.members.some(m => !m.me) ? pending : [];
   }
 
   async setRemovals(groupId: string, removals: Removal[]): Promise<void> {

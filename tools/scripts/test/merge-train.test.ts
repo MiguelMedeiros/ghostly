@@ -79,6 +79,8 @@ function fakeRepo() {
   /** Whether the train may merge a batch's pull requests past dev's rule, and the ones GitHub would squash to other files. */
   const rules = { bypass: true };
   const skewed = new Set<number>();
+  /** The newest commit of the base that changed a workflow (`.github/workflows/`), or null: none the train reads. */
+  const workflowsAt = { sha: null as string | null };
   /** What `GET /pulls/<n>` answers as mergeable_state, one per read and the last kept (unset: clean), and each such read. */
   const mergeStates = new Map<number, string[]>();
   const pullReads: number[] = [];
@@ -143,6 +145,7 @@ function fakeRepo() {
     },
     branchSha: async (base: string) => tips[base],
     behindBy: async (tip: string, head: string) => (sitsOn.get(head) === tip ? 0 : 3),
+    lastChange: async (_sha: string, path: string) => (path === ".github/workflows" ? workflowsAt.sha : null),
     comment: async (n: number, body: string) => {
       const id = ids++;
       const c = { id, node_id: `IC_${id}`, body, user: { login: "train" } };
@@ -189,6 +192,9 @@ function fakeRepo() {
       if (p.sha !== sha) return { ok: false, status: 409, message: "HTTP 409 Head branch was modified. Review and try the merge again." };
       if (!p.open) return { ok: false, status: 405, message: "HTTP 405 Pull Request is not mergeable" };
       if (sitsOn.get(sha) !== tips[p.base] && !(aboard && rules.bypass)) return { ok: false, status: 405, message: "HTTP 405 Repository rule violations found" };
+      // A head that lacks the base's newest workflow change: its diff against the base holds that workflow, which the
+      // queue app's token (no `workflows` permission) may not merge.
+      if (workflowsAt.sha && sitsOn.get(sha) !== workflowsAt.sha) return { ok: false, status: 403, message: "HTTP 403 Resource not accessible by integration" };
       const tip = `s${n}`;
       trees.set(tip, `${treeOf(tips[p.base])}+${n}${skewed.has(n) ? "?" : ""}`);
       landed.push(`#${n}`);
@@ -303,7 +309,7 @@ function fakeRepo() {
     pulls.get(n)!.labels = pulls.get(n)!.labels.filter((l) => !labels.includes(l));
     events.set(n, [...(events.get(n) ?? []), ...labels.map((name) => ({ event: "unlabeled", label: { name }, created_at: at, actor }))]);
   };
-  return { gh, git, pulls, events, comments, reviews, runs, earlier, kinds, meta, files, drafts, going, runBranch, cancelled, cancelAccess, pushed, moves, tips, landed, conflicts, clashes, unrebasable, missing, moved, pushes, sitsOn, merges, squashes, commits, unsigned, trees, made, rules, skewed, mergeStates, pullReads, commentReads, reads, add, takeOff, settle, batch, members, alone, flight, run };
+  return { gh, git, pulls, events, comments, reviews, runs, earlier, kinds, meta, files, drafts, going, runBranch, cancelled, cancelAccess, pushed, moves, tips, landed, conflicts, clashes, unrebasable, missing, moved, pushes, sitsOn, merges, squashes, commits, unsigned, trees, made, rules, skewed, workflowsAt, mergeStates, pullReads, commentReads, reads, add, takeOff, settle, batch, members, alone, flight, run };
 }
 
 describe("the line", () => {
@@ -1069,6 +1075,49 @@ describe("a run of the train", () => {
     expect(said[0]).toMatch(/changes a workflow \(\.github\/workflows\/ci\.yml\)/);
     expect(said[0]).toMatch(/`queue:hand-merge`/);
     expect(said[0]).toMatch(/`gh pr update-branch`[^.]*`gh pr merge --squash`[^.]*\(the train takes `queue:hand-merge` off\)\.$/);
+  });
+
+  it("sends a pull request behind a workflow change on dev to a coordinator before it boards, so its squash merge is never refused", async () => {
+    // After a workflow change landed on dev, every pull request behind it boarded, its batch went green, and GitHub
+    // refused its squash merge by the queue app (403): its diff against dev holds dev's newer workflow. Nothing merged
+    // for hours, and each left the line as `queue:failed` until a coordinator updated its branch by hand.
+    const repo = fakeRepo();
+    repo.workflowsAt.sha = repo.tips.dev;
+    repo.add(11);
+    repo.add(12, { behind: true });
+    repo.add(13);
+    const r = await repo.run();
+    expect(r.dropped).toEqual([12]);
+    expect(r.log).toContain("HAND-MERGE #12 (behind a workflow change on `dev`, which this token may not merge)");
+    expect(repo.members()).toEqual([11, 13]);
+    expect(repo.pulls.get(12)!.labels).toEqual([LABEL.handMerge]);
+    const said = repo.comments.get(12)!.map((c) => c.body);
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatch(/workflows \(`\.github\/workflows\/`\) changed on `dev` since its branch left it/);
+    expect(said[0]).toMatch(/`gh pr update-branch`[^.]*adds `queue` again[^.]*\(the train takes `queue:hand-merge` off\)\.$/);
+    repo.settle();
+    await repo.run();
+    expect(repo.landed).toEqual(["#11", "#13"]);
+    expect(repo.merges).toEqual(["squash #11", "squash #13"]);
+  });
+
+  it("boards a pull request behind dev whose branch already holds dev's last workflow change", async () => {
+    const repo = fakeRepo();
+    repo.add(11);
+    repo.add(12, { behind: true });
+    repo.add(13);
+    // dev's last workflow change is older than the commits 12 lacks: its branch holds it.
+    repo.workflowsAt.sha = "w1";
+    repo.sitsOn.set("h12", "w1");
+    for (const n of [11, 13]) repo.sitsOn.set(`h${n}`, "w1");
+    const behindBy = repo.gh.behindBy;
+    repo.gh.behindBy = async (base: string, head: string) => (base === "w1" ? 0 : behindBy(base, head));
+    const r = await repo.run();
+    expect(r.dropped).toEqual([]);
+    expect(repo.members()).toEqual([11, 12, 13]);
+    repo.settle();
+    await repo.run();
+    expect(repo.landed).toEqual(["#11", "#12", "#13"]);
   });
 
   it("lands a pull request that changes a workflow alone, with no push, when it is up to date with dev and green", async () => {

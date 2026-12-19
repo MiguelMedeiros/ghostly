@@ -625,6 +625,11 @@ export interface GroupView {
    * member key, so their earlier messages still say who wrote them. Absent when there are none.
    */
   formerNames?: Record<string, string>;
+  /**
+   * While I am in the group: how many messages I deleted for everyone no member (or hub) took yet (nobody online, say).
+   * Leaving or deleting the group drops them, and the members keep those messages. Absent for none.
+   */
+  removalsPending?: number;
 }
 
 /** A member typing in a group: `kind` when it is not plain typing, and a bot's status line, sanitized as in a 1:1 chat. */
@@ -1170,12 +1175,20 @@ export interface TestCoinsResult {
 }
 
 /**
- * The first-run wallet setup of a new profile: the Mainnet kinds still to make, and why the last try at each failed.
- * Kept in the settings. Absent on a profile from before it, which is never set up by itself.
+ * The wallet setup of a profile: the Mainnet kinds still to make, and why the last try at each failed. Kept in the
+ * settings. Absent: never set up (a new profile, or one from before it), so the next start sets it up.
  */
 export interface WalletSetupRecord {
-  /** Kinds not made yet, tried again at each start. A kind with no Mainnet wallet here yet (on-chain) waits quietly. */
+  /**
+   * The version of the default list this record was brought to (`WALLET_SETUP_VERSION`); absent: 1; 0: not set up yet
+   * (a record that only remembers a removal). A record behind it gets, once, the kinds the list gained since; a kind it
+   * no longer lists is never added back.
+   */
+  version?: number;
+  /** Kinds not made yet, tried again at each start. A kind that asks for something (a form, a key) waits quietly. */
   left: WalletType[];
+  /** Default kinds whose Mainnet wallet the person removed: never made by the setup again, kept across versions. */
+  removed?: WalletType[];
   /** Why the last try failed, per kind still left. */
   failed?: Partial<Record<WalletType, string>>;
 }
@@ -1184,6 +1197,11 @@ export interface WalletSetupRecord {
 export interface WalletSetupView {
   running: boolean;
   failed: { type: WalletType; network: WalletNetwork; reason: string }[];
+  /**
+   * The kind being made right now, while the setup runs: absent between kinds and once it ends. Held in memory only,
+   * never stored, so a restart in the middle of a run never leaves a kind shown as being made.
+   */
+  making?: WalletType;
 }
 
 export interface WalletView {
@@ -2009,6 +2027,9 @@ export interface ContactLinkView {
   error?: string;
 }
 
+/** Mainline keeps a mutable item about two hours: a DID put longer ago than this, and not put since, is gone. */
+export const DID_KEPT_MS = 2 * 60 * 60_000;
+
 export interface ProfileDidView {
   /** `did:dht:…` */
   id: string;
@@ -2180,6 +2201,11 @@ export interface LinkView {
   lastReaction?: ReactionNote;
   /** The chat's pin (WISP 400 § Pinned message): `id` "" once unpinned; absent when nothing was ever pinned. */
   pin?: PinView;
+  /**
+   * How many of my messages deleted for everyone have a removal not with the contact yet (`engine/removals.ts`):
+   * deleting the chat now drops it, and the contact keeps the message. Absent for none.
+   */
+  removalsPending?: number;
   id: string;
   myPubKeyZ32: string;
   peerPubKeyZ32: string;

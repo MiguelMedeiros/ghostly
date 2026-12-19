@@ -901,7 +901,10 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     answer: holdForUnlock
       // The offer goes back to the engine for the chat the unlocked app opens, which answers it at once (lib/lockedRing).
       ? () => { if (chatLink?.id && ringing.signal) engine.keepCallOffer(chatLink.id, ringing.signal); handOverCall(sessionId, ringing.signal, incomingHasVideo); nav.conversation(chatPath(sessionId)); }
-      : () => { webrtc.acceptCall(incomingHasVideo); if (!visible) nav.conversation(chatPath(sessionId)); },
+      // A dialog left open under the lock (Add a device, Delete chat?) keeps its page, as with the card (`overDialog` below). The card
+      // only counts the dialogs it was raised over; no card is drawn while locked, so this reads every dialog open but
+      // the lock screen's own, which under the lock comes to the same ones.
+      : () => { webrtc.acceptCall(incomingHasVideo); if (!visible && !document.querySelector("dialog[open]:not([data-lock-screen])")) nav.conversation(chatPath(sessionId)); },
     decline: webrtc.rejectCall,
     // Not answered, the call turned into the other kind: the offer goes back the same way, and rings there.
     ringOn: holdForUnlock
@@ -1548,8 +1551,11 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         <IncomingCallNotification
           peerName={shownName}
           hasVideo={incomingHasVideo}
-          onAcceptAudio={() => { webrtc.acceptCall(false); if (!visible) nav.conversation(chatPath(sessionId)); }}
-          onAcceptVideo={() => { webrtc.acceptCall(true); if (!visible) nav.conversation(chatPath(sessionId)); }}
+          // Answered over a dialog left open, the page it was opened from stays under it: a question asked in the chat on
+          // screen (Delete chat?, Forward) would be left open in a page now hidden. The call's own window, pinned, is
+          // there once the dialog is closed.
+          onAcceptAudio={(overDialog) => { webrtc.acceptCall(false); if (!visible && !overDialog) nav.conversation(chatPath(sessionId)); }}
+          onAcceptVideo={(overDialog) => { webrtc.acceptCall(true); if (!visible && !overDialog) nav.conversation(chatPath(sessionId)); }}
           onReject={webrtc.rejectCall}
           // On a call in another chat: End and answer ends it first (useWebRTC), or Decline. Never two calls at once.
           onCall={webrtc.otherCallOn}
@@ -1623,7 +1629,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         <ChatHoldDialog peer={chatPeer} name={shownName} onClose={() => setShowHold(false)}
           onSave={(enabled) => platform.setChatHold(params.peerPubKeyB64, enabled)} />
       )}
-      {confirmDelete && <DeleteChatDialog name={`${shownName} · ${truncatedPeerKey}`} onClose={()=>setConfirmDelete(false)} onConfirm={handleDelete} callOn={callHoldsChat} />}
+      {confirmDelete && <DeleteChatDialog name={`${shownName} · ${truncatedPeerKey}`} onClose={()=>setConfirmDelete(false)} onConfirm={handleDelete} callOn={callHoldsChat} peerKey={params.peerPubKeyB64} />}
       {confirmBlock && blockKey && <DeleteChatDialog name={shownName} title={t("chat.block.title", { name: isolate(shownName) })} body={t("chat.block.body")}
         confirm={t("chat.block.confirm")} onClose={() => setConfirmBlock(false)} onConfirm={() => setBlocked(true)} returnFocus={optionsRef} />}
       {showTechInfo && techInfo && (

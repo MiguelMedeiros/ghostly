@@ -148,6 +148,29 @@ describe("asking whether a group's call is on", () => {
     expect(asks()).toBe(2);
   });
 
+  // Counted on the wall clock, one set back an hour (a laptop's clock put right by the network as it wakes) held the
+  // next ask for the whole hour, and the answer from before it was shown as fresh all that time.
+  it("the clock set back meanwhile: still asks every 15 s, and an answer older than that is not shown as fresh", async () => {
+    answer(() => ({ ok: true, count: 0 }));
+    const group = community();
+    const first = open(group);
+    await elapse(5_000);
+    expect(asks()).toBe(1);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await elapse(OCCUPANCY_FLOOR_MS - 5_000 - 1);
+    expect(asks()).toBe(1);
+    await elapse(1);
+    expect(asks(), "15 s after the last ask, not an hour").toBe(2);
+    first.unmount();
+    vi.setSystemTime(Date.now() - 3_600_000);
+    answer(() => new Promise<GroupCallOccupancyResult>(() => {}));
+    await elapse(OCCUPANCY_FLOOR_MS);
+    open(group);
+    expect(screen.getByTestId("group-call-join"), "not the answer from 15 s ago").toHaveAccessibleName("Join call");
+    await elapse(0);
+    expect(asks()).toBe(3);
+  });
+
   it("with no answer, waits twice as long each time from 15 s up to 10 min, and back to 15 s once one comes", async () => {
     expect([1, 2, 3, 4, 5, 6, 7, 8, 40].map(occupancyBackoffMs)).toEqual([15_000, 30_000, 60_000, 120_000, 240_000, 480_000, 600_000, 600_000, 600_000]);
     expect(OCCUPANCY_BACKOFF_MAX_MS).toBe(600_000);

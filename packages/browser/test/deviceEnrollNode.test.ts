@@ -97,6 +97,39 @@ describe("joining a profile in place of the one this device runs", () => {
     await refuse((inner) => { inner.walletsStarted = false; inner.walletView = { ...net({}), feesPaid: 0, wallets }; }, "loading");
   });
 
+  it("is refused when the default Ark or Bark wallet holds or waits for money, was not read yet, or is an Ark wallet sealed with a password", async () => {
+    const wallets = ["cashu", "usdt", "arkade", "bark"].map((type) => ({ id: `${type}:mainnet`, type, network: "mainnet", config: {} }));
+    const empty = { ark: { configured: true, locked: false, read: true, automatic: true, balance: 0 }, bark: { configured: true, locked: false, read: true, balance: 0 } };
+    const net = (patch: Record<string, unknown>) => ({ mints: [], balance: 0, history: [], ...empty, ...patch });
+    const mainnet = (patch: Record<string, unknown>) => (inner: Record<string, unknown>) => {
+      inner.walletView = { ...net(patch), feesPaid: 0, wallets, networks: { mainnet: net(patch), testnet: { mints: [], balance: 0, history: [] } } };
+    };
+    await refuse(mainnet({ ark: { ...empty.ark, balance: 5000 } }));
+    await refuse(mainnet({ ark: { ...empty.ark, incoming: 5000 } }));
+    await refuse(mainnet({ ark: { ...empty.ark, recoverable: 330 } }));
+    await refuse(mainnet({ ark: { ...empty.ark, automatic: false, locked: true, read: undefined } }));
+    await refuse(mainnet({ bark: { ...empty.bark, pending: 2000 } }));
+    await refuse(mainnet({ bark: { ...empty.bark, onchain: 2000 } }));
+    await refuse(mainnet({ ark: { ...empty.ark, read: undefined } }), "loading");
+    await refuse(mainnet({ bark: { ...empty.bark, locked: true, read: undefined } }), "loading");
+  });
+
+  it("is not refused for the default Ark and Bark wallets, empty and read; a Spark wallet counts only where the build makes it by itself", async () => {
+    const { node: n, inner } = node();
+    (inner as { settings: { online: boolean } }).settings.online = true;
+    inner.walletsStarted = true;
+    const views = { usdt: { configured: true, locked: false, read: true, balance: "0", gasBalance: "0" }, ark: { configured: true, locked: false, read: true, automatic: true, balance: 0 }, bark: { configured: true, locked: false, read: true, balance: 0 }, spark: { configured: true, locked: false, read: true, balance: 0 } };
+    const wallets = ["cashu", "usdt", "arkade", "bark"].map((type) => ({ id: `${type}:mainnet`, type, network: "mainnet", config: {} }));
+    const cashuCard = { id: "lightning:mainnet:cashu", type: "lightning", network: "mainnet", config: { providerId: "cashu-mint", label: "" }, card: "cashu", name: "Lightning", receive: true };
+    const view = (list: object[]) => ({ mints: [], balance: 0, history: [], feesPaid: 0, ...views, networks: { mainnet: { mints: [], balance: 0, history: [], ...views }, testnet: { mints: [], balance: 0, history: [] } }, wallets: list });
+    inner.walletView = view([...wallets, cashuCard]);
+    // Past the check: the code is what is refused now.
+    await expect(n.deviceEnrollJoin({ code: "ghostly1zx", name: "Phone" })).rejects.toThrow(/^enroll-(typo|not-ghostly|damaged):/);
+    // This build has no Breez key: a Mainnet Spark wallet here was made by hand, with a key of the person's own.
+    inner.walletView = view([...wallets, cashuCard, { id: "spark:mainnet", type: "spark", network: "mainnet", config: {} }]);
+    await expect(n.deviceEnrollJoin({ code: "ghostly1zx", name: "Phone" })).rejects.toThrow(/^enroll-in-use:/);
+  });
+
   // What the first-run setup really makes (seen on a new profile of the web app): the Cashu wallet comes with the Cashu
   // mints' Lightning card.
   it("is not refused for the wallets a new profile gets by itself, empty, the Cashu mints' Lightning card with them", async () => {

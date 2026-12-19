@@ -117,14 +117,16 @@ const rowAction = (hover = "hover:text-accent") =>
   `flex h-7 w-7 items-center justify-center rounded-full text-text-secondary transition-colors cursor-pointer hover:bg-text-primary/10 ${hover} data-[pinned]:text-accent aria-expanded:bg-text-primary/10 aria-expanded:text-accent data-[muted]:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`;
 
 /**
- * The row's actions, laid over its marks and time (RowText's `timeCover`). Pointer devices only: a phone opens the
- * chat on a tap, and mutes and pins from the chat's ⋮. Hover or keyboard focus on one of them shows them, a click's
+ * The row's actions, laid over its marks and time (RowText's `timeCover`). Pointer devices only: a touch screen of any
+ * width (a phone, one on its side, a tablet) opens the chat on a tap, and mutes and pins from the chat's ⋮. Hidden there,
+ * not only see-through: under 768 px alone, a tap on the row's time on a wider touch screen landed on an unseen Pin,
+ * Mute or Delete and the chat did not open. Hover or keyboard focus on one of them shows them, a click's
  * leftover focus does not (else the layer would hide the new mark once the pointer leaves); an open menu keeps them up.
  * Keyboard focus elsewhere in the row (the identity marks, whose card it opens) leaves them down.
  */
 function RowActions({ active, children }: { active: boolean; children: ReactNode }) {
   return (
-    <div data-testid="chat-row-actions" className={`max-md:hidden absolute top-1/2 end-0 flex min-w-full -translate-y-1/2 items-center justify-end gap-1 rounded-md ps-1 opacity-0 transition-opacity group-hover:opacity-100 has-[:focus-visible]:opacity-100 has-[[aria-expanded=true]]:opacity-100 ${active ? "bg-surface-hover" : "bg-surface-alt"}`}>
+    <div data-testid="chat-row-actions" className={`touch:hidden absolute top-1/2 end-0 flex min-w-full -translate-y-1/2 items-center justify-end gap-1 rounded-md ps-1 opacity-0 transition-opacity group-hover:opacity-100 has-[:focus-visible]:opacity-100 has-[[aria-expanded=true]]:opacity-100 ${active ? "bg-surface-hover" : "bg-surface-alt"}`}>
       {children}
     </div>
   );
@@ -547,11 +549,11 @@ const SameGroupRow = memo(function SameGroupRow({ group, active, density, onOpen
           </span>}
         />
         {/* Taken back: nothing to answer, only to clear away (it says nothing to whoever took it back). */}
-        {/* On a phone, a thumb's height and apart: a Decline that went is said to the inviter. Outside the open button,
+        {/* On a touch screen, a thumb's height and apart: a Decline that went is said to the inviter. Outside the open button,
             each is described by the group's name, or two invitations' buttons all sounded alike ("Accept", "Accept"). */}
-        {invitation?.takenBack && <div className="mt-1.5 flex gap-2 max-md:gap-3"><TakenBackDelete busy={busy} answer={answer} describedBy={nameId} /></div>}
-        {invitation && answerable(invitation) && <div className="mt-1.5 flex gap-2 max-md:gap-3"><InvitationButtons busy={busy} answer={answer} describedBy={nameId} /></div>}
-        {invitation?.viaLink && invitation.unanswered && <div className="mt-1.5 flex gap-2 max-md:gap-3"><LinkTryAgain busy={busy} answer={answer} describedBy={nameId} /></div>}
+        {invitation?.takenBack && <div className="mt-1.5 flex gap-2 touch:gap-3"><TakenBackDelete busy={busy} answer={answer} describedBy={nameId} /></div>}
+        {invitation && answerable(invitation) && <div className="mt-1.5 flex gap-2 touch:gap-3"><InvitationButtons busy={busy} answer={answer} describedBy={nameId} /></div>}
+        {invitation?.viaLink && invitation.unanswered && <div className="mt-1.5 flex gap-2 touch:gap-3"><LinkTryAgain busy={busy} answer={answer} describedBy={nameId} /></div>}
         {invitation && refused && <InvitationRefusal refused={refused} className="mt-1" />}
       </div>
     </div>

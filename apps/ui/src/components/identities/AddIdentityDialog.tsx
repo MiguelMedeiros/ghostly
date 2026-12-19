@@ -5,7 +5,7 @@ import { availableSigners } from "@ghostly/browser/proofs/verify";
 import type { ApprovalRequest, IdentityProofProvider, IdentitySigner, SignerContext, SignerInstructions } from "@ghostly/browser/proofs/contract";
 import { tabbables, useBackdropDismiss, useDialogFocus } from "../../hooks/useDismiss";
 import { useMoneyCopy } from "../../hooks/useMoneyCopy";
-import { addableProviders, identityPlatform } from "../../lib/identities";
+import { addableProviders, identityPlatform, signInWindowLeftOpen } from "../../lib/identities";
 import { FieldGrid } from "../layout";
 import { Button, Notice, chosenInForcedColors, input } from "../wallet/ui";
 import { ProviderMark, StatusPill } from "./ProviderMark";
@@ -112,13 +112,21 @@ export function AddIdentityDialog({ onClose, fallback }: { onClose: () => void; 
     [...region.current?.querySelectorAll<HTMLInputElement>('input[type="password"]') ?? []].find(f => !f.value)?.focus();
   }, [busy]);
 
-  /** Stopped by the person: nothing to do, and nothing was saved. */
-  const cancelled = (): Problem => ({ tone: "error", title: t("identities.add.cancelled") });
+  /** Stopped by the person: nothing to do, and nothing was saved. A sign-in window left open (the extension's) is said too. */
+  const cancelled = (): Problem => ({ tone: "error", title: t("identities.add.cancelled"), next: signInWindowLeftOpen() ? t("identities.signInWindowOpen") : undefined });
   /** Cancel while a signer works: a check already running is stopped with its draft, so the engine saves nothing. */
   const stop = () => {
     abort.current?.abort();
     if (draft.current) void engine.call("cancelIdentityProof", { draftId: draft.current }).catch(() => {});
     draft.current = null; setProgress(""); setError(cancelled());
+  };
+  /**
+   * The steps' Cancel while a redirect sign-in waits in a window the app cannot close (the extension's): back to the
+   * form, which says to close that window, rather than the dialog going and leaving the window unexplained. The form's
+   * controls come back at once, so the keys land on its first one, not on a Cancel that goes once the wait has ended.
+   */
+  const cancelSteps = () => {
+    if (busy && signer?.kind === "redirect" && signInWindowLeftOpen()) { stop(); setPending(null); setBusy(false); } else requestClose();
   };
   const validity = days || provider?.validity.defaultDays || 30;
   const validityOptions = provider ? [...new Set([...VALIDITY.filter(d => d <= provider.validity.maxDays), provider.validity.defaultDays])].sort((a, b) => a - b) : [];
@@ -249,7 +257,7 @@ export function AddIdentityDialog({ onClose, fallback }: { onClose: () => void; 
                 </div>
               </div>
             ) : <div className="flex flex-wrap justify-end gap-2">
-              <Button className="touch:min-h-11" onClick={requestClose}>{t("common.cancel")}</Button>
+              <Button className="touch:min-h-11" onClick={cancelSteps}>{t("common.cancel")}</Button>
               <Button variant="primary" className="touch:min-h-11" data-testid="add-identity-finish" loading={busy} disabled={signer?.kind === "external-tool" && !pasted.trim()} onClick={finish}>{busy ? (signer?.kind === "redirect" ? t("identities.waiting") : t("identities.contact.checking")) : signer?.kind === "publish" ? t("identities.add.checkAndSave") : signer?.kind === "redirect" ? t("identities.add.continueWith", { provider: provider!.label }) : t("identities.add.verifyAndSave")}</Button>
             </div>}
           </div>

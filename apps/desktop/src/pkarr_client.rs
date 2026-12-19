@@ -1,5 +1,5 @@
+use pkarr::dns::rdata::RData;
 use pkarr::{Keypair, PublicKey, SignedPacket};
-use simple_dns::rdata::RData;
 
 use crate::crypto;
 use crate::pkarr_network::Pkarr;

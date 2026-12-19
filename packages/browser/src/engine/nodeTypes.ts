@@ -691,9 +691,9 @@ export interface NodeOptions {
   /** Create and connect the Ark, Bark, Spark and USDT wallets at start. Default: on; tests without a network turn it off. */
   automaticWallets?: boolean;
   /**
-   * A new profile gets its default Mainnet wallets by itself (Cashu, USDT, and Bitcoin on-chain where it runs on
-   * Mainnet), in the background, once (see `WalletSetup`). Default: off. The apps turn it on, except under test (the
-   * host decides, before the peer starts); the CLI and the unit tests never do.
+   * Every profile gets the default Mainnet wallets it does not have yet by itself (`DEFAULT_WALLETS`: the ones made in
+   * one click), in the background, each kind once (see `WalletSetup`). Default: off. The apps turn it on, except under
+   * test (the host decides, before the peer starts); the CLI and the unit tests never do.
    */
   defaultWallets?: boolean | (() => boolean | Promise<boolean>);
   /** Where this engine runs, for the wallet providers that only work on some platforms. Default: web. */
@@ -797,6 +797,12 @@ export interface NodeOptions {
    * or read. A headless one-shot that only reads the store (`ghostly status`, `chat list`). Default: off.
    */
   offline?: boolean;
+  /**
+   * Whether the window this engine runs in is hidden (the web and desktop apps, whose engine runs in the page they
+   * show: `createInPageHost`). While it is, the wallets' own timers ask their servers nothing, and catch up at the
+   * next `wake`. Absent (the CLI, the extension's peer): they keep their pace whatever any page shows.
+   */
+  pageHidden?: () => boolean;
   /**
    * Posts a wake-up to a contact's push service (WISP 401 § Wake-up push) and answers its HTTP status. Default:
    * `fetch` from here, and when that is refused (a browser page: push services answer without CORS) the push
