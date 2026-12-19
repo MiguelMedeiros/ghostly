@@ -541,6 +541,16 @@ const RULES: readonly Rule[] = [
   exact("This message is too old to edit: its epoch's key is gone", "errors.group.editTooOld"),
   exact("An edit cannot be empty", "errors.group.editEmpty"),
   exact("Too long to edit in this group", "errors.group.editTooLong"),
+  // An edit or a delete for everyone the engine refuses (engine/groupEdits.ts; a 1:1 chat's chatOps.ts says the same):
+  // a text that reads as a join notice, or a message deleted, or under a key held before a removal, while its edit or menu was open.
+  exact("Only your own text messages can be edited", "errors.group.editOwnOnly"),
+  exact("An edit cannot be empty. Delete the message instead.", "errors.group.editEmpty", "errors.group.editEmptyNext"),
+  exact("An edit cannot read as a join notice.", "errors.group.editJoinNotice", "errors.group.editJoinNoticeNext"),
+  exact("This message is from before you were removed and invited back, and can't be edited now", "errors.group.editOldKey", "errors.group.oldKeyNext"),
+  exact("Only your own messages can be deleted for everyone", "errors.group.removeOwnOnly"),
+  exact("This message is from before you were removed and invited back, and can't be deleted for everyone now", "errors.group.removeOldKey", "errors.group.oldKeyNext"),
+  // An admin's edit adding @everyone to a message sent before it was the admin (engine/groupEdits.ts).
+  exact("This message was sent before you were the group's admin: an edit of it cannot mention everyone. Send a new message to mention everyone.", "errors.group.editEveryoneBeforeAdmin", "errors.group.editEveryoneBeforeAdminNext"),
   exact("Only the admin can invite", "errors.group.adminInvites"),
   // An Invite, Remove, Hand over or Rotate on a device where managing the group is off (packages/core/src/groupCommits.ts).
   exact("Managing this group is off on this device. Turn on Manage groups from this device first.", "errors.group.adminOff", "errors.group.adminOffNext"),
@@ -997,6 +1007,8 @@ const RULES: readonly Rule[] = [
   exact("Enter the TURN server address", "errors.turn.enterAddress"),
   { match: /^“(?<address>\S+)” is not a TURN or STUN address \(turn:host:port\)$/, key: "errors.turn.notAddress" },
   exact("A TURN server needs its username and credential", "errors.turn.needsLogin"),
+  // Addresses longer than the device record's copy of the settings holds (`MAX_NETWORK_ADDRESS_LENGTH`).
+  exact("Use a shorter TURN server address", "errors.turn.useShorter"),
   // A read that no Nostr relay answered: offline, or the relays blocked (engine/nostrSocial.ts, profiles/activity.ts, readers.ts).
   exact("No relay answered", "errors.relays.noneAnswered", "errors.relays.noneAnsweredNext"),
   exact("Choose a picture", "errors.picture.choose"),

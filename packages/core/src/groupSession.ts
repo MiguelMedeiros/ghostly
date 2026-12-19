@@ -1677,6 +1677,16 @@ export class GroupSession {
   }
 
   /**
+   * Whether an edit of my message `messageId` may mention everyone (WISP 902 § Mentions): I am the group's admin, and
+   * was the admin of the message's epoch, which its members check the edit against. An admin who got the role after
+   * sending it may not: `sendEdit` seals no `*` for it, and the app refuses such an edit before it keeps or says it.
+   */
+  editMentionsEveryone(messageId: string): boolean {
+    const ref = meshMessageRef(messageId), commit = ref && this.state.chain[ref.e];
+    return !!commit && rosterAdmin(commit.m) === this.myKey && this.isAdmin;
+  }
+
+  /**
    * Says an edit of one of my messages (WISP 902 § Edits): edit `v`, the whole new text and its mentions, sealed under
    * the key of the message's epoch and signed, to every member of that epoch still in the group, or to `to` alone (an
    * edge that just opened). Someone admitted after the message cannot open it and is not sent it, but a hub I count on
@@ -1694,7 +1704,7 @@ export class GroupSession {
       if (!validEditText(text)) return { error: text ? "Message exceeds 16 KiB" : "An edit cannot be empty" };
       const secret = this.secret(ref.e);
       if (!secret) return { error: "This message is too old to edit: its epoch's key is gone" };
-      const named = validMentions(wireMentions(edit.mentions ?? []), text, rosterAdmin(commit.m) === this.myKey && this.isAdmin);
+      const named = validMentions(wireMentions(edit.mentions ?? []), text, this.editMentionsEveryone(messageId));
       // A removal (WISP 400 § Delete for everyone) carries its fallback text alone.
       const plain = JSON.stringify(edit.remove ? { text, rm: true } : { text, ...(named.length ? { m: named } : {}), ...(edit.card ? { sc: edit.card } : {}) });
       if (utf8Encode(plain).length > MAX_EDIT_PLAIN) return { error: "Message exceeds 16 KiB" };
@@ -1717,6 +1727,21 @@ export class GroupSession {
         for (const k of targets.filter(k => carriers.includes(k) && !rosterHas(readers, k))) this.hooks.send(k, frame);
       }
       return { sent: told.size };
+    });
+  }
+
+  /**
+   * Whether an edit of my message `messageId` has someone to go to, as `sendEdit` picks them: a member still in the
+   * group who can open the message or a copy of it said again, its epoch key still here. Without one (I sent it alone
+   * in the group, its readers all left, its key is gone), no member will ever take it.
+   */
+  editHasReaders(messageId: string): boolean {
+    const ref = meshMessageRef(messageId);
+    if (!ref || ref.s !== this.myKey) return false;
+    const copies = [ref, ...this.state.sent.filter(f => f.o && f.o.e === ref.e && f.o.n === ref.n)];
+    return copies.some(copy => {
+      const readers = this.state.chain[copy.e]?.m;
+      return !!readers && !!this.secret(copy.e) && this.others.some(k => rosterHas(readers, k));
     });
   }
 

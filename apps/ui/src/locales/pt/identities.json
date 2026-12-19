@@ -159,6 +159,7 @@
     "published": "Publicado {{time}}. É publicado de novo a cada hora enquanto o app estiver aberto.",
     "publishing": "Publicando…",
     "qrTitle": "Código QR do seu DID",
+    "refreshFailed": "Publicado {{time}}. A última renovação não saiu; nova tentativa em alguns minutos.",
     "showQr": "Mostrar código QR",
     "title": "DID público",
     "updating": "Publicando a alteração…",
@@ -298,6 +299,7 @@
     "pictureHost": "A foto está em um servidor de onde o Ghostly não busca.",
     "picturePlaceholder": "Foto https://… (inalterada se vazio)",
     "post": "Publicar uma nota",
+    "postLabel": "Nota",
     "postPlaceholder": "No que você está pensando? Isto será público.",
     "preparing": "Preparando…",
     "profileFrom": "Perfil de {{relays}} {{time}}.",
@@ -912,6 +914,7 @@
     "rejected": "Não verificada pelo seu contato",
     "stopping": "Parando…"
   },
+  "signInWindowOpen": "A janela de login ainda está aberta: feche-a. Entrar por ela agora não faz nada.",
   "status": {
     "expired": "Expirada",
     "previousKey": "De uma chave anterior",

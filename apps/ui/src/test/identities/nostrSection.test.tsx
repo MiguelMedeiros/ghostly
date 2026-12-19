@@ -77,6 +77,15 @@ describe("Identities → Nostr relays", () => {
   });
 });
 
+describe("Identities → Nostr, Post a note", () => {
+  it("names its box, not only by a placeholder that goes once something is typed", async () => {
+    const { user } = renderApp(<NostrSection />);
+    act(() => fakeEngine.update({ nostr: { ...nostr({ publish: true }), own: [{ subject: "a".repeat(64), npub: "npub1own" }] } }));
+    await user.click(screen.getByTestId("nostr-post"));
+    expect(screen.getByRole("textbox", { name: "Note" })).toBe(screen.getByTestId("nostr-post-text"));
+  });
+});
+
 // The person's own profile says the relays it came from as the language lists them, each isolated: not "a, b".
 it.each([
   ["ja", "プロフィール: ⁨relay.damus.io⁩、⁨nos.lol⁩ から "],

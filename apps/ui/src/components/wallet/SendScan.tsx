@@ -5,6 +5,7 @@ import { rawError } from "../../lib/errorText";
 import { QR_IMAGE_MAX, QrReaderNotLoaded, qrCamera, qrFrameReader, qrReaderFailures, readQrImage, scanQrFrames } from "../../lib/qrReader";
 import { touchOnly } from "../../lib/touchOnly";
 import { useI18n } from "../../contexts/I18nContext";
+import { useMediaRef } from "../../hooks/useMediaRef";
 import { Notice } from "../ui/Notice";
 
 /**
@@ -17,6 +18,7 @@ import { Notice } from "../ui/Notice";
 export function SendScan({ onText, disabled = false, scanOnOpen = false, children }: { onText: (text: string) => void; disabled?: boolean; scanOnOpen?: boolean; children?: ReactNode }) {
   const { t } = useI18n();
   const video = useRef<HTMLVideoElement>(null);
+  const media = useMediaRef(video);
   const scanButton = useRef<HTMLButtonElement>(null);
   const stopButton = useRef<HTMLButtonElement>(null);
   const stream = useRef<MediaStream | null>(null);
@@ -26,10 +28,12 @@ export function SendScan({ onText, disabled = false, scanOnOpen = false, childre
   /** The camera was asked for and has not answered, which a browser's question can leave so for good: only Scan waits. */
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState("");
+  // The preview stays on the page, hidden: it gives the stream back here, and as Send closes (`useMediaRef`).
   const stop = () => {
     generation.current++;
     stream.current?.getTracks().forEach((track) => track.stop());
     stream.current = null;
+    if (video.current) video.current.srcObject = null;
     setScanning(false); setBusy(false); setAsking(false);
   };
   // The camera never outlives the card's Send.
@@ -160,7 +164,7 @@ export function SendScan({ onText, disabled = false, scanOnOpen = false, childre
       onPaste={pasted}
       onFocus={(event) => typing(event.target)} onInput={(event) => typing(event.target)}
       onDragOver={draggedOver} onDrop={dropped}>
-      <video ref={video} muted playsInline aria-label={t("join.cameraPreview")} className={`${scanning ? "block" : "hidden"} aspect-square w-full max-w-xs mx-auto rounded-xl bg-black object-cover`} />
+      <video ref={media} muted playsInline aria-label={t("join.cameraPreview")} className={`${scanning ? "block" : "hidden"} aspect-square w-full max-w-xs mx-auto rounded-xl bg-black object-cover`} />
       <div className="grid grid-cols-3 gap-2">
         {scanning ? <button ref={stopButton} type="button" onClick={stop} className={`${tile} border border-border text-text-secondary`} data-testid="wallet-send-scan-stop">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0"><path d="M6 6l12 12M18 6L6 18"/></svg>

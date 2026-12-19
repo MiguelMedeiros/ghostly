@@ -44,7 +44,7 @@ describe("WalletTotals and BackupProgress sheets on phones: safe-area insets and
       "pr-[env(safe-area-inset-right)]",
       "max-h-[min(88dvh,calc(100dvh_-_env(safe-area-inset-top)_-_1rem))]",
     );
-    expect(within(sheet).getByTestId("wallet-total-close")).toHaveClass("max-md:min-h-[44px]", "max-md:min-w-[44px]");
+    expect(within(sheet).getByTestId("wallet-total-close")).toHaveClass("touch:min-h-[44px]", "touch:min-w-[44px]");
   });
 
   it("keeps 1rem + safe-area-inset-bottom padding on BackupProgress (without .pb-safe overriding pb-4) and pads side insets", () => {

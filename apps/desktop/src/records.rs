@@ -3,9 +3,9 @@
 //! The peer builds and encrypts its own TXT records; this side only signs,
 //! publishes and resolves them, over the Mainline DHT and the default relays.
 
+use pkarr::dns::rdata::RData;
 use pkarr::{Keypair, PublicKey, SignedPacket};
 use serde::{Deserialize, Serialize};
-use simple_dns::rdata::RData;
 
 use crate::pkarr_network::Pkarr;
 

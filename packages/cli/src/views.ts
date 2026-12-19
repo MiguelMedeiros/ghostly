@@ -56,6 +56,8 @@ export interface ChatJson {
   status: StatusJson | null;
   /** `active` or `idle` while the contact is on a live session and shares when they are online; null otherwise. */
   presence: Presence | null;
+  /** Its contact is blocked here (`contact block`): nothing it sends is kept or rings. */
+  blocked: boolean;
 }
 
 /**
@@ -120,6 +122,7 @@ export function chatJson(link: LinkView, showSecret?: boolean): ChatJson {
     peerPicture: !!link.peerAvatar,
     status: statusJson(liveStatus(link.peerStatus)).status,
     presence: link.peerPresence ?? null,
+    blocked: !!link.blocked,
   };
 }
 

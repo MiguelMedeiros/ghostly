@@ -3,7 +3,7 @@ import {
   identityRefusal, receivedIdentityStatus, revokesIdentity, toBase64Url,
   boundIdentityDisplay, type IdentityBinding, type IdentityLedger, type IdentityScope, type ReceivedIdentity, type IdentityStatement, type IdentityStatus, type LocalIdentityProof, type SharedIdentity, type VerifiedIdentity,
 } from "@ghostly/core";
-import { STORES, store, transact, wrap } from "../shared/idb";
+import { REVOCATION_ROUND_PART_PREFIX, REVOCATION_ROUND_PARTS_RANGE, STORES, revocationRoundPartKey, store, transact, wrap } from "../shared/idb";
 import { openSecret, sealSecret, whenDataKeyDropped, type SealedSecret } from "./dataKey";
 import type { IdentityFetch, IdentityProofProvider } from "../proofs/contract";
 import { loadedIdentityProviders, loadIdentityProviders } from "../proofs/load";
@@ -60,9 +60,37 @@ const KEY = "identityProofs";
 const REVOCATIONS = "identityRevocations";
 /** When the contacts' proofs were last looked up for a revocation (ms), so a reload does not look them all up again. */
 const REVOCATIONS_CHECKED_AT = "identityRevocationsCheckedAt";
-/** The lookup under way: when it began (ms) and the proofs it already looked up (`linkId|id`), so one cut short goes on from the rest. */
+/**
+ * The lookup under way: when it began (ms) and the proofs it already looked up (`linkId|id`), so one cut short goes on
+ * from the rest. Written in parts (`revocationRoundPartKey`), each with the proofs read since the part before; this
+ * single record is what earlier versions wrote, still read so a lookup they began goes on here. A version that reads
+ * only this record finds no lookup begun here, and starts one: it reads some proofs again and skips none.
+ */
 const REVOCATIONS_ROUND = "identityRevocationsRound";
 interface LookupRound { startedAt: number; done: string[] }
+const isRound = (v: unknown): v is LookupRound => typeof (v as LookupRound | undefined)?.startedAt === "number" && Array.isArray((v as LookupRound).done);
+/**
+ * The lookup under way as stored, and the number of the next part to write: the single record and the parts of the
+ * latest lookup they hold, merged (a part of an older one, left by a version that kept only the record, is not counted).
+ */
+async function storedRound(settings: IDBObjectStore): Promise<{ round: LookupRound | undefined; next: number }> {
+  const [whole, keys, parts] = await Promise.all([
+    wrap<unknown>(settings.get(REVOCATIONS_ROUND)),
+    wrap<IDBValidKey[]>(settings.getAllKeys(REVOCATION_ROUND_PARTS_RANGE())),
+    wrap<unknown[]>(settings.getAll(REVOCATION_ROUND_PARTS_RANGE())),
+  ]);
+  let next = 0;
+  for (const key of keys) {
+    const n = Number(String(key).slice(REVOCATION_ROUND_PART_PREFIX.length));
+    if (Number.isSafeInteger(n) && n >= next) next = n + 1;
+  }
+  const found = [whole, ...parts].filter(isRound);
+  if (!found.length) return { round: undefined, next };
+  const startedAt = Math.max(...found.map(r => r.startedAt));
+  const done = new Set<string>();
+  for (const r of found) if (r.startedAt === startedAt) for (const k of r.done) if (typeof k === "string") done.add(k);
+  return { round: { startedAt, done: [...done] }, next };
+}
 /**
  * The contacts' withdrawn proofs whose revocation lookups after the withdraw (`WITHDRAWN_REVOCATION_TRIES_MS`) have not
  * ended (`linkId|id`): a stop drops their timers, so the next start plans them again.
@@ -177,6 +205,8 @@ export class IdentityProofs {
   /** When `round` was last written (ms), and how many proofs it gained since: `noteRound`. */
   private roundSavedAt = 0;
   private roundUnsaved = 0;
+  /** The number of the next part of `round` to write (`revocationRoundPartKey`). */
+  private roundPart = 0;
   /** `WITHDRAWN_LOOKUPS`, and the run of lookups under way for each (a newer withdraw of the same proof replaces it). */
   private withdrawnLookups = new Set<string>();
   private withdrawalRuns = new Map<string, object>();
@@ -233,14 +263,16 @@ export class IdentityProofs {
   async load(): Promise<void> {
     const providers = loadIdentityProviders();
     const settings = await store(STORES.settings, "readonly");
-    let pending: string[];
-    [this.proofs, this.revocations, this.revocationsCheckedAt, this.round, pending] = await Promise.all([
+    let pending: string[], round: { round: LookupRound | undefined; next: number };
+    [this.proofs, this.revocations, this.revocationsCheckedAt, round, pending] = await Promise.all([
       wrap<StoredIdentityProof[] | undefined>(settings.get(KEY)).then(v => v ?? []),
       wrap<Revocation[] | undefined>(settings.get(REVOCATIONS)).then(v => v ?? []),
       wrap<number | undefined>(settings.get(REVOCATIONS_CHECKED_AT)).then(v => typeof v === "number" ? v : 0),
-      wrap<LookupRound | undefined>(settings.get(REVOCATIONS_ROUND)).then(v => typeof v?.startedAt === "number" && Array.isArray(v.done) ? v : undefined),
+      storedRound(settings),
       wrap<unknown>(settings.get(WITHDRAWN_LOOKUPS)).then(v => Array.isArray(v) ? v.filter((k): k is string => typeof k === "string") : []),
     ]);
+    this.round = round.round;
+    this.roundPart = round.next;
     this.withdrawnLookups = new Set(pending);
     await providers;
   }
@@ -553,7 +585,12 @@ export class IdentityProofs {
     if (!this.host.online()) return false;
     // A lookup begun 12 h ago (or after the clock was set back) is not gone on with: every proof is due again.
     const at = Date.now();
-    if (!this.round || at - this.round.startedAt >= REVOCATION_CHECK_MS || this.round.startedAt > at) this.round = { startedAt: at, done: [] };
+    if (!this.round || at - this.round.startedAt >= REVOCATION_CHECK_MS || this.round.startedAt > at) {
+      this.round = { startedAt: at, done: [] };
+      // What an earlier lookup left (cut short, or the single record of an earlier version) goes, so parts never pile up.
+      this.roundPart = 0;
+      if (!this.ended) void transact([STORES.settings], stores => { this.dropRound(stores[STORES.settings]); }).catch(() => {});
+    }
     const round = this.round, done = new Set(round.done);
     this.roundSavedAt = at;
     this.roundUnsaved = 0;
@@ -592,9 +629,14 @@ export class IdentityProofs {
     if (this.round === round) this.round = undefined;
     await transact([STORES.settings], stores => {
       stores[STORES.settings].put(this.revocationsCheckedAt, REVOCATIONS_CHECKED_AT);
-      stores[STORES.settings].delete(REVOCATIONS_ROUND);
+      this.dropRound(stores[STORES.settings]);
     });
     return true;
+  }
+  /** The lookup under way as stored: its parts, and the single record of an earlier version. */
+  private dropRound(settings: IDBObjectStore): void {
+    settings.delete(REVOCATIONS_ROUND);
+    settings.delete(REVOCATION_ROUND_PARTS_RANGE());
   }
   /** A proof read in the lookup under way: written a minute after the last write, or once `ROUND_SAVE_READS` wait (a clock set back writes too). */
   private noteRound(round: LookupRound): void {
@@ -602,12 +644,18 @@ export class IdentityProofs {
     const since = Date.now() - this.roundSavedAt;
     if (this.roundUnsaved >= ROUND_SAVE_READS || since >= ROUND_SAVE_MS || since < 0) this.saveRound(round);
   }
-  /** Not waited on: the writes keep their order, so the lookup's end (which deletes it) lands after. Nothing new since the last write: nothing written. */
+  /**
+   * Not waited on: the writes keep their order, so the lookup's end (which deletes it) lands after. Each write is a new
+   * part with only the proofs read since the last one: the whole list each time cost n²/40 entries a lookup (25 MB for
+   * 3,000 proofs). Nothing new since the last write: nothing written.
+   */
   private saveRound(round: LookupRound | undefined = this.round): void {
     if (!round || this.roundUnsaved === 0 || this.ended || this.round !== round) return;
+    const part: LookupRound = { startedAt: round.startedAt, done: round.done.slice(round.done.length - this.roundUnsaved) };
+    const key = revocationRoundPartKey(this.roundPart++);
     this.roundUnsaved = 0;
     this.roundSavedAt = Date.now();
-    void transact([STORES.settings], stores => { stores[STORES.settings].put({ ...round, done: [...round.done] }, REVOCATIONS_ROUND); }).catch(() => {});
+    void transact([STORES.settings], stores => { stores[STORES.settings].put(part, key); }).catch(() => {});
   }
   /**
    * The contacts' proofs due for an automatic re-check (`autoRecheckDue`), the longest unchecked first, as many

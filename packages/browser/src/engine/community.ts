@@ -511,7 +511,11 @@ export class Communities {
   /** Joiners: the knock record a knock read whose write the relays refused, and when it was read (`knock`). */
   private readonly knockRead = new Map<string, { n: number; knocks: Knock[]; at: number }>();
   /** My frames an edge took, and which of them carry an edit (`frame id → editKey`). */
-  private readonly frames = new FramesTaken();
+  private readonly frames = new FramesTaken((groupId, key) => this.frameTaken?.(groupId, key));
+  /** Told of each of my frames an edge took (`Groups.frameTaken`). */
+  frameTaken?: (groupId: string, key: string) => void;
+  /** Told of the frame each edit of mine went in (`Groups.editCarried`). */
+  editCarried?: (groupId: string, frame: string, key: string) => void;
   private readonly carriers = new Map<string, string>();
   /** The lines of each history among the messages of their moment (`GroupLineOrder`). */
   private readonly lineOrder: GroupLineOrder;
@@ -958,6 +962,7 @@ export class Communities {
     const result = await live.session.sendEdit({ id: edit.id, v: edit.e, ts: edit.ts, text: edit.m, mentions: edit.k, ...(edit.sc && { card: edit.sc }), ...(edit.rm && { remove: true }) }, this.host.myNick?.(), this.now());
     if ("error" in result) return result.error;
     this.carry(groupId, result.id, editKey(edit.id, edit.e));
+    this.editCarried?.(groupId, result.id, editKey(edit.id, edit.e));
     return null;
   }
 
@@ -2346,14 +2351,18 @@ export class Communities {
     if (live.doors !== doorSig) { if (door === s.myKey && live.doors) live.knocksScanned = false; live.doors = doorSig; }
     const records = this.knockRecordsToRead(live, door === s.myKey, busy, now);
     if (!records.length) return;
-    let failed = 0;
+    let failed = 0, heldBack = 0;
     const open = door === s.myKey && this.doorBusy(groupId, live, now);
     // The door's bell goes before the background looks of every community, someone coming in or not (`KNOCK_BELL_SHARE`).
     const read = await Promise.all(records.map(async n => {
-      const record = knockRecord(link, n);
-      return readKnocks(record, (await this.host.resolve(knockIdentity(record).pubKeyZ32, true, open && n === KNOCK_BELL, false, door === s.myKey && n === KNOCK_BELL).catch(() => { failed++; return null; })) ?? [], now);
+      const record = knockRecord(link, n), key = knockIdentity(record).pubKeyZ32;
+      const got = await this.host.resolve(key, true, open && n === KNOCK_BELL, false, door === s.myKey && n === KNOCK_BELL).catch(() => { failed++; return null; });
+      // Held back by the relays' budget, the read answered the record as I last read it (`readHeldBackFor`): the trace
+      // says so, where it said "0 knocks" for a record it had not read.
+      if (got !== null && (this.host.readHeldBackFor?.(key) ?? 0) > 0) heldBack++;
+      return readKnocks(record, got ?? [], now);
     }));
-    traceJoin(groupId, "knock.read", { records: records.length, knocks: read.flat().length, ...(failed ? { failed } : {}) });
+    traceJoin(groupId, "knock.read", { records: records.length, knocks: read.flat().length, ...(failed ? { failed } : {}), ...(heldBack ? { held: heldBack } : {}) });
     const bell = records.indexOf(KNOCK_BELL);
     if (bell >= 0 && read[bell].filter(k => now - k.ts < KNOCK_TTL_MS).length >= BELL_FULL) live.crowdUntil = now + CROWD_MS;
     // A joiner that moved from the bell to its own record is in both for a while: its newest knock counts.

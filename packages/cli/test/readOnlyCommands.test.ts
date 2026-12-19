@@ -13,7 +13,7 @@ const READS = [
   "events", "status", "companion status", "chat history", "chat list", "chat show", "message details", "group history", "group list", "group show",
   "file list", "payment list", "wallet history", "wallet list", "identity contact", "identity list", "identity providers",
   "service list", "service peer", "call auto", "group auto", "chat accept", "call list", "app served", "x401 credential list", "saved list", "status show",
-  "escrow list", "escrow market list", "escrow status",
+  "contact blocked", "escrow list", "escrow market list", "escrow status",
 ];
 /**
  * Changes that stay on this device: no contact and no relay hears of them. This profile's status too: no relay carries
@@ -23,6 +23,8 @@ const READS = [
 const LOCAL_WRITES = [
   "app serve", "app unserve", "chat remove", "chat rename", "companion off", "companion on", "identity cancel", "saved add", "saved remove", "service add", "status clear", "status set",
   "x401 credential add", "x401 credential remove", "x401 key new", "lightning default", "lightning rename",
+  // The blocked contact is told not to wake this app on its next session, as a set status is said.
+  "contact block", "contact unblock",
 ];
 /**
  * Said on a live session only: a one-shot starts the chat or group as it says it, so it reaches nobody (it waited for
@@ -87,6 +89,10 @@ describe("which one-shots open the profile offline", () => {
 
   it("opens chat accept offline only when it names no method: then it says what the chat takes", () => {
     expect(readOnly("chat.accept", { chat: "bob" })).toBe(true);
+    // A JSON null is left out, as the socket reads it: a read, opened offline.
+    expect(readOnly("chat.accept", { chat: "bob", method: null })).toBe(true);
+    expect(readOnly("call.auto", { on: null })).toBe(true);
+    expect(readOnly("group.auto", { on: null })).toBe(true);
     expect(readOnly("chat.accept", { chat: "bob", method: "cashu", on: false })).toBe(false);
     expect(offlineCall("chat.accept", { chat: "bob", method: "cashu", on: true, networks: ["testnet"] })).toBe(false);
   });

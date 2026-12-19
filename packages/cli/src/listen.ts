@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { accessSync, constants, existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, fstatSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { contactKeyOf, groupPrefixed, nameKey, namedByThem, sharedGroupIds } from "./apiKit";
 import { childEnv } from "./childEnv";
@@ -349,7 +349,19 @@ class NoEventNumber extends CliError {}
 export function readCursor(path: string | undefined): number | undefined {
   if (!path || !existsSync(path)) return undefined;
   let text: string;
-  try { text = readFileSync(path, "utf8"); } catch (error) { throw localFileError(error, path) ?? error; }
+  // Opened without waiting (`O_NONBLOCK`) and looked at before it is read: a pipe left where the cursor goes held the
+  // start forever, with no word, waiting for a writer (the writes already refuse it). A folder is the read's to refuse.
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+    const stat = fstatSync(fd);
+    if (!stat.isFile() && !stat.isDirectory()) throw new CliError("bad_request", `${path} is not a file: name a file`);
+    text = readFileSync(fd, "utf8");
+  } catch (error) {
+    throw error instanceof CliError ? error : localFileError(error, path) ?? error;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
   const trimmed = text.trim();
   const value = trimmed === "" ? NaN : Number(trimmed);
   if (Number.isSafeInteger(value) && value >= 0 && /^\d+$/.test(trimmed)) return value;
@@ -396,10 +408,50 @@ export function checkCursor(path: string | undefined): void {
   accessSync(folder, constants.W_OK | constants.X_OK);
 }
 
+/** A cursor's bytes: the number in 19 digits (any safe integer fits) and a line feed; `readCursor` takes the zeros. */
+const CURSOR_BYTES = 20;
+/**
+ * Never through a link, and never waiting on a pipe left where the cursor goes. Undefined where the platform cannot
+ * open a file without following a link (Windows): there every write is the rename, as before.
+ */
+const NO_FOLLOW = constants.O_NOFOLLOW === undefined ? undefined : constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0);
+
+/**
+ * Writes the cursor over itself: one 20-byte write at offset 0 of a cursor file this version wrote (20 bytes). Before,
+ * each event made a new file and renamed it over the cursor; on ext4 a rename over a file flushes the new file's data
+ * first, so on a busy disk each event could hold the listener (the daemon, when listen is it) for seconds.
+ * The 20 bytes sit in the file's first block and go in one write at the same width, so a crash leaves the old number or
+ * the new one, never a mix of both nor a stale tail. Anything else where the cursor goes (no file yet, an older build's
+ * shorter number, a file edited by hand, a link, a second name of another file, a file this user may not write) is
+ * replaced whole as before, by a new file renamed over it, once: a crash never leaves it empty or half-written, and a
+ * link or another name is replaced, never written through. A pipe or another non-file is refused, never waited on.
+ */
 function writeCursor(path: string, seq: number): void {
+  const line = Buffer.from(String(seq).padStart(CURSOR_BYTES - 1, "0") + "\n");
+  let fd: number | undefined;
+  try { if (NO_FOLLOW !== undefined) fd = openSync(path, constants.O_WRONLY | NO_FOLLOW); } catch (error) {
+    // Not there, a link (`O_NOFOLLOW`), or a file this user may not write (another user's, or made read-only): made
+    // new below, as before, when the folder takes it.
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ELOOP" && code !== "EACCES" && code !== "EPERM") throw error;
+  }
+  if (fd !== undefined) {
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile()) throw new CliError("bad_request", `${path} is not a file: name a file`);
+      // One name only: a hard link is a second name of another file (`O_NOFOLLOW` stops symlinks alone), which an
+      // in-place write would change; the rename gives the cursor its own file and leaves the other one as it was.
+      if (stat.size === CURSOR_BYTES && stat.nlink === 1) {
+        for (let at = 0; at < line.length;) at += writeSync(fd, line, at, line.length - at, at);
+        return;
+      }
+    } finally {
+      closeSync(fd);
+    }
+  }
   // A new file each time (`wx`): a link left where the temporary file goes is removed, never written through.
   rmSync(path + ".tmp", { force: true });
-  writeFileSync(path + ".tmp", String(seq) + "\n", { mode: 0o600, flag: "wx" });
+  writeFileSync(path + ".tmp", line, { mode: 0o600, flag: "wx" });
   renameSync(path + ".tmp", path);
 }
 
