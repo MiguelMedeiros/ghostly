@@ -3,6 +3,7 @@ import { MAX_PKARR_RELAYS, irohRelayUrl, normalizeRelayUrl, relayUrlProblem } fr
 import { shownAddress } from "@ghostly/browser/shared/shownAddress";
 import { iceServerProblem } from "@ghostly/browser/shared/ice";
 import { hyperdhtRelayProblem } from "@ghostly/browser/shared/hyperdhtRelay";
+import { RELAY_LOGIN_REFUSED } from "@ghostly/browser/shared/relayLogin";
 import { pushRelayProblem } from "@ghostly/browser/shared/pushRelay";
 import { usePlatformValue } from "../hooks/useServicesPlatform";
 import { servicesPlatform } from "../lib/platform";
@@ -68,12 +69,19 @@ function withLogin(relay: string): boolean {
   try { const url = new URL(relay); return !!(url.username || url.password); } catch { return false; }
 }
 
-/** A Pkarr relay as the engine keeps it, login and all. */
-const keptRelay = (relay: string) => !!normalizeRelayUrl(relay) && !withLogin(relay);
+/** A relay with a query or a fragment in it: kept without them too, unsaid (an Iroh relay's are refused). */
+function withQuery(relay: string): boolean {
+  try { const url = new URL(relay); return !!(url.search || url.hash); } catch { return false; }
+}
+
+/** A Pkarr relay as the engine keeps it, login, query and all. */
+const keptRelay = (relay: string) => !!normalizeRelayUrl(relay) && !withLogin(relay) && !withQuery(relay);
 
 function refusedField(message: string, irohRelays: readonly string[]): FieldName | undefined {
   if (/^Enter at least one relay address|Pkarr relays$/.test(message)) return "relays";
   if (/Iroh relays$/.test(message)) return "iroh";
+  // Said without the address, which holds the password: the HyperDHT and push relays are checked before saving.
+  if (message === RELAY_LOGIN_REFUSED && irohRelays.some(withLogin)) return "iroh";
   // The refusal quotes the address as `shownAddress` says it (no login, cut at 32 characters).
   const address = /: (\S+)$/.exec(message)?.[1];
   if (address && irohRelays.some((url) => shownAddress(url) === address)) return "iroh";
@@ -157,6 +165,7 @@ export function NetworkSettings() {
     // named instead (with nothing usable at all, the engine's own "Enter at least one relay address" says it).
     const relayList = relays.split(/\s+/).filter(Boolean);
     // A relay with a login is named too, as the push relay's is: the engine would keep it without its user and password.
+    // So is one with a query or a fragment, as an Iroh relay's is: kept without them.
     const badRelayLine = relayList.some(normalizeRelayUrl) ? relays.split("\n").find((line) => !line.trim().split(/\s+/).filter(Boolean).every(keptRelay)) : undefined;
     const refused: Problems = {};
     // No more than the device record's copy of the settings holds, counted as the engine keeps them (each once). The
@@ -164,9 +173,11 @@ export function NetworkSettings() {
     const keptRelays = new Set(relayList.map(normalizeRelayUrl).filter((url) => url !== null));
     const savedRelays = new Set(network.relays.map(normalizeRelayUrl).filter((url) => url !== null));
     const tooManyRelays = keptRelays.size > MAX_PKARR_RELAYS && (keptRelays.size !== savedRelays.size || [...keptRelays].some((url) => !savedRelays.has(url)));
-    const loginLine = badRelayLine?.trim().split(/\s+/).every(normalizeRelayUrl);
+    const badLine = badRelayLine?.trim().split(/\s+/) ?? [];
+    const queried = badLine.every(normalizeRelayUrl) && !badLine.some(withLogin) ? badLine.find(withQuery) : undefined;
     const relaysProblem = badRelayLine === undefined ? (tooManyRelays ? `Use at most ${MAX_PKARR_RELAYS} Pkarr relays` : null)
-      : loginLine ? "Leave the user and password out of the address" : relayUrlProblem(badRelayLine);
+      : queried ? `Not a relay address: ${queried}`
+      : badLine.every(normalizeRelayUrl) ? "Leave the user and password out of the address" : relayUrlProblem(badRelayLine);
     if (relaysProblem) refused.relays = errorText(relaysProblem, t);
     const relayProblem = relay ? hyperdhtRelayProblem(relay) : null;
     if (relayProblem) refused.hyperdht = errorText(relayProblem, t);

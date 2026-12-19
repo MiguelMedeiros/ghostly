@@ -36,6 +36,9 @@ import { useBackdropDismiss, useDialogFocus } from "../hooks/useDismiss";
 import { useHandler } from "../hooks/useHandler";
 import { useEngineValue } from "../lib/engineState";
 import { externalLinkProps } from "../lib/externalLink";
+import { fillNodes } from "../lib/fillNodes";
+import { ownDirection } from "../lib/ownDirection";
+import type { Language } from "../lib/settings";
 import { settingsPath } from "../lib/settingsSections";
 import { Button, input as fieldInput } from "./wallet/ui";
 import {
@@ -210,7 +213,7 @@ function OutputBreakdownBox({
   outputs: readonly EscrowOutput[];
   feeSats: number;
   e: EscrowCardTranslate;
-  language: string;
+  language: Language;
   testIdPrefix: string;
 }) {
   return (
@@ -231,11 +234,10 @@ function OutputBreakdownBox({
           >
             {out.address}
           </span>
-          <span
-            dir="ltr"
-            className="shrink-0 font-semibold tabular-nums text-text-primary"
-          >
-            {e("card.satsUnit", { sats: formatEscrowSats(out.sats, language) })}
+          <span className="shrink-0 font-semibold tabular-nums text-text-primary">
+            {fillNodes(e("card.satsUnit"), {
+              sats: <bdi dir="ltr">{formatEscrowSats(out.sats, language)}</bdi>,
+            })}
           </span>
         </div>
       ))}
@@ -1713,12 +1715,14 @@ export function EscrowCard({
               id: pendingOwnerApproval.approvalId,
             })}
           </div>
-          <div
-            dir="ltr"
-            translate="no"
-            className="mt-0.5 font-mono text-[10px] text-text-muted [overflow-wrap:anywhere]"
-          >
-            {e("ownerApproval.nonceLabel", { nonce: pendingOwnerApproval.nonce })}
+          <div className="mt-0.5 font-mono text-[10px] text-text-muted [overflow-wrap:anywhere]">
+            {fillNodes(e("ownerApproval.nonceLabel"), {
+              nonce: (
+                <bdi dir="ltr" translate="no">
+                  {pendingOwnerApproval.nonce}
+                </bdi>
+              ),
+            })}
           </div>
           <OutputBreakdownBox
             outputs={pendingOwnerApproval.outputs}
@@ -1950,6 +1954,7 @@ export function EscrowCard({
                   role="alert"
                   data-testid="escrow-join-error"
                   className="m-0 text-xs text-danger-ink [overflow-wrap:anywhere]"
+                  dir={ownDirection(joinError)}
                 >
                   {joinError}
                 </p>
@@ -1964,6 +1969,7 @@ export function EscrowCard({
           role="alert"
           data-testid="escrow-action-error"
           className="m-0 mt-2 text-xs text-danger-ink [overflow-wrap:anywhere]"
+          dir={ownDirection(actionError)}
         >
           {actionError}
         </p>
@@ -2175,6 +2181,7 @@ export function EscrowCard({
               role="alert"
               data-testid="escrow-fund-error"
               className="m-0 mt-2 text-xs text-danger-ink [overflow-wrap:anywhere]"
+              dir={ownDirection(fundError)}
             >
               {fundError}
             </p>
@@ -2292,6 +2299,7 @@ export function EscrowCard({
               role="alert"
               data-testid="escrow-confirm-error"
               className="m-0 mt-2 text-xs text-danger-ink [overflow-wrap:anywhere]"
+              dir={ownDirection(confirmError)}
             >
               {confirmError}
             </p>
@@ -2507,6 +2515,7 @@ export function EscrowCard({
               role="alert"
               data-testid="escrow-dispute-error"
               className="m-0 mt-2 text-xs text-danger-ink [overflow-wrap:anywhere]"
+              dir={ownDirection(disputeError)}
             >
               {disputeError}
             </p>
@@ -2619,6 +2628,7 @@ export function EscrowCard({
               role="alert"
               data-testid="escrow-sweep-error"
               className="m-0 mt-2 text-xs text-danger-ink [overflow-wrap:anywhere]"
+              dir={ownDirection(sweepError)}
             >
               {sweepError}
             </p>

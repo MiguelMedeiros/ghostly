@@ -11,11 +11,11 @@ import type { WalletNetwork } from "../../lib/platform";
  * operation under way: the button that started it shows it (`loading`), the others of the card are only disabled.
  * `failed` is the `key` of the operation the error is about, so a card can say it by the button that was pressed.
  * `network`: the card's, so its errors say the sats it holds ("test sats" on Testnet); Mainnet's plain "sats" when
- * not given.
+ * not given. `kept`: an error the card said before the page reloaded, said again from the start.
  */
-export function useRun(network?: WalletNetwork) {
+export function useRun(network?: WalletNetwork, kept: Problem | null = null) {
   const t = useT();
-  const [running, setRunning] = useState<string | null>(null), [error, setProblem] = useState<Problem | null>(null);
+  const [running, setRunning] = useState<string | null>(null), [error, setProblem] = useState<Problem | null>(kept);
   const [failed, setFailed] = useState("");
   const setError = (text: string) => { setProblem(text ? { tone: "error", title: text } : null); setFailed(""); };
   const run = async (work: () => Promise<unknown>, key = "") => {

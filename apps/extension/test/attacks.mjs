@@ -24,7 +24,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { Wallet, getEncodedToken } from "@cashu/cashu-ts";
-import { startAtlas } from "./atlas.mjs";
+import { reachedFrom, startAtlas } from "./atlas.mjs";
 import { startEvil } from "./evil.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -197,7 +197,7 @@ try {
   await evilTab.waitForSelector("body[data-ready='1']", { timeout: 150_000 });
   const out = JSON.parse(await evilTab.locator("#out").textContent());
   console.log(`  Evil runs on ${new URL(evilTab.url()).hostname.replace(/[a-z0-9]{52}/, "<peer>")}, reports ${JSON.stringify({ ...out, sibling: undefined })}`);
-  const reached = (tag) => atlas.requests.some((r) => r.path.includes(`from=${tag}`));
+  const reached = (tag) => reachedFrom(atlas.requests, tag);
   check("fetch to another app is refused", out.fetch === "blocked" && !reached("evil-fetch"));
   check("image from another app is refused", out.img === "blocked" && !reached("evil-img"));
   check("another app cannot be framed", !reached("evil-iframe"));

@@ -106,7 +106,7 @@ export class WalletOps {
 
   walletView: WalletView = { mints: [], balance: 0, history: [], feesPaid: 0 };
 
-  /** A new profile's default Mainnet wallets, made once in the background (`NodeOptions.defaultWallets`). */
+  /** Every profile's default Mainnet wallets, each kind made once in the background (`NodeOptions.defaultWallets`). */
   readonly walletSetup = new WalletSetup({
     record: () => this.node.settings.walletSetup,
     save: async (record) => { this.node.settings = { ...this.node.settings, walletSetup: record }; await this.node.storage.putSettings(this.node.settings); },
@@ -688,13 +688,13 @@ export class WalletOps {
 
 
   /** The wallets that exist, opened, and what was in flight looked at again: the second half. */
-  openStartedWallets(fresh: boolean): void {
+  openStartedWallets(): void {
     void this.node.pollPaymentStatus().catch(()=>{});
     this.openSourceWallets();
     // A wallet with one writer in the world opens only after a good turn read under 60 seconds old (WISP 06 § Wallets).
     void this.node.openSingleWriters();
-    // A new profile (nothing stored, no wallet, no chat) gets its default Mainnet wallets, in the background.
-    void this.startWalletSetup(fresh && !this.walletView.wallets?.length && this.node.links.size === 0).catch(() => {});
+    // Every profile gets the default Mainnet wallets it does not have yet, in the background (`WalletSetup`).
+    void this.startWalletSetup().catch(() => {});
   }
 
 
@@ -713,16 +713,20 @@ export class WalletOps {
   }
 
 
-  /** The first-run wallet setup, where the app runs it (`NodeOptions.defaultWallets`): begun once, then what is left. */
-  async startWalletSetup(fresh: boolean): Promise<void> {
+  /**
+   * The wallet setup, where the app runs it (`NodeOptions.defaultWallets`): a profile is brought to the current default
+   * list once, then what is left is made. Where the app does not run it (the CLI, under test) nothing is made, and the
+   * record is written only to remember a removed default wallet (`walletRemove`).
+   */
+  async startWalletSetup(): Promise<void> {
     const option = this.node.options.defaultWallets;
     const on = typeof option === "function" ? await option() : option === true;
     if (!on || this.node.shuttingDown) return;
-    await this.walletSetup.begin(fresh);
+    await this.walletSetup.begin();
   }
 
 
-  /** Wallet page: try again to make a default wallet the first-run setup could not make. */
+  /** Wallet page: try again to make a default wallet the setup could not make. */
   async walletSetupRetry({ type }: { type: WalletType }): Promise<void> {
     if (!WALLET_TYPES.includes(type)) throw new Error("Unknown kind of wallet");
     await this.walletSetup.run(type);
@@ -1065,6 +1069,8 @@ export class WalletOps {
     } finally {
       await this.node.refreshWallet();
     }
+    // A default Mainnet kind removed is never made again by the setup (`WalletSetup.removed`), wherever it runs.
+    await this.walletSetup.removed(type, network);
     // Another Lightning card of the network still takes what the chats accept on it.
     if (!this.walletView.wallets?.some((w) => w.type === type && w.network === network)) await this.forgetChatNetwork(type as PaymentMethodName, network);
     // Its backup reminder goes with it: another wallet of the kind has its own phrase, and asks again.
@@ -1285,6 +1291,10 @@ export class WalletOps {
     assertConfirmedReal(network ?? mintNetwork(mint), confirmedReal);
     const paid = lightning ? await lightning.pay(quote, { note }) : await this.wallet.payQuote(quote, mint, note);
     if (linkId && invoice && (network ?? mintNetwork(mint)) === "testnet") this.desk.sayInvoicePaid(linkId, invoice, { pending: !paid });
+    // Answered with the wallets' view made after the payment: a view started while the mints split the coins for it
+    // could read their inputs as set aside, and the card's recent list as it is now. A caller that reads the view next
+    // (the CLI's `pay` and `wallet list`) reads what the payment left.
+    await this.node.refreshWallet().catch(() => {});
     return { paid };
   }
 

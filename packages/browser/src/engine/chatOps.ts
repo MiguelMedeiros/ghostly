@@ -1360,7 +1360,7 @@ export class ChatOps {
    * (`editsFor`) once the chat is live and both sides offer edit/1. Only texts, at most `MAX_EDITS_PER_MESSAGE` times each,
    * and never empty (deleting is for that). What an edit says is checked like a message: its length, its preview.
    */
-  async editMessage(params: { linkId: string; messageId: string; text: string; preview?: LinkPreview; mentions?: GroupMention[]; card?: unknown }): Promise<{ error: string | null; refused?: boolean; missing?: boolean; messageId?: string; note?: string }> {
+  async editMessage(params: { linkId: string; messageId: string; text: string; preview?: LinkPreview; mentions?: GroupMention[]; card?: unknown; held?: boolean }): Promise<{ error: string | null; refused?: boolean; missing?: boolean; messageId?: string; note?: string }> {
     const { linkId } = params;
     // `missing`, once the message was looked for: whether the chat has none by that id or wire id, said with each
     // refusal so the CLI tells a message not there from one it cannot edit without reading for it again.
@@ -1408,9 +1408,10 @@ export class ChatOps {
     const at = Date.now();
     // On the DHT floor an edit goes as a text with its element (WISP 403 § Edits), which the packet may not carry: it
     // waited there for good with no reason said, and the contact kept the old text. A chat that never goes live (DHT
-    // only, on either side) refuses it as a text is refused; otherwise it goes once live, and the answer says so.
+    // only, on either side) refuses it as a text is refused; otherwise it goes once live, and the answer says so. A
+    // hold (`held`) ends by itself: it was refused there while a text of the same chat waited and went.
     const tooBig = !card && message.wireId && this.takesDhtEdits(live) ? live.link?.dhtEditTooBig({ id: message.wireId, e: seq, ts: at, m: text }) : null;
-    if (tooBig && dhtByChoice(live)) return refuse(tooBig);
+    if (tooBig && dhtByChoice(live, params.held === true)) return refuse(tooBig);
     // On the row as it is now: a card's restore (`restoreCards`) may have taken this number since it was read, and the
     // contact, which took the restore under it, would drop the update as one it has and still confirm it.
     let over = false;
@@ -2024,8 +2025,12 @@ export class ChatOps {
   }
 
 
-  /** The messages of a 1:1 chat whose removal of mine is still on its way to the contact, by id (`removeMessage`). */
+  /**
+   * The messages of a 1:1 chat whose removal of mine is still on its way to the contact, by id (`removeMessage`); of a
+   * group (`group:<id>`, as `removeMessage` takes it), those not said to the group yet while I am in it.
+   */
   removalsPending({ linkId }: { linkId: string }): string[] {
+    if (linkId.startsWith("group:")) return this.node.groups.removalIdsPending(linkId.slice("group:".length));
     return (this.node.links.get(linkId)?.stored.removals ?? []).map(r => r.id);
   }
 

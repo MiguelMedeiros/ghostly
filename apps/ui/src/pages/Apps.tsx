@@ -412,10 +412,12 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
     return words ? listed.filter((l) => `${l.title}\n${line(l)}`.toLocaleLowerCase().includes(words)) : listed;
   }, [listed, filter, removals, store.name, t]);
   // The installed apps it took down, listed or not: removed, its takedown ends with it (only the person's stores are
-  // checked, WISP 1200 § Takedowns), so the question names them. Those it vouches for and did not take down: removed,
+  // checked, WISP 1200 § Takedowns), so the question names them. Only those it alone stops: one its publisher revoked,
+  // or another store took down too, stays stopped after it goes. Those it vouches for and did not take down: removed,
   // it no longer brings their updates or takedowns. It vouches for the version installed (it lists that digest), or for
   // the app whose updates are pinned to it, as the engine's `listedBy` says: a listing of another version only is neither.
-  const takenDown = useMemo(() => installed.filter((a) => removals.has(`${a.ref} ${a.digest}`)), [installed, removals]);
+  const takenDown = useMemo(() => installed.filter((a) => removals.has(`${a.ref} ${a.digest}`)
+    && a.run.status === "removed" && a.run.by.every((r) => r.store === store.key)), [installed, removals, store.key]);
   const vouched = useMemo(() => installed.flatMap((a) => (
     !takenDown.includes(a) && a.listedBy.some((s) => s.key === store.key) ? a.title : []
   )), [installed, store.key, takenDown]);
@@ -592,7 +594,10 @@ export function Apps() {
     setJustInstalled(null);
     if (justInstalled.said) said(justInstalled.said);
   }, [justInstalled, installing, first, picking, installed, said]);
-  const installedHere = useCallback((app: InstalledAppView) => setJustInstalled({ ref: app.ref, said: t("apps.install.installed", { title: isolate(app.title) }) }), [t]);
+  // A store's or a link's newer version of an installed app (its Update): said as the app's own Update says it.
+  const installedHere = useCallback((app: InstalledAppView, update: boolean) => setJustInstalled({ ref: app.ref, said: update
+    ? t("apps.app.updated", { title: isolate(app.title), version: `⁦${app.version}⁩` })
+    : t("apps.install.installed", { title: isolate(app.title) }) }), [t]);
   // An app uninstalled or a store removed: the control that had the focus went with its row, so the focus goes to Add
   // rather than being lost on the page. Only once the row is gone and its screen closed, and only if nothing has it.
   // A row gone from under the focus otherwise (another tab uninstalled, allowed or removed its app) is gone already (an

@@ -221,6 +221,29 @@ describe("Settings, Network: Pkarr relays", () => {
     expect(screen.queryByTestId("network-saved")).toBeNull();
     expect(engine.callsTo("updateSettings")).toEqual([]);
   });
+
+  // The same for a query or a fragment: kept without them, so a relay that needs its `?key=` was asked without it.
+  it("refuses a relay with a query or a fragment in it, as the Iroh relays do, and saves nothing", async () => {
+    const { engine, user } = renderApp(<NetworkSettings />, { language: "pt" });
+    act(() => engine.update({ transport: { protocol: "Pkarr relays (HTTP) → Mainline DHT (BEP44)", relays: RELAYS }, settings: { relays: RELAYS } }));
+    engine.on("updateSettings", () => undefined);
+    const field = screen.getByTestId("network-relays");
+    for (const extra of ["https://relay.example.org/?key=abc", "https://relay.example.org/pkarr#main"]) {
+      await user.clear(field);
+      await user.type(field, `${RELAYS[0]}\n${extra}`);
+      await user.click(screen.getByTestId("network-save"));
+      expect(screen.getByTestId("network-error").textContent).toBe(lookup("pt", "errors.relays.notAddress")!.replace("{{address}}", extra));
+      expect(field).toHaveAttribute("aria-invalid", "true");
+      expect(field).toHaveFocus();
+    }
+    // Alone, too: the engine would have taken it without its query.
+    await user.clear(field);
+    await user.type(field, "https://relay.example.org/?key=abc");
+    await user.click(screen.getByTestId("network-save"));
+    expect(screen.getByTestId("network-error").textContent).toBe(lookup("pt", "errors.relays.notAddress")!.replace("{{address}}", "https://relay.example.org/?key=abc"));
+    expect(screen.queryByTestId("network-saved")).toBeNull();
+    expect(engine.callsTo("updateSettings")).toEqual([]);
+  });
 });
 
 describe("Settings, Network: the transport line", () => {
@@ -364,6 +387,44 @@ describe("Settings, Network: Iroh relays", () => {
     await user.click(screen.getByTestId("network-save"));
     expect(field).toHaveAccessibleDescription("Não é um endereço de relay: https://a.example,https://b.example");
     expect(field).toHaveFocus();
+  });
+
+  // Said as "Not a relay address" with the address without them, which is one the field takes: a typo looked for in vain.
+  it("says to leave the user and password out of an Iroh or HyperDHT relay, under that field, and never says the password", async () => {
+    const { engine, user } = renderApp(<NetworkSettings />, { language: "pt" });
+    act(() => engine.update({ transport, settings: { relays: RELAYS } }));
+    engine.on("updateSettings", ({ settings }) => {
+      const problem = (settings as { irohRelays?: string[] }).irohRelays?.map(irohRelayProblem).find(Boolean);
+      if (problem) throw new Error(problem);
+    });
+    const noLogin = lookup("pt", "errors.relays.noLogin")!;
+    const field = screen.getByTestId("network-iroh-relays");
+    await user.clear(field);
+    await user.type(field, `${DEFAULTS[0]}\nhttps://me:secret@relay.example.org`);
+    await user.click(screen.getByTestId("network-save"));
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(field).toHaveAccessibleDescription(noLogin);
+    expect(field).toHaveFocus();
+    expect(screen.queryByTestId("network-saved")).toBeNull();
+    // Another problem in it is said as before, the address named without its user and password.
+    await user.clear(field);
+    await user.type(field, "https://me:secret@relay,example.org");
+    await user.click(screen.getByTestId("network-save"));
+    expect(field).toHaveAccessibleDescription("Não é um endereço de relay: https://relay,example.org");
+    await user.clear(field);
+    await user.type(field, DEFAULTS.join("\n"));
+    const hyperdht = screen.getByTestId("network-hyperdht-relay");
+    const calls = engine.callsTo("updateSettings").length;
+    await user.type(hyperdht, "wss://me:secret@relay.example.org");
+    await user.click(screen.getByTestId("network-save"));
+    expect(hyperdht).toHaveAccessibleDescription(noLogin);
+    expect(hyperdht).toHaveFocus();
+    expect(engine.callsTo("updateSettings")).toHaveLength(calls);
+    await user.clear(hyperdht);
+    await user.type(hyperdht, "wss://me:secret@relay,example.org");
+    await user.click(screen.getByTestId("network-save"));
+    expect(hyperdht).toHaveAccessibleDescription("Não é um endereço de relay: wss://relay,example.org");
+    for (const line of screen.getAllByTestId("network-error")) expect(line.textContent).not.toContain("secret");
   });
 });
 

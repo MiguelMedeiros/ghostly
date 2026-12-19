@@ -3785,6 +3785,13 @@ export class EscrowOps {
     }
   }
 
+  /** Keeps a command's Esplora URL for `rec`'s watcher once it passes the check `escrowPropose` makes; else throws `invalid_frame`. */
+  private takeEsploraUrl(rec: EscrowStoredRecord, esploraUrl: string | undefined): void {
+    if (!esploraUrl) return;
+    this.esplora.resolveEndpoints(rec.machine.network, esploraUrl, { allowMainnet: rec.machine.network === "bitcoin" });
+    rec.esploraUrl = esploraUrl;
+  }
+
   async escrowPropose(params: EscrowProposeRequest): Promise<EscrowCommandResult> {
     if (params.role !== undefined && params.role !== "buyer") {
       throw new PlsEscrowError(
@@ -3951,8 +3958,8 @@ export class EscrowOps {
   async escrowJoin(params: EscrowJoinRequest): Promise<EscrowCommandResult> {
     const rec = await this.requireRecordAsync(params.id, params.linkId);
     this.assertNotMismatched(rec, true);
+    this.takeEsploraUrl(rec, params.esploraUrl);
     if (params.allowSharedAddress) rec.allowSharedAddress = true;
-    if (params.esploraUrl) rec.esploraUrl = params.esploraUrl;
 
     const mePeer = this.myPeerKeyIn(rec.linkId);
     if (!mePeer) throw new Error("Cannot resolve authenticated sender key for this chat or group");
@@ -4099,7 +4106,7 @@ export class EscrowOps {
   async escrowStatus(params: { id: string; linkId?: string; refresh?: boolean; esploraUrl?: string }): Promise<EscrowView> {
     await this.loadExistingMasterSeedHex().catch(() => {});
     const rec = await this.requireRecordAsync(params.id, params.linkId);
-    if (params.esploraUrl) rec.esploraUrl = params.esploraUrl;
+    this.takeEsploraUrl(rec, params.esploraUrl);
     if (params.refresh) {
       // A refresh that reached no explorer keeps the stored state and says so, instead of passing it off as fresh.
       const refreshError = await this.refreshFailure(rec.id, params.esploraUrl);
@@ -4120,8 +4127,8 @@ export class EscrowOps {
   async escrowFund(params: EscrowFundRequest): Promise<EscrowActionResult> {
     const rec = await this.requireRecordAsync(params.id, params.linkId);
     this.assertNotMismatched(rec, true);
+    this.takeEsploraUrl(rec, params.esploraUrl);
     if (params.allowSharedAddress) rec.allowSharedAddress = true;
-    if (params.esploraUrl) rec.esploraUrl = params.esploraUrl;
 
     const m = rec.machine;
     const policy: EscrowPolicyOptions = { allowMainnet: this.isMainnetBetaEnabled };
@@ -4512,7 +4519,7 @@ export class EscrowOps {
   ): Promise<EscrowActionResult> {
     const rec = await this.requireRecordAsync(params.id, params.linkId);
     this.assertNotMismatched(rec);
-    if (params.esploraUrl) rec.esploraUrl = params.esploraUrl;
+    this.takeEsploraUrl(rec, params.esploraUrl);
 
     const myRole = this.myRoleIn(rec);
     if (myRole !== "buyer" && myRole !== "seller") {
@@ -4880,7 +4887,7 @@ export class EscrowOps {
   async escrowArbitrate(params: EscrowArbitrateRequest): Promise<EscrowActionResult> {
     const rec = await this.requireRecordAsync(params.id, params.linkId);
     this.assertNotMismatched(rec);
-    if (params.esploraUrl) rec.esploraUrl = params.esploraUrl;
+    this.takeEsploraUrl(rec, params.esploraUrl);
 
     const myRole = this.myRoleIn(rec);
     if (myRole !== "arbitrator") {
@@ -5073,7 +5080,7 @@ export class EscrowOps {
     await this.loadExistingMasterSeedHex().catch(() => {});
     const rec = await this.requireRecordAsync(params.id, params.linkId);
     this.assertNotMismatched(rec);
-    if (params.esploraUrl) rec.esploraUrl = params.esploraUrl;
+    this.takeEsploraUrl(rec, params.esploraUrl);
 
     const m = rec.machine;
     const allowMainnet = m.network === "bitcoin";

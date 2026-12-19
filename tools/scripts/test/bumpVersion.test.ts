@@ -195,6 +195,40 @@ describe("bump-version", () => {
       expect(readFileSync(join(dir, "package.json"), "utf8")).toBe(before);
       expect(existsSync(join(dir, "docs/changelog/unreleased/late.MD"))).toBe(true);
     });
+
+    it("stops a bump to a version that is already tagged, before any file changes", () => {
+      // Pushing v1.7.4 again fails, but by then the changelog has a second "## 1.7.4" and dev's entries are gone.
+      const dir = repository("1.7.3", ["v1.7.3", "v1.7.4"]);
+      const before = readFileSync(join(dir, "package.json"), "utf8");
+      const { status, stderr } = bump(dir, "1.7.4");
+      expect(status).toBe(1);
+      expect(stderr).toMatch(/v1\.7\.4 is already released/);
+      expect(readFileSync(join(dir, "package.json"), "utf8")).toBe(before);
+    });
+
+    it("stops a bump to a version that is not after the tree's, before any file changes", () => {
+      for (const next of ["1.13.8", "1.13.9"]) {
+        const dir = repository("1.13.9", ["v1.13.9"]);
+        const { status, stderr } = bump(dir, next);
+        expect(status).toBe(1);
+        expect(stderr).toMatch(new RegExp(`${next.replaceAll(".", "\\.")} is not after 1\\.13\\.9`));
+        expect(readFileSync(join(dir, "package.json"), "utf8")).toContain('"version":"1.13.9"');
+      }
+    });
+
+    it("lets the next version go when only the tree's own version is tagged, compared as numbers", () => {
+      // 1.10.0 comes after 1.9.9, though it sorts before it as text. It stops later, on files this copy lacks.
+      for (const [version, next] of [
+        ["1.19.0", "1.19.1"],
+        ["1.19.0", "1.20.0"],
+        ["1.9.9", "1.10.0"],
+      ]) {
+        const { stderr } = bump(repository(version, [`v${version}`]), next);
+        expect(stderr, `${version} → ${next}`).not.toMatch(/is not after|already released|is released/);
+        // It got as far as the files: the first one this copy lacks is what stops it.
+        expect(stderr, `${version} → ${next}`).toMatch(/ENOENT/);
+      }
+    });
   });
 
   describe("the apps flag", () => {
@@ -268,10 +302,12 @@ describe("bump-version", () => {
 
     it("stops the bump before any file changes", () => {
       const copy = withFlag("true");
-      for (const file of ["package.json", "tools/scripts/bump-version.mjs", "tools/scripts/changes.mjs"]) {
+      for (const file of ["tools/scripts/bump-version.mjs", "tools/scripts/changes.mjs"]) {
         mkdirSync(dirname(join(copy, file)), { recursive: true });
         cpSync(join(root, file), join(copy, file));
       }
+      // A 1.1.x tree, so 1.1.7 is the next version and the flag is what stops it.
+      writeFileSync(join(copy, "package.json"), JSON.stringify({ name: "ghostly", version: "1.1.6" }));
       const before = readFileSync(join(copy, "package.json"), "utf8");
       let error: { status?: number; stderr?: Buffer } = {};
       try {

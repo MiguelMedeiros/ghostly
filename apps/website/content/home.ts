@@ -155,7 +155,7 @@ export const home = {
         icon: "video",
         title: "Be a little closer.",
         body: "Voice, video and screen sharing, one to one. Turn the camera on or share your screen without calling again.",
-        extra: "In the browser, the extension and the desktop app, Linux included. Screen sharing needs a computer, not Linux yet. A call rings while the chat is live, not over the DHT. Group calls in communities, through the node their admin names, but not from the desktop app on Linux or the CLI yet.",
+        extra: "In the browser, the extension and the desktop app, Linux included. Screen sharing needs a computer, not Linux yet. A call rings while the chat is live, not over the DHT. Group calls of up to 8 with everyone's devices linked directly, or in a community through the node its admin names, but not from the desktop app on Linux or the CLI yet.",
       },
       {
         id: "sats",
@@ -169,7 +169,7 @@ export const home = {
         icon: "group",
         title: "Bring the whole group.",
         body: "A private group of up to 32, or a community of up to 256 that anyone with its link can join. Invite people from your chats or share the link.",
-        extra: "Text, @mentions, replies, edits, reactions, a group picture and payments between members. Files, photos and voice messages too, up to 100 MB each, fetched from whoever in the group has them. Typing shows in private groups. A community can hold group calls through the node its admin names, joined from the web app, the extension, Android and the desktop app on macOS and Windows; not from the desktop app on Linux or the CLI yet.",
+        extra: "Text, @mentions, replies, edits, reactions, a group picture and payments between members. Files, photos and voice messages too, up to 100 MB each, fetched from whoever in the group has them. Typing shows in private groups. Group calls too, of up to 8 with everyone's devices linked directly (not in a private group past 16 members), or through the node a community's admin names, joined from the web app, the extension, Android and the desktop app on macOS and Windows; not from the desktop app on Linux or the CLI yet.",
       },
       {
         id: "identities",

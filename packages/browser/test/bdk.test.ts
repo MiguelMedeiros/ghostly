@@ -259,6 +259,24 @@ describe("the BDK wallet", () => {
     expect(later.filter((a) => shown.includes(a)).length).toBeGreaterThan(0);
   });
 
+  it("reads the chain again 3 s after its last read, whether the device clock was set back or forward meanwhile", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    try {
+      const provider = await open(), address = await provider.receiveAddress();
+      const total = async () => { const { confirmed, unconfirmed } = await provider.balance(); return confirmed + unconfirmed; };
+      await provider.sync(true);
+      let paid = 0;
+      for (const step of [-3_600_000, 3_600_000]) {
+        esplora.fund(address, 1_000);
+        vi.setSystemTime(Date.now() + step);
+        expect(await total(), `clock moved ${step} ms: a read made just now is not made again`).toBe(paid);
+        vi.advanceTimersByTime(3_000);
+        paid += 1_000;
+        expect(await total(), `clock moved ${step} ms: 3 s later the payment is seen`).toBe(paid);
+      }
+    } finally { vi.useRealTimers(); }
+  });
+
   it("reads the chain again when the server stumbles for a moment, as electrs does on a block it is still indexing", async () => {
     const provider = await funded(20_000);
     esplora.mine();

@@ -2,16 +2,16 @@ import { AWAITING_PEER_MS, COMMUNITY_LIMITS, DHT_EDIT_FITS, DHT_PACKET_BUDGET, D
 import type { EngineState, GroupView, LinkView, Settings, StoredMessage } from "@ghostly/browser/shared/types";
 import { iceServerProblem, iceServerSetting } from "@ghostly/browser/shared/ice";
 import { shownAddress } from "@ghostly/browser/shared/shownAddress";
-import { DEFAULT_HYPERDHT_RELAY } from "@ghostly/browser/shared/hyperdhtRelay";
+import { DEFAULT_HYPERDHT_RELAY, hyperdhtRelayProblem } from "@ghostly/browser/shared/hyperdhtRelay";
 import { groupPayLineId, groupPayNoteId } from "@ghostly/browser/shared/groupPayNotes";
-import { DEFAULT_IROH_RELAYS } from "@ghostly/browser/platform/irohWeb";
+import { DEFAULT_IROH_RELAYS, irohRelayProblem } from "@ghostly/browser/platform/irohWeb";
 import { FORWARD_MESSAGES, FORWARD_TARGETS } from "@ghostly/browser/engine/forwards";
 import { checkGuardedSize, findSecret, guardText, secretWords } from "./secretGuard";
-import { DESTRUCTIVE_CALLS, ENGINE_METHODS, ENGINE_PARAMS, ENGINE_READS, READ_PARAMS, SECRET_RESULTS, engineParamsProblem, hideSecretFields } from "./engineMethods";
+import { DESTRUCTIVE_CALLS, ENGINE_METHODS, ENGINE_PARAMS, ENGINE_READS, READ_PARAMS, SECRET_RESULTS, engineParamsProblem, engineTakesLine, hideSecretFields } from "./engineMethods";
 import { asCliError, CliError, shownRelay, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
 import {
-  bool, chatNow, chatOf, chatOrGroup, dhtOnly, findChatOrGroup, findGroup, groupById, groupCalled, groupNameOf, groupOf, groupPrefixed, groupsNotChat, inCall, inviteTaken, keptForJoin, list, messageOf, noMessage, nobodyJoined, node, notInYet, notInYetError, num, oneOf, oneShotWaits, onlyKeys, paymentsOf, settingsOf, sharedGroupIds, shownName, sinceSeq, somebodyJoined, startNamedChats as startChats, state, str, transportOffered, waitForChat, waitForState,
+  bool, chatNow, chatOf, chatOrGroup, contactKeyOf, dhtOnly, findChatOrGroup, findGroup, groupById, groupCalled, groupNameOf, groupOf, groupPrefixed, groupsNotChat, inCall, inviteTaken, keptForJoin, list, messageOf, noMessage, nobodyJoined, node, notInYet, notInYetError, num, oneOf, oneShotWaits, onlyKeys, paymentsOf, settingsOf, sharedGroupIds, shownName, sinceSeq, somebodyJoined, startNamedChats as startChats, state, str, transportOffered, waitForChat, waitForState,
   type ApiContext, type CallScope, type Lookup, type Method, type Params, type RefPlace,
 } from "./apiKit";
 import { FILE_METHODS, fileKept, waitForFile } from "./files";
@@ -21,7 +21,7 @@ import { STATUS_CARD_METHODS, secretIn, textsIn } from "./statusCards";
 import { BUTTON_METHODS, buttonsCard, pressable } from "./buttons";
 import { chooseTransport, forgetHold, HOLD_MAX_MINUTES, holdChat, holdEnds, holdOf, releaseHold } from "./holds";
 import { endTyping, keepOneShot, keepTyping, ONE_SHOT_LIVE_GRACE_MS, sayTyping, typingStatus } from "./typing";
-import { GROUP_ADMIN_METHODS, moreThanOneMember, noMember, withUrl } from "./groupAdmin";
+import { GROUP_ADMIN_METHODS, GROUP_LOOKUPS, moreThanOneMember, noMember, withUrl } from "./groupAdmin";
 import { withStoredIds } from "./turnRefs";
 import { IDENTITY_LOOKUPS, IDENTITY_METHODS } from "./identities";
 import { X401_METHODS } from "./x401";
@@ -131,6 +131,25 @@ function relayRefused(error: unknown, patch: Record<string, unknown>): unknown {
   // The address the engine names, as given, without its credentials (`shownRelay`).
   const said = error.message.replace(/^(.*? relay address: )([\s\S]+)$/, (_, words: string, address: string) => words + shownRelay(address));
   return new CliError("bad_request", `${keys.join(", ") || "relays"}: ${said.replace(/^Enter /, "give ").replace(/^(Not|Use) /, (word) => word.toLowerCase())}`);
+}
+
+/**
+ * The relay of a `relays`, `irohRelays` or `hyperdhtRelay` value given with a user or a password in it. The engine
+ * refuses an Iroh or HyperDHT one as "not a relay address", naming it without them: an address it then takes (bug hunt,
+ * 2026-12-18). So one of those counts only when it is right without them; else the engine's words say what is wrong.
+ */
+function relayWithLogin(key: string, value: unknown): string | undefined {
+  const problem = key === "irohRelays" ? irohRelayProblem : key === "hyperdhtRelay" ? hyperdhtRelayProblem : () => null;
+  const given = key === "hyperdhtRelay" ? [value as string].filter(Boolean) : key === "relays" || key === "irohRelays" ? value as string[] : [];
+  return given.find((relay) => {
+    try {
+      const url = new URL(relay.trim());
+      if (!url.username && !url.password) return false;
+      url.username = "";
+      url.password = "";
+      return problem(url.href) === null;
+    } catch { return false; }
+  });
 }
 
 // ---------- chat names ----------
@@ -325,6 +344,18 @@ function noRemovalOnItsWay(ctx: ApiContext, linkIds: readonly string[], clearing
   const n = pending.length, one = n === 1;
   const [now, then, go] = clearing ? ["clearing the profile", "clear it then", "clear it"] : ["removing the chat", "remove the chat then", "remove it"];
   throw new CliError("confirm", `${one ? "A message you deleted for everyone has" : `${n} messages you deleted for everyone have`} not reached the contact yet: ${now} now leaves ${one ? "it" : "them"} on their device. Keep this profile online until the contact is reachable (ghostly daemon --detach) and ${then}, or pass --force (force: true over the socket) to ${go} now`, { messages: pending });
+}
+
+/**
+ * The same for a group: my removals not said to it yet go with its record on `group leave` / `group forget` (and the
+ * engine's `leaveGroup` / `forgetGroup`), and the members kept the message for good. A group I am out of waits on none.
+ */
+function noGroupRemovalOnItsWay(ctx: ApiContext, groupId: string, leaving: boolean): void {
+  const pending = node(ctx).removalsPending({ linkId: `group:${groupId}` });
+  if (!pending.length) return;
+  const n = pending.length, one = n === 1;
+  const [now, then, go] = leaving ? ["leaving the group", "leave it then", "leave"] : ["forgetting the group", "forget it then", "forget it"];
+  throw new CliError("confirm", `${one ? "A message you deleted for everyone has" : `${n} messages you deleted for everyone have`} not reached the members yet: ${now} now leaves ${one ? "it" : "them"} on the members' devices. Keep this profile online until a member is reachable (ghostly daemon --detach) and ${then}, or pass --force (force: true over the socket) to ${go} now`, { messages: pending });
 }
 
 /**
@@ -595,6 +626,14 @@ const METHODS: Record<string, Method> = {
       // Settings does (a blank entry is no relay, as a blank line there); an empty list stays the engine's to refuse.
       const unread = key === "relays" ? (value as string[]).find((relay) => relay.trim() && !normalizeRelayUrl(relay)) : undefined;
       if (unread !== undefined) throw relayRefused(new Error(relayUrlProblem(unread) ?? ""), { relays: value });
+      // Nor one with a user or password in it: the engine keeps it as `normalizeRelayUrl` spells it, without them, unsaid,
+      // so a relay that needs them was asked without them. Refused as the app's Settings refuses it.
+      const login = relayWithLogin(key, value);
+      if (login !== undefined) throw new CliError("bad_request", `${key}: leave the user and password out of the address: ${shownRelay(login.trim())}`);
+      // Nor a Pkarr relay with a `?query` or `#fragment`: kept without it too, unsaid, as the app's Settings refuses it (an
+      // Iroh or HyperDHT relay's the engine refuses). Named without it, since a relay's token rides there.
+      const queried = key === "relays" ? (value as string[]).find((relay) => { try { const url = new URL(relay.trim()); return !!(url.search || url.hash); } catch { return false; } }) : undefined;
+      if (queried !== undefined) throw new CliError("bad_request", `relays: leave the ?query and #fragment out of the address: ${shownRelay(queried.trim())}`);
       // No more than the device record's copy of the settings holds, counted as the engine keeps them (each once).
       if (key === "relays" && new Set((value as string[]).map(normalizeRelayUrl).filter((relay) => relay !== null)).size > MAX_PKARR_RELAYS) {
         throw relayRefused(new Error(`Use at most ${MAX_PKARR_RELAYS} Pkarr relays`), { relays: value });
@@ -768,7 +807,10 @@ const METHODS: Record<string, Method> = {
     // a message named by its wire id (no row goes by it): then only a message never edited is known unchanged.
     const prior = await node(ctx).getMessage(link.id, messageId);
     const before = prior ? prior.edit?.seq ?? 0 : undefined;
-    const result = await node(ctx).editMessage({ linkId: link.id, messageId, text });
+    // A hold (`chat disconnect --hold`) is this side's DHT only for a while: an edit the DHT packet cannot carry waits
+    // for its end, as a text does, where a DHT only chosen for good refuses it.
+    const held = holdEnds(ctx, link.id) !== null;
+    const result = await node(ctx).editMessage({ linkId: link.id, messageId, text, ...(held && { held }) });
     if (result.error) throw await editRefused(ctx, link.id, messageId, { group: false, ref: str(params, "chat", true) }, dhtTooLong(ctx, link, result.error, "edit", str(params, "chat", true)), result);
     const id = result.messageId ?? messageId;
     let message = await node(ctx).getMessage(link.id, id);
@@ -779,7 +821,11 @@ const METHODS: Record<string, Method> = {
     if (wait === "confirmed" && message?.edit?.pending) message = await waitForEdit(ctx, link.id, id, ms);
     const confirmed = !!message && !message.edit?.pending;
     // Too long for the DHT packet as an edit: it waits for the live session (`note`), refused where none comes.
-    return { chat: link.id, messageId: id, edits: message?.edit?.seq ?? 0, confirmed, ...(unchanged && { unchanged: true }), ...(!confirmed && result.note && { note: result.note }), ...(!confirmed && keptForJoin(ctx, link.id, "the edit")) };
+    // Read again: a hold still on says when it ends; one that ended meanwhile leaves the engine's words.
+    // Only that chat's view, not every chat's (`state`).
+    const until = result.note ? holdEnds(ctx, link.id) : null;
+    const note = until !== null && node(ctx).chatView(link.id)?.deliveryMode === "dht" ? `Too long for the DHT packet as an edit: ${heldWords(until, str(params, "chat", true), "it goes", ctx.mode === "one-shot")}` : result.note;
+    return { chat: link.id, messageId: id, edits: message?.edit?.seq ?? 0, confirmed, ...(unchanged && { unchanged: true }), ...(!confirmed && note && { note }), ...(!confirmed && keptForJoin(ctx, link.id, "the edit")) };
   },
   /**
    * WISP 401 § Typing: said on the live session only, and a start only while `sendTyping` is on; it holds 6 s there.
@@ -1116,6 +1162,25 @@ const METHODS: Record<string, Method> = {
     await node(ctx).renameLink({ linkId: link.id, label: chatName(params, "name") ?? "" });
     return chatJson(chatNow(ctx, link.id));
   },
+  async "contact.block"(ctx, params) {
+    const link = chatOf(ctx, params);
+    if (!link.peerPubKeyZ32) throw new CliError("refused", "Nobody joined this chat yet: there is no contact to block");
+    await node(ctx).setContactBlocked({ peerPubKeyZ32: link.peerPubKeyZ32, blocked: true });
+    // Their hang-up is not heard any more, so a call with them ends here, as `engine setContactBlocked` ends it.
+    await ctx.calls.endBlocked();
+    return blockedJson(ctx, link.peerPubKeyZ32);
+  },
+  async "contact.blocked"(ctx) {
+    return { contacts: (settingsOf(ctx).blockedContacts ?? []).map((key) => blockedJson(ctx, key)) };
+  },
+  async "contact.unblock"(ctx, params) {
+    // By its key too: a contact whose chats were all deleted here stays blocked, and has no chat left to name it by.
+    const asKey = contactKeyOf(str(params, "chat", true));
+    const key = asKey !== undefined && settingsOf(ctx).blockedContacts?.includes(asKey) ? asKey : chatOf(ctx, params).peerPubKeyZ32;
+    if (!key) throw new CliError("refused", "Nobody joined this chat yet: there is no contact to unblock");
+    await node(ctx).setContactBlocked({ peerPubKeyZ32: key, blocked: false });
+    return blockedJson(ctx, key);
+  },
   async "chat.remove"(ctx, params) {
     const link = chatNotGroup(ctx, params, "group forget", "--yes");
     if (!bool(params, "yes")) throw new CliError("confirm", "Removing a chat deletes its keys and history on this device; pass --yes (yes: true over the socket) to go on");
@@ -1387,6 +1452,7 @@ const METHODS: Record<string, Method> = {
   async "group.leave"(ctx, params) {
     const group = groupOf(ctx, params);
     if (!bool(params, "yes")) throw new CliError("confirm", "Leaving a group deletes its history and files on this device; pass --yes (yes: true over the socket) to go on");
+    if (!bool(params, "force")) noGroupRemovalOnItsWay(ctx, group.id, true);
     const ref = str(params, "group", true);
     const { admin } = await node(ctx).leaveGroup({ groupId: group.id }).catch((error) => { throw leaveRefused(ctx, group, ref, error); });
     // The member who became the admin, named from the roster read before leaving: the group is gone from the state now.
@@ -1396,23 +1462,13 @@ const METHODS: Record<string, Method> = {
   async "group.forget"(ctx, params) {
     const group = groupOf(ctx, params, "chat remove <chat> --yes");
     if (!bool(params, "yes")) throw new CliError("confirm", "Forgetting a group deletes its history on this device; pass --yes (yes: true over the socket) to go on");
+    if (!bool(params, "force")) noGroupRemovalOnItsWay(ctx, group.id, false);
     // A community's admin nobody is connected to is refused, as its leave is.
     await node(ctx).forgetGroup({ groupId: group.id }).catch((error) => { throw nobodyForLeave(ctx, group, str(params, "group", true), error) ?? error; });
     return { forgotten: group.id };
   },
   async "group.accept"(ctx, params) {
-    const group = groupOf(ctx, params);
-    // Nothing to accept, said with why: before, a community this profile is in or was removed from answered done, exit
-    // 0 (the engine's knock again does nothing there), and a private group "No invitation to accept".
-    if (!group.invitation) throw new CliError("refused", `${outOf(group) ?? `You are in ${group.name} already`}: there is no invitation to accept`);
-    if (group.invitation.takenBack) {
-      const id = shellWord(str(params, "group", true), group.id);
-      throw new CliError("refused", `Its invitation to ${groupCalled(group)} was taken back: ghostly group decline ${id} drops it`);
-    }
-    if (group.invitation.viaLink && group.invitation.stage === "replaced") {
-      const id = shellWord(str(params, "group", true), group.id);
-      throw new CliError("refused", `${REPLACED}, or ghostly group decline ${id} ${group.status ? "stops it" : "drops it"}`);
-    }
+    const group = toAccept(ctx, params);
     await node(ctx).acceptGroupInvitation({ groupId: group.id });
     if (ctx.mode === "one-shot" && group.invitation.viaLink) return letIn(ctx, group.id, "", undefined);
     return { group: group.id };
@@ -1439,6 +1495,12 @@ const METHODS: Record<string, Method> = {
     const raw = params.params;
     if (raw !== undefined && (raw === null || typeof raw !== "object" || Array.isArray(raw))) throw new CliError("bad_request", "params must be an object");
     const args = raw as Params | undefined;
+    // A call given less than it takes failed with JavaScript's own TypeError, or did nothing and answered null. Said
+    // before --yes or --confirm-real is asked: a call that cannot run asked to confirm a deletion first.
+    const takes = ENGINE_PARAMS[method] ?? READ_PARAMS[method];
+    const wrong = (why: string, rawError?: string) => new CliError("bad_request", engineTakesLine(method, why), { takes, ...(rawError ? { rawError } : {}) });
+    const problem = engineParamsProblem(method, args);
+    if (problem) throw wrong(problem);
     // "Hide my IP from contacts" (`relayOnly`, WISP 100 § Relay only) is the apps' switch in Settings, Network, not the
     // CLI's yet: its WebRTC chat links (node-datachannel) still check from this machine's own sockets under the relay
     // policy, as its calls did (they are refused while it is on). Nobody turns it on through here until they keep to
@@ -1456,11 +1518,6 @@ const METHODS: Record<string, Method> = {
     const showSecret = bool(params, "showSecret");
     if (SECRET_RESULTS.has(method) && !showSecret) throw new CliError("confirm", `${method} answers with secrets: pass --show-secret (showSecret: true over the socket) to see them`);
     if (method === "clearProfileData") return clearProfile(ctx, bool(params, "force"));
-    // A call given less than it takes failed with JavaScript's own TypeError, or did nothing and answered null.
-    const takes = ENGINE_PARAMS[method] ?? READ_PARAMS[method];
-    const wrong = (why: string, rawError?: string) => new CliError("bad_request", `${method} takes ${takes || "no parameters"}: ${why} (ghostly engine --list --verbose)`, { takes, ...(rawError ? { rawError } : {}) });
-    const problem = engineParamsProblem(method, args);
-    if (problem) throw wrong(problem);
     // Removing the chat or putting it on DHT only is refused mid-call, as `chat remove` and `chat transport dht` are.
     const toDht = (method === "setChatTransport" && args?.transport === "dht") || (method === "setDeliveryMode" && args?.mode === "dht");
     if (typeof args?.linkId === "string") {
@@ -1470,6 +1527,7 @@ const METHODS: Record<string, Method> = {
       }
       else if (toDht) noCallOn(ctx, args.linkId, "put the chat on DHT only");
     }
+    if ((method === "leaveGroup" || method === "forgetGroup") && typeof args?.groupId === "string" && !bool(params, "force")) noGroupRemovalOnItsWay(ctx, args.groupId, method === "leaveGroup");
     if (args && ENGINE_SENDS.has(method) && !bool(params, "force")) await guardEngineSend(ctx, method, args);
     if (method === "getMessages") return node(ctx).getMessages(str(args ?? {}, "linkId", true));
     if (method === "getState") return showSecret ? state(ctx) : hideStateSecrets(state(ctx));
@@ -1769,6 +1827,13 @@ function notAGroup<T>(ctx: ApiContext, params: Params, chat: () => T, hint: (sho
 /** Where a command offered for a name more than one group has (no `id`) finds the id of the one meant. */
 const byItsId = (id: string | undefined) => (id === undefined ? ", with the id of the group meant (ghostly group list)" : "");
 
+/** A contact's block, as `contact block`, `contact unblock` and `contact blocked` say it: its key and its 1:1 chats here. */
+function blockedJson(ctx: ApiContext, peer: string) {
+  const blocked = !!settingsOf(ctx).blockedContacts?.includes(peer);
+  const chats = state(ctx).links.filter((l) => l.peerPubKeyZ32 === peer).map((l) => ({ id: l.id, name: l.label?.trim() || l.peerNick?.trim() || null }));
+  return { peer, blocked, chats };
+}
+
 /** The chat a chat command with a group twin names: a group's name says so, with `command`, the twin (see `notAGroup`). */
 function chatNotGroup(ctx: ApiContext, params: Params, command: string, rest = "") {
   return notAGroup(ctx, params, () => chatOf(ctx, params), (shown, id) => `ghostly ${command} ${shown}${rest ? ` ${rest}` : ""}${byItsId(id)}`);
@@ -2041,17 +2106,44 @@ export async function refuseBeforeStart(method: string, params: Params): Promise
   if (Object.hasOwn(SHAPES, method)) await SHAPES[method](params);
 }
 
+/**
+ * The invitation `group accept` names. Nothing to accept, said with why: before, a community this profile is in or was
+ * removed from answered done, exit 0 (the engine's knock again does nothing there), and a private group "No invitation
+ * to accept". One taken back, or a link's invitation replaced, is refused naming the decline that drops it.
+ */
+function toAccept(ctx: ApiContext, params: Params): GroupView & { invitation: NonNullable<GroupView["invitation"]> } {
+  const group = groupOf(ctx, params);
+  if (!group.invitation) throw new CliError("refused", `${outOf(group) ?? `You are in ${group.name} already`}: there is no invitation to accept`);
+  if (group.invitation.takenBack) {
+    const id = shellWord(str(params, "group", true), group.id);
+    throw new CliError("refused", `Its invitation to ${groupCalled(group)} was taken back: ghostly group decline ${id} drops it`);
+  }
+  if (group.invitation.viaLink && group.invitation.stage === "replaced") {
+    const id = shellWord(str(params, "group", true), group.id);
+    throw new CliError("refused", `${REPLACED}, or ghostly group decline ${id} ${group.status ? "stops it" : "drops it"}`);
+  }
+  return group as GroupView & { invitation: NonNullable<GroupView["invitation"]> };
+}
+
+/** What a one-shot looks up before any chat starts (`startOnceFound`): the group an accept or a decline names. */
+const INVITATION_LOOKUPS: Record<string, Lookup> = {
+  "group.accept": (ctx, params) => { toAccept(ctx, params); },
+  "group.decline": (ctx, params) => { groupOf(ctx, params); },
+};
+
 /** Each method's lookup of the id it names, the one its handler makes first (main.ts `LOOKED_UP_FIRST`). */
-const LOOKUPS: Record<string, Lookup> = { ...IDENTITY_LOOKUPS, ...SERVICE_LOOKUPS, ...PAYMENT_LOOKUPS, ...CALL_LOOKUPS, ...ESCROW_LOOKUPS };
+const LOOKUPS: Record<string, Lookup> = { ...IDENTITY_LOOKUPS, ...SERVICE_LOOKUPS, ...PAYMENT_LOOKUPS, ...CALL_LOOKUPS, ...ESCROW_LOOKUPS, ...INVITATION_LOOKUPS, ...GROUP_LOOKUPS };
 
 /**
  * Throws what `method` answers an id that names nothing, with no chat started; else starts every chat and group the
- * run left unstarted (main.ts `LOOKED_UP_FIRST`), as a run that left none would have. `call hangup <chat>` starts that
- * chat alone: a call rings in its own chat. It started every saved one to say "No call in chat": with 1,000 chats,
+ * run left unstarted (main.ts `LOOKED_UP_FIRST`), as a run that left none would have. A lookup that answers `false`
+ * found a call the engine refuses whatever starts (`GROUP_LOOKUPS`): nothing starts for it. `call hangup <chat>` starts
+ * that chat alone: a call rings in its own chat. It started every saved one to say "No call in chat": with 1,000 chats,
  * 4.1 s, 5.2 s of CPU and 29 relay requests instead of 0.5 s.
  */
 export async function startOnceFound(ctx: ApiContext, method: string, params: Params): Promise<void> {
   const found: unknown = Object.hasOwn(LOOKUPS, method) ? await LOOKUPS[method](ctx, params) : undefined;
+  if (found === false) return;
   if (method === "call.hangup" && typeof found === "string") return node(ctx).startDeferredChat(found);
   // `identity remove`: the chats its proof is shared in, and no group (identities.ts `removedFrom`).
   if (method === "identity.remove" && Array.isArray(found)) {

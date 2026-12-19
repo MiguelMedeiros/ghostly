@@ -140,10 +140,10 @@ function marks(light: GroupLight, now: GroupLight, of: string): boolean {
  * A community's the same: every message I sent wrote its whole membership history before it went (130 KB at 250
  * members, 300 KB after 300 joins and removals, about 1 MB at the chain's cap), and every second with messages coming in
  * wrote it again. The small row holds what a message changes: my counter under its commit (`seqH`), what I saw, the
- * names, and the frames I hand on that no message row holds (`store`, `lasting`) or that are mine not yet said or heard.
+ * names and the time of the frame each came from (`nickAt`), and the frames I hand on that no message row holds (`store`, `lasting`) or that are mine not yet said or heard.
  * The reservation goes by commit: `seqReserved.e` is `seqH`, and the record is written whole before I send under another.
  */
-const LIVE_COMMUNITY = ["seq", "seqH", "seen", "nicks", "store", "lasting", "unheard", "alone", "unsaid"] as const;
+const LIVE_COMMUNITY = ["seq", "seqH", "seen", "nicks", "nickAt", "store", "lasting", "unheard", "alone", "unsaid"] as const;
 
 type CommunityLive = Pick<CommunityState, (typeof LIVE_COMMUNITY)[number]>;
 
@@ -166,7 +166,7 @@ function communityKey(group: StoredGroup): string {
 
 function communityLiveOf(group: StoredGroup): GroupLive {
   const s = group.community!;
-  const state: CommunityLive = { seq: s.seq, seqH: s.seqH, seen: s.seen, nicks: s.nicks, store: s.store, ...(s.lasting && { lasting: s.lasting }),
+  const state: CommunityLive = { seq: s.seq, seqH: s.seqH, seen: s.seen, nicks: s.nicks, ...(s.nickAt && { nickAt: s.nickAt }), store: s.store, ...(s.lasting && { lasting: s.lasting }),
     ...(s.unheard && { unheard: s.unheard }), ...(s.alone && { alone: s.alone }), ...(s.unsaid && { unsaid: s.unsaid }) };
   return { top: topOf(s), state, ...(group.came && { came: group.came }) };
 }
@@ -217,9 +217,10 @@ function cameFrom(group: StoredGroup, live: GroupLive): void {
 /**
  * A group's record as written: its state now (`seq` reserved), its `recordKey`, the rest of it (`restKey`), what it
  * holds of `LIGHT` (`markOf`), the members' apps it notes (`StoredGroup.large`), the members' edits written last, in the
- * record or in their row (`editsOf`), and the `came` its small row holds (`cameOf`).
+ * record or in their row (`editsOf`), the `came` its small row holds (`cameOf`), and what the record and the `GroupLight`
+ * row hold of `LIGHT` together (`lightOf`, in one string) as this run wrote them, absent until it did.
  */
-interface Written { key: string; state: GroupState; rest: string; of: string; large: string[]; edits: string; came: string }
+interface Written { key: string; state: GroupState; rest: string; of: string; large: string[]; edits: string; came: string; light?: string }
 
 export class GroupRows {
   private readonly written = new Map<string, Written>();
@@ -297,7 +298,8 @@ export class GroupRows {
     if (live.came) group.came = live.came; else delete group.came;
     const merged = { ...state };
     for (const field of LIVE_COMMUNITY) delete (merged as Partial<CommunityState>)[field];
-    group.community = Object.assign(merged, row);
+    // A row of a build from before holds no `nickAt`: the record's.
+    group.community = Object.assign(merged, state.nickAt && { nickAt: state.nickAt }, row);
     // Else an app from before took a reaction or a pin since, from the record: the record counts. No build wrote this
     // row for a community before this one.
     const recorded = group.large ?? [], of = markOf(JSON.stringify(lightOf(group, recorded)));
@@ -363,7 +365,10 @@ export class GroupRows {
       await this.raw.putGroupLive(group.id, liveOf(group));
       written.came = cameOf(group);
       if (edits === written.edits) return;
-      await this.raw.putGroupLight!(group.id, { ...lightOf(group, written.large), of: written.of });
+      const light = lightOf(group, written.large), held = JSON.stringify(light);
+      // Taken before the write: a save while it is on its way compares with what it writes, not with the row before it.
+      written.light = held;
+      try { await this.raw.putGroupLight!(group.id, { ...light, of: written.of }); } catch (error) { if (written.light === held) delete written.light; throw error; }
       written.edits = edits;
       return;
     }
@@ -380,9 +385,15 @@ export class GroupRows {
     if (was && holds(was.state, was.key, state, group.removedIds)) {
       const rest = restKey(group);
       // Only a pin, a deletion for everyone, the hubs, a member's app noted or the members' edits changed: their row alone,
-      // the record stays as it is.
+      // the record stays as it is. Not even that when none of them did: a message synced from my other device moves the
+      // group's `came` alone, and wrote up to 500 deletions, 64 edits and 500 quotes again each time.
       if (rest === was.rest && this.raw.putGroupLight) {
-        await this.raw.putGroupLight(group.id, { ...lightOf(group, was.large), of: was.of });
+        const light = lightOf(group, was.large), held = JSON.stringify(light);
+        if (held !== was.light) {
+          // Taken before the write, as in `save`.
+          was.light = held;
+          try { await this.raw.putGroupLight(group.id, { ...light, of: was.of }); } catch (error) { if (was.light === held) delete was.light; throw error; }
+        }
         was.edits = editsOf(state);
         // A mark taken back with them (`unmark`): the small row says so.
         const came = cameOf(group);
@@ -416,10 +427,23 @@ export class GroupRows {
   private async whole(group: StoredGroup, record: StoredGroup, written: Written): Promise<void> {
     const kept = record.large ?? [], light = JSON.stringify(lightOf(record, kept)), of = markOf(light);
     written.of = of;
+    delete written.light;
     await this.raw.putGroup(record, liveOf(group));
     // My rows with an edit to say are believed from the row alone (`load`).
-    if (this.raw.putGroupLight && (JSON.stringify(lightOf(group, kept)) !== light || group.pendingEdits)) await this.raw.putGroupLight(group.id, { ...lightOf(group, kept), of });
+    const now = lightOf(group, kept), held = JSON.stringify(now);
+    if (this.raw.putGroupLight && (held !== light || group.pendingEdits)) await this.raw.putGroupLight(group.id, { ...now, of });
+    // The record holds the rest, the row (deleted with the record's write, or written again) what it does not.
+    written.light = held;
   }
+}
+
+/**
+ * Another profile's groups as its engine would load them, each record with its small row (`ProfilePeek`): what it took
+ * of a community since its record was last written whole is in the row alone. Reads only.
+ */
+export async function withRows(groups: StoredGroup[], rows: Map<string, GroupLive>): Promise<void> {
+  const refused = async () => { throw new Error("Reads only"); };
+  await new GroupRows({ getGroups: async () => groups, putGroup: refused, deleteGroup: refused, getMessages: async () => [], getGroupLive: async () => rows }).load(groups);
 }
 
 /**
