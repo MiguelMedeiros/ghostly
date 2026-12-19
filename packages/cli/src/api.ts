@@ -630,6 +630,10 @@ const METHODS: Record<string, Method> = {
       // so a relay that needs them was asked without them. Refused as the app's Settings refuses it.
       const login = relayWithLogin(key, value);
       if (login !== undefined) throw new CliError("bad_request", `${key}: leave the user and password out of the address: ${shownRelay(login.trim())}`);
+      // Nor a Pkarr relay with a `?query` or `#fragment`: kept without it too, unsaid, as the app's Settings refuses it (an
+      // Iroh or HyperDHT relay's the engine refuses). Named without it, since a relay's token rides there.
+      const queried = key === "relays" ? (value as string[]).find((relay) => { try { const url = new URL(relay.trim()); return !!(url.search || url.hash); } catch { return false; } }) : undefined;
+      if (queried !== undefined) throw new CliError("bad_request", `relays: leave the ?query and #fragment out of the address: ${shownRelay(queried.trim())}`);
       // No more than the device record's copy of the settings holds, counted as the engine keeps them (each once).
       if (key === "relays" && new Set((value as string[]).map(normalizeRelayUrl).filter((relay) => relay !== null)).size > MAX_PKARR_RELAYS) {
         throw relayRefused(new Error(`Use at most ${MAX_PKARR_RELAYS} Pkarr relays`), { relays: value });
