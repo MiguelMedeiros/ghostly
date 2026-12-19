@@ -210,7 +210,7 @@ export function Profile() {
             </button>
           </span>
         )}
-        {myAvatar && <button type="button" data-testid="profile-avatar-remove" onClick={() => { setUnpictured(true); void setMyAvatar(null); }} className="min-h-10 max-md:min-h-11 text-xs text-text-muted hover:text-danger cursor-pointer shrink-0 whitespace-nowrap">{t("profile.removePicture")}</button>}
+        {myAvatar && <button type="button" data-testid="profile-avatar-remove" onClick={() => { setUnpictured(true); void setMyAvatar(null); }} className="min-h-10 touch:min-h-11 text-xs text-text-muted hover:text-danger cursor-pointer shrink-0 whitespace-nowrap">{t("profile.removePicture")}</button>}
         {/* There before it fills, so a screen reader says it; a refused name shows the Notice below instead. */}
         <span role="status" data-testid="profile-name-saved" className="text-accent text-sm shrink-0">{nameSaved ? t("profile.nameSaved") : ""}</span>
       </div>

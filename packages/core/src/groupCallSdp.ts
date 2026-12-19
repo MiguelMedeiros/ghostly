@@ -9,6 +9,7 @@
  *
  * - at most 16 KiB; `v=0`, `o=`, `s=-`, `t=0 0` and one `a=group:BUNDLE` whose names are the sections' `a=mid`s;
  * - up to four `audio`/`video` sections over `UDP/TLS/RTP/SAVPF` (no data channel, no other media or protocol);
+ * - payload types 0-127 in each `m=` line and on `a=rtpmap`, `a=fmtp` and `a=rtcp-fb` (`*` too): RTP has seven bits;
  * - one DTLS certificate: every `a=fingerprint` is SHA-256 and the same;
  * - candidates as `sanitizeGroupCallCandidate` leaves them, a malformed one refusing the whole description;
  * - attributes a browser's Unified Plan offer has, anything else (SDES keys, SCTP ports, ...) left out.
@@ -73,6 +74,11 @@ function uint(value: string, max: number): number | null {
   const n = Number(value);
   return n <= max ? n : null;
 }
+
+/** An RTP payload type: the packet header carries seven bits of it, so no packet has one above 127. */
+const isPayloadType = (text: string) => uint(text, 127) !== null;
+/** The attributes that start with a payload type (`a=rtcp-fb:*` is feedback for every one of the section's). */
+const PAYLOAD_ATTRIBUTES = new Set(["rtpmap", "fmtp", "rtcp-fb"]);
 
 /** A candidate read from its parts: `null` malformed, `undefined` well formed but not one a peer may use. */
 function readCandidate(text: string, relayOnly: boolean): string | null | undefined {
@@ -159,7 +165,7 @@ export function sanitizeGroupCallSdp(
       const media = MEDIA.exec(line);
       if (!media || sections.length >= maxSections) return null;
       const port = Number(media[2]);
-      if (port > 65535) return null;
+      if (port > 65535 || !media[3].slice(1).split(" ").every(isPayloadType)) return null;
       // With relayOnly, a section that is not rejected (port 0) names no port of the device's either: its candidates do.
       sections.push({ lines: [`m=${media[1]} ${port === 0 ? 0 : relayOnly ? 9 : port} UDP/TLS/RTP/SAVPF${media[3]}`], mid: null, port });
     } else if (kind === "c=") {
@@ -207,6 +213,10 @@ export function sanitizeGroupCallSdp(
         if (candidate) out.push(`a=candidate:${candidate}`);
       } else {
         if (line.length > 1024) return null;
+        if (PAYLOAD_ATTRIBUTES.has(attribute)) {
+          const pt = (value ?? "").split(" ")[0];
+          if (!isPayloadType(pt) && !(attribute === "rtcp-fb" && pt === "*")) return null;
+        }
         out.push(line);
       }
     } else {
