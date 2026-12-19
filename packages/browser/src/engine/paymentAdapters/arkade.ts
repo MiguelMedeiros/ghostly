@@ -127,6 +127,11 @@ export class ArkadeAdapter implements PaymentAdapter<ArkPrepared> {
    * `getBalance` asks the explorer and the indexer.
    */
   async balances() { const {available,boarding}=await this.wallet.getBalance(); return {balance:available,incoming:boarding.total}; }
+  /**
+   * Calls `received` each time a coin arrives on this wallet, heard by the SDK's own watcher (the server's event
+   * stream it follows anyway, no request of its own). Returns what stops it.
+   */
+  async onReceived(received:()=>void):Promise<()=>void> { return (await this.wallet.getContractManager()).onContractEvent((event)=>{if(event.type==="vtxo_received")received();}); }
   async dispose() { await this.wallet.dispose(); }
   private async prepareOperation(target:PaymentTarget,amount:number,feeCap:number):Promise<{fee:number;prepared:ArkPrepared}> {
     validatePaymentTarget(target); assertWholeSats(amount); this.checkTarget(target);

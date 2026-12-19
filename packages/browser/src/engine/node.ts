@@ -861,6 +861,7 @@ export class GhostlyNode implements EngineImplementation {
   requestClosed(paymentId: string): boolean { return this.walletOps.requestClosed(paymentId); }
   providers(): ProviderRegistry { return this.walletOps.providers(); }
   loadWalletProviders(): Promise<void> { return this.walletOps.loadWalletProviders(); }
+  walletPage(params: { open: boolean; wallet?: string }): void { this.walletOps.walletPage(params); }
   get lightnings(): PerNetwork<LightningCards> { return this.walletOps.lightnings; }
   get bitcoins(): PerNetwork<BitcoinService> { return this.walletOps.bitcoins; }
   get desk(): PaymentDesk { return this.walletOps.desk; }

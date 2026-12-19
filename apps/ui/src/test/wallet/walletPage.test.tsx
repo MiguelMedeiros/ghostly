@@ -328,6 +328,17 @@ describe("the Wallets page on an engine state", () => {
     expect(await screen.findByTestId("wallet-panel")).toHaveTextContent("2,500");
     expect(commits() - before).toBeGreaterThanOrEqual(1);
   });
+
+  it("tells the engine it is open and which card it shows, and that it closed: a quiet default wallet is read only meanwhile", async () => {
+    fakeEngine.setState({ wallet: walletView(everyWallet()) });
+    const { unmount } = renderApp(<Routes><Route path="/wallet" element={<Wallet />} /></Routes>, { route: "/wallet" });
+    expect(await screen.findByTestId("wallet-panel")).toBeInTheDocument();
+    await waitFor(() => expect(fakeEngine.callsTo("walletPage")).toContainEqual({ open: true, wallet: expect.stringMatching(/^[a-z]+:(mainnet|testnet)/) }));
+    expect(fakeEngine.callsTo("walletPage")[0]).toEqual({ open: true });
+    unmount();
+    await waitFor(() => expect(fakeEngine.callsTo("walletPage").slice(-1)).toEqual([{ open: false }]));
+    expect(fakeEngine.callsTo("walletPage").filter((c) => !c.open)).toHaveLength(1);
+  });
 });
 
 // covers: app.i18n, wallet.instances.create
