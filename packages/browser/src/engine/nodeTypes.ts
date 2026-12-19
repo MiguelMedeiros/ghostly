@@ -798,6 +798,12 @@ export interface NodeOptions {
    */
   offline?: boolean;
   /**
+   * Whether the window this engine runs in is hidden (the web and desktop apps, whose engine runs in the page they
+   * show: `createInPageHost`). While it is, the wallets' own timers ask their servers nothing, and catch up at the
+   * next `wake`. Absent (the CLI, the extension's peer): they keep their pace whatever any page shows.
+   */
+  pageHidden?: () => boolean;
+  /**
    * Posts a wake-up to a contact's push service (WISP 401 § Wake-up push) and answers its HTTP status. Default:
    * `fetch` from here, and when that is refused (a browser page: push services answer without CORS) the push
    * relay in the settings. Ghostly Desktop posts from Rust; the CLI's `fetch` has no CORS to refuse it.
