@@ -475,6 +475,35 @@ export type ListedGroup = Omit<GroupView, "members" | "typing" | "community"> & 
   reactors: Pick<GroupMemberView, "key" | "me" | "nick">[];
 };
 
+/** How long each stand-in row's two lines are, in % of the row: unlike lengths read as rows to come, not as a table. */
+const LOADING_LINES = [[46, 78], [34, 62], [52, 70], [40, 56], [30, 66]] as const;
+/** A stand-in shape: forced colors drop its fill, so there it is drawn in the system's grey. */
+const LOADING_SHAPE = "bg-surface-hover animate-pulse forced-colors:forced-color-adjust-none forced-colors:bg-[color:GrayText]";
+
+/**
+ * The list's rows before they are read (the engine starting, the chats' histories coming): rows' shapes where the
+ * rows will be, never an empty list that reads as "no chats". Only after a short wait (`.chat-list-loading`): a list
+ * read at once shows nothing of it.
+ */
+export function LoadingRows({ density }: { density: ChatListDensity }) {
+  const { t } = useI18n();
+  const size = AVATAR[density];
+  return (
+    <div role="status" data-testid="chat-list-loading" className="chat-list-loading">
+      <span className="sr-only">{t("sidebar.loadingChats")}</span>
+      {LOADING_LINES.map(([name, line], i) => (
+        <div key={i} aria-hidden="true" className={`flex items-center gap-3 px-3 ${ROW[density]}`}>
+          <div className={`shrink-0 rounded-full ${LOADING_SHAPE}`} style={{ width: size, height: size }} />
+          <div className="flex min-w-0 flex-1 flex-col gap-2">
+            <div className={`h-3.5 rounded ${LOADING_SHAPE}`} style={{ width: `${name}%` }} />
+            <div className={`h-3 rounded ${LOADING_SHAPE}`} style={{ width: `${line}%` }} />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /**
  * A group (private or community), or an invitation to one, in the chat list. Drawn again only when what it shows
  * changes, as a chat's row (`ChatRow`): its time and when it was read are taken here, at each draw of the list.

@@ -340,6 +340,31 @@ describe("The chat list as the app starts", () => {
     expect(screen.getByTestId("chat-list")).not.toHaveAttribute("aria-busy");
   });
 
+  it("shows rows' shapes and says the chats are loading until they are read, never an empty list, then the rows alone", () => {
+    saveSession(chat("a", "Ana"));
+    fakeEngine.update({ groups: [], groupsLoaded: undefined });
+    renderApp(<UpdateProvider><Sidebar /></UpdateProvider>);
+    const loading = within(screen.getByTestId("chat-list")).getByTestId("chat-list-loading");
+    expect(loading).toHaveRole("status");
+    expect(loading).toHaveTextContent("Loading your chats…");
+    expect(screen.queryByText("It's quiet here...")).not.toBeInTheDocument();
+
+    act(() => fakeEngine.update({ groups: [], groupsLoaded: true }));
+    expect(rows()).toEqual(["Ana"]);
+    expect(screen.queryByTestId("chat-list-loading")).not.toBeInTheDocument();
+  });
+
+  it("goes from loading to the empty list's words when there is no chat at all", () => {
+    fakeEngine.update({ groups: [], groupsLoaded: undefined });
+    renderApp(<UpdateProvider><Sidebar /></UpdateProvider>);
+    expect(screen.getByTestId("chat-list-loading")).toBeInTheDocument();
+    expect(screen.queryByText("It's quiet here...")).not.toBeInTheDocument();
+
+    act(() => fakeEngine.update({ groups: [], groupsLoaded: true }));
+    expect(screen.queryByTestId("chat-list-loading")).not.toBeInTheDocument();
+    expect(screen.getByText("It's quiet here...")).toBeInTheDocument();
+  });
+
   it("keeps the place of the way to the Tasks board from the last start, before the cards are read", async () => {
     let answer: (rows: CardIndexRow[]) => void = () => {};
     fakeEngine.on("statusCardIndex", () => new Promise<CardIndexRow[]>(done => { answer = done; }));
