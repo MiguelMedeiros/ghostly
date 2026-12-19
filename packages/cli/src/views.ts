@@ -415,6 +415,8 @@ export function groupJson(group: GroupView, showSecret = false, now = Date.now()
     invitation: group.invitation ? { chat: group.invitation.viaLink ? null : group.invitation.linkId, accepted: group.invitation.accepted, viaLink: !!group.invitation.viaLink, stage: group.invitation.stage ?? null,
       ...knockNote(group),
       ...(group.invitation.unanswered ? { unanswered: true } : {}), ...(group.invitation.takenBack ? { takenBack: true } : {}),
+      // Its contact blocked here: `group accept` refuses it (`contact_blocked`) until they are unblocked; `group decline` clears it.
+      ...(group.invitation.blocked ? { blocked: true } : {}),
       // Past the app's 2 minutes, the note says what the app does then: maybe a replaced link.
       ...(since !== undefined ? { since } : {}), ...(long ? { note: long } : {}) } : null,
     // Other groups that came under this id (a contact's invitation, with the chat it came over, or a link opened): kept
