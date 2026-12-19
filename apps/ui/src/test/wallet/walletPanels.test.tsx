@@ -158,7 +158,7 @@ describe("the Bark panel", () => {
   const MAINNET = { network: "bitcoin" as const, provider: "https://ark.second.tech", address: "ark1pbark", terms: "https://second.tech/terms" };
 
   it("on Mainnet: Bitcoin only (no test network switch), Second's terms, and what the coins ask of their owner", async () => {
-    const state = onNetwork("mainnet", { bark: barkReady({ ...MAINNET, balance: 0, expiry: { blocksLeft: 300, lifetime: 4032 } }) });
+    const state = onNetwork("mainnet", { bark: barkReady({ ...MAINNET, balance: 0, expiry: { blocksLeft: 250, lifetime: 4032 } }) });
     const { user, engine } = renderApp(<BarkWalletPanel wallet={servicesPlatform!.wallet.forNetwork("mainnet")} state={state} />);
     expect(screen.getByTestId("bark-balance")).toHaveTextContent(/^0\s*sats/);
     expect(screen.getByTestId("bark-network")).toHaveTextContent("Bitcoin");
@@ -184,6 +184,18 @@ describe("the Bark panel", () => {
     const connecting = onNetwork("mainnet", { bark: barkReady({ ...MAINNET, locked: true, error: "Connecting to Bark… The Bark server is not answering" }) });
     renderApp(<BarkWalletPanel wallet={{} as never} state={connecting} />, { language: "pt" });
     expect(screen.getByTestId("bark-connecting")).toHaveTextContent("Conectando ao Bark…" + "O servidor Bark não está respondendo");
+  });
+
+  it("a coin Ghostly has not had to renew yet is no warning: a fresh board on Bitcoin (432 blocks) stays muted until 264 left", () => {
+    const fresh = onNetwork("mainnet", { bark: barkReady({ ...MAINNET, balance: 1000, expiry: { blocksLeft: 430, lifetime: 4032 } }) });
+    const { unmount } = renderApp(<BarkWalletPanel wallet={{} as never} state={fresh} />);
+    expect(screen.getByTestId("bark-expiry")).toHaveTextContent("The next one expires in about 3 days.");
+    expect(screen.getByTestId("bark-expiry")).not.toHaveClass("text-warn-ink");
+    unmount();
+    const due = onNetwork("mainnet", { bark: barkReady({ ...MAINNET, balance: 1000, expiry: { blocksLeft: 200, lifetime: 4032 } }) });
+    renderApp(<BarkWalletPanel wallet={{} as never} state={due} />);
+    expect(screen.getByTestId("bark-expiry")).toHaveTextContent("The next one expires in about 1 day.");
+    expect(screen.getByTestId("bark-expiry")).toHaveClass("text-warn-ink");
   });
 
   it("with no coin yet, says how long coins last and nothing about a next expiry", () => {

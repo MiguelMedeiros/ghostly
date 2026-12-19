@@ -14,6 +14,7 @@ import { satsIn, unitFor } from "./NetworkTag";
 import { formatAmount } from "../lib/amount";
 import { problemText } from "../lib/problemText";
 import { exactText } from "../lib/exactText";
+import { MAINNET_REFRESH_THRESHOLD } from "@ghostly/browser/engine/paymentAdapters/barkRenewal";
 
 type Network = "bitcoin" | "signet" | "regtest";
 /** Second's public servers (Bitcoin, signet), or a local regtest one (e2e/support/bark-regtest). */
@@ -119,10 +120,12 @@ export function BarkWalletPanel({ wallet, state, backupNow = false }: { wallet: 
 
 /**
  * What a Bark wallet asks of its owner, in two lines: coins expire unless renewed (Ghostly renews them while it is
- * open), and what is left if the server disappears.
+ * open), and what is left if the server disappears. The warning tone only once a coin is inside the window where
+ * Ghostly renews it (264 blocks): a fresh board on Bitcoin expires after 432 blocks (Bark SDK 0.29), so a lower bar
+ * would warn about a healthy coin for a day after every board.
  */
 function Essentials({ t, expiry, real }: { t: Translate; expiry?: { blocksLeft?: number; lifetime?: number }; real: boolean }) {
- const left = expiry?.blocksLeft, soon = left !== undefined && left < 3 * 144;
+ const left = expiry?.blocksLeft, soon = left !== undefined && left < MAINNET_REFRESH_THRESHOLD;
  const lifetime = expiry?.lifetime ? days(expiry.lifetime) : undefined, next = left !== undefined && left >= 144 ? days(left) : undefined;
  return <div className="rounded-xl bg-surface px-3 py-2 space-y-1" data-testid="bark-essentials">
   <Notice tone={soon ? "warning" : "muted"} testId="bark-expiry">
