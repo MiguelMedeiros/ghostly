@@ -1573,11 +1573,14 @@ export function missedCallText(hasVideo: boolean | undefined, count: number): st
  * calls is one line. The line counted on must still be unread, unless the chat is on screen (`seen`): one the person
  * read stays as it was read, and the next call starts a line of its own. `line`: the id of the line that says it.
  * The call's own ids are remembered as deleted, so the same offer heard again (the app reopened) is not counted twice.
+ * `recordOnly`: this page holds the chat's stored record alone, without the rows the engine keeps (the extension's
+ * peer, with no tab open): its last line is the chat's last only when the engine's newest row (`newestAt`) is no newer,
+ * and it is unread when it came after the message last read (`read_at_<id>`), as the read count counts rows it lacks.
  */
 export function addMissedCall(
   sessionId: string,
   message: ChatMessage,
-  { rang, seen = false }: { rang?: string; seen?: boolean } = {},
+  { rang, seen = false, recordOnly }: { rang?: string; seen?: boolean; recordOnly?: { newestAt: number } } = {},
 ): { session: ChatSession; line: string } | null {
   const session = loadSession(sessionId);
   if (!session) return null;
@@ -1589,11 +1592,15 @@ export function addMissedCall(
   const rangAt = rang !== undefined && messages[end - 1]?.id === rang ? end - 1 : -1;
   if (rangAt >= 0) end--;
   const last = messages[end - 1];
-  const read = getLastReadCount(sessionId) - (session.older ?? 0);
+  const countsOn = (line: ChatMessage) => {
+    if (!recordOnly) return seen || end - 1 >= getLastReadCount(sessionId) - (session.older ?? 0);
+    const readAt = getLastReadAt(sessionId);
+    return line.timestamp >= recordOnly.newestAt && (readAt !== undefined ? readAt < line.timestamp : getLastReadCount(sessionId) === 0);
+  };
   const burst = last?.sender === "system" && last.callEvent?.type === "call_missed"
     && !!last.callEvent.hasVideo === !!message.callEvent?.hasVideo
     && message.timestamp >= last.timestamp && message.timestamp - last.timestamp < MISSED_BURST_MS
-    && (seen || end - 1 >= read);
+    && countsOn(last);
   if (!burst) {
     const added = addMessage(sessionId, message);
     return added && { session: added, line: message.id };
@@ -1609,8 +1616,9 @@ export function addMissedCall(
     if (at < 0 || id === undefined) continue;
     messages.splice(at, 1);
     gone.push(id);
-    // Unread is "messages since the last read one": a read line that goes takes its place in that count with it.
-    if ((session.older ?? 0) + at < lastRead) lastRead--;
+    // Unread is "messages since the last read one": a read line that goes takes its place in that count with it. Not
+    // counted in a record without the engine's rows: the line counted on is unread, and so are its call's lines.
+    if (!recordOnly && (session.older ?? 0) + at < lastRead) lastRead--;
   }
   session.deletedIds = [...(session.deletedIds ?? []), ...gone].slice(-MAX_DELETED_IDS);
   session.lastSyncAt = Date.now();

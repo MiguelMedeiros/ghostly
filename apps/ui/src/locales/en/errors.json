@@ -305,6 +305,12 @@
     "contactAwayNext": "Invite them when they're online.",
     "currentLink": "This group is joined with its current link",
     "editEmpty": "An edit cannot be empty",
+    "editEmptyNext": "Delete the message instead.",
+    "editEveryoneBeforeAdmin": "An edit can't mention everyone in a message sent before you were the admin",
+    "editEveryoneBeforeAdminNext": "Send a new message to mention everyone.",
+    "editJoinNotice": "An edit can't look like a join notice",
+    "editJoinNoticeNext": "Change its first words.",
+    "editOldKey": "This message can't be edited now",
     "editOwnOnly": "Only your own messages can be edited",
     "editTooLong": "Too long to edit in this group",
     "editTooMany": "This message was edited too many times",
@@ -358,12 +364,15 @@
     "nothingToSend": "Nothing to send",
     "offline": "You are offline",
     "offlineNext": "Go online in Services, then try again.",
+    "oldKeyNext": "It was sent before you were removed and invited back.",
     "outKeptNext": "Delete it from this device, then open the link again.",
     "paymentsOff": "Payments are turned off in this group",
     "picture": "This picture cannot be used",
     "pictureNext": "Try another picture.",
     "privateNotCommunity": "This link is to one of your private groups",
     "privateNotCommunityNext": "Open it from the chat list.",
+    "removeOldKey": "This message can't be deleted for everyone now",
+    "removeOwnOnly": "Only your own messages can be deleted for everyone",
     "removed": "You were removed from this group",
     "shareLinkInstead": "Share the group's link with them: anyone who opens it joins",
     "tooLong": "Message exceeds 16 KiB"
@@ -721,6 +730,9 @@
     "offlineFirst": "Offline: turn the network on first",
     "offlineRecheck": "Offline: turn the network on to check again",
     "oidcCannotFinish": "This provider cannot finish the sign-in here",
+    "oidcClockFast": "This device's clock is about {{off}} fast",
+    "oidcClockNext": "Set its date and time right, then sign in again.",
+    "oidcClockSlow": "This device's clock is about {{off}} slow",
     "oidcKeys": "The sign-in provider's keys could not be read",
     "oidcNotSetUp": "This provider is not set up in this Ghostly build",
     "oidcNotSetUpNext": "Choose another provider.",
@@ -923,6 +935,7 @@
     "noneAnswered": "The relays did not answer",
     "noneAnsweredNext": "Check your connection, then try again.",
     "notAddress": "Not a relay address: {{address}}",
+    "pkarrAtMost": "Use at most {{max}} Pkarr relays",
     "useHttps": "Use an https:// relay address: {{address}}",
     "useShorter": "Use a shorter relay address: {{address}}",
     "useWss": "Use a wss:// relay address"
@@ -1001,7 +1014,8 @@
   "turn": {
     "enterAddress": "Enter the TURN server address",
     "needsLogin": "A TURN server needs its username and credential",
-    "notAddress": "“{{address}}” is not a TURN or STUN address (turn:host:port)"
+    "notAddress": "“{{address}}” is not a TURN or STUN address (turn:host:port)",
+    "useShorter": "Use a shorter TURN server address"
   },
   "verify": {
     "closed": "The connection closed",

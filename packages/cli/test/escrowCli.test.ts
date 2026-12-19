@@ -13,6 +13,7 @@ import { CliError } from "../src/errors";
 import { EventHub, type GhostlyEvent } from "../src/events";
 import { eventHandler, toEscrowTurn } from "../src/listen";
 import { Running, error, ghostly, home, ok } from "./support/cli";
+import { chatViewOf, groupViewOf } from "./support/chatView";
 
 function baseEngineState(escrows: EscrowSummaryView[] = []): EngineState {
   return {
@@ -435,6 +436,45 @@ describe("ghostly escrow CLI & structured listen --turns events", () => {
       expect(await fund({ confirm: true, maxFee }), String(maxFee)).toMatchObject({ code: "bad_request" });
     }
     expect(escrowFund).toHaveBeenCalledTimes(4);
+  });
+
+  it("a number sent as null is left out, as a left-out one: no fee cap of 0, no amount of 0, the default wait for approval", async () => {
+    // A null went past an `undefined` check to `num`, which read it as its fallback: a null maxFee capped the deposit's
+    // fee at 0 (every fee asked again), a null amount was 0 sats (refused as dust), a null feeRate 1.2 sat/vB.
+    const seen: Record<string, Record<string, unknown>> = {};
+    const engine = (name: string) => vi.fn(async (req: Record<string, unknown>) => {
+      seen[name] = req;
+      return { status: "completed", escrow: { id: "esc_null00001" } };
+    });
+    const node = {
+      getState: () => baseEngineState(), chatView: chatViewOf, groupView: groupViewOf,
+      escrowFund: engine("fund"), escrowRelease: engine("release"), escrowRefund: engine("refund"),
+      escrowArbitrate: engine("arbitrate"), escrowSweepPayout: engine("sweep"), escrowPropose: engine("propose"),
+      escrowMarketPost: engine("post"),
+    };
+    const ctx = { runtime: { server: { node } } } as unknown as ApiContext;
+    const fees = { feeRate: null, maxFeePercent: null, autoApproveSats: null, timeout: null };
+    const left = (name: string, keys: string[]) => {
+      for (const key of keys) expect(seen[name]![key], `${name} ${key}`).toBeUndefined();
+    };
+
+    await callApi(ctx, "escrow.fund", { escrow: "esc_null00001", confirm: true, amount: null, maxFee: null, autoApproveSats: null, timeout: null });
+    left("fund", ["amountSats", "maxFeeSats", "feeRate", "autoApproveSats"]);
+    expect(seen.fund).toMatchObject({ confirmedOwner: true, approvalTimeoutMs: 60_000 });
+
+    await callApi(ctx, "escrow.release", { escrow: "esc_null00001", ...fees });
+    await callApi(ctx, "escrow.refund", { escrow: "esc_null00001", ...fees });
+    await callApi(ctx, "escrow.arbitrate", { escrow: "esc_null00001", award: "buyer", ...fees });
+    await callApi(ctx, "escrow.sweep", { escrow: "esc_null00001", toAddress: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", ...fees });
+    for (const name of ["release", "refund", "arbitrate", "sweep"]) {
+      left(name, ["feeRate", "maxFeePercent", "autoApproveSats"]);
+      expect(seen[name], name).toMatchObject({ approvalTimeoutMs: 60_000 });
+    }
+
+    await callApi(ctx, "escrow.propose", { chat: "group:grp1", title: "Null fields", amount: 50_000, sellerBond: null, minConfirmations: null, timelockBlocks: null, deadlineAt: null });
+    left("propose", ["sellerBondSats", "minConfirmations", "timelockBlocks", "deadlineAt"]);
+    await callApi(ctx, "escrow.market.post", { chat: "group:grp1", type: "offer", title: "Null price", priceSats: null });
+    left("post", ["priceSats"]);
   });
 
   it("escrow.status --refresh with the explorer down answers the stored state, its refreshError and a warning naming the explorer", async () => {

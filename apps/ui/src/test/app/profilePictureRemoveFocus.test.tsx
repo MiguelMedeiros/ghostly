@@ -21,6 +21,7 @@ describe("Profile's Remove picture, by the keyboard", () => {
   it("is as tall as the app's touch targets on a phone", () => {
     const { engine } = renderApp(<Profile />);
     act(() => engine.setState({ settings: { avatar: "data:image/jpeg;base64,AAAA" } }));
-    expect(screen.getByTestId("profile-avatar-remove").className.split(/\s+/)).toContain("max-md:min-h-11");
+    expect(screen.getByTestId("profile-avatar-remove").className.split(/\s+/)).toContain("touch:min-h-11");
+    expect(screen.getByTestId("profile-avatar-remove").className).not.toContain("max-md:");
   });
 });

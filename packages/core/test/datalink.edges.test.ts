@@ -321,6 +321,48 @@ describe("DataLink refuses signals it must not act on", () => {
     expect(a.pcs).toHaveLength(1);
   });
 
+  it("takes the answer to its new offer from a clock set back since its last signal: the answer names that offer", async () => {
+    const a = link("aaaa", "bbbb");
+    // The peer's clock ran five minutes ahead when its offer was taken, and the connection it made closed since.
+    const ahead = NOW + 5 * 60_000;
+    await a.dl.handleSignal(JSON.stringify(offerFrom({ ts: ahead })), seen(NOW - 1_000));
+    a.pc().channel.open();
+    a.pc().setConnectionState("failed");
+    expect(a.dl.state).toBe("idle");
+    // The peer's clock was set right; this side offers, and the peer answers it by its clock now.
+    vi.advanceTimersByTime(60_000);
+    await a.dl.connect();
+    const offer = parseRtcSignal(a.lastSignal())!;
+    await a.dl.handleSignal(JSON.stringify({ ...offerFrom({ t: "a", ts: NOW + 61_000, s: "active" }), o: offer.ts }));
+    expect(a.dl.state).toBe("connecting");
+    expect(a.pc().remoteDescription?.type).toBe("answer");
+    // Applied, it is not applied twice, nor taken as one made again.
+    await a.dl.handleSignal(JSON.stringify({ ...offerFrom({ t: "a", ts: NOW + 61_000, s: "active" }), o: offer.ts }));
+    expect(a.dl.state).toBe("connecting");
+    expect(a.pcs).toHaveLength(2);
+    // The offer the clock made while it ran ahead, fed again, is still older than what this link knows.
+    await a.dl.handleSignal(JSON.stringify(offerFrom({ ts: ahead })), seen(Date.now() - 1_000));
+    expect(a.dl.state).toBe("connecting");
+    expect(a.pcs).toHaveLength(2);
+  });
+
+  it("an answer fed again while the first copy is still being applied is dropped, not applied to a stable connection", async () => {
+    // A real connection in `stable` refuses a second answer.
+    const a = link("aaaa", "bbbb", (pc) => {
+      const apply = pc.setRemoteDescription.bind(pc);
+      pc.setRemoteDescription = async (description) => {
+        if (description.type === "answer" && pc.remoteDescription?.type === "answer") throw new Error("wrong state: stable");
+        await apply(description);
+      };
+    });
+    await a.dl.connect();
+    const offer = parseRtcSignal(a.lastSignal())!;
+    const answer = JSON.stringify({ ...offerFrom({ t: "a", ts: NOW + 1_000, s: "active" }), o: offer.ts });
+    await Promise.all([a.dl.handleSignal(answer), a.dl.handleSignal(answer)]);
+    expect(a.dl.state).toBe("connecting");
+    expect(a.pcs).toHaveLength(1);
+  });
+
   it("an offer from a clock nine minutes ahead does not let that clock's older offers back in", async () => {
     const b = link("bbbb", "aaaa");
     const ahead = NOW + 9 * 60_000;
@@ -330,6 +372,18 @@ describe("DataLink refuses signals it must not act on", () => {
     await b.dl.handleSignal(JSON.stringify(offerFrom({ ts: ahead })), seen(NOW - 1_000));
     expect(b.pcs).toHaveLength(1);
     expect(b.dl.state).toBe("open");
+  });
+
+  it("answers again within the offerer's attempt however this device's clock is set meanwhile", async () => {
+    const b = link("bbbb", "aaaa", () => {}, { offerStanding: () => true });
+    await b.dl.handleSignal(JSON.stringify(offerFrom()), seen(NOW - 1_000));
+    // Set two minutes ahead, as an NTP step does: by the wall clock the offerer's attempt is over.
+    vi.setSystemTime(Date.now() + 2 * 60_000);
+    vi.advanceTimersByTime(30_000);
+    b.pc().setConnectionState("failed");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(b.dl.state).toBe("connecting");
+    expect(b.pcs).toHaveLength(2);
   });
 
   it("answers again within the offerer's attempt as this clock counts it, whatever the offer's own time", async () => {
@@ -1025,6 +1079,31 @@ describe("DataLink says what each attempt showed about direct connections (direc
     expect(a.dl.state).toBe("idle");
     expect(onDirect).not.toHaveBeenCalled();
     expect(onAnswerReplaced).toHaveBeenCalledOnce();
+  });
+
+  // The spans this link waits on are its own, so a step of the device clock (an NTP step, automatic date and time
+  // turned on) moves none of them: a minute back made every failure for the next minute a refused answer, offered
+  // again at once with nothing said, and an answered offer given up then said nothing either.
+  it("a clock set back while an answer connects changes nothing: a failure half a minute on is the network's, not a refused answer", async () => {
+    const onDirect = vi.fn(), onAnswerReplaced = vi.fn();
+    const a = link("aaaa", "bbbb", gathering(SRFLX), { onDirect, onAnswerReplaced });
+    await a.dl.connect();
+    await a.dl.handleSignal(answerTo(parseRtcSignal(a.lastSignal())!));
+    vi.setSystemTime(Date.now() - 60_000);
+    vi.advanceTimersByTime(30_000);
+    a.pc().setConnectionState("failed");
+    expect(a.dl.state).toBe("idle");
+    expect(onAnswerReplaced).not.toHaveBeenCalled();
+    expect(onDirect.mock.calls).toEqual([["no-path"]]);
+
+    const closed = vi.fn();
+    const b = link("aaaa", "bbbb", gathering(SRFLX), { onDirect: closed });
+    await b.dl.connect();
+    await b.dl.handleSignal(answerTo(parseRtcSignal(b.lastSignal())!));
+    vi.setSystemTime(Date.now() - 60_000);
+    vi.advanceTimersByTime(STALLED_EVIDENCE_MS);
+    b.dl.close();
+    expect(closed.mock.calls).toEqual([["no-path"]]);
   });
 
   // Chromium's pre-answer DTLS race: an answerer answers this side's offer and sends its early `ClientHello`, then

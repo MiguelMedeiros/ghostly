@@ -28,9 +28,11 @@ export function DeviceDialog({ title, onClose, testId, children }: { title: Reac
   }, []);
   // Escape is taken at its keydown, so the browser makes no close request of it: a `cancel` can be refused only once,
   // and the next Escape closed the dialog while it stays open here (a check, a removal that is running). An input
-  // method's Escape stays the input method's.
+  // method's Escape stays the input method's. A dialog portalled over this one (the name step's secret question) answers
+  // its own: React bubbles its keydown here too, and this closed under it.
   const escape = (event: KeyboardEvent<HTMLDialogElement>) => {
     if (event.key !== "Escape" || event.defaultPrevented || composingKey(event.nativeEvent, null)) return;
+    if (!event.currentTarget.contains(event.target as Node)) return;
     event.preventDefault(); onClose();
   };
   return createPortal(
@@ -40,7 +42,7 @@ export function DeviceDialog({ title, onClose, testId, children }: { title: Reac
           the × goes above it, and the title takes the whole width instead of breaking inside its words (as Join's). */}
       <div className="mb-4 flex flex-wrap-reverse items-center justify-between gap-3">
         <h2 id={`${id}-title`} className="text-base font-semibold min-w-0 grow basis-[6.5em] break-words">{title}</h2>
-        <button type="button" onClick={onClose} aria-label={t("common.close")} className="ms-auto h-10 w-10 max-md:h-[44px] max-md:w-[44px] shrink-0 cursor-pointer rounded-lg text-xl hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent">×</button>
+        <button type="button" onClick={onClose} aria-label={t("common.close")} className="ms-auto h-10 w-10 touch:h-[44px] touch:w-[44px] shrink-0 cursor-pointer rounded-lg text-xl hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent">×</button>
       </div>
       {/* A word longer than its line breaks (a device's name of one word at a large text size on a phone): it ran past
           the dialog's edge, cut, with the dialog scrolling sideways. `anywhere`, so a button's label shrinks with it. */}

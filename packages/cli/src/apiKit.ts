@@ -90,6 +90,16 @@ export function str(params: Params, name: string, required = false): string | un
   if (typeof value !== "string") throw new CliError("bad_request", `${name} must be a string`);
   return value;
 }
+/**
+ * An optional choice or filter whose absence means the widest default (every device, every chat, every type, a new
+ * secret): `undefined` when left out. Given as "" or blank (an unset variable in a script), it is refused naming the
+ * key, as the command line refuses the empty flag: `str` reads "" as left out, so the call went on with that default.
+ */
+export function optStr(params: Params, name: string): string | undefined {
+  const value = params[name];
+  if (typeof value === "string" && !value.trim()) throw new CliError("bad_request", `${name} is empty: give one, or leave ${name} out`);
+  return str(params, name);
+}
 /** A number in `[min, max]`; `whole` takes only whole ones (a count of messages), as the engine needs them. */
 export function num(params: Params, name: string, fallback: number, { min = 0, max = Number.MAX_SAFE_INTEGER, whole = false } = {}): number {
   const value = params[name];
@@ -104,6 +114,17 @@ export function num(params: Params, name: string, fallback: number, { min = 0, m
  */
 export function sinceSeq(params: Params, fallback: number): number {
   return num(params, "since", fallback, { whole: true });
+}
+/**
+ * Whether a param is given: JSON's null is left out, as `str`, `num` and `bool` read it. A guard that checked `undefined`
+ * alone let a null through to them, read as 0 or false: `{"on":null}` wiped call and group auto's chats where a left-out
+ * `on` only reads them, `{"shareProfile":null}` stopped sharing the profile, a null `hold` lifted a hold instead of
+ * disconnecting, a null `maxFee` refused any fee (an escrow's became a cap of 0), a null fee rate went to the engine as
+ * 0 sat/vB and a null `chat` was looked up as a chat. A switch that is on when left out (`group.link`, `chat.accept`)
+ * keeps reading null as off, and `app.send`'s `data` takes a null as the app's message.
+ */
+export function given(params: Params, name: string): boolean {
+  return params[name] !== undefined && params[name] !== null;
 }
 export function bool(params: Params, name: string): boolean {
   const value = params[name];
@@ -494,7 +515,7 @@ export async function startNamedChats(ctx: ApiContext, method: string, params: P
     else await node(ctx).startDeferredChat(found.link.id);
   }
   // A 1:1 chat's file named by its id alone (main.ts `chatFileOnly`): the chat whose id it starts with.
-  const file = params.chat === undefined && typeof params.file === "string" ? params.file : undefined;
+  const file = !given(params, "chat") && typeof params.file === "string" ? params.file : undefined;
   const ofFile = file === undefined ? undefined : links.find((l) => file.startsWith(`${l.id}-in-`) || file.startsWith(`${l.id}-out-`));
   if (ofFile) await (read ? node(ctx).readDeferredChat(ofFile.id) : node(ctx).startDeferredChat(ofFile.id));
   if (read) return;
@@ -674,22 +695,27 @@ export const groupCalled = (group: GroupView) => group.name || "this group";
 export function notInYet(group: GroupView, ref: string, decline = false): string | undefined {
   if (group.status || !group.invitation) return undefined;
   const shown = shellWord(ref, group.id);
-  const { accepted, viaLink, takenBack } = group.invitation;
+  const { accepted, viaLink, takenBack, stage, unanswered } = group.invitation;
   if (takenBack && !decline) return `Its invitation to ${groupCalled(group)} was taken back: ghostly group decline ${shown} drops it`;
+  if (viaLink && stage === "replaced" && !decline) {
+    return `This link to ${groupCalled(group)} was replaced or turned off: ask someone in the group for the current link, then ghostly group join <link>, or ghostly group decline ${shown} drops it`;
+  }
   const why = decline ? `ghostly group decline ${shown} turns it down`
     : !accepted ? `ghostly group accept ${shown} joins it`
-    : viaLink ? "you opened its link, and no member's app has let you in"
+    : viaLink ? (unanswered
+      ? `you opened its link, and nobody let you in (ghostly group accept ${shown} knocks again)`
+      : "you opened its link, and no member's app has let you in")
     : "you accepted its invitation, and its admin has not let you in";
   return `You are not in ${groupCalled(group)} yet: ${why}`;
 }
 
 /**
  * The engine's refusal of a group this profile is not in yet ("You are not in this group", "Group not found"), said as
- * `notInYet` says it, with the same code; any other error as it is.
+ * `notInYet` says it, `refused` as the admin commands say it (`group send` said `unavailable`); any other error as it is.
  */
 export function notInYetError(group: GroupView, ref: string, error: CliError, decline = false): CliError {
   const said = /^(You are not in this group( yet)?|Group not found)$/.test(error.message) ? notInYet(group, ref, decline) : undefined;
-  return said ? new CliError(error.code, said, error.details) : error;
+  return said ? new CliError("refused", said, error.details) : error;
 }
 
 /**

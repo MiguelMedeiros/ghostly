@@ -20,6 +20,7 @@ import { said } from "../../lib/notices";
 import { fillNames } from "../../lib/fillNodes";
 import { problemLine } from "../../lib/problemText";
 import { FocusSafeButton } from "../ui/FocusSafeButton";
+import { closedByArrival } from "../../lib/layerHistory";
 
 /**
  * Add a device, on the active device (WISP 06 § Adding a device). First the lock password, in the same dialog: a device
@@ -207,7 +208,9 @@ export function AddDeviceDialog({ onClose }: { onClose(): void }) {
   // From They match until the device is added or the enrollment failed, × and Escape do nothing: the grant may have gone
   // out, and closing would cancel it, leaving "Not finished" on both devices. The engine ends the step on its own.
   const granting = view?.role === "inviter" && (view.step === "adding" || (view.step === "confirm" && busy));
-  const close = () => { if (!granting) onClose(); };
+  // Nor does another page opened from outside (a notification's chat on the extension, a link put in the address): that
+  // is no answer, and the code stays with the dialog over that page.
+  const close = () => { if (!granting && !closedByArrival()) onClose(); };
 
   return (
     <DeviceDialog title={t("devices.add.title")} onClose={close} testId="device-add">

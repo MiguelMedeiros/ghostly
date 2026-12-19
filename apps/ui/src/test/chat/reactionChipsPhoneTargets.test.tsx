@@ -189,16 +189,19 @@ function Bar() {
 }
 
 describe("on a phone, the long press's bar", () => {
-  it("draws Copy, Copy original, Details and Select 48 px tall, as every menu row (MenuItem)", () => {
+  it("draws Copy, Copy original, Details and Select as every menu row (MenuItem): 48 px in a sheet, 44 on a wide touch screen", () => {
     renderApp(<MenuItem testId="menu-row" onClick={() => {}}>Row</MenuItem>);
     const menuRow = /(?:^|\s)(max-md:min-h-\S+)/.exec(screen.getByTestId("menu-row").className)?.[1];
     expect(menuRow).toBe("max-md:min-h-12");
+    // A phone on its side or a tablet (768 px or wider) opens the bar as a popover, where a menu's row is 44 px.
+    const wideTouchRow = /(?:^|\s)(md:pointer-coarse:min-h-\S+)/.exec(screen.getByTestId("menu-row").className)?.[1];
+    expect(wideTouchRow).toBe("md:pointer-coarse:min-h-11");
     renderApp(<Bar />);
     const bar = screen.getByTestId("reaction-bar");
     const rows = ["reaction-bar-copy", "reaction-bar-copy-original", "reaction-bar-details", "reaction-bar-select"];
     for (const id of rows) {
       const row = within(bar).getByTestId(id);
-      expect(row, id).toHaveClass(menuRow!);
+      expect(row, id).toHaveClass(menuRow!, wideTouchRow!);
       // A desktop's, as before.
       expect(row, id).toHaveClass("py-2", "text-sm");
     }

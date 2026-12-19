@@ -58,8 +58,9 @@ export const commands: Record<string, Command> = {
   },
   "group decline": { method: "group.decline", usage: "group decline <group>", summary: "Decline an invitation to a group", args: ["group"], params: (_, { group }) => ({ group }) },
   "group forget": {
-    method: "group.forget", usage: "group forget <group> --yes", summary: "Leave and delete a group's history here", args: ["group"],
-    options: { yes: { type: "boolean", description: "Confirm" } }, params: ({ options }, { group }) => ({ group, yes: options.yes === true }),
+    method: "group.forget", usage: "group forget <group> --yes [--force]", summary: "Leave and delete a group's history here; refused while a message you deleted for everyone has not reached the members yet, unless --force", args: ["group"],
+    options: { yes: { type: "boolean", description: "Confirm" }, force: { type: "boolean", description: "Forget it even if a message you deleted for everyone has not reached the members yet" } },
+    params: ({ options }, { group }) => ({ group, yes: options.yes === true, force: options.force === true }),
   },
   "group history": {
     method: "group.history", usage: "group history <group> [--limit n] [--before id|ms] [--after id|ms]", summary: "A group's messages (a page)", args: ["group"],
@@ -82,16 +83,18 @@ export const commands: Record<string, Command> = {
   },
   "group join": { method: "group.join", usage: "group join [<link> | -]", summary: "Join a group by its link; the link on stdin keeps it out of ps (without a daemon it waits up to 60 s to be let in)", args: ["link?"], params: (_, { link }) => ({ link }) },
   "group leave": {
-    method: "group.leave", usage: "group leave <group> --yes", summary: "Leave a group; its history and files go from this device", args: ["group"],
-    options: { yes: { type: "boolean", description: "Confirm" } }, params: ({ options }, { group }) => ({ group, yes: options.yes === true }),
+    method: "group.leave", usage: "group leave <group> --yes [--force]", summary: "Leave a group; its history and files go from this device; refused while a message you deleted for everyone has not reached the members yet, unless --force", args: ["group"],
+    options: { yes: { type: "boolean", description: "Confirm" }, force: { type: "boolean", description: "Leave even if a message you deleted for everyone has not reached the members yet" } },
+    params: ({ options }, { group }) => ({ group, yes: options.yes === true, force: options.force === true }),
   },
   "group link": {
-    method: "group.link", usage: "group link <group> [--off] [--reset] [--wait none|sent] [--timeout s]", summary: "Print the group's link (anyone who has it can join); --reset: a new one, the old one stops working; --off", args: ["group"],
+    method: "group.link", usage: "group link <group> [--off] [--reset] [--wait none|sent] [--timeout s]", summary: "Print the group's link (anyone who has it can join), turning a private group's on; --reset: a new one, the old one stops working (a community's link that is off: on again); --off", args: ["group"],
     options: { off: { type: "boolean", description: "Turn the link off" }, reset: { type: "boolean", description: "Replace it: the old link stops working" },
       wait: { ...groupWait.wait, description: "With --reset or --off in a community, none or sent: until an edge took the change, as the members still let people in with the old link until then (default: none with a daemon, sent without)" }, timeout: groupWait.timeout },
     params: ({ options }, a) => {
       if (options.off === true && options.reset === true) throw new CliError("usage", "--off turns the link off: not with --reset");
-      return { group: a.group, on: options.off !== true, reset: options.reset === true, wait: options.wait, timeout: timeout(options) };
+      // `on` only with --off: left out, a community's link the admin turned off stays off (groupAdmin.ts).
+      return { group: a.group, ...(options.off === true ? { on: false } : {}), reset: options.reset === true, wait: options.wait, timeout: timeout(options) };
     },
   },
   "group list": { method: "group.list", usage: "group list [--show-secret]", summary: "Groups, invitations and auto-join", options: showSecret, params: ({ options }) => secret(options) },

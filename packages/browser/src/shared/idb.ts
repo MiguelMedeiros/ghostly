@@ -377,13 +377,21 @@ export const PROFILE_STORES = [STORES.links, STORES.messages, STORES.escrowBlock
  * operations), and a wallet record a newer version adds must never be deleted by mistake.
  */
 export const PROFILE_SETTINGS_KEYS = ["profileDid", "identityProofs", "identityRevocations", "identityRevocationsCheckedAt", "identityRevocationsRound", "identityWithdrawnLookups", "nostrSocial", "publicProfiles", "appBuiltIns", "appBundles", "appRevocations", "x401Credentials", "contactLinks", "contactAsks", "savedMessages", "companionSync", "escrowMarketSeed", "escrowApprovals", "escrowProcessedMsgs", "escrowHeldMsgs", "invoicePaidClaims", "groupAdminOff", "escrowReplayOwed", "handoffVerifier", "departedAtStop"] as const;
+/**
+ * The identity revocation lookup under way, in parts (`engine/identities.ts`): each holds only the proofs read since the
+ * part before, so a lookup writes about its own size in all, not the whole list so far once a minute. The profile's too.
+ * `identityRevocationsRound` (in `PROFILE_SETTINGS_KEYS`) is the single record earlier versions kept.
+ */
+export const REVOCATION_ROUND_PART_PREFIX = "identityRevocationsRound:";
+export const revocationRoundPartKey = (n: number): string => `${REVOCATION_ROUND_PART_PREFIX}${n}`;
+export const REVOCATION_ROUND_PARTS_RANGE = (): IDBKeyRange => IDBKeyRange.bound(REVOCATION_ROUND_PART_PREFIX, `${REVOCATION_ROUND_PART_PREFIX}\uffff`);
 /** The mark this app's goodbye leaves in the settings store for its next start (`GhostlyNode.lastRunDeparted`). */
 export const DEPARTED_KEY = "departedAtStop";
 
 /** A group's small row in the settings store (`GroupLive`, `engine/groupRows.ts`): the profile's too. */
 export const groupLiveKey = (groupId: string): string => `groupLive:${groupId}`;
 export const GROUP_LIVE_RANGE = (): IDBKeyRange => IDBKeyRange.bound(groupLiveKey(""), `${groupLiveKey("")}￿`);
-/** A private group's pin and deletions for everyone, while its record is behind on them (`GroupLight`): the profile's too. */
+/** A group's pin, reaction line and (a private group's) deletions for everyone, while its record is behind on them (`GroupLight`): the profile's too. */
 export const groupLightKey = (groupId: string): string => `groupLight:${groupId}`;
 export const GROUP_LIGHT_RANGE = (): IDBKeyRange => IDBKeyRange.bound(groupLightKey(""), `${groupLightKey("")}￿`);
 /** A community's counter, ahead of its record after a fleeting frame (`CommunitySeq`): the profile's too. */
@@ -534,6 +542,7 @@ async function clearStoresOf(db: IDBDatabase): Promise<void> {
     settings.delete(COMMUNITY_SEQ_RANGE());
     settings.delete(GROUP_LEFT_RANGE());
     settings.delete(COMPANION_SYNC_RANGE());
+    settings.delete(REVOCATION_ROUND_PARTS_RANGE());
     const read = settings.get("settings");
     read.onsuccess = () => {
       const record = read.result as Record<string, unknown> | undefined;

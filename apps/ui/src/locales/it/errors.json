@@ -305,6 +305,12 @@
     "contactAwayNext": "Invitalo quando sarà online.",
     "currentLink": "In questo gruppo si entra con il suo link attuale",
     "editEmpty": "Una modifica non può essere vuota",
+    "editEmptyNext": "Elimina invece il messaggio.",
+    "editEveryoneBeforeAdmin": "Una modifica non può menzionare tutti in un messaggio inviato prima che tu fossi l'admin",
+    "editEveryoneBeforeAdminNext": "Invia un nuovo messaggio per menzionare tutti.",
+    "editJoinNotice": "Una modifica non può sembrare un avviso di ingresso",
+    "editJoinNoticeNext": "Cambia le prime parole.",
+    "editOldKey": "Questo messaggio non si può più modificare",
     "editOwnOnly": "Puoi modificare solo i tuoi messaggi",
     "editTooLong": "Troppo lungo da modificare in questo gruppo",
     "editTooMany": "Questo messaggio è stato modificato troppe volte",
@@ -358,12 +364,15 @@
     "nothingToSend": "Niente da inviare",
     "offline": "Sei offline",
     "offlineNext": "Vai online in Servizi, poi riprova.",
+    "oldKeyNext": "È stato inviato prima che ti rimuovessero e ti invitassero di nuovo.",
     "outKeptNext": "Eliminalo da questo dispositivo, poi apri di nuovo il link.",
     "paymentsOff": "I pagamenti sono disattivati in questo gruppo",
     "picture": "Questa immagine non si può usare",
     "pictureNext": "Prova un'altra immagine.",
     "privateNotCommunity": "Questo link è di uno dei tuoi gruppi privati",
     "privateNotCommunityNext": "Aprilo dall'elenco delle chat.",
+    "removeOldKey": "Questo messaggio non si può più eliminare per tutti",
+    "removeOwnOnly": "Puoi eliminare per tutti solo i tuoi messaggi",
     "removed": "Ti hanno rimosso da questo gruppo",
     "shareLinkInstead": "Condividi con questa persona il link del gruppo: chi lo apre entra",
     "tooLong": "Il messaggio supera i 16 KiB"
@@ -721,6 +730,9 @@
     "offlineFirst": "Sei offline: prima vai online",
     "offlineRecheck": "Sei offline: vai online per verificarla di nuovo",
     "oidcCannotFinish": "Questo provider non può completare l'accesso qui",
+    "oidcClockFast": "L'orologio di questo dispositivo è avanti di circa {{off}}",
+    "oidcClockNext": "Imposta correttamente data e ora, poi accedi di nuovo.",
+    "oidcClockSlow": "L'orologio di questo dispositivo è indietro di circa {{off}}",
     "oidcKeys": "Non è stato possibile leggere le chiavi del provider di accesso",
     "oidcNotSetUp": "Questo provider non è configurato in questa versione di Ghostly",
     "oidcNotSetUpNext": "Scegli un altro provider.",
@@ -923,6 +935,7 @@
     "noneAnswered": "I relay non hanno risposto",
     "noneAnsweredNext": "Controlla la connessione, poi riprova.",
     "notAddress": "Non è un indirizzo di relay: {{address}}",
+    "pkarrAtMost": "Usa al massimo {{max}} relay Pkarr",
     "useHttps": "Usa https:// nell'indirizzo del relay: {{address}}",
     "useShorter": "Usa un indirizzo di relay più corto: {{address}}",
     "useWss": "Usa wss:// nell'indirizzo del relay"
@@ -1001,7 +1014,8 @@
   "turn": {
     "enterAddress": "Inserisci l'indirizzo del server TURN",
     "needsLogin": "Un server TURN richiede nome utente e credenziale",
-    "notAddress": "“{{address}}” non è un indirizzo TURN o STUN (turn:host:port)"
+    "notAddress": "“{{address}}” non è un indirizzo TURN o STUN (turn:host:port)",
+    "useShorter": "Usa un indirizzo del server TURN più corto"
   },
   "verify": {
     "closed": "La connessione si è chiusa",

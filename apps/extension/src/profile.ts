@@ -41,11 +41,13 @@ export function markEngineRestart(): void {
 
 /**
  * Calls `onRestart` when another page started the peer again. This page held what the old peer told it (a cleared
- * chat open, a device that is on standby now) and would go on showing it over the new one.
+ * chat open, a device that is on standby now) and would go on showing it over the new one. Once what it has to finish
+ * is over (`finishBeforeSwitching`), as for a switch: a restore cut by that reload was gone with nothing said. Not when
+ * the page starts again by itself by then (the restore opened its copy).
  */
 export function followEngineRestart(onRestart: () => void): () => void {
   const restarted = (event: StorageEvent) => {
-    if (event.key === ENGINE_RESTART_KEY && event.newValue !== null) onRestart();
+    if (event.key === ENGINE_RESTART_KEY && event.newValue !== null) afterUnfinished(() => { if (!switchUnderWay()) onRestart(); });
   };
   addEventListener("storage", restarted);
   return () => removeEventListener("storage", restarted);
@@ -60,6 +62,13 @@ export function finishBeforeSwitching(work: () => Promise<unknown> | null): void
   unfinished = work;
 }
 
+/** Runs `then` once what this page has to finish is over: a task later, so what the page does once the work is over has run by then. */
+function afterUnfinished(then: () => void): void {
+  const work = unfinished();
+  if (!work) return then();
+  void work.catch(() => {}).then(() => setTimeout(() => afterUnfinished(then)));
+}
+
 /**
  * Starts this page again as the profile in use, on the page that profile was left on, as the tab that switched does
  * (`switchProfile`). The address this page showed belongs to the profile before the switch: a chat or group of its
@@ -69,17 +78,14 @@ export function finishBeforeSwitching(work: () => Promise<unknown> | null): void
  * A restore that ends here opens its copy (`switchProfile`), which the other tabs then follow: this page goes with it.
  */
 export function startAsProfileInUse(): void {
-  const work = unfinished();
-  if (work) {
-    // A task later: what the page does once the work is over (a restore's switch to its copy) has run by then.
-    void work.catch(() => {}).then(() => setTimeout(startAsProfileInUse));
-    return;
-  }
-  if (switchUnderWay()) return;
-  // Made in another tab: the overlay says so, or the person here sees their profile change for no reason they know.
-  announceSwitch(activeProfileId(), { elsewhere: true });
-  history.replaceState(null, "", `#${lastRouteOf(activeProfileId())}`);
-  location.reload();
+  // After the work, a restore's switch to its copy has run.
+  afterUnfinished(() => {
+    if (switchUnderWay()) return;
+    // Made in another tab: the overlay says so, or the person here sees their profile change for no reason they know.
+    announceSwitch(activeProfileId(), { elsewhere: true });
+    history.replaceState(null, "", `#${lastRouteOf(activeProfileId())}`);
+    location.reload();
+  });
 }
 
 /**

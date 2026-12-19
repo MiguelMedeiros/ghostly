@@ -1,3 +1,5 @@
+import { decodeBolt11 } from "@ghostly/core";
+
 /**
  * How often an open invoice of ours is asked about, at its Cashu mint or at a Lightning card's source (agents#2447).
  * Someone pays an invoice soon after it is shown, or not at all: it is asked about every few seconds at first, then
@@ -31,6 +33,19 @@ export const INVOICE_PACE = {
   dueSlackMs: 250,
 } as const;
 
+/**
+ * How long an invoice of ours can be paid from when it was made here (`createdAt`, this device's clock): its expiry
+ * (`expiresAt`, the mint's or the node's clock) less the invoice's own timestamp, or its own expiry when longer. Read
+ * against this device's clock, the expiry alone dropped a quote still payable when the device ran ahead of the mint by
+ * more than what was left of its life, and the payment made to it stayed at the mint. Null: it does not expire.
+ */
+export function invoiceLifetime(invoice: string, expiresAt: number | null, createdAt: number): number | null {
+  const decoded = decodeBolt11(invoice);
+  if (!decoded) return expiresAt === null ? null : expiresAt - createdAt;
+  const own = (decoded.expiresAt - decoded.createdAt) * 1000;
+  return expiresAt === null ? own : Math.max(own, expiresAt - decoded.createdAt * 1000);
+}
+
 export interface PacedInvoice {
   createdAt: number;
   /** Null: an invoice that does not expire. */
@@ -47,15 +62,22 @@ export interface PacedInvoice {
   paid?: boolean;
 }
 
-/** When the invoice is next asked about. `asked`: when it was last, in this run; never, it is due now. */
+/**
+ * When the invoice is next asked about. `asked`: when it was last, in this run; never, it is due now. A last ask after
+ * `now` is a device clock set back (NTP, a manual change): it is due now, not held for the whole step. Nor does the step
+ * keep the fast pace: a watch further off than one `watchMs` was said on the old clock (the screen says it again while
+ * it shows the invoice), and an invoice made after `now` is not new, whatever its real age.
+ */
 export function nextInvoiceAsk(invoice: PacedInvoice, asked: number | undefined, now: number): number {
-  const { fastMs, fastForMs, midMs, midForMs, slowMs, expiryGraceMs } = INVOICE_PACE;
-  const fast = invoice.paid || (invoice.watchedUntil ?? 0) > now;
+  const { fastMs, fastForMs, midMs, midForMs, slowMs, watchMs, expiryGraceMs } = INVOICE_PACE;
+  if (asked !== undefined && asked > now) asked = undefined;
+  const watchedUntil = invoice.watchedUntil ?? 0;
+  const fast = invoice.paid || (watchedUntil > now && watchedUntil - now <= watchMs);
   if (invoice.closed && !fast) {
     if (invoice.expiresAt !== null) return Math.max(asked === undefined ? now : asked + slowMs, invoice.expiresAt + expiryGraceMs + 1);
     return asked === undefined ? now : asked + slowMs;
   }
   if (asked === undefined) return now;
-  const age = now - invoice.createdAt;
+  const age = invoice.createdAt > now ? midForMs : now - invoice.createdAt;
   return asked + (fast || age < fastForMs ? fastMs : age < midForMs ? midMs : slowMs);
 }

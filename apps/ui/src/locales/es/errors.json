@@ -305,6 +305,12 @@
     "contactAwayNext": "Invítalo cuando esté en línea.",
     "currentLink": "A este grupo se entra con su enlace actual",
     "editEmpty": "Una edición no puede quedar vacía",
+    "editEmptyNext": "Elimina el mensaje en su lugar.",
+    "editEveryoneBeforeAdmin": "Una edición no puede mencionar a todos en un mensaje enviado antes de que fueras el admin",
+    "editEveryoneBeforeAdminNext": "Envía un mensaje nuevo para mencionar a todos.",
+    "editJoinNotice": "Una edición no puede parecer un aviso de que alguien se unió",
+    "editJoinNoticeNext": "Cambia sus primeras palabras.",
+    "editOldKey": "Este mensaje ya no se puede editar",
     "editOwnOnly": "Solo puedes editar tus propios mensajes",
     "editTooLong": "Demasiado largo para editar en este grupo",
     "editTooMany": "Este mensaje se editó demasiadas veces",
@@ -358,12 +364,15 @@
     "nothingToSend": "Nada que enviar",
     "offline": "Estás sin conexión",
     "offlineNext": "Conéctate en Servicios y vuelve a intentarlo.",
+    "oldKeyNext": "Se envió antes de que te eliminaran y te volvieran a invitar.",
     "outKeptNext": "Elimínalo de este dispositivo y abre el enlace de nuevo.",
     "paymentsOff": "Los pagos están desactivados en este grupo",
     "picture": "Esta imagen no se puede usar",
     "pictureNext": "Prueba con otra imagen.",
     "privateNotCommunity": "Este enlace es de uno de tus grupos privados",
     "privateNotCommunityNext": "Ábrelo desde la lista de chats.",
+    "removeOldKey": "Este mensaje ya no se puede eliminar para todos",
+    "removeOwnOnly": "Solo puedes eliminar para todos tus propios mensajes",
     "removed": "Te eliminaron de este grupo",
     "shareLinkInstead": "Comparte con esa persona el enlace del grupo: quien lo abre entra",
     "tooLong": "El mensaje supera los 16 KiB"
@@ -721,6 +730,9 @@
     "offlineFirst": "Estás sin conexión: conéctate primero",
     "offlineRecheck": "Estás sin conexión: conéctate para comprobarla de nuevo",
     "oidcCannotFinish": "Este proveedor no puede completar el inicio de sesión aquí",
+    "oidcClockFast": "El reloj de este dispositivo va adelantado unos {{off}}",
+    "oidcClockNext": "Pon bien su fecha y hora y vuelve a iniciar sesión.",
+    "oidcClockSlow": "El reloj de este dispositivo va atrasado unos {{off}}",
     "oidcKeys": "No se pudieron leer las claves del proveedor de inicio de sesión",
     "oidcNotSetUp": "Este proveedor no está configurado en esta versión de Ghostly",
     "oidcNotSetUpNext": "Elige otro proveedor.",
@@ -923,6 +935,7 @@
     "noneAnswered": "Los relays no respondieron",
     "noneAnsweredNext": "Revisa tu conexión y vuelve a intentarlo.",
     "notAddress": "No es una dirección de relay: {{address}}",
+    "pkarrAtMost": "Usa como máximo {{max}} relays Pkarr",
     "useHttps": "Usa https:// en la dirección del relay: {{address}}",
     "useShorter": "Usa una dirección de relay más corta: {{address}}",
     "useWss": "Usa wss:// en la dirección del relay"
@@ -1001,7 +1014,8 @@
   "turn": {
     "enterAddress": "Escribe la dirección del servidor TURN",
     "needsLogin": "Un servidor TURN necesita su usuario y su credencial",
-    "notAddress": "“{{address}}” no es una dirección TURN o STUN (turn:host:port)"
+    "notAddress": "“{{address}}” no es una dirección TURN o STUN (turn:host:port)",
+    "useShorter": "Usa una dirección de servidor TURN más corta"
   },
   "verify": {
     "closed": "La conexión se cerró",

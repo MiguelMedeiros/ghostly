@@ -367,8 +367,9 @@ export async function untilLive(a: Opened, b: Opened, limit: number): Promise<nu
   return Infinity;
 }
 
+/** Fake timers, the wall clock and the monotonic one (`performance.now()`, the spans a `DataLink` waits on) as one. */
 export function useFakeWorld(): void {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"] });
 }
 
 export async function closeWorld(): Promise<void> {

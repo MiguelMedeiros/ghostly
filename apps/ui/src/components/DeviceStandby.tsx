@@ -201,13 +201,15 @@ function StandbyHandoff({ gate }: { gate: DeviceGateView }) {
     if (was && !settleFailed) focusMove(box.current);
   }, [settleFailed]);
   // Try again on a forced takeover that could not check the turn: its button goes once the check runs, and the keyboard
-  // focus goes to the line that says it is checking, not to the page.
+  // focus goes to the line that says it is checking, not to the page. That line goes in turn when the check runs out
+  // again: a focus it had goes to Try again.
   const unsettled = !view && gate.state === "taking" && !!gate.unsettled;
   const wasUnsettled = useRef(unsettled);
   useEffect(() => {
     const was = wasUnsettled.current;
     wasUnsettled.current = unsettled;
-    if (!was || unsettled) return;
+    if (was === unsettled || (document.activeElement && document.activeElement !== document.body)) return;
+    if (unsettled) { box.current?.querySelector<HTMLElement>('[data-testid="takeover-settle-retry"]')?.focus(); return; }
     focusMove(box.current);
     if (document.activeElement && document.activeElement !== document.body) return;
     box.current?.querySelector<HTMLElement>('[data-testid="handoff-line"]')?.focus();
@@ -219,7 +221,9 @@ function StandbyHandoff({ gate }: { gate: DeviceGateView }) {
   return (
     <div ref={box} className="space-y-3" data-testid="handoff-standby">
       {view?.step === "offer" && <div className={PANEL}><HandoffOffer view={view} /></div>}
-      {view && view.step !== "offer" && <div className={PANEL}><HandoffProgress view={view} onCancel={() => engine.call("deviceHandoffCancel")} /></div>}
+      {/* The settle wait ended in a failure: the keyboard focus on its ⓘ goes to Try again. */}
+      {view && view.step !== "offer" && <div className={PANEL}><HandoffProgress view={view} onCancel={() => engine.call("deviceHandoffCancel")}
+        afterWait={() => box.current?.querySelector<HTMLElement>('[data-testid="handoff-settle-retry"], [data-testid="handoff-use-here"]')} /></div>}
       {!view && gate.state === "taking" && !unsettled && <p data-testid="handoff-line" tabIndex={-1} className="text-sm text-text-secondary outline-none">{t("devices.handoff.step.settling")}</p>}
       {/* A forced takeover whose settle read could not be made within 2 minutes: Try again checks for 2 minutes more. */}
       {unsettled && (
@@ -424,7 +428,7 @@ function LinkRow({ device, answer, onCheck }: { device: DeviceSetView["devices"]
           {answer && <span data-testid="device-standby-check-result" role="status" className="block">{answer}</span>}
         </p>
       </div>
-      {live && <button type="button" data-testid="device-standby-check" onClick={onCheck} className="ms-auto min-h-10 max-md:min-h-11 rounded-lg border border-border px-3 text-xs text-text-secondary hover:bg-surface-hover cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">{t("devices.section.check")}</button>}
+      {live && <button type="button" data-testid="device-standby-check" onClick={onCheck} className="ms-auto min-h-10 touch:min-h-11 rounded-lg border border-border px-3 text-xs text-text-secondary hover:bg-surface-hover cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">{t("devices.section.check")}</button>}
     </li>
   );
 }

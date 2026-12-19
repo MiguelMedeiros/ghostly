@@ -186,7 +186,7 @@ fn build_client(certificate: Option<&[u8]>, plain: bool) -> Result<reqwest::Clie
     let builder = if plain { builder.no_proxy() } else { builder };
     let builder = match certificate {
         Some(der) => {
-            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
             let verifier = Pinned {
                 certificate: CertificateDer::from(der.to_vec()),
                 provider: provider.clone(),
@@ -386,7 +386,7 @@ mod tests {
         key: rustls::pki_types::PrivateKeyDer<'static>,
         answer: Answer,
     ) -> (String, Arc<Mutex<Vec<String>>>) {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let config = rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .unwrap()

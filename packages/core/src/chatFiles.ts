@@ -299,6 +299,12 @@ export interface ChatFilesHost {
   resend?(record: FileTransferRecord, sent: number): boolean;
   now?(): number;
   /**
+   * The monotonic clock the files are paced by (`FilePace`): a chunk's round trip to its confirm. Not the wall clock: the
+   * device clock set back an hour mid-upload read a round trip of 1 ms, and a 1 Gbit/s upload went at a ninth of its rate.
+   * A file arriving counts its quiet time on it too (`idleFor`, `armNudge`).
+   */
+  elapsed?(): number;
+  /**
    * Receiving, a confirm goes every `FILE_LIMITS.ackEveryBytes` stored, or `FILE_LIMITS.ackWaitMs` after the first
    * bytes it would confirm, not whenever the writes are all done (nearly every chunk). Not for a group's edges: on a
    * shared uplink an edge's window goes down to a chunk (`FileUplink.floor`), far less than a confirm's worth.
@@ -612,10 +618,13 @@ export function decodeFileData(message: Uint8Array): { id: string; offset: numbe
  * Why a received file could not be stored, as its record says it. A storage with no room left is told by the error's
  * name, `QuotaExceededError` (IndexedDB's, the OPFS worker's, the CLI's), never by its words: each storage words it
  * its own way, and Chromium's own has no message at all. The app reads that name as "no room here" (errorText.ts).
+ * A Node write the disk had no room for (the CLI's file bytes pass Node's error up as it is) is told by its `code`,
+ * `ENOSPC` or `EDQUOT`, and named so too: before, it was stored as Node's bare "ENOSPC: no space left on device, write".
  */
 function storeFailure(error: unknown): string {
   const message = (error instanceof Error ? error.message : String(error)).trim();
-  const quota = (error as { name?: unknown } | null)?.name === "QuotaExceededError" && !message.startsWith("QuotaExceededError");
+  const { name, code } = (error ?? {}) as { name?: unknown; code?: unknown };
+  const quota = (name === "QuotaExceededError" || code === "ENOSPC" || code === "EDQUOT") && !message.startsWith("QuotaExceededError");
   return `Could not store the file: ${quota ? `QuotaExceededError${message ? `: ${message}` : ""}` : message}`;
 }
 
@@ -687,6 +696,8 @@ export class ChatFiles {
    */
   private readonly unsaid = new Set<string>();
   private attached = false;
+  /** What arrives is held where it stands (`holdIncoming`): its idle time does not count, as with no session. */
+  private incomingHeld = false;
   private peerRoomValue: number | null = null;
   /** What the chat's files may have in flight, sized by the path. */
   private readonly pace = new FilePace();
@@ -712,6 +723,8 @@ export class ChatFiles {
   baseRtt(): number { return this.pace.base; }
 
   private now(): number { return this.host.now?.() ?? Date.now(); }
+
+  private elapsed(): number { return this.host.elapsed?.() ?? performance.now(); }
 
   /** Records kept from before a restart. Nothing is sent until `attach`. */
   restore(records: FileTransferRecord[]): void {
@@ -788,12 +801,29 @@ export class ChatFiles {
     const incoming = entry.in!;
     entry.record.idleMs = undefined;
     incoming.quietState = entry.record.state;
-    incoming.quietFrom = this.attached ? this.now() : undefined;
+    incoming.quietFrom = this.idleCounts ? this.elapsed() : undefined;
+  }
+
+  /** Whether an incoming file's idle time counts now: while a session is open and what arrives is not held. */
+  private get idleCounts(): boolean { return this.attached && !this.incomingHeld; }
+
+  /**
+   * What arrives is held where it stands, or goes on: the host answers its contact nothing (a contact blocked there), as
+   * if this app were closed. Its idle time stops counting meanwhile, as with no session: a week of the contact blocked,
+   * its session open, ended a file it held "The offer expired" and dropped its part, so unblocked it could not go on.
+   */
+  holdIncoming(held: boolean): void {
+    if (this.incomingHeld === held) return;
+    this.incomingHeld = held;
+    const now = this.elapsed();
+    for (const entry of this.unended) if (entry.in) this.foldIdle(entry, now);
   }
 
   /**
    * How long an incoming file went with no byte and no change of state while a session was open: what its record kept,
-   * and this session's stretch. Time with no session (closed, the app gone, either side away) does not count.
+   * and this session's stretch. Time with no session (closed, the app gone, either side away) does not count. The
+   * stretch counts on the monotonic clock (`elapsed`): a device clock set a week ahead while it waited for its next
+   * byte ended it "The offer expired" and dropped its part.
    */
   private idleFor(entry: Entry, now: number): number {
     const from = entry.in!.quietFrom;
@@ -804,7 +834,7 @@ export class ChatFiles {
   private foldIdle(entry: Entry, now: number): number {
     const idle = this.idleFor(entry, now);
     entry.record.idleMs = idle || undefined;
-    entry.in!.quietFrom = this.attached ? now : undefined;
+    entry.in!.quietFrom = this.idleCounts ? now : undefined;
     return idle;
   }
 
@@ -845,8 +875,8 @@ export class ChatFiles {
     void this.sayRoom();
     for (const id of this.unsaid) if (this.send({ t: "pf-abort", id })) this.unsaid.delete(id);
     // The idle time of what arrives counts again from now: none while no session was open (WISP 501 § Consent).
-    const now = this.now();
-    for (const entry of this.unended) if (entry.in) { entry.record.idleMs = this.idleFor(entry, now) || undefined; entry.in.quietFrom = now; entry.in.quietState = entry.record.state; }
+    const now = this.elapsed();
+    for (const entry of this.unended) if (entry.in) { entry.record.idleMs = this.idleFor(entry, now) || undefined; entry.in.quietFrom = this.idleCounts ? now : undefined; entry.in.quietState = entry.record.state; }
     clearInterval(this.sweeper);
     this.sweeper = setInterval(() => this.sweep(), FILE_LIMITS.sweepEveryMs);
     // A headless app (the CLI) is not kept running for it.
@@ -878,7 +908,7 @@ export class ChatFiles {
     this.host.uplink?.leave(this);
     clearInterval(this.sweeper);
     this.sweeper = undefined;
-    const now = this.now();
+    const now = this.elapsed();
     // One that ended has no timer left and nothing in flight (`end`).
     for (const entry of [...this.unended]) {
       if (entry.out) { entry.out.generation++; clearTimeout(entry.out.timer); clearTimeout(entry.out.wake); entry.out.next = entry.record.confirmed; entry.out.block = undefined; }
@@ -905,7 +935,7 @@ export class ChatFiles {
    * paused there or here, or with no session, it waits as long as it takes (WISP 501 § Consent).
    */
   sweep(): void {
-    const now = this.now();
+    const now = this.now(), elapsed = this.elapsed();
     let freed = false;
     // Only the files not ended: walking every one the chat kept cost each session opened 5 ms at 100,000 files.
     for (const entry of [...this.unended]) {
@@ -914,9 +944,9 @@ export class ChatFiles {
         const incoming = entry.in!;
         // Ended only while a session carries it there (`pf-refuse`); its idle time counts only then anyway.
         if (!this.attached || incoming.verifying || incoming.starting) continue;
-        if (this.idleFor(entry, now) < FILE_LIMITS.offerTtlMs) {
+        if (this.idleFor(entry, elapsed) < FILE_LIMITS.offerTtlMs) {
           // A stall so far is kept with its record, so a restart (the app closed with no goodbye) loses at most a sweep's worth.
-          if (incoming.quietFrom !== undefined && now - incoming.quietFrom >= FILE_LIMITS.stallMs) { this.foldIdle(entry, now); this.changed(entry); }
+          if (incoming.quietFrom !== undefined && elapsed - incoming.quietFrom >= FILE_LIMITS.stallMs) { this.foldIdle(entry, elapsed); this.changed(entry); }
           continue;
         }
         void this.discardStored(entry);
@@ -1140,7 +1170,7 @@ export class ChatFiles {
         out.sent += chunk.length;
         this.moving.add(entry);
         if (out.sends[out.sends.length - 1]?.generation !== generation) out.sends.length = 0;
-        out.sends.push({ end: out.next, at: this.now(), flight: Math.max(this.inFlight(), Math.min(this.refill, this.pace.limit(this.floor()))), generation });
+        out.sends.push({ end: out.next, at: this.elapsed(), flight: Math.max(this.inFlight(), Math.min(this.refill, this.pace.limit(this.floor()))), generation });
       }
     } catch (error) {
       if (generation === out.generation) {
@@ -1251,7 +1281,7 @@ export class ChatFiles {
       entry.in!.gapAt = undefined;
       this.changed(entry);
       this.send({ t: "pf-accept", id: entry.record.id, offset: entry.in!.written });
-      entry.in!.heardAt = this.now();
+      entry.in!.heardAt = this.elapsed();
       this.armNudge(entry);
     }, (error) => {
       incoming.starting = false;
@@ -1392,7 +1422,7 @@ export class ChatFiles {
   private onData(entry: Entry, frame: Record<string, unknown>): void {
     const { record } = entry, incoming = entry.in!;
     if (record.state !== "active" || !incoming.target) return;
-    incoming.heardAt = this.now();
+    incoming.heardAt = this.elapsed();
     const { offset, data } = frame;
     // The bytes themselves when they came as a binary message (files/4), base64url text in a `pf-data` frame.
     const binary = data instanceof Uint8Array;
@@ -1467,9 +1497,9 @@ export class ChatFiles {
     const incoming = entry.in!;
     clearTimeout(incoming.timer);
     if (!this.attached || entry.record.state !== "active") return;
-    incoming.heardAt ??= this.now();
+    incoming.heardAt ??= this.elapsed();
     incoming.timer = setTimeout(() => {
-      const quiet = this.now() - (incoming.heardAt ?? 0);
+      const quiet = this.elapsed() - (incoming.heardAt ?? 0);
       if (quiet < FILE_LIMITS.idleMs) this.armNudge(entry, FILE_LIMITS.idleMs - quiet);
       else void this.askAgain(entry);
     }, delay);
@@ -1484,7 +1514,7 @@ export class ChatFiles {
     if (!this.attached || record.state !== "active" || incoming.verifying) return;
     incoming.gapAt = undefined;
     this.send({ t: "pf-accept", id: record.id, offset: incoming.written });
-    incoming.heardAt = this.now();
+    incoming.heardAt = this.elapsed();
     this.armNudge(entry);
   }
 
@@ -1507,8 +1537,16 @@ export class ChatFiles {
     }
     record.state = "verifying";
     this.changed(entry);
-    let ok: boolean;
-    try { const target = await incoming.target; await target.flush(); ok = await target.verify(digest); } catch { ok = false; }
+    // A flush that fails is a write that fails, as one in `onData`: the storage gathers writes (256 KiB in the app's), so
+    // a small file, or a large one's last part, first reaches the disk here. It said "arrived damaged" for a full disk.
+    // The check that throws is one too: the app's closes the file before it reads its digest back (`FileDesk`), and a
+    // close or read the storage fails is not bytes that came damaged. Those are only a digest that differs (`false`).
+    let ok = false, unstored: { error: unknown } | undefined;
+    try {
+      const target = await incoming.target;
+      await target.flush();
+      ok = await target.verify(digest);
+    } catch (error) { unstored = { error }; }
     incoming.verifying = false;
     // The check runs beside the session's frames: the sender's abort and a new offer may have taken the file up again
     // from the start. Its answer was the old bytes', and ended the new transfer done with what had come of it.
@@ -1518,6 +1556,10 @@ export class ChatFiles {
       record.confirmed = record.file.size;
       this.end(entry, "done");
       this.sayDone(record.id);
+    } else if (unstored) {
+      await incoming.target.then((t) => t.discard()).catch(() => {});
+      this.end(entry, "failed", storeFailure(unstored.error));
+      this.send({ t: "pf-refuse", id: record.id, why: "no-room" });
     } else {
       await incoming.target.then((t) => t.discard()).catch(() => {});
       this.end(entry, "failed", "The file arrived damaged and was deleted. Ask for it again.");
@@ -1620,7 +1662,7 @@ export class ChatFiles {
         // The last chunk this confirms says how long the path took (one sent before a resync says nothing).
         let sample: Outgoing["sends"][number] | undefined;
         while (out.sends.length && out.sends[0].end <= frame.offset) sample = out.sends.shift();
-        if (sample?.generation === out.generation) this.pace.paced(sample.at, sample.flight, this.now(), this.floor(), this.host.uplink?.lowestBase());
+        if (sample?.generation === out.generation) this.pace.paced(sample.at, sample.flight, this.elapsed(), this.floor(), this.host.uplink?.lowestBase());
         this.changed(outgoing, true);
         this.wakeHeld();
         if (record.confirmed === record.file.size) void this.sendSum(outgoing);
