@@ -21,7 +21,7 @@ import { STATUS_CARD_METHODS, secretIn, textsIn } from "./statusCards";
 import { BUTTON_METHODS, buttonsCard, pressable } from "./buttons";
 import { chooseTransport, forgetHold, HOLD_MAX_MINUTES, holdChat, holdEnds, holdOf, releaseHold } from "./holds";
 import { endTyping, keepOneShot, keepTyping, ONE_SHOT_LIVE_GRACE_MS, sayTyping, typingStatus } from "./typing";
-import { GROUP_ADMIN_METHODS, GROUP_LOOKUPS, moreThanOneMember, noMember, picture, withUrl } from "./groupAdmin";
+import { GROUP_ADMIN_METHODS, GROUP_LOOKUPS, moreThanOneMember, noMember, pictureShape, withUrl } from "./groupAdmin";
 import { withStoredIds } from "./turnRefs";
 import { IDENTITY_LOOKUPS, IDENTITY_METHODS } from "./identities";
 import { X401_METHODS } from "./x401";
@@ -2106,7 +2106,7 @@ function quoteChecked(json: MessageJson, message: StoredMessage, originals: Orig
  */
 const SHAPES: Record<string, (params: Params) => unknown> = {
   "pay": payShape, "wallet.redeem": tokenShape, "wallet.mint.add": mintUrlShape, "group.join": groupLinkShape, "service.add": serviceShape,
-  "profile.picture": picture,
+  "profile.picture": pictureShape,
 };
 
 /** Throws what `method` answers `params` whose shape it refuses, with no profile open; nothing for any other. */

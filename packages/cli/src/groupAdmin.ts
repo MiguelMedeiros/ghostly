@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { MAX_AVATAR_LENGTH, MAX_AVATAR_SIDE, MAX_GROUP_CALL_SFU, NO_PICTURE_METADATA, sanitizeAvatar, stripPictureMetadata } from "@ghostly/core";
 import type { GroupView } from "@ghostly/browser/shared/types";
@@ -105,12 +105,25 @@ export async function pictureFrom(path: string): Promise<string> {
   return checked;
 }
 
-/** The picture `params` names, checked as a contact would (`pictureFrom`), or null for `clear`; also run before a one-shot's chats start (api.ts `refuseBeforeStart`). */
-export async function picture(params: Params): Promise<string | null> {
+/** The picture `params` names, checked as a contact would (`pictureFrom`), or null for `clear`; also run before a one-shot's chats start (`pictureShape`). */
+async function picture(params: Params): Promise<string | null> {
   // Refused as the command line refuses `--clear` with a <jpeg>: before, `clear` won and the picture went, exit 0.
   if (bool(params, "clear") && str(params, "path") !== undefined) throw new CliError("bad_request", "clear removes the picture: not with path");
   if (bool(params, "clear")) return null;
   return pictureFrom(str(params, "path", true));
+}
+
+/**
+ * `profile.picture`'s check before a one-shot's chats start (api.ts `refuseBeforeStart`). A pipe or a device
+ * (`/dev/stdin`, `<(curl …)`) can be read only once, so it is left to the handler, which reads it then.
+ */
+export async function pictureShape(params: Params): Promise<void> {
+  const path = params.path;
+  if (typeof path === "string" && !bool(params, "clear")) {
+    const kind = await stat(resolve(path)).catch(() => null);
+    if (kind && (kind.isFIFO() || kind.isCharacterDevice() || kind.isSocket())) return;
+  }
+  await picture(params);
 }
 
 /**

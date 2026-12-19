@@ -1,5 +1,8 @@
 import { getEncodedToken } from "@cashu/cashu-ts";
 import { fakeInvoice } from "@ghostly/browser/engine/paymentAdapters/providers/testing";
+import { execFileSync } from "node:child_process";
+import { constants } from "node:fs";
+import { open, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { error, ghostly, home, localRelay, ok, type LocalRelay } from "./support/cli";
@@ -43,6 +46,23 @@ describe("a one-shot with a malformed argument", { timeout: 120_000 }, () => {
     const png = join(import.meta.dirname, "../../../e2e/support/avatar-fixtures/avatar.png");
     expect(error(await ghostly(["--home", dir, "profile", "picture", png], { env }), "bad_request", 1).message).toBe(`${png} is not a JPEG: convert it to a JPEG of at most 512×512 px and about 35 KB (128×128 is what the app sends)`);
     expect(relay.requests).toEqual([]);
+  });
+
+  // A pipe (`<(curl …)`, here a named one) can be read only once: the check before start leaves it to the handler,
+  // which found it empty before. Each 50 ms an open and close of its write end ends a read left waiting for a writer.
+  it.skipIf(process.platform === "win32")("a profile picture read from a pipe is still set", async () => {
+    const jpeg = await readFile(join(import.meta.dirname, "../../../e2e/support/avatar-fixtures/avatar.jpg"));
+    const pipe = join(dir, "picture.pipe");
+    execFileSync("mkfifo", [pipe]);
+    const run = ghostly(["--home", dir, "profile", "picture", pipe], { env });
+    await writeFile(pipe, jpeg);
+    let done = false;
+    void run.finally(() => (done = true));
+    while (!done) {
+      await open(pipe, constants.O_WRONLY | constants.O_NONBLOCK).then((end) => end.close(), () => undefined);
+      await new Promise((wait) => setTimeout(wait, 50));
+    }
+    ok(await run);
   });
 });
 
