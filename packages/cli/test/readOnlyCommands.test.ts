@@ -89,6 +89,10 @@ describe("which one-shots open the profile offline", () => {
 
   it("opens chat accept offline only when it names no method: then it says what the chat takes", () => {
     expect(readOnly("chat.accept", { chat: "bob" })).toBe(true);
+    // A JSON null is left out, as the socket reads it: a read, opened offline.
+    expect(readOnly("chat.accept", { chat: "bob", method: null })).toBe(true);
+    expect(readOnly("call.auto", { on: null })).toBe(true);
+    expect(readOnly("group.auto", { on: null })).toBe(true);
     expect(readOnly("chat.accept", { chat: "bob", method: "cashu", on: false })).toBe(false);
     expect(offlineCall("chat.accept", { chat: "bob", method: "cashu", on: true, networks: ["testnet"] })).toBe(false);
   });

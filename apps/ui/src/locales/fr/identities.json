@@ -914,6 +914,7 @@
     "rejected": "Non vérifiée par votre contact",
     "stopping": "Arrêt…"
   },
+  "signInWindowOpen": "La fenêtre de connexion est toujours ouverte. Fermez-la. Vous y connecter maintenant ne sert plus à rien.",
   "status": {
     "expired": "Expirée",
     "previousKey": "D'une clé précédente",

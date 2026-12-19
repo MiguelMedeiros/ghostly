@@ -1,5 +1,6 @@
-import { PaymentPreflightError, assertWholeSats, validatePaymentTarget, type PaymentAdapter, type PaymentExecution, type PaymentReview, type PaymentTarget } from "@ghostly/core";
+import { PaymentPreflightError, assertWholeSats, engineText, validatePaymentTarget, type PaymentAdapter, type PaymentExecution, type PaymentReview, type PaymentTarget } from "@ghostly/core";
 import { loadBarkSdk, type BarkBalance, type BarkMovement, type BarkNetwork, type BarkOnchainHandle, type BarkSdk, type BarkWalletHandle } from "./barkSdk";
+import { rpcHost } from "./networkReason";
 
 export interface BarkConfig { network: BarkNetwork; provider: string; explorer: string; serverKey: string; walletId: string }
 /** What a review approved: nothing is signed before approval, and the send itself is one call to the SDK. */
@@ -28,6 +29,18 @@ export async function serverInfo(wallet: BarkWalletHandle, attempts = 10): Promi
     if (attempt) await new Promise((resolve) => setTimeout(resolve, barkTiming.serverWaitMs));
   }
   throw new Error("The Bark server is not answering");
+}
+
+/**
+ * An open the SDK's HTTP client could not send ("Failed to create chain source: error sending request"): the explorer
+ * (its chain source) or else the server is out of reach, said with its host as the other wallets say it. Anything else
+ * keeps its own words.
+ */
+export function barkOpenFailure(error: unknown, config: Pick<BarkConfig, "provider" | "explorer">): unknown {
+  const text = error instanceof Error ? error.message : String(error);
+  if (!/\berror sending request\b/i.test(text)) return error;
+  const host = rpcHost(/chain source|esplora/i.test(text) ? config.explorer : config.provider);
+  return Object.assign(new Error(engineText("hostUnreachable", { host })), { cause: error });
 }
 
 /**
@@ -60,7 +73,8 @@ export class BarkAdapter implements PaymentAdapter<BarkPrepared> {
   static async connect(config: BarkConfig, mnemonic: string, options: { sdk?: BarkSdk; restore?: boolean } = {}): Promise<BarkAdapter> {
     BarkAdapter.checkConfig(config);
     const sdk = options.sdk ?? await loadBarkSdk();
-    const { wallet, onchain } = await sdk.open({ network: config.network, mnemonic, server: config.provider, esplora: config.explorer, database: barkDatabase(config.walletId) });
+    const { wallet, onchain } = await sdk.open({ network: config.network, mnemonic, server: config.provider, esplora: config.explorer, database: barkDatabase(config.walletId) })
+      .catch((error: unknown) => { throw barkOpenFailure(error, config); });
     const adapter = new BarkAdapter(config, sdk, wallet, onchain);
     try { await adapter.checkServer(); } catch (error) { await adapter.dispose(); throw error; }
     // A phrase restored here may have used on-chain addresses before: look for them once. Not awaited (a scan of the

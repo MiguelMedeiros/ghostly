@@ -11,7 +11,7 @@ import { DESTRUCTIVE_CALLS, ENGINE_METHODS, ENGINE_PARAMS, ENGINE_READS, READ_PA
 import { asCliError, CliError, shownRelay, shownValue, singleDeviceRefusal } from "./errors";
 import { shellWord } from "./shellWord";
 import {
-  bool, chatNow, chatOf, chatOrGroup, contactKeyOf, dhtOnly, findChatOrGroup, findGroup, groupById, groupCalled, groupNameOf, groupOf, groupPrefixed, groupsNotChat, inCall, inviteTaken, keptForJoin, list, messageOf, noMessage, nobodyJoined, node, notInYet, notInYetError, num, oneOf, oneShotWaits, onlyKeys, paymentsOf, settingsOf, sharedGroupIds, shownName, sinceSeq, somebodyJoined, startNamedChats as startChats, state, str, transportOffered, waitForChat, waitForState,
+  bool, chatNow, chatOf, chatOrGroup, contactKeyOf, dhtOnly, findChatOrGroup, findGroup, given, groupById, groupCalled, groupNameOf, groupOf, groupPrefixed, groupsNotChat, inCall, inviteTaken, keptForJoin, list, messageOf, noMessage, nobodyJoined, node, notInYet, notInYetError, num, oneOf, oneShotWaits, onlyKeys, paymentsOf, settingsOf, sharedGroupIds, shownName, sinceSeq, somebodyJoined, startNamedChats as startChats, state, str, transportOffered, waitForChat, waitForState,
   type ApiContext, type CallScope, type Lookup, type Method, type Params, type RefPlace,
 } from "./apiKit";
 import { FILE_METHODS, fileKept, waitForFile } from "./files";
@@ -574,7 +574,7 @@ const METHODS: Record<string, Method> = {
     return { ...statusJson(own.status), presence: shown ? own.presence ?? null : null };
   },
   async "status.set"(ctx, params) {
-    const until = params.until === undefined ? undefined : num(params, "until", 0, { min: 1, whole: true });
+    const until = !given(params, "until") ? undefined : num(params, "until", 0, { min: 1, whole: true });
     const status = checkOwnStatus({ text: str(params, "text"), emoji: str(params, "emoji"), availability: str(params, "availability"), until }, (field) => field, "bad_request");
     // Every contact reads it, as the name they see.
     guardText(status.text, bool(params, "force"), "status", "set it");
@@ -592,10 +592,10 @@ const METHODS: Record<string, Method> = {
   },
   async "profile.set"(ctx, params) {
     const patch: Partial<Settings> = {};
-    if (params.name !== undefined) patch.nick = checkShownName(params.name);
+    if (given(params, "name")) patch.nick = checkShownName(params.name);
     // Every contact reads it, as a message's text.
     guardText(patch.nick, bool(params, "force"), "name", "set it");
-    if (params.shareProfile !== undefined) patch.shareProfile = bool(params, "shareProfile");
+    if (given(params, "shareProfile")) patch.shareProfile = bool(params, "shareProfile");
     await node(ctx).updateSettings({ settings: patch });
     return METHODS["profile.get"](ctx, {});
   },
@@ -779,7 +779,7 @@ const METHODS: Record<string, Method> = {
     const ref = str(params, "chat", true);
     const dhtOnly = message?.delivery === "waiting" ? dhtOnlyWait(link, text, ref, ctx) : undefined;
     // An explicit `--wait` still waits as asked, and a wait that ends short says that note, not that the text goes by itself.
-    if (wait !== "none" && !(dhtOnly && params.wait === undefined)) {
+    if (wait !== "none" && !(dhtOnly && !given(params, "wait"))) {
       message = await waitForMessage(ctx, link.id, result.messageId, wait, ms).catch((error: unknown) => { throw dhtOnlyTimeout(ctx, link.id, text, ref, ms, error); });
     }
     return {
@@ -839,7 +839,7 @@ const METHODS: Record<string, Method> = {
     const typing = !bool(params, "stop");
     const { kind, status } = typingWord(params, typing);
     const word = { ...(kind !== "typing" ? { kind } : {}), ...(status ? { status } : {}) };
-    const seconds = params.for === undefined ? 0 : num(params, "for", 0, { min: 1, max: 600 });
+    const seconds = !given(params, "for") ? 0 : num(params, "for", 0, { min: 1, max: 600 });
     if (!typing && seconds) throw new CliError("bad_request", "for keeps typing on: not with stop");
     endTyping(ctx, { linkId: link.id }, false);
     node(ctx).setTyping({ linkId: link.id, typing, ...word });
@@ -985,7 +985,7 @@ const METHODS: Record<string, Method> = {
     const wait = oneOf(params, "wait", ["none", "sent"] as const, "none");
     // A one-shot leaves once its command is done, and its groups with it: a group's copy waits for an edge by default,
     // as `group send` does.
-    const groupWait = params.wait === undefined && ctx.mode === "one-shot" ? "sent" : wait;
+    const groupWait = !given(params, "wait") && ctx.mode === "one-shot" ? "sent" : wait;
     const ms = num(params, "timeout", 30, { min: 1, max: 3600 }) * 1000;
     let results;
     try { ({ results } = await node(ctx).forwardMessages({ linkId: from.linkId, messageIds, to: to.map((t) => t.linkId) })); }
@@ -1228,7 +1228,7 @@ const METHODS: Record<string, Method> = {
    */
   async "chat.disconnect"(ctx, params) {
     const link = chatNotGroupLink(ctx, params);
-    const minutes = params.hold === undefined ? undefined : num(params, "hold", 0, { min: 0, max: HOLD_MAX_MINUTES });
+    const minutes = !given(params, "hold") ? undefined : num(params, "hold", 0, { min: 0, max: HOLD_MAX_MINUTES });
     // `--hold 0` still ends a hold, one an older version put on a waiting invite too.
     if (minutes !== 0) somebodyJoined(link);
     if (minutes === undefined) {
@@ -1320,7 +1320,7 @@ const METHODS: Record<string, Method> = {
   /** Invitations over the chats named accepted by the daemon itself (`group auto on --from`); no argument: the setting. */
   async "group.auto"(ctx, params) {
     onlyKeys(params, "group.auto", ["on", "from"]);
-    const on = params.on === undefined ? undefined : bool(params, "on");
+    const on = !given(params, "on") ? undefined : bool(params, "on");
     // The chats go with on: true, as `group auto --from` refuses them without on: before, from with on: false dropped
     // every chat on the list, and from alone only read the setting, each without a word.
     if (on !== true && list(params, "from").length > 0) throw new CliError("bad_request", "from goes with on: true");
@@ -1431,7 +1431,7 @@ const METHODS: Record<string, Method> = {
     const typing = !bool(params, "stop");
     const { kind, status } = typingWord(params, typing);
     const word = { ...(kind !== "typing" ? { kind } : {}), ...(status ? { status } : {}) };
-    const seconds = params.for === undefined ? 0 : num(params, "for", 0, { min: 1, max: 600 });
+    const seconds = !given(params, "for") ? 0 : num(params, "for", 0, { min: 1, max: 600 });
     if (!typing && seconds) throw new CliError("bad_request", "for keeps typing on: not with stop");
     // Removed or gone, as `group send` says it: `refused`, with the group's reason; not in yet, with the next step.
     if (typing && group.status !== "active") throw new CliError("refused", group.statusReason ?? notInYet(group, str(params, "group", true)) ?? "You are not in this group");
@@ -1716,7 +1716,7 @@ async function react(ctx: ApiContext, linkId: string, params: Params, place: Ref
 function typingWord(params: Params, typing: boolean): { kind: TypingKind; status?: string } {
   const kind = oneOf(params, "kind", TYPING_KINDS, "typing");
   const raw = str(params, "status");
-  if (!typing && (params.kind !== undefined || raw?.trim())) throw new CliError("bad_request", "kind and status go with a start, not with stop");
+  if (!typing && (given(params, "kind") || raw?.trim())) throw new CliError("bad_request", "kind and status go with a start, not with stop");
   const status = typingStatus(raw, "status", "bad_request");
   return status ? { kind, status } : { kind };
 }
@@ -1740,14 +1740,14 @@ const ADMIN_ALONE = "You are the admin and nobody else in the group is online to
 const NOBODY_FOR_LEAVE = "Nobody in the group is connected right now to take your leave. Try again in a moment.";
 
 /**
- * A community's leave nobody was connected to take, said with the CLI's next step: "Try again in a moment" never passed
- * in a one-shot, which has no edge yet when it runs, and every member is refused alike (`group admin` hands nothing on
- * here). The code stays the engine's. Undefined for other errors.
+ * A community's leave nobody was connected to take, said as a state that changes (`unavailable`, as a contact not
+ * connected is) with the CLI's next step: "Try again in a moment" never passed in a one-shot, which has no edge yet
+ * when it runs, and every member is refused alike (`group admin` hands nothing on here). Undefined for other errors.
  */
 function nobodyForLeave(ctx: ApiContext, group: GroupView, ref: string, error: unknown): CliError | undefined {
   if (!(error instanceof Error) || error.message !== NOBODY_FOR_LEAVE) return undefined;
   const shown = shellWord(ref, group.id), show = `ghostly group show ${shown} says who is`;
-  return new CliError("engine", ctx.mode === "one-shot"
+  return new CliError("unavailable", ctx.mode === "one-shot"
     ? `Nobody in ${groupCalled(group)} is connected to take your leave, and a command without a daemon has no connection yet: keep this profile online (ghostly daemon --detach), then ghostly group leave ${shown} --yes once a member is (${show})`
     : `Nobody in ${groupCalled(group)} is connected to take your leave: try again when a member is online (${show})`);
 }
@@ -1755,7 +1755,8 @@ function nobodyForLeave(ctx: ApiContext, group: GroupView, ref: string, error: u
 /**
  * `group leave` the engine refused, said with the CLI's next step: an invitation not joined yet answered "Group not
  * found" of a group `group show` lists (its way out is `group decline`), an admin alone online "make someone the
- * admin", the app's words, and a community nobody is connected to (`nobodyForLeave`). The code stays the engine's.
+ * admin", the app's words, and a community nobody is connected to (`nobodyForLeave`). The code stays the engine's but
+ * for that last one.
  */
 function leaveRefused(ctx: ApiContext, group: GroupView, ref: string, error: unknown): unknown {
   if (!(error instanceof Error)) return error;

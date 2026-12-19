@@ -541,6 +541,14 @@ const RULES: readonly Rule[] = [
   exact("This message is too old to edit: its epoch's key is gone", "errors.group.editTooOld"),
   exact("An edit cannot be empty", "errors.group.editEmpty"),
   exact("Too long to edit in this group", "errors.group.editTooLong"),
+  // An edit or a delete for everyone the engine refuses (engine/groupEdits.ts; a 1:1 chat's chatOps.ts says the same):
+  // a text that reads as a join notice, or a message deleted, or under a key held before a removal, while its edit or menu was open.
+  exact("Only your own text messages can be edited", "errors.group.editOwnOnly"),
+  exact("An edit cannot be empty. Delete the message instead.", "errors.group.editEmpty", "errors.group.editEmptyNext"),
+  exact("An edit cannot read as a join notice.", "errors.group.editJoinNotice", "errors.group.editJoinNoticeNext"),
+  exact("This message is from before you were removed and invited back, and can't be edited now", "errors.group.editOldKey", "errors.group.oldKeyNext"),
+  exact("Only your own messages can be deleted for everyone", "errors.group.removeOwnOnly"),
+  exact("This message is from before you were removed and invited back, and can't be deleted for everyone now", "errors.group.removeOldKey", "errors.group.oldKeyNext"),
   // An admin's edit adding @everyone to a message sent before it was the admin (engine/groupEdits.ts).
   exact("This message was sent before you were the group's admin: an edit of it cannot mention everyone. Send a new message to mention everyone.", "errors.group.editEveryoneBeforeAdmin", "errors.group.editEveryoneBeforeAdminNext"),
   exact("Only the admin can invite", "errors.group.adminInvites"),

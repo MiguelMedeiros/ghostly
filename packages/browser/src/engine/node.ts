@@ -465,6 +465,8 @@ export class GhostlyNode implements EngineImplementation {
       this.chatOps.stopOutboxes().then(() => this.hold.stop()),
     ]);
     await this.chatOps.waitDeletions();
+    // A state asked for while it stopped would reach the pages after the engine stopped.
+    this.stateSnapshot.stop();
   }
 
   /** Waits up to `ms` until an edge took every community link change made here (`Groups.linksUntaken`). */

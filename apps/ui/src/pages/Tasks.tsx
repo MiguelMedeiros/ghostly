@@ -105,13 +105,13 @@ function Column({ group, name, dot, grouping, board, now, older, onOlder, onOpen
         {!group.tasks.length && <p data-testid="board-column-empty" className="m-0 px-2 py-3 text-center text-xs text-text-muted">{t("cards.board.none")}</p>}
         {rest > 0 && (
           <button type="button" data-testid="board-column-more" onClick={() => { firstShown.current = shown.length; setLimit(limit + COLUMN_PAGE); }}
-            className="shrink-0 cursor-pointer rounded-lg px-2 py-1.5 text-xs font-medium text-accent hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-accent max-md:min-h-11">
+            className="shrink-0 cursor-pointer rounded-lg px-2 py-1.5 text-xs font-medium text-accent hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-accent touch:min-h-11">
             {t("cards.board.showMore", { count: rest })}
           </button>
         )}
         {group.old > 0 && (
           <button type="button" data-testid="board-column-older" aria-pressed={older} onClick={onOlder}
-            className="shrink-0 cursor-pointer rounded-lg px-2 py-1.5 text-xs text-text-muted hover:bg-surface-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-accent max-md:min-h-11">
+            className="shrink-0 cursor-pointer rounded-lg px-2 py-1.5 text-xs text-text-muted hover:bg-surface-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-accent touch:min-h-11">
             {older ? t("cards.board.hideOlder") : t("cards.board.showOlder", { count: group.old })}
           </button>
         )}
@@ -133,7 +133,7 @@ function RoutineLine({ routine, board, onOpen }: { routine: BoardRoutine; board:
   return (
     <li className="m-0 list-none">
       <button type="button" data-testid="board-routine" data-card-id={card.id} data-state={card.state} onClick={onOpen} title={`${card.name} · ${card.schedule}`}
-        className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-start hover:bg-surface-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent max-md:min-h-11">
+        className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-start hover:bg-surface-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent touch:min-h-11">
         <span aria-hidden="true" className={`w-3 shrink-0 text-center text-[13px] leading-none ${paused ? "text-text-muted" : "text-accent"}`}>↻</span>
         <bdi className="min-w-0 shrink truncate text-sm text-text-primary">{card.name}</bdi>
         <span className="flex min-w-0 flex-1 items-center gap-1 text-xs text-text-muted">
@@ -260,7 +260,7 @@ export function Tasks() {
     model.active ? t("cards.panel.activeCount", { count: model.active }) : t("cards.panel.idle"),
     model.total === 1 ? t("cards.board.tasksOne") : t("cards.board.tasksMany", { count: model.total }),
   ].join(" · ");
-  const pill = (on: boolean) => `cursor-pointer rounded-full px-2.5 py-1 text-xs font-medium focus-visible:outline-2 focus-visible:outline-accent max-md:min-h-[44px] max-md:min-w-[44px] ${on ? `bg-accent text-on-accent ${chosenInForcedColors}` : "text-text-secondary hover:bg-surface-hover hover:text-text-primary"}`;
+  const pill = (on: boolean) => `cursor-pointer rounded-full px-2.5 py-1 text-xs font-medium focus-visible:outline-2 focus-visible:outline-accent touch:min-h-[44px] touch:min-w-[44px] ${on ? `bg-accent text-on-accent ${chosenInForcedColors}` : "text-text-secondary hover:bg-surface-hover hover:text-text-primary"}`;
 
   return (
     <div ref={pageRef} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-chat-bg" data-testid="tasks-page">
@@ -283,7 +283,7 @@ export function Tasks() {
             <p data-testid="tasks-summary" className="m-0 text-xs text-text-secondary">{summary}</p>
             {showing === "tasks" && model.finished > 0 && (
               <button type="button" data-testid="tasks-clear-finished" onClick={clearFinished} title={t("cards.board.clearFinishedHint")}
-                className="cursor-pointer rounded-full px-2.5 py-1 text-xs font-medium text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-accent max-md:min-h-[44px] max-md:min-w-[44px]">
+                className="cursor-pointer rounded-full px-2.5 py-1 text-xs font-medium text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-accent touch:min-h-[44px] touch:min-w-[44px]">
                 {t("cards.board.clearFinished")}
               </button>
             )}

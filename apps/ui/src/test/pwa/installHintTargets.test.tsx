@@ -13,7 +13,7 @@ describe("the install hint's phone touch targets", () => {
     localStorage.clear();
   });
 
-  it("gives both Not now and Install at least a 44 px phone box (max-md:min-h-11 max-md:min-w-[44px])", () => {
+  it("gives both Not now and Install at least a 44 px phone box on any touch screen (touch:min-h-11 touch:min-w-[44px])", () => {
     watchInstallPrompt();
     window.dispatchEvent(
       Object.assign(new Event("beforeinstallprompt", { cancelable: true }), {
@@ -26,7 +26,9 @@ describe("the install hint's phone touch targets", () => {
     const later = screen.getByTestId("install-hint-later");
     const install = screen.getByTestId("install-hint-install");
 
-    expect(later).toHaveClass("max-md:min-h-11", "max-md:min-w-[44px]");
-    expect(install).toHaveClass("max-md:min-h-11", "max-md:min-w-[44px]");
+    expect(later).toHaveClass("touch:min-h-11", "touch:min-w-[44px]");
+    expect(later.className).not.toContain("max-md:");
+    expect(install).toHaveClass("touch:min-h-11", "touch:min-w-[44px]");
+    expect(install.className).not.toContain("max-md:");
   });
 });

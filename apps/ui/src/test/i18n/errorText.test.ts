@@ -199,9 +199,9 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["The connection closed. Compare again after reconnecting.", "packages/core/src/pairedSession.ts"],
   ["The Ghostly peer is unavailable. Reopen the extension to retry.", "apps/extension/src/host.ts"],
   ["Switching profiles…", "apps/extension/src/host.ts"],
-  ["Ghostly needs the sign-in permission for this.", "apps/extension/src/oidc.ts"],
-  ["Sign-in was cancelled.", "apps/extension/src/atproto.ts"],
-  ["Sign-in cancelled", "apps/extension/src/oidc.ts"],
+  ["Ghostly needs the sign-in permission for this.", "apps/extension/src/webAuthWindow.ts"],
+  ["Sign-in was cancelled.", "apps/extension/src/webAuthWindow.ts"],
+  ["Sign-in cancelled", "apps/extension/src/webAuthWindow.ts"],
   ["Could not open a wallet", "apps/extension/src/host.ts"],
   ["Could not open the service", "apps/extension/src/host.ts"],
   ["Could not open a tab", "apps/extension/src/background.ts"],
@@ -386,6 +386,14 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["Too long to edit in this group", `${CORE}/groupCommunity.ts`],
   // An admin's edit adding @everyone to a message it sent before it was the admin: the composer offers @everyone.
   ["This message was sent before you were the group's admin: an edit of it cannot mention everyone. Send a new message to mention everyone.", `${BROWSER}/engine/groupEdits.ts`],
+  // An edit or a delete for everyone the engine refuses (engine/groupEdits.ts, the same words in a 1:1 chat's chatOps.ts):
+  // a text that reads as a join notice, or a message deleted, or under a key I held before, while its edit or menu was open.
+  ["Only your own text messages can be edited", `${BROWSER}/engine/groupEdits.ts`],
+  ["An edit cannot be empty. Delete the message instead.", `${BROWSER}/engine/groupEdits.ts`],
+  ["An edit cannot read as a join notice.", `${BROWSER}/engine/groupEdits.ts`],
+  ["This message is from before you were removed and invited back, and can't be edited now", `${BROWSER}/engine/groupEdits.ts`],
+  ["Only your own messages can be deleted for everyone", `${BROWSER}/engine/groupEdits.ts`],
+  ["This message is from before you were removed and invited back, and can't be deleted for everyone now", `${BROWSER}/engine/groupEdits.ts`],
   ["Only the admin can invite", `${BROWSER}/engine/groups.ts`],
   ["Managing this group is off on this device. Turn on Manage groups from this device first.", `${CORE}/groupCommits.ts`],
   ["This contact is already a member", `${BROWSER}/engine/groups.ts`],
