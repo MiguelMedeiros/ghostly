@@ -110,6 +110,14 @@ describe("ghostly wallet withdraw-onchain CLI", () => {
     });
   });
 
+  it("a fee rate sent as null is left out: the engine picks the rate, not 0 sat/vB (refused as invalid_input)", async () => {
+    const { ctx, node } = fakeCliContext();
+    await callApi(ctx, "wallet.withdrawOnchain", { amount: 10_000, quoteOnly: true, feeRate: null });
+    expect(node.quoteCashuToOnchain.mock.lastCall![0]).not.toHaveProperty("feeRateSatPerVb", expect.anything());
+    await callApi(ctx, "wallet.withdrawOnchain", { amount: 10_000, feeRate: null });
+    expect(node.withdrawCashuToOnchain.mock.lastCall![0]).not.toHaveProperty("feeRateSatPerVb", expect.anything());
+  });
+
   it("executes Testnet withdrawal to an explicit tb1 address and normalizes --mint", async () => {
     const { ctx, node } = fakeCliContext();
     const addr = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";

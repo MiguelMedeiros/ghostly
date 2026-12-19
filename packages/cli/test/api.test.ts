@@ -127,7 +127,8 @@ describe("chats", () => {
     Object.assign(node, { createGroup: vi.fn(async () => ({ groupId: "g2" })), enableGroupLink: vi.fn(async () => ({ link: token })), disableGroupLink: vi.fn(async () => undefined), groupLinkTaken: vi.fn(() => 1) });
     const url = `https://app.ghostly.tools/#/join/${token}`;
     expect(await callApi(ctx, "group.create", { name: "Club", profile: "community" })).toEqual({ group: "g2", link: token, url });
-    expect(await callApi(ctx, "group.link", { group: "g1" })).toEqual({ group: "g1", link: token, url });
+    // Turned on in so many words: this community's link is off, and a look at it leaves it off (groups.test.ts).
+    expect(await callApi(ctx, "group.link", { group: "g1", on: true })).toEqual({ group: "g1", link: token, url });
     // A new link, or one turned off, says whether an edge took it yet (`group link` waits for one in a one-shot).
     expect(await callApi(ctx, "group.link", { group: "g1", reset: true })).toEqual({ group: "g1", link: token, url, sent: true, edges: 1 });
     // No link, no address: a private group made without one, a link turned off.
@@ -2072,5 +2073,61 @@ describe("settings set relays or irohRelays while a variable pins them", () => {
         expect(await callApi(ctx, "settings.set", { [key]: value })).toHaveProperty("warning", `${variable} is set where this profile runs, and only its relays are used: ${key} is kept for when the profile runs without it`);
       }
     } finally { vi.unstubAllEnvs(); }
+  });
+});
+
+describe("a param sent as null", () => {
+  // The methods that checked `undefined` alone handed a null to `bool` and `num`, which read it as false and 0. A bot
+  // that writes every field (null for the ones it leaves out) turned these off with exit 0.
+  it("is left out, as every helper reads it: nothing is turned off, wiped or made 0", async () => {
+    const { ctx, node } = fake();
+    const calls = Object.assign(node, {
+      setChatPaymentMethods: vi.fn(async () => undefined), disconnect: vi.fn(),
+      setOwnStatus: vi.fn(async () => undefined), getOwnStatus: () => ({ status: null }),
+    });
+    const auto = { on: true, from: ["chat-one"] };
+    Object.assign(ctx.calls, { getAuto: vi.fn(() => auto), setAuto: vi.fn(() => ({ on: false, from: [] })) });
+    Object.assign(ctx.groupAuto, { get: vi.fn(() => auto), set: vi.fn(() => ({ on: false, from: [] })) });
+
+    await callApi(ctx, "profile.set", { name: "Bot", shareProfile: null });
+    expect(calls.updateSettings).toHaveBeenLastCalledWith({ settings: { nick: "Bot" } });
+
+    // No method named is what the chat takes, with nothing changed, as with the method left out: it turned Cashu off.
+    await expect(callApi(ctx, "chat.accept", { chat: "chat-one", method: null, on: false })).rejects.toThrow("on and networks change one method: name it");
+    expect(await callApi(ctx, "chat.accept", { chat: "chat-one", method: null })).toEqual({ chat: "chat-one", methods: null, networks: null });
+    expect(calls.setChatPaymentMethods).not.toHaveBeenCalled();
+
+    expect(await callApi(ctx, "call.auto", { on: null })).toEqual({ autoAnswer: auto });
+    expect(ctx.calls.setAuto).not.toHaveBeenCalled();
+    expect(await callApi(ctx, "group.auto", { on: null })).toEqual({ autoJoin: auto });
+    expect(ctx.groupAuto.set).not.toHaveBeenCalled();
+
+    // A plain disconnect, not a hold of 0 minutes (which only ends a hold).
+    await callApi(ctx, "chat.disconnect", { chat: "chat-one", hold: null });
+    expect(calls.disconnect).toHaveBeenCalledWith({ linkId: "chat-one" });
+
+    await callApi(ctx, "status.set", { text: "hi", until: null });
+    expect(calls.setOwnStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it("is left out for a name, a typing kind or length, a buttons id and a sync timeout too: nothing refused, no default made up", async () => {
+    const { ctx, node } = fake();
+    // A null name keeps the name: it was refused as no text.
+    await callApi(ctx, "profile.set", { name: null, shareProfile: false });
+    expect(node.updateSettings).toHaveBeenLastCalledWith({ settings: { shareProfile: false } });
+
+    // A stop with a null kind and length is a stop: it was refused as a kind given with stop.
+    await callApi(ctx, "chat.typing", { chat: "Alice", stop: true, kind: null, for: null });
+    expect(node.setTyping).toHaveBeenLastCalledWith({ linkId: "chat-one", typing: false });
+
+    // No buttons and a null buttons id is a plain text: it was refused as an id with no buttons.
+    await callApi(ctx, "chat.send", { chat: "Alice", text: "plain", buttonsId: null });
+    expect(node.sendMessage).toHaveBeenCalledTimes(1);
+
+    // A null timeout lets the companion pick its own: it became the CLI's default.
+    const sync = vi.fn(async () => ({ synced: true }));
+    Object.assign(ctx, { companion: { sync } });
+    await callApi(ctx, "companion.sync", { timeout: null });
+    expect(sync).toHaveBeenLastCalledWith({ device: undefined, scopes: [], timeoutSeconds: undefined });
   });
 });
