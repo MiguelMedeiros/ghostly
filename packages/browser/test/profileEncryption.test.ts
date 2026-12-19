@@ -6,6 +6,7 @@ import { changeProfilePassphrase, decryptProfile, encryptProfile, unlockProfile,
 import { openRow } from "../src/engine/sealedRows";
 import { isSealedField, unlockProfileKey, type ProfileKeyRecord } from "../src/shared/profileKey";
 import { STORES, openDb, store, transact, wrap } from "../src/shared/idb";
+// guards: #7765
 
 /*
  * Turning a profile's encryption on and off, and changing its passphrase (WISP 04, Encrypted profile, slice 4): every

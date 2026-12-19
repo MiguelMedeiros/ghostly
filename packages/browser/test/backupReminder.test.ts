@@ -104,4 +104,23 @@ describe("the backup reminder", () => {
     expect(mainnetBalances([cashu, usdt, wallet("arkade"), testCashu], view)).toEqual([held(cashu, 42n), held(usdt, 1_500_000n)]);
     expect(mainnetBalances([cashu], undefined)).toEqual([]);
   });
+
+  it("never asks about the default wallets a profile gets by itself while they are empty, however many there are", () => {
+    // What every profile now gets on Mainnet (walletSetup.ts), each with its own seed, all read and holding nothing.
+    const defaults = [cashu, usdt, wallet("spark"), wallet("arkade"), wallet("bark")];
+    const view = { mints: [], balance: 0, history: [], feesPaid: 0,
+      usdt: { configured: true, locked: false, read: true, balance: "0", gasBalance: "0" },
+      spark: { configured: true, locked: false, read: true, balance: 0 },
+      ark: { configured: true, locked: false, read: true, balance: 0 },
+      bark: { configured: true, locked: false, read: true, balance: 0 } } as unknown as NetworkWalletsView;
+    const balances = mainnetBalances(defaults, view);
+    expect(balances.map((b) => [b.id, b.balance])).toEqual(defaults.map((w) => [w.id, 0n]));
+    const { records, changed } = observeBalances({}, balances, T0);
+    expect(changed).toBe(false);
+    expect(records).toEqual({});
+    expect(backupDue(records, defaults, T0 + 30 * DAY)).toEqual([]);
+    // Money in one of them asks about that one only.
+    const funded = see(records, balances.map((b) => b.id === "bark:mainnet" ? { ...b, balance: 1_000n } : b), T0 + 1);
+    expect(backupDue(funded, defaults, T0 + 2)).toEqual([{ id: "bark:mainnet", type: "bark", backup: "phrase" }]);
+  });
 });

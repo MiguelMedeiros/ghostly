@@ -114,6 +114,10 @@ const PROFILE_RECORDS: Record<string, unknown> = {
   profileDid: { publicKey: "did-key", seed: { sealed: 1 }, listed: [] },
   identityProofs: [{ binding: { key: "proof-key" }, seed: { sealed: 1 } }],
   identityRevocations: [{ id: "r", seed: { sealed: 1 } }],
+  // The revocation lookup under way: the single record earlier versions kept, and the parts written since.
+  identityRevocationsRound: { startedAt: 1, done: ["l1|a"] },
+  "identityRevocationsRound:0": { startedAt: 1, done: ["l1|b"] },
+  "identityRevocationsRound:12": { startedAt: 1, done: ["l1|c"] },
   nostrSocial: { npub: { subject: "npub" } },
   publicProfiles: { "nostr:npub": { name: "Alice" } },
 };

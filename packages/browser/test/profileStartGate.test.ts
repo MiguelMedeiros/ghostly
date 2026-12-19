@@ -9,6 +9,7 @@ import type { ProfileKeyRecord } from "../src/shared/profileKey";
 import { openDb, transact } from "../src/shared/idb";
 import type { EngineEvent, RpcRequest, RpcResponse } from "../src/shared/rpc";
 import type { StoredLink } from "../src/shared/types";
+// guards: #7766
 
 /*
  * The start gate of an encrypted profile (WISP 04, Encrypted profile, Unlock and lock; slice 5): until the passphrase

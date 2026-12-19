@@ -93,7 +93,7 @@ describe("a saved source at start-up", () => {
   });
 
   it("down, then back up: Connecting… while it fails, Unavailable once sustained, connected by itself when it answers", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
     const server = new Server();
     const { s, changed } = await saved(server);
     server.state = "down";
@@ -106,7 +106,7 @@ describe("a saved source at start-up", () => {
     await vi.waitFor(() => expect(s.view.failures).toBeGreaterThanOrEqual(3));
     expect(s.view.status).toBe("connecting");
     // Failing for longer than SUSTAINED_MS: unavailable, and still tried again by itself.
-    vi.setSystemTime(Date.now() + SUSTAINED_MS + 1_000);
+    vi.advanceTimersByTime(SUSTAINED_MS + 1_000);
     await vi.waitFor(() => expect(s.view.status).toBe("error"));
     expect(s.view.retryAt).toBeDefined();
     const before = server.attempts;
@@ -118,6 +118,20 @@ describe("a saved source at start-up", () => {
     expect([s.view.failures, s.view.problem, s.view.error, s.view.retryAt]).toEqual([undefined, undefined, undefined, undefined]);
     expect(changed).toHaveBeenCalled();
     expect(s.active?.server).toBe("https://a.example");
+  });
+
+  it("down while the clock is set back: Unavailable once it has failed for SUSTAINED_MS, not once the clock catches up", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    const server = new Server();
+    const { s } = await saved(server);
+    server.state = "down";
+    await s.ensureReady();
+    expect(s.view.status).toBe("connecting");
+    // The clock steps back a day (a wrong time corrected) while it keeps failing.
+    vi.setSystemTime(Date.now() - 24 * 60 * 60_000);
+    await vi.waitFor(() => expect(s.view.failures).toBeGreaterThanOrEqual(3));
+    vi.advanceTimersByTime(SUSTAINED_MS + 1_000);
+    await vi.waitFor(() => expect(s.view.status).toBe("error"));
   });
 
   it("a wrong setting is unavailable at once: waiting does not fix it", async () => {

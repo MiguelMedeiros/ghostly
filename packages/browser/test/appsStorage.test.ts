@@ -113,6 +113,23 @@ describe("storage", () => {
     expect(total).toBeLessThanOrEqual(APP_STORAGE_LIMITS.scopeBytes);
   });
 
+  it("a read sees the writes of its scope asked before it, though not awaited: the broker forwards an app's calls in order", async () => {
+    const { store, app } = await installed();
+    const { ref } = app;
+    await store.storageSet({ ref, scope: "chat-1", key: "k", value: 1 });
+    const set = store.storageSet({ ref, scope: "chat-1", key: "k", value: 2 });
+    const got = store.storageGet({ ref, scope: "chat-1", key: "k" });
+    const added = store.storageSet({ ref, scope: "chat-1", key: "n", value: 1 });
+    const keys = store.storageKeys({ ref, scope: "chat-1" });
+    const gone = store.storageDelete({ ref, scope: "chat-1", key: "n" });
+    const after = store.storageKeys({ ref, scope: "chat-1" });
+    const refused = store.storageSet({ ref, scope: "chat-1", key: "k", value: undefined }).catch(() => "refused");
+    const still = store.storageGet({ ref, scope: "chat-1", key: "k" });
+    // Another scope does not wait for this one's writes, nor this one for its.
+    const other = store.storageGet({ ref, scope: "chat-2", key: "k" });
+    expect(await Promise.all([set, got, added, keys, gone, after, refused, still, other])).toEqual([undefined, { value: 2 }, undefined, ["k", "n"], undefined, ["k"], "refused", { value: 2 }, null]);
+  });
+
   /**
    * Rows as `storageSet` writes them, put straight in the store: `big` values of 64 KiB under keys `b00`, `b01`…, which
    * take most of a scope in a few rows, then `small` values of one byte under keys `k0000`, `k0001`…, then `long` values
@@ -676,6 +693,32 @@ describe("the engine", () => {
     // The count kept is this one row's, not the deleted chat's added to it.
     const counter = (await storageRows() as { scope: string; key: string; value: string }[]).find((r) => r.scope === "l1" && r.key === "");
     expect(JSON.parse(counter!.value)).toEqual({ rows: 1, keyBytes: "fresh".length, size: "fresh".length + JSON.stringify(value).length });
+    await peer.shutdown({ quiet: true });
+  });
+
+  it("a chat whose contact is still joining is a scope already, and keeps it once paired; nothing opens with the contact before", async () => {
+    // Chess opened in a new chat before the contact's key was pinned: every storage call was refused (bad-scope), so it
+    // showed "failed" in place of its board, and kept it after the pairing.
+    const peer = await node({ apps: true });
+    // A new chat, as the person makes one: its invite out, no contact yet.
+    const { linkId } = await peer.createLink();
+    const app = await bundle();
+    net.put(BUNDLE_URL, app.bytes);
+    const preview = await peer.appPreview({ url: BUNDLE_URL });
+    await peer.appInstall({ digest: preview.digest, grant: ["chat"] });
+    const { ref } = app;
+    await peer.appStorageSet({ ref, scope: linkId, key: "game", value: { m: [] } });
+    expect(await peer.appStorageGet({ ref, scope: linkId, key: "game" })).toEqual({ value: { m: [] } });
+    expect(await peer.appStorageKeys({ ref, scope: linkId })).toEqual(["game"]);
+    // Local only until then: no chat app id, no `open` to whoever joins.
+    await expect(peer.appOpen({ linkId, ref, version: "1.0.0" })).rejects.toThrow("This chat is not paired yet");
+    // The contact's key pinned: the same chat id, the same rows.
+    const live = (peer as unknown as { links: Map<string, { stored: { pairedPeerKey?: string } }> }).links.get(linkId)!;
+    live.stored = { ...live.stored, pairedPeerKey: createIdentity().pubKeyZ32 };
+    await peer.appStorageSet({ ref, scope: linkId, key: "flip", value: true });
+    expect(await peer.appStorageKeys({ ref, scope: linkId })).toEqual(["flip", "game"]);
+    await peer.appStorageDelete({ ref, scope: linkId, key: "flip" });
+    expect(await peer.appStorageKeys({ ref, scope: linkId })).toEqual(["game"]);
     await peer.shutdown({ quiet: true });
   });
 });

@@ -5,7 +5,8 @@ import { wordlist } from "@scure/bip39/wordlists/english.js";
 import { decodeBolt11 } from "@ghostly/core";
 import { STORES, store, transact, wrap } from "../src/shared/idb";
 import type { CashuWallet } from "../src/engine/wallet";
-import { BREEZ_SOURCE, BreezLightning, breez, breezDescriptor, breezDatabaseName, idempotencyKey } from "../src/engine/paymentAdapters/providers/breez";
+import { BreezLightning, breezDatabaseName, idempotencyKey } from "../src/engine/paymentAdapters/providers/breez";
+import { BREEZ_SOURCE, breez, breezDescriptor } from "../src/engine/paymentAdapters/providers/breezProvider";
 import { cashuMint, CASHU_MINT_SOURCE } from "../src/engine/paymentAdapters/providers/cashuMint";
 import { LightningService, type LightningEvents } from "../src/engine/paymentAdapters/providers/lightningService";
 import { LIGHTNING_PROVIDERS, offeredIn } from "../src/engine/paymentAdapters/providers/registry";
@@ -120,6 +121,29 @@ describe("paying with Breez: nothing spent vs unknown", () => {
     expect(await provider.payInvoice(invoice, 5)).toMatchObject({ state: "paid", fee: 5 });
     expect(wallet.calls.filter((c) => c === "prepareSendPayment")).toHaveLength(prepares);
     expect(wallet.balance).toBe(895);
+  });
+
+  it("pays the prepared payment for a minute after its fee was shown, whether the device clock was set back or forward meanwhile", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    try {
+      const { provider, wallet } = await connect(phrase(), 1_000);
+      const prepares = () => wallet.calls.filter((c) => c === "prepareSendPayment").length;
+      // Set back an hour: the quote is a minute old all the same, and is prepared again.
+      const older = await invoiceOf(100);
+      await provider.estimateFee(older, 100);
+      vi.setSystemTime(Date.now() - 3_600_000);
+      vi.advanceTimersByTime(60_000);
+      let before = prepares();
+      expect(await provider.payInvoice(older, 10)).toMatchObject({ state: "paid" });
+      expect(prepares(), "a quote a minute old is prepared again").toBe(before + 1);
+      // Set forward an hour: the quote made just now is the one paid.
+      const fresh = await invoiceOf(100);
+      await provider.estimateFee(fresh, 100);
+      vi.setSystemTime(Date.now() + 3_600_000);
+      before = prepares();
+      expect(await provider.payInvoice(fresh, 10)).toMatchObject({ state: "paid" });
+      expect(prepares(), "a quote made just now is paid as it was prepared").toBe(before);
+    } finally { vi.useRealTimers(); }
   });
 
   it("refuses before sending when the wallet cannot cover amount and fee, or Breez cannot prepare", async () => {
@@ -244,5 +268,42 @@ describe("Breez as the engine's Lightning source", () => {
     await lightning.reconcile();
     expect(events.received).toHaveBeenCalledWith(expect.objectContaining({ paymentId: "req-2", providerId: BREEZ_SOURCE }));
     await lightning.stop();
+  });
+
+  it("blanks the phrase as the SDK got it and the built-in key out of its errors, added or reconnecting", async () => {
+    const builtIn = "built-in-breez-key-0123";
+    vi.stubEnv("VITE_BREEZ_API_KEY", builtIn);
+    try {
+      let refuse = false;
+      const descriptor = breezDescriptor(async () => ({
+        connect: async (params) => { if (refuse) throw new Error(`refused ${params.mnemonic} with ${params.apiKey}`); return net.sdk.connect(params); },
+      }));
+      const cashu = { balance: async () => 0 } as unknown as CashuWallet;
+      const service = () => new LightningService("mainnet", () => [cashuMint, descriptor], () => ({ platform: "extension", cashu }), { changed: vi.fn(), received: vi.fn(), resolved: vi.fn() }, CASHU_MINT_SOURCE);
+      // Typed with capitals and line breaks: the SDK gets it lowercase, one space between words.
+      const typed = TEST_PHRASE.toUpperCase().replace(/ /g, "\n");
+      const shown = (text: string) => [...phraseLeaks(text), ...(text.includes(builtIn) ? ["the built-in key"] : [])];
+
+      // Adding the card.
+      refuse = true;
+      let lightning = service();
+      await lightning.start();
+      const added = await lightning.sources.set(BREEZ_SOURCE, { mnemonic: typed, apiKey: "" }).then(() => "", (error: Error) => error.message);
+      expect(added).toContain("Could not connect to Breez (Spark): refused");
+      expect(shown(added)).toEqual([]);
+
+      // The stored card reconnecting: its error is in the view (and the engine state).
+      refuse = false;
+      await lightning.sources.set(BREEZ_SOURCE, { mnemonic: typed, apiKey: "" });
+      expect(lightning.view.status).toBe("ready");
+      await lightning.stop();
+      refuse = true;
+      lightning = service();
+      await lightning.start();
+      await lightning.ensureReady();
+      expect(lightning.view.error).toContain("Could not connect to Breez (Spark): refused");
+      expect(shown(lightning.view.error!)).toEqual([]);
+      await lightning.stop();
+    } finally { vi.unstubAllEnvs(); }
   });
 });

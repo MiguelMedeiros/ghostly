@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FileBubble } from "../../components/FileBubble";
 import { fileStatus, timeLeft } from "../../lib/fileStatus";
 import { servicesPlatform, type FileTransferState } from "../../lib/platform";
+import { loadLocale, translatorFor } from "../../locales";
 import type { ChatFile } from "../../lib/types";
 import { fakeEngine, linkView } from "../fakeEngine";
 import { everythingOnScreen } from "../onScreen";
@@ -37,9 +38,13 @@ describe("what a file's status line says", () => {
     ["no connection, nothing moved", t({ stage: "waiting", transferred: 0 }), "Waiting for connection · 4.2 GB"],
     ["sent, the contact decides", t({ stage: "asking", direction: "out", transferred: 0 }), "Waiting for \u2068Ana\u2069 to accept · 4.2 GB"],
     ["received, this person decides", t({ stage: "asking", direction: "in", transferred: 0 }), "4.2 GB · waiting for your answer"],
-    ["sent, the contact's turn", t({ stage: "queued", direction: "out" }), "Queued by \u2068Ana\u2069 · 62% done"],
+    // The contact answered busy, or it is held back here behind the contact's 256 unfinished files, never offered:
+    // "Queued by Ana" named the contact for a wait that may be this side's.
+    ["sent, waiting its turn", t({ stage: "queued", direction: "out" }), "Waiting its turn · 62% done"],
+    ["sent, held back here before its offer", t({ stage: "queued", direction: "out", transferred: 0 }), "Waiting its turn · 0% done"],
     ["paused here", t({ stage: "paused", pausedBy: "me" }), "Paused · 62% of 4.2 GB"],
     ["paused by the contact", t({ stage: "paused", pausedBy: "peer" }), "Paused by \u2068Ana\u2069 · 62% of 4.2 GB"],
+    ["held for a contact blocked here", t({ stage: "paused", direction: "in", blocked: true }), "You blocked this contact. Unblock them to receive it · 62% of 4.2 GB"],
     ["checking", t({ stage: "verifying" }), "Checking the file… 4.2 GB"],
     ["sent, arrived, the contact checks it", t({ stage: "verifying", direction: "out", transferred: f.size }), "Arrived, \u2068Ana\u2069 is checking it… 4.2 GB"],
     ["copying before the offer", t({ stage: "preparing" }), "Preparing… 62% of 4.2 GB"],
@@ -67,7 +72,16 @@ describe("what a file's status line says", () => {
   it("a contact with no name is \"your contact\", in lower case mid-sentence", () => {
     expect(fileStatus(f, t({ stage: "paused", pausedBy: "peer" }), undefined, false)).toBe("Paused by your contact · 62% of 4.2\u00a0GB");
     expect(fileStatus(f, t({ stage: "asking", direction: "out", transferred: 0 }), undefined, false)).toBe("Waiting for your contact to accept · 4.2\u00a0GB");
-    expect(fileStatus(f, t({ stage: "queued", direction: "out" }), undefined, false)).toBe("Queued by your contact · 62% done");
+  });
+  it("a speed says its \"per second\" in the app's language: \"/ث\" in Arabic, not an English \"/s\" after an Arabic unit", async () => {
+    await loadLocale("ar");
+    const ar = fileStatus(f, t({ rate: 12 * 1024 ** 2 }), "Ana", false, translatorFor("ar")).replace(/\u00a0/g, " ");
+    expect(ar).toContain(" · 12.0 م.ب/ث · ");
+    expect(ar).not.toMatch(/[a-z]/i);
+    for (const language of ["pt", "fr", "ja"] as const) {
+      await loadLocale(language);
+      expect(fileStatus(f, t({ rate: 12 * 1024 ** 2 }), "Ana", false, translatorFor(language))).toMatch(/12[.,]0\u00a0\S+\/s/);
+    }
   });
   it("time left reads in minutes and hours", () => {
     expect(timeLeft(30)).toBe("less than a minute left");
@@ -80,7 +94,7 @@ describe("FileBubble: files/3", () => {
   it("an offer asks the person, with the room here, and answers through the engine", async () => {
     show({ state: "transferring", stage: "asking", direction: "in", transferred: 0, size: 4.2 * GB, room: 12 * GB });
     expect(screen.getByTestId("file-offer")).toHaveTextContent("Ana wants to send movie.mkv (4.2 GB).");
-    expect(screen.getByTestId("file-room")).toHaveTextContent("12.0 GB free on this device");
+    expect(screen.getByTestId("file-room")).toHaveTextContent("12.0 GB left on this device");
     expect(screen.queryByTestId("file-progress")).toBeNull();
     fireEvent.click(screen.getByTestId("file-accept"));
     await waitFor(() => expect(fakeEngine.callsTo("fileAction")).toEqual([{ linkId: "chat1", fileId: "chat1-in-abc", action: "accept" }]));
@@ -137,10 +151,31 @@ describe("FileBubble: files/3", () => {
     expect(line.className).toContain("[overflow-wrap:anywhere]");
   });
 
-  it("an offer larger than the room here cannot be accepted", () => {
+  it("an offer larger than the room shown still takes Accept, which reads the room again: refused, it says why and keeps waiting", async () => {
     show({ state: "transferring", stage: "asking", direction: "in", transferred: 0, size: 4.2 * GB, room: 1 * GB });
-    expect(screen.getByTestId("file-room")).toHaveTextContent("Not enough space: 1.0 GB free on this device");
-    expect(screen.getByTestId("file-accept")).toBeDisabled();
+    expect(screen.getByTestId("file-room")).toHaveTextContent("Not enough space: 1.0 GB left on this device");
+    // The room shown may be old (space made since): Accept is not turned off, and the engine reads the room again.
+    expect(screen.getByTestId("file-accept")).not.toBeDisabled();
+    fakeEngine.on("fileAction", () => { throw new Error("No room on this device for this file (1.0 GB free)"); });
+    fireEvent.click(screen.getByTestId("file-accept"));
+    await waitFor(() => expect(last(fakeEngine.callsTo("fileAction"))).toEqual({ linkId: "chat1", fileId: file().id, action: "accept" }));
+    fireEvent.click(await screen.findByTestId("file-why"));
+    expect(screen.getByTestId("file-why-text")).toHaveTextContent("No room on this device. Free some space, then try again.");
+    // Still offered: it can be taken once there is room, or declined.
+    expect(screen.getByTestId("file-accept")).not.toBeDisabled();
+    expect(screen.getByTestId("file-decline")).not.toBeDisabled();
+  });
+
+  it("Accept refused for the files still coming says so, with the room left, beside the room line that says it does not fit", async () => {
+    // As the engine shows it: the room left beside a file still coming (13.4 MB of 38.9 MB free), below the file's size.
+    show({ state: "transferring", stage: "asking", direction: "in", transferred: 0, size: 27_262_976, room: 14_050_000 });
+    // "Left", as Accept says it: the device has 38.9 MB free, and "13.4 MB free" above "13.4 MB left of 38.9 MB free" read as two answers.
+    expect(screen.getByTestId("file-room")).toHaveTextContent("Not enough space: 13.4 MB left on this device");
+    fakeEngine.on("fileAction", () => { throw new Error("No room on this device for this file beside the files still coming (13.4 MB left of 38.9 MB free)"); });
+    fireEvent.click(screen.getByTestId("file-accept"));
+    fireEvent.click(await screen.findByTestId("file-why"));
+    expect(screen.getByTestId("file-why-text")).toHaveTextContent("No room beside the files still coming. 13.4 MB left of 38.9 MB free. Wait for them to arrive, or cancel one, then try again.");
+    expect(screen.getByTestId("file-accept")).not.toBeDisabled();
   });
 
   it("a moving transfer pauses and cancels; paused here it resumes; paused by the contact it does not", async () => {
@@ -156,6 +191,29 @@ describe("FileBubble: files/3", () => {
     fireEvent.click(screen.getByTestId("file-cancel"));
     await waitFor(() => expect(last(fakeEngine.callsTo("fileAction"))?.action).toBe("cancel"));
     view.unmount();
+  });
+
+  it("Pause pressed from the keyboard leaves the focus on Resume, and Resume on Pause: Enter again undoes it", async () => {
+    const moving = { state: "transferring", direction: "out", transferred: GB, size: 4.2 * GB } as const;
+    const { user } = show(moving, { id: "chat1-out-xyz" });
+    const pause = screen.getByTestId("file-pause");
+    pause.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(last(fakeEngine.callsTo("fileAction"))?.action).toBe("pause"));
+    act(() => {
+      fakeEngine.update({ transfers: { "chat1-out-xyz": { ...moving, stage: "paused", pausedBy: "me" } } });
+      // Chromium says the focus left the button as it takes it out, to nothing.
+      if (!pause.isConnected) fireEvent.focusOut(pause);
+    });
+    expect(document.activeElement).toBe(screen.getByTestId("file-resume"));
+    const resume = screen.getByTestId("file-resume");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(last(fakeEngine.callsTo("fileAction"))?.action).toBe("resume"));
+    act(() => {
+      fakeEngine.update({ transfers: { "chat1-out-xyz": moving } });
+      if (!resume.isConnected) fireEvent.focusOut(resume);
+    });
+    expect(document.activeElement).toBe(screen.getByTestId("file-pause"));
   });
 
   it("a file sent from here that arrived whole has no Cancel: too late, the contact keeps it; one arriving here still has", () => {
@@ -197,6 +255,27 @@ describe("FileBubble: files/3", () => {
     expect(screen.queryByTestId("file-resend")).toBeNull();
     fireEvent.click(screen.getByTestId("file-request"));
     await waitFor(() => expect(last(fakeEngine.callsTo("fileAction"))).toEqual({ linkId: "chat1", fileId: "chat1-in-abc", action: "request" }));
+  });
+
+  it("a file still coming from a contact I blocked says so, with no Ask again, Resume or Pause; unblocked, Ask again is back", async () => {
+    const held = { state: "transferring", stage: "paused", blocked: true, direction: "in", transferred: GB, size: 4.2 * GB } as const;
+    // Even said stuck (a view from before the block), it offers nothing that would only be swallowed.
+    const view = show({ ...held, stalled: true });
+    expect(screen.getByTestId("file-status")).toHaveTextContent("You blocked this contact. Unblock them to receive it · 23% of 4.2 GB");
+    for (const id of ["file-request", "file-resume", "file-pause", "file-accept"]) expect(screen.queryByTestId(id)).toBeNull();
+    // Cancel still ends it, and frees what it holds here.
+    fireEvent.click(screen.getByTestId("file-cancel"));
+    await waitFor(() => expect(last(fakeEngine.callsTo("fileAction"))?.action).toBe("cancel"));
+    // Unblocked: it stands as it did, stuck, and Ask again asks the contact for the rest.
+    act(() => fakeEngine.update({ transfers: { "chat1-in-abc": { state: "transferring", direction: "in", transferred: GB, size: 4.2 * GB, stalled: true } } }));
+    fireEvent.click(screen.getByTestId("file-request"));
+    await waitFor(() => expect(last(fakeEngine.callsTo("fileAction"))).toEqual({ linkId: "chat1", fileId: "chat1-in-abc", action: "request" }));
+    view.unmount();
+    // In Arabic too, the line in the page's language.
+    fakeEngine.update({ links: [linkView({ id: "chat1" })], transfers: { "chat1-in-abc": held } });
+    renderApp(<FileBubble file={file()} peerName="Ana" />, { language: "ar" });
+    expect(screen.getByTestId("file-status").textContent).toMatch(/^لقد حظرت جهة الاتصال هذه\. ألغِ الحظر لتستلمه · /);
+    expect(screen.queryByTestId("file-resume")).toBeNull();
   });
 
   it("a file that arrived damaged from everyone who had it offers Ask again; one that just did not arrive does not", async () => {

@@ -1,5 +1,6 @@
 import { STORES, store, wrap } from "../shared/idb";
 import type { SavedMessage, StoredMessage } from "../shared/types";
+import { idbStoragePort, type StoragePort } from "./db";
 
 /**
  * Saved messages: marks the person puts on messages of any chat or group to find them again in one list. Kept for this
@@ -32,7 +33,10 @@ const sameRow = (a: { linkId: string; id: string }, b: { linkId: string; id: str
 export class SavedMessages {
   private queue: Promise<unknown> = Promise.resolve();
 
-  constructor(private readonly changed: () => void) {}
+  constructor(
+    private readonly changed: () => void,
+    private readonly storage: Pick<StoragePort, "getMessagesById"> = idbStoragePort,
+  ) {}
 
   private serial<T>(work: () => Promise<T>): Promise<T> {
     const next = this.queue.then(work, work);
@@ -50,13 +54,8 @@ export class SavedMessages {
 
   /** The row `messageId` names in the chat: its id here or, in a 1:1 chat, the id both sides know it by. */
   private async row(linkId: string, messageId: string): Promise<StoredMessage | undefined> {
-    const messages = await store(STORES.messages, "readonly");
     const ids = linkId.startsWith("group:") ? [messageId] : [messageId, `peer_${messageId}`, `me_${messageId}`];
-    for (const id of ids) {
-      const row = await wrap<StoredMessage | undefined>(messages.get([linkId, id]));
-      if (row) return row;
-    }
-    return undefined;
+    return (await this.storage.getMessagesById(linkId, ids)).find((row): row is StoredMessage => row !== undefined);
   }
 
   /**
@@ -94,8 +93,20 @@ export class SavedMessages {
     return this.serial(async () => {
       const marks = await this.marks();
       if (!marks.length) return [];
-      const messages = await store(STORES.messages, "readonly");
-      const rows = await Promise.all(marks.map(m => wrap<StoredMessage | undefined>(messages.get([m.linkId, m.id]))));
+      const byLink = new Map<string, { ids: string[]; indices: number[] }>();
+      marks.forEach((m, at) => {
+        const entry = byLink.get(m.linkId) ?? { ids: [], indices: [] };
+        entry.ids.push(m.id);
+        entry.indices.push(at);
+        byLink.set(m.linkId, entry);
+      });
+      const rows = new Array<StoredMessage | undefined>(marks.length).fill(undefined);
+      await Promise.all(
+        [...byLink.entries()].map(async ([linkId, { ids, indices }]) => {
+          const found = await this.storage.getMessagesById(linkId, ids);
+          indices.forEach((slot, i) => { rows[slot] = found[i]; });
+        }),
+      );
       const kept = marks.filter((_, i) => rows[i]);
       if (kept.length !== marks.length) await this.write(kept);
       return marks.flatMap((m, i) => rows[i] ? [{ savedAt: m.savedAt, message: rows[i]! }] : []).reverse();

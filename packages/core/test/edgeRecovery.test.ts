@@ -154,7 +154,7 @@ async function untilLive(a: GhostLink, b: GhostLink, limit: number): Promise<num
 }
 const report = (row: Record<string, unknown>) => { if (process.env.EDGE_RECOVERY_OUT) appendFileSync(process.env.EDGE_RECOVERY_OUT, JSON.stringify(row) + "\n"); };
 
-beforeEach(() => { vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] }); });
+beforeEach(() => { vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"] }); });
 afterEach(async () => {
   await Promise.all(links.splice(0).map(link => link.stop(false)));
   byFingerprint.clear();

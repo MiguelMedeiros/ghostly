@@ -1,3 +1,4 @@
+import { buildBreezKey } from "@ghostly/browser/engine/paymentAdapters/breezKey";
 import { useState } from "react";
 import { isRecoveryPhrase, newRecoveryPhrase } from "@ghostly/browser/engine/paymentAdapters/providers/recoveryPhrase";
 import { Button, Notice, Segmented, input } from "../ui";
@@ -17,7 +18,8 @@ export function BreezForm({ descriptor, mode, busy, saving = false, onSubmit }: 
   const [written, setWritten] = useState(false);
   const [restored, setRestored] = useState("");
   const [apiKey, setApiKey] = useState("");
-  const needsKey = mode === "mainnet";
+  const bundled = mode === "mainnet" && !!buildBreezKey();
+  const needsKey = mode === "mainnet" && !bundled;
   const phrase = kind === "new" ? fresh : restored;
   const invalid = kind === "restore" && restored.trim() !== "" && !isRecoveryPhrase(restored);
   const ready = (kind === "new" ? written : restored.trim() !== "") && (!needsKey || apiKey.trim() !== "");
@@ -43,11 +45,11 @@ export function BreezForm({ descriptor, mode, busy, saving = false, onSubmit }: 
           {invalid && <span className="block text-[11px] text-danger" data-testid="breez-phrase-invalid">{t("wallet.source.breez.invalid")}</span>}
         </label>
       )}
-      <label className="block space-y-1">
+      {!bundled && <label className="block space-y-1">
         <span className="text-xs text-text-secondary">{t("wallet.source.breez.apiKey")}{!needsKey && <span className="text-text-muted"> {t("wallet.source.breez.optionalTestnet")}</span>}</span>
         <input aria-label={t("wallet.source.breez.apiKey")} className={`${input} font-mono text-xs`} type="password" autoComplete="new-password" spellCheck={false} value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
         <span className="block text-[11px] text-text-muted">{needsKey ? t("wallet.source.breez.mainnetNeedsKey") : t("wallet.source.breez.regtestNoKey")}</span>
-      </label>
+      </label>}
       <Button type="submit" variant="primary" className="w-full" disabled={busy || !ready || invalid} loading={saving} data-testid="provider-save">{saving ?t("wallet.source.connecting") : t("wallet.source.use", { name: descriptor.label })}</Button>
       <Notice>{t("wallet.source.breez.sealed")}</Notice>
     </form>

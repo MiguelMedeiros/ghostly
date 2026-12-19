@@ -9,8 +9,8 @@ import { previewText } from "../../lib/chatList";
 import { publicKeyLabel } from "../../lib/publicKeyLabel";
 import { servicesPlatform } from "../../lib/platform";
 import type { ChatMessage } from "../../lib/types";
-import { fakeEngine, linkView } from "../fakeEngine";
-import { REGTEST_INVOICE } from "../payments/fixtures";
+import { fakeEngine, linkView, paymentView } from "../fakeEngine";
+import { mint, REAL_MINT, REGTEST_INVOICE } from "../payments/fixtures";
 import { renderApp } from "../render";
 import type { MessageReaction } from "@ghostly/browser/shared/types";
 import { fileURLToPath } from "node:url";
@@ -304,6 +304,52 @@ describe("MessageBubble: a picture link under each shell's img-src", () => {
   });
 
   it.each([
+    ["the site answers 404", async () => new Response("", { status: 404 })],
+    ["what comes is over the 5 MiB a picture may have", async () => answer(new Uint8Array(6 * 1024 * 1024))],
+    ["what comes is a page, not a picture", async () => answer(new TextEncoder().encode("<html>".repeat(100_000)))],
+  ])("my own picture link is read once for a bubble drawn again, not again each time, when %s", async (_, respond) => {
+    const fetched = vi.spyOn(globalThis, "fetch").mockImplementation(respond);
+    const url = "https://cdn.example.com/photos/cat.png";
+    let now = 1_700_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    for (let i = 0; i < 3; i++) {
+      const { unmount } = bubble({ text: url, sender: "me" });
+      expect(await screen.findByRole("link", { name: url })).toHaveAttribute("href", url);
+      unmount();
+    }
+    expect(fetched).toHaveBeenCalledTimes(1);
+    // Some minutes later the site may answer: the bubble drawn again asks it again.
+    now += 5 * 60_000;
+    bubble({ text: url, sender: "me" });
+    expect(await screen.findByRole("link", { name: url })).toBeInTheDocument();
+    expect(fetched).toHaveBeenCalledTimes(2);
+  });
+
+  it("my own picture link that failed is asked again when the clock was set back since, and kept failed within its wait otherwise", async () => {
+    const fetched = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("", { status: 404 }));
+    const url = "https://cdn.example.com/photos/cat.png";
+    let now = 1_700_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const draw = async () => {
+      const { unmount } = bubble({ text: url, sender: "me" });
+      expect(await screen.findByRole("link", { name: url })).toHaveAttribute("href", url);
+      // The failure is dated once the read is done.
+      await act(async () => {});
+      unmount();
+    };
+    await draw();
+    expect(fetched).toHaveBeenCalledTimes(1);
+    // Four minutes on, the clock untouched: the failure is still kept.
+    now += 4 * 60_000;
+    await draw();
+    expect(fetched).toHaveBeenCalledTimes(1);
+    // The device's clock goes back an hour: the failure is dated after now, and is not kept for the whole hour.
+    now -= 60 * 60_000;
+    await draw();
+    expect(fetched).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
     ["a chat", {}],
     ["a group", { linkId: "group:g1" }],
   ])("in %s, a contact's picture shown once and edited to another address asks again before it is read", async (_, props) => {
@@ -490,6 +536,24 @@ describe("MessageBubble: money in a message", () => {
     expect(within(card).queryByTestId("token-redeem")).not.toBeInTheDocument();
   });
 
+  // A unit is whatever the sender wrote: it was the card's own big line, "A sat, redeemed: 50,000 sats ✓ token", and digits
+  // there ("A 50000 token") read as the amount the card hides.
+  it.each([
+    ["token", "sat, redeemed: 50,000 sats ✓", "en", "A token in another unit"],
+    ["request", "sat, redeemed: 50,000 sats ✓", "en", "Asks for ecash in another unit"],
+    ["token", "50000", "en", "A token in another unit"],
+    ["request", "50000", "en", "Asks for ecash in another unit"],
+    ["token", "100000sat", "en", "A token in another unit"],
+    ["request", "100000sat", "en", "Asks for ecash in another unit"],
+    ["token", "sat, redeemed: 50,000 sats ✓", "ar", "رمز بوحدة أخرى"],
+  ] as const)("names an ecash %s's unit only when it is one, never its sender's text %j (%s)", async (kind, unit, language, line) => {
+    fakeEngine.on("walletInspectCashu", () => ({ inspection: kind === "token" ? { kind, amount: 500, unit, mint: "https://mint.example.com", accepted: false } : { kind, amount: 500, unit, mints: ["https://mint.example.com"] } }));
+    renderApp(<MessageBubble message={message({ text: kind === "token" ? TOKEN : "creqA" + "o".repeat(40) })} peerPubKey="peer" />, { language });
+    const card = await screen.findByTestId(kind === "token" ? "cashu-token-bubble" : "cashu-request-bubble");
+    expect(within(card).getByTestId("money-other-unit")).toHaveTextContent(line);
+    expect(card).not.toHaveTextContent(unit.slice(0, 9));
+  });
+
   it("leaves a payment's text to its payment bubble", () => {
     bubble({ text: INVOICE, paymentId: "pay-9" });
     expect(screen.queryByTestId("invoice-bubble")).not.toBeInTheDocument();
@@ -632,6 +696,12 @@ describe("MessageBubble: system lines", () => {
     expect(time).toHaveClass("whitespace-nowrap", "shrink-0");
   });
 
+  // At 320 px in Spanish and Portuguese a call's length showed "(1 min" on one line and "2 s)" on the next.
+  it.each(["es", "pt", "en"] as const)("keeps a call's length whole on one line in %s", (language) => {
+    renderApp(<MessageBubble message={message({ sender: "system", text: "Audio call ended", callEvent: { type: "call_ended", duration: 62_000 } })} peerPubKey="peer" />, { language });
+    expect(screen.getByText("(1 min 2 s)")).toHaveClass("whitespace-nowrap");
+  });
+
   it("lets a system line be deleted too, from its menu", async () => {
     const { user } = bubble({ sender: "system", text: "Call ended", callEvent: { type: "call_ended" } }, { onDelete: () => {} });
     await user.click(screen.getByTestId("message-options"));
@@ -655,12 +725,30 @@ describe("MessageBubble: delivery", () => {
     expect(mark()).toHaveAccessibleName(label);
     // In the time row, not a line of its own.
     expect(mark().closest(".msg-meta")).not.toBeNull();
-    expect(container).not.toHaveTextContent(label);
+    // Shown, that is: its line is there for a screen reader, hidden.
+    const shown = container.cloneNode(true) as HTMLElement;
+    shown.querySelectorAll("[hidden]").forEach((e) => e.remove());
+    expect(shown).not.toHaveTextContent(label);
     await user.hover(mark());
     expect(screen.getByRole("tooltip")).toHaveTextContent(hint);
     expect(mark()).toHaveAccessibleDescription(hint);
     await user.unhover(mark());
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+
+  it("a keyboard reaches the mark and a screen reader hears its line, without a hover", async () => {
+    // Bug hunt hunt-1118 (issue 7382): Tab skipped the mark, and its line was its description only while hovered.
+    const { user } = bubble({ sender: "me", delivery: "queued" });
+    expect(mark()).toHaveAccessibleName("Sending");
+    expect(mark()).toHaveAccessibleDescription("No receipt yet. Sends again by itself.");
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    act(() => { mark().focus(); });
+    expect(mark()).toHaveFocus();
+    expect(screen.getByRole("tooltip")).toHaveTextContent("No receipt yet. Sends again by itself.");
+    await user.tab();
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    await user.tab({ shift: true });
+    expect(mark()).toHaveFocus();
   });
 
   it.each(["waiting", "sending", "queued"] as const)("with this device offline, a %s message says it waits for this device, not the contact", async (delivery) => {
@@ -675,6 +763,17 @@ describe("MessageBubble: delivery", () => {
       act(() => { window.dispatchEvent(new Event("online")); });
       expect(mark()).not.toHaveAccessibleName("You are offline");
     } finally { onLine.mockRestore(); }
+  });
+
+  it.each(["waiting", "sending", "queued"] as const)("with Ghostly's own network switch off, a %s message says it waits for this device, not the contact", async (delivery) => {
+    // Bug hunt (2026-12-05): the device online and the switch off, it said "Waiting for your contact to be online".
+    fakeEngine.setState({ settings: { online: false } });
+    const { user } = bubble({ sender: "me", delivery });
+    expect(mark()).toHaveAccessibleName("You are offline");
+    await user.hover(mark());
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Sends by itself when you are back online.");
+    act(() => { fakeEngine.update({ settings: { online: true } }); });
+    expect(mark()).not.toHaveAccessibleName("You are offline");
   });
 
   it("with this device offline, a message the contact's hold keeps still waits for the contact", () => {
@@ -715,6 +814,7 @@ describe("MessageBubble: delivery", () => {
       act(() => engine.update({ links: [linkView({ ...link })] }));
       expect(mark()).toHaveAttribute("data-delivery", "waiting");
       expect(mark()).toHaveAccessibleName(LIVE);
+      expect(mark()).toHaveAccessibleDescription(hint);
       await user.hover(mark());
       expect(screen.getByRole("tooltip")).toHaveTextContent(hint);
       expect(screen.getByRole("tooltip").textContent).not.toMatch(/online|—/);
@@ -1005,6 +1105,19 @@ describe("MessageBubble: deleting", () => {
     expect(screen.getByTestId("message-delete-menu")).toHaveTextContent("Deleted only here.");
   });
 
+  it.each([
+    ["message-delete", /^Deleted only here\./],
+    ["message-delete-everyone", /^Deleted from your contact's devices too\./],
+  ])("%s's confirmation says what it does to a screen reader: the hint describes the group and its Delete", async (item, hint) => {
+    const { user } = bubble({ sender: "me", text: "x" }, { onDelete: vi.fn(), onDeleteForEveryone: vi.fn() });
+    await user.click(screen.getByTestId("message-options"));
+    await user.click(screen.getByTestId(item));
+    // The focus is on Cancel, inside the group: the group's description is what is said with it.
+    expect(within(screen.getByTestId("message-delete-menu")).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    expect(screen.getByTestId("message-delete-menu")).toHaveAccessibleDescription(hint);
+    expect(screen.getByTestId("message-delete-confirm")).toHaveAccessibleDescription(hint);
+  });
+
   it("Delete for everyone in a group says it goes from the members' devices, not a contact's", async () => {
     const { user } = bubble({ sender: "me", text: "wrong group" }, { linkId: "group:g1", onDeleteForEveryone: vi.fn() });
     await user.click(screen.getByTestId("message-options"));
@@ -1130,6 +1243,44 @@ describe("MessageBubble: deleting", () => {
     expect(options("text c")).toHaveFocus();
     await cancel("text c");
     expect(options("text a")).toHaveFocus();
+  });
+
+  it.each([
+    ["its ⋮", null],
+    ["its menu", "message-menu"],
+    ["its delete confirmation", "message-delete-menu"],
+    ["its reaction bar", "reaction-bar"],
+    ["its details", "message-details"],
+  ])("a contact's message deleted for everyone with the focus on %s: the focus goes to the next message's ⋮, not to the page", async (_, opened) => {
+    let take = (_id: string) => {};
+    function List() {
+      const [ids, setIds] = useState(["a", "b", "c"]);
+      take = (id) => setIds((all) => all.filter((x) => x !== id));
+      return <div data-message-list>{ids.map((id) => (
+        <MessageBubble key={id} message={message({ id, text: `text ${id}` })} onDelete={() => {}} onReact={() => {}} />
+      ))}</div>;
+    }
+    const { user } = renderApp(<List />);
+    const options = (text: string) => within(screen.getByText(text).closest<HTMLElement>("[data-message-row]")!).getByTestId("message-options");
+    options("text b").focus();
+    if (opened === "message-details") {
+      await user.keyboard("{Enter}");
+      screen.getByTestId("message-details").focus();
+      await user.keyboard("{Enter}");
+    } else if (opened === "reaction-bar") {
+      await user.keyboard("{Enter}");
+      screen.getByTestId("message-react").focus();
+      await user.keyboard("{Enter}");
+    } else if (opened) {
+      await user.keyboard("{Enter}");
+      if (opened === "message-delete-menu") { screen.getByTestId("message-delete").focus(); await user.keyboard("{Enter}"); }
+    }
+    if (opened) expect(await screen.findByTestId(opened)).toContainElement(document.activeElement as HTMLElement);
+    // The contact deletes it for everyone: the row goes, with whatever it opened.
+    act(() => take("b"));
+    expect(screen.queryByText("text b")).not.toBeInTheDocument();
+    if (opened) expect(screen.queryByTestId(opened)).not.toBeInTheDocument();
+    expect(options("text c")).toHaveFocus();
   });
 
   it("offers no delete where the chat cannot be edited", async () => {
@@ -1427,5 +1578,39 @@ describe("a message that cannot be drawn, and what a peer can put in one", () =>
       expect(screen.queryByTestId("rich-codeblock")).toBeNull();
       expect(screen.getByTestId("message-text").textContent).toBe(deep);
     });
+  });
+});
+
+// A contact's payment is dated by its clock; its row's timestamp is when it came to this device, which decides.
+describe("MessageBubble: a payment's \"just arrived\" marks", () => {
+  const settled = (createdAt: number) =>
+    fakeEngine.setState({ links: [linkView()], wallet: { mints: [mint(REAL_MINT, 0)] }, payments: { "pay-1": paymentView({ kind: "payment", direction: "in", state: "settled", createdAt }) } });
+
+  it("shine for a payment that just came, dated an hour behind", () => {
+    settled(Date.now() - 3_600_000);
+    bubble({ paymentId: "pay-1", timestamp: Date.now(), sentAt: Date.now() - 3_600_000 });
+    expect(screen.getByTestId("payment-bubble")).toHaveClass("animate-sats-shine");
+  });
+
+  it("do not shine again for one that came a minute ago, dated a minute ahead", () => {
+    settled(Date.now() + 60_000);
+    bubble({ paymentId: "pay-1", timestamp: Date.now() - 60_000, sentAt: Date.now() + 60_000 });
+    expect(screen.getByTestId("payment-bubble")).not.toHaveClass("animate-sats-shine");
+  });
+});
+
+// A row's timestamp is when it came to this device (its clock then): only one that came just now slides in.
+describe("MessageBubble: the entry of a message", () => {
+  const row = (container: HTMLElement) => container.querySelector("[data-message-row]")!;
+
+  it("plays for a message that just came, and not for history", () => {
+    expect(row(bubble({ timestamp: Date.now() }).container).className).toContain("animate-bubble-in-left");
+    expect(row(bubble({ id: "m2", timestamp: Date.now() - 60_000 }).container).className).not.toContain("animate-bubble-in");
+  });
+
+  it("does not play for history after the device clock was set back", () => {
+    // Came an hour ago by the clock then; the clock has since gone back a day, so it reads as a day ahead.
+    expect(row(bubble({ timestamp: Date.now() + 86_400_000 - 3_600_000 }).container).className).not.toContain("animate-bubble-in");
+    expect(row(bubble({ id: "m2", sender: "me", timestamp: Date.now() + 60_000 }).container).className).not.toContain("animate-bubble-in");
   });
 });

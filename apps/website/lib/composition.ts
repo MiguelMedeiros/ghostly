@@ -69,7 +69,7 @@ export const BLOCKS: Block[] = [
 
   // Transports
   b("webrtc", "transport", "WebRTC", ["100-transports", "101-webrtc"], "A data channel in the browser, the extension and the desktop app, except on Linux, whose webview has no WebRTC."),
-  b("iroh", "transport", "Iroh", ["100-transports", "102-iroh"], "QUIC bound to Ghostly authentication: direct between desktop apps, and relay only in the web app, extension and CLI, through n0's public relays unless you set others. A web chat reaches a desktop app this way."),
+  b("iroh", "transport", "Iroh", ["100-transports", "102-iroh"], "QUIC bound to Ghostly authentication: direct between desktop apps, and relay only in the web app, extension and CLI, through n0's public relays and Ghostly's own unless you set others. A web chat reaches a desktop app this way."),
   b("hyperdht", "transport", "HyperDHT", ["100-transports", "103-hyperdht"], "An authenticated Noise stream found through HyperDHT, between desktop apps and the CLI. The web app and extension reach it only through a relay you set: none runs by default."),
   b("dhttext", "transport", "DHT text", ["403-dht-text"], "The floor of every chat: very short text in DHT records when no live link is up. Bounded, not a mailbox."),
   b("tor", "transport", "Tor", [], "Reaching peers over Tor. Being considered, not planned.", ["adapter-roadmap"], "candidate-tor"),
@@ -83,7 +83,7 @@ export const BLOCKS: Block[] = [
   b("compat", "talk", "Compatibility chats", ["402-legacy-chat", "502-legacy-files"], "Chats with Ghostly 0.4 contacts and the older Rust CLI keep their older wire: DHT text and, on a live link, files and calls. Never created for a new chat."),
   b("onechat", "talk", "DHT fallback and upgrade", ["400-chat", "403-dht-text", "100-transports"], "A first pairing with no direct path starts on the DHT, and every chat moves to a live link by itself when one connects."),
   b("callsall", "talk", "Calls in every chat", ["600-media", "401-paired-chat"], "Voice, video and screen sharing in the chat session while it is live, not only with Ghostly 0.4 contacts."),
-  b("hold", "talk", "Held messages", ["404-store-and-forward"], "Text, a file up to 8 MiB or a Cashu/Lightning request, held for an away contact in your own S3 bucket and found through a DHT pointer. Opt-in per chat; up to seven days after you were last online."),
+  b("hold", "talk", "Held messages", ["404-store-and-forward"], "Text up to 16 KiB, a file up to 8 MiB or a Cashu/Lightning request, held for an away contact in your own S3 bucket and found through a DHT pointer. Opt-in per chat; for up to seven days after it was sent."),
   b("files", "talk", "Files", ["500-files", "501-paired-files"], "Verified transfers of any size while both peers are online, picked up where they stopped; above 25 MB the receiver accepts first. A voice message is a file too."),
   b("media", "talk", "Voice & video", ["600-media", "601-webrtc-media"], "One-to-one calls and screen sharing over WebRTC media, in every chat while it is live. Linux desktops, whose webview has no WebRTC, call with their own media, without screen sharing yet."),
   b("rich", "talk", "Rich messages", [], "Rich text, @mentions in groups, link previews made by the sender, cards for invites, keys and payment codes, and a question before a secret like a seed is sent.", undefined, "candidate-text-presence-and-typing"),
@@ -91,13 +91,13 @@ export const BLOCKS: Block[] = [
   // Payments
   b("cashu", "pay", "Cashu", ["200-payments", "201-cashu"], "Ecash tokens in the chat; a mint you choose holds the funds."),
   b("lightning", "pay", "Lightning", ["203-lightning"], "Invoices in the chat, paid and received through your Cashu mint or your own Lightning source. Several Lightning cards per network, one of them the default for receiving."),
-  b("lnproviders", "pay", "Lightning sources", ["203-lightning"], "Your own node or wallet as the Lightning source: NWC, LND, Core Lightning, a browser wallet (WebLN, web app only), Breez (Mainnet with your own API key) or a Fedimint federation."),
+  b("lnproviders", "pay", "Lightning sources", ["203-lightning"], "Your own node or wallet as the Lightning source: NWC, LND, Core Lightning, a browser wallet (WebLN, web app only), Breez (included in official builds) or a Fedimint federation."),
   b("lnurl", "pay", "Lightning addresses", ["205-lnurl"], "Pay name@domain or an LNURL through your Lightning source, from the wallet or from a chat. Paying only: receiving on an address needs a server."),
   b("external", "pay", "Pay from any wallet", ["200-payments"], "A request paid by a wallet that is not Ghostly: QR, text or a lightning:/bitcoin: link. The payee's own source confirms it, never the payer's word."),
   b("onchain", "pay", `On-chain${D}BDK${D}Bitcoin Core`, [], "Plain bitcoin in a chat, through a BDK wallet (test networks) or your own Bitcoin Core node (desktop).", ["adapter-roadmap"], "candidate-bitcoin-on-chain"),
   b("arkade", "pay", `Ark${D}Arkade`, ["202-arkade"], "Exact Ark payments through a pinned operator: Arkade on Mainnet, mutinynet on Testnet. Experimental: payments were tested on regtest only, and there is no unilateral exit yet."),
   b("bark", "pay", `Ark${D}Bark`, ["204-bark"], "A second Ark provider (Second's Bark): on Mainnet through Second's server, signet on Testnet, with no unilateral exit yet. Its own method and capability, not interchangeable with Arkade."),
-  b("spark", "pay", "Spark", ["206-spark"], "Spark to Spark, wallet to wallet, on the same seed as the Breez Lightning source. Mainnet with your own Breez API key; Testnet on regtest."),
+  b("spark", "pay", "Spark", ["206-spark"], "Spark to Spark, wallet to wallet, on the same seed as the Breez Lightning source. Official builds include Breez access on Mainnet. You can also use a personal Breez API key. Testnet runs on regtest."),
   b("fedimint", "pay", "Fedimint", ["207-fedimint"], "Ecash from a federation you join by invite code, in a chat and as a Lightning source through its gateway, on Mainnet and Testnet."),
   b("usdt", "pay", `USDT${D}WDK`, [], "USDT on Ethereum through Tether WDK, signed locally. Experimental; no WISP number.", ["usdt-integration"], "candidate-usdt-through-tether-wdk"),
   b("testnet", "pay", "Wallets per network", ["200-payments"], "A wallet per network, Mainnet and Testnet side by side; test coins come from Get test coins. Real money is always confirmed first, and a wallet with money still on its way is not removed by accident."),
@@ -124,7 +124,7 @@ export const BLOCKS: Block[] = [
   b("storage", "keep", `Storage: file${D}S3`, ["1000-storage", "1001-local-storage", "1002-s3-storage"], "Where sealed bundles wait: a file you keep or an S3-compatible bucket, which also holds messages for an away contact."),
 
   // Groups
-  b("groups", "groups", "Groups", ["900-group-sessions", "902-group-mesh", "903-group-community", "503-group-files"], "Two kinds: a private group of up to 32, and a community of up to 256 whose link anyone can open, let in by any member through hubs the members elect. Text, a picture, payments between members, and files and voice messages fetched from a member who has them; no calls. Keys change whenever someone leaves, so whoever is out reads nothing after. Web, extension, desktop and CLI."),
+  b("groups", "groups", "Groups", ["900-group-sessions", "902-group-mesh", "903-group-community", "503-group-files", "602-group-calls", "603-p2p-group-calls"], "Two kinds: a private group of up to 32, and a community of up to 256 whose link anyone can open, let in by any member through hubs the members elect. Text, a picture, payments between members, and files and voice messages fetched from a member who has them. Group calls of up to 8 with everyone's devices linked directly, or in a community through the node its admin names, not from the Linux desktop app or the CLI yet. Keys change whenever someone leaves, so whoever is out reads nothing after. Web, extension, desktop and CLI."),
   b("gossipsub", "groups", "GossipSub", ["901-gossipsub"], "A candidate distribution layer for larger groups, off the DHT."),
   b("mls", "groups", "MLS", [], "Group encryption by the MLS standard, for groups larger than the mesh or members who renew their own keys. Being considered, not planned.", ["adapter-roadmap"], "candidate-mls-group-encryption"),
 

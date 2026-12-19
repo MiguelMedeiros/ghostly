@@ -10,7 +10,7 @@ import { callApi, type ApiContext } from "../src/api";
 import { NodeFileBytes } from "../src/runtime/fileBytes";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
 import { hasPlace, taggedM4a, taggedMp3 } from "../../core/test/support/audioFixtures";
-import { chatViewOf } from "./support/chatView";
+import { chatViewOf, groupViewOf } from "./support/chatView";
 // covers: headless.files, files.audio.metadata
 
 /** `file send` of an audio file or a voice note: it leaves without its tags, as the apps send it; one that cannot be stripped is refused. */
@@ -30,12 +30,13 @@ beforeAll(async () => {
 describe("file send of audio", () => {
   const sent: MessageFile[] = [];
   const node = {
-    chatView: chatViewOf,
+    chatView: chatViewOf, groupView: groupViewOf,
     getState: () => ({ links: [link], groups: [group], settings: {}, transport: {}, transfers: {} }) as unknown as EngineState,
     getMessages: vi.fn(async () => []),
     getMessage: vi.fn(async () => undefined),
     sendFile: vi.fn(async ({ file }: { file: MessageFile }) => { sent.push(file); }),
     groupFileCheck: vi.fn(async () => ({ error: null })),
+    groupTaken: vi.fn(() => 1),
     sendGroupFile: vi.fn(async ({ file }: { file: MessageFile }) => { sent.push(file); return { error: null, messageId: "m" }; }),
     setGroupTyping: vi.fn(async () => {}),
   };

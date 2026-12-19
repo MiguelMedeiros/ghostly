@@ -9,7 +9,7 @@ import { p256 } from "@noble/curves/nist.js";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { base58 } from "@scure/base";
 import {
-  createIdentity, didDhtDocument, didGhostlyServiceEntry, IdentityCheckUnavailable, didWebFile, encodeDidDhtPacket, identityStatement, newIdentityBinding, sign, signDidDhtPacket,
+  createIdentity, didDhtDocument, didGhostlyServiceEntry, IdentityCheckUnavailable, didWebFile, encodeDidDhtDeactivated, encodeDidDhtPacket, identityStatement, newIdentityBinding, sign, signDidDhtPacket,
   toBase64Url, utf8Encode, type DidDhtDocument, type IdentityStatement,
 } from "@ghostly/core";
 import type { IdentityFetch, IdentityFetchOptions, IdentityProofProvider, VerifyContext } from "../src/proofs/contract";
@@ -20,13 +20,19 @@ import { IDENTITY_PROVIDERS } from "../src/proofs/registry";
 import { verifyIdentity } from "../src/proofs/verify";
 import { describeIdentityProof } from "./helpers/identityProofContract";
 import { answerDoh, queryFromUrl, type Zone } from "./helpers/dohZone";
+import { setUiNetworkSource } from "../src/proofs/uiFetch";
 // covers: proofs.did, proofs.contract
+
+// The add dialog's lookups run only while Ghostly's network is on, which the UI says.
+setUiNetworkSource(() => true);
 
 const b64u = (b: Uint8Array) => toBase64Url(b);
 const hex = (b: Uint8Array) => Array.from(b, x => x.toString(16).padStart(2, "0")).join("");
 const json64 = (v: unknown) => b64u(utf8Encode(JSON.stringify(v)));
 const signer = did.signers.find(s => s.id === "sign")!;
 if (signer.kind !== "external-tool") throw new Error("the sign signer pastes back");
+const serviceSigner = did.signers.find(s => s.id === "service")!;
+if (serviceSigner.kind !== "publish") throw new Error("the service signer publishes");
 
 /** A key on a curve, as its did:key, its JWK, and the signatures people paste. */
 function keyOn(curve: "Ed25519" | "secp256k1" | "P-256") {
@@ -191,9 +197,23 @@ describe("the DID provider", () => {
   it("names unsupported methods, and writes DIDs short", () => {
     expect(() => did.subject.normalize("did:plc:ewvi7nxzyoun6zhxrhs64oiz")).toThrow(/did:plc is not supported yet/);
     const k = keyOn("Ed25519");
-    expect(did.subject.short!(k.didKey)).toMatch(/^did:key:z6Mk.{4}…/);
-    expect(did.subject.short!(`${WEB}:users:a-rather-long-name`)).toBe(`did:web:${HOST}:…`);
+    expect(did.subject.short!(k.didKey)).toMatch(/^did:key:z6Mk.{8}…/);
+    expect(did.subject.short!(`${WEB}:users:a-rather-long-name`)).toBe(`${WEB}:users:a-rather-long-name`);
     expect(did.subject.short!(WEB)).toBe(WEB);
+  });
+
+  it("writes two DIDs short alike only when they are the same: from the key, and a did:web's whole path", () => {
+    for (const curve of ["Ed25519", "secp256k1", "P-256"] as const) {
+      const a = keyOn(curve), b = keyOn(curve);
+      // Every did:jwk starts `eyJjcnYi` ({"crv") and ends in the JSON's closing: the key's own `x` tells them apart.
+      expect(did.subject.short!(a.didJwk)).toBe(`did:jwk x:${a.jwk.x.slice(0, 8)}…${a.jwk.x.slice(-4)}`);
+      expect(did.subject.short!(a.didJwk)).not.toBe(did.subject.short!(b.didJwk));
+      expect(did.subject.short!(a.didKey)).not.toBe(did.subject.short!(b.didKey));
+    }
+    const tenant = (name: string) => did.subject.short!(`did:web:identity.example.org:users:${name}`);
+    expect(tenant("mallory")).not.toBe(tenant("ana"));
+    expect(tenant("ana")).toBe("did:web:identity.example.org:users:ana");
+    expect(did.subject.short!("did:web:github.com.login.zzastasia-smith-photography.com:ana")).toBe("did:web:…zzastasia-smith-photography.com:ana");
   });
 
   it("previews did:key offline: its method and key, and only signing applies", async () => {
@@ -373,6 +393,83 @@ describe("resolving a did:web", () => {
     await resolveDid(WEB, opts(net.fetch));
     expect(net.asked.filter(a => a.url.endsWith("/did.json"))).toHaveLength(1);
   });
+
+  it("a lookup called off by the check that started it leaves a check that joined it its own answer", async () => {
+    const net = webNetwork();
+    net.files.set("/.well-known/did.json", JSON.stringify(document(WEB, [{ fragment: "k", jwk: k.jwk }])));
+    // A slow server: did.json comes when the test says, or the fetch ends with its caller's abort.
+    let answer!: () => void;
+    const answered = new Promise<void>(resolve => { answer = resolve; });
+    let waiting = 0;
+    const slow: IdentityFetch = async (url, o) => {
+      if (url.endsWith("/did.json")) await new Promise<void>((resolve, reject) => {
+        waiting += 1;
+        void answered.then(resolve);
+        o?.signal?.addEventListener("abort", () => reject(o.signal!.reason), { once: true });
+      });
+      return net.fetch(url, o);
+    };
+    const first = new AbortController();
+    const firstCheck = resolveDid(WEB, { fetch: slow, signal: first.signal }).catch((e: unknown) => e);
+    const joined = resolveDid(WEB, opts(slow));
+    await vi.waitFor(() => expect(waiting).toBe(1));
+    // The first card scrolled away, or its check ran out of time: the other still waits for the server.
+    first.abort();
+    await firstCheck;
+    answer();
+    await expect(joined).resolves.toMatchObject({ method: "web", host: HOST });
+  });
+});
+
+describe("a Check right after editing the DID document", () => {
+  const didJsonReads = (net: ReturnType<typeof webNetwork>) => net.asked.filter(a => a.url.endsWith("/did.json")).length;
+  /** The add dialog's checks run on the UI's fetch (the global one): here, the same server. */
+  const dialogFetch = (net: ReturnType<typeof webNetwork>) => vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+    const r = await net.fetch(String(input));
+    return new Response(r.bytes.length ? r.bytes : null, { status: r.status, headers: { "content-type": r.contentType } });
+  });
+
+  it("service: refused before the entry is in did.json, accepted at once after it is added", async () => {
+    const net = webNetwork(), k = keyOn("Ed25519");
+    const services: object[] = [];
+    const write = () => net.files.set("/.well-known/did.json", JSON.stringify(document(WEB, [{ fragment: "k", jwk: k.jwk }], { service: services })));
+    write();
+    const s = statementFor(WEB);
+    // The person's own Check, as the engine's `identities.complete` runs it (`own`).
+    const check = async () => verifyIdentity([did], s, await serviceSigner.evidence(s), { ...ctxOf(net.fetch), own: true });
+    await expect(check()).rejects.toThrow(/no Ghostly service for this proof/);
+    services.push(didGhostlyServiceEntry(WEB, s.binding.key, s.id));
+    write();
+    await expect(check()).resolves.toMatchObject({ subject: WEB, source: `did:web · service in the did.json of ${HOST}` });
+    expect(didJsonReads(net)).toBe(2);
+  });
+
+  it("sign: a key added to did.json after the preview read it signs at once", async () => {
+    const net = webNetwork(), first = keyOn("Ed25519"), added = keyOn("P-256");
+    const write = (keys: { fragment: string; jwk: object }[]) => net.files.set("/.well-known/did.json", JSON.stringify(document(WEB, keys)));
+    write([{ fragment: "key-1", jwk: first.jwk }]);
+    dialogFetch(net);
+    const s = statementFor(WEB);
+    await did.subject.preview!(WEB, { signal: new AbortController().signal });
+    await expect(signer.parse(added.jws(s.text), s)).rejects.toThrow();
+    write([{ fragment: "key-1", jwk: first.jwk }, { fragment: "key-2", jwk: added.jwk }]);
+    const evidence = await signer.parse(added.jws(s.text), s);
+    expect(evidence).toMatchObject({ method: "jws", vm: `${WEB}#key-2` });
+    await expect(verifyIdentity([did], s, evidence, ctxOf(net.fetch))).resolves.toMatchObject({ subject: WEB });
+    // The preview, the two Checks; the check after the second Check uses what it read.
+    expect(didJsonReads(net)).toBe(3);
+  });
+
+  it("a contact's checks of one did:web within 30 s still share one read of did.json, a refused one too", async () => {
+    const net = webNetwork(), k = keyOn("Ed25519");
+    const listed = statementFor(WEB), removed = statementFor(WEB);
+    net.files.set("/.well-known/did.json", JSON.stringify(document(WEB, [{ fragment: "k", jwk: k.jwk }], { service: [didGhostlyServiceEntry(WEB, listed.binding.key, listed.id)] })));
+    const contactCheck = (s: IdentityStatement) => verifyIdentity([did], s, { method: "service" }, ctxOf(net.fetch));
+    await expect(contactCheck(listed)).resolves.toMatchObject({ subject: WEB });
+    await expect(contactCheck(removed)).rejects.toThrow(/no Ghostly service for this proof/);
+    await expect(contactCheck(listed)).resolves.toMatchObject({ subject: WEB });
+    expect(didJsonReads(net)).toBe(1);
+  });
 });
 
 describe("resolving a did:dht", () => {
@@ -388,6 +485,26 @@ describe("resolving a did:dht", () => {
     clearDidCache();
     const deactivated = async () => ({ document: net.document, metadata: { versionId: "1", updated: "", deactivated: true as const }, relay: "x" });
     await expect(resolveDid(net.didDht, { fetch: net.fetch, dht: deactivated })).rejects.toThrow(/deactivated/);
+  });
+
+  it("refuses a DID deactivated on a relay that answers later than one still holding the live record", async () => {
+    vi.useFakeTimers();
+    try {
+      const net = dhtNetwork();
+      const ended = signDidDhtPacket(net.identity, encodeDidDhtDeactivated(net.identity.publicKey), 1_800_000_000);
+      const live = signDidDhtPacket(net.identity, encodeDidDhtPacket(net.document), 1_700_000_000);
+      const fetch: IdentityFetch = async url => {
+        const late = url.startsWith("https://pkarr.pubky.app/");
+        await new Promise(resolve => setTimeout(resolve, late ? 3_500 : 0));
+        return { status: 200, contentType: "application/pkarr.org/relays#payload", text: "", bytes: late ? ended : live };
+      };
+      const resolving = resolveDid(net.didDht, { fetch });
+      const refused = expect(resolving).rejects.toThrow(/deactivated/);
+      await vi.advanceTimersByTimeAsync(3_500);
+      await refused;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("marks relays it could not read as this side's network, not the DID's record: none reached, or none answering", async () => {

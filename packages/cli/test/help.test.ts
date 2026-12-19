@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { SPECIAL } from "../src/main";
+import { APP_WORDS, SPECIAL } from "../src/main";
 import { error, ghostly, home, ok } from "./support/cli";
 // covers: headless.cli
 
@@ -46,6 +46,31 @@ describe("help", () => {
     expect(send.stdout).toContain("everything after it is the text, options included");
     expect((await ghostly(["help", "group", "send"])).stdout).toContain("Put options before --.");
     expect(daemon.stdout).not.toContain("Put options before --.");
+    // A refusal and a default the README gave and the help did not.
+    expect((await ghostly(["help", "file", "accept"])).stdout).toContain("refused when it does not fit in the room left on this device, and it keeps waiting");
+    // What `paid: false` means: before, neither the help nor the README said.
+    expect((await ghostly(["help", "pay"])).stdout.replace(/\s+/g, " ")).toContain("paid false: not settled yet (pending at the mint or the card's source, or its answer lost); it settles by itself, is never paid twice");
+    expect((await ghostly(["help", "identity", "add"])).stdout).toMatch(/--timeout <n>\s+Seconds to wait for an approval \(default 300, 5 to 3600; Pubky at most 300\)/);
+  });
+
+  // An app that asks for chat and internet serves with --grant chat alone: not every permission asked needs a --grant.
+  it("app serve's help names the two permissions --grant gives, and the two it never gives", async () => {
+    for (const args of [["help", "app", "serve"], ["app", "serve", "--help"]]) {
+      const { code, stdout } = await ghostly(args);
+      expect(code, args.join(" ")).toBe(0);
+      expect(stdout, args.join(" ")).toContain("of what the app asks, chat and name each need their --grant; internet and files are never granted here (no app's page runs on the CLI)");
+      expect(stdout, args.join(" ")).not.toContain("each permission the app asks needs its --grant");
+    }
+  });
+
+  // --days said neither its default nor its range; only a refusal told the most.
+  it("gives identity add's --days default and range, as each provider has them", async () => {
+    const { IDENTITY_PROVIDERS } = await import("@ghostly/browser/proofs/registry");
+    const line = (await ghostly(["help", "identity", "add"])).stdout.split("\n").find((l) => l.includes("--days <n>")) ?? "";
+    expect(line).toMatch(/--days <n>\s+Days the proof holds \(default 90, 1 to 365; oidc default 7, at most 14\)$/);
+    for (const { id, validity: { defaultDays, maxDays } } of IDENTITY_PROVIDERS) {
+      if (defaultDays !== 90 || maxDays !== 365) expect(line, id).toContain(`${id} default ${defaultDays}, at most ${maxDays}`);
+    }
   });
 
   it("an unknown command is a usage error; plain help is the whole list", async () => {
@@ -90,8 +115,15 @@ describe("help", () => {
     // `profile frob` said "ghostly profile create|list|use|show|set|picture|backup|restore", `settings frob` "ghostly
     // settings get | settings set <key> <json-value>"; `help chat histroy` printed the chat group's list with exit 0.
     const profile = "create, list, use, show, set, backup, restore or picture";
+    const dir = home("groups-globals");
     for (const [args, message] of [
       [["profile"], `ghostly profile takes a command: ${profile} (ghostly help profile)`],
+      // A global option with no command after the group: `--home` and `-p` were read as the command, "Unknown command:
+      // profile --home" and "Unknown command: settings -p" (a table group like `wallet` named its commands).
+      [["--home", dir, "profile"], `ghostly profile takes a command: ${profile} (ghostly help profile)`],
+      [["profile", "-p", "bot"], `ghostly profile takes a command: ${profile} (ghostly help profile)`],
+      [["--home", dir, "settings"], "ghostly settings takes a command: get or set (ghostly help settings)"],
+      [["settings", "-p", "bot"], "ghostly settings takes a command: get or set (ghostly help settings)"],
       [["profile", "frob"], `Unknown command: profile frob: ghostly profile takes ${profile} (ghostly help profile)`],
       [["settings"], "ghostly settings takes a command: get or set (ghostly help settings)"],
       [["settings", "frob"], "Unknown command: settings frob: ghostly settings takes get or set (ghostly help settings)"],
@@ -142,6 +174,60 @@ describe("help", () => {
       expect(result.json, args.join(" ")).toEqual({ error: { code: "usage", message } });
     }
     expect(existsSync(join(dir, "profiles"))).toBe(false);
+  });
+
+  it("the app's word for a message action names the command that does it here", async () => {
+    // Before: "Unknown command: unpin (ghostly help)", and `unreact` "did you mean react?", which adds a reaction.
+    const dir = home("app-words");
+    for (const [args, message] of [
+      [["reply", "bob", "m1", "hi"], "Unknown command: reply (ghostly send <chat> --reply <message>; ghostly help send)"],
+      [["unpin", "bob"], "Unknown command: unpin (ghostly pin <chat> --remove; ghostly help pin)"],
+      [["unreact", "bob", "m1"], "Unknown command: unreact (ghostly react <chat> <message> --remove; ghostly help react)"],
+      [["delete", "bob", "m1"], "Unknown command: delete (ghostly message delete <chat> <message>; ghostly help message delete)"],
+      [["history", "bob"], "Unknown command: history (ghostly chat history <chat>; ghostly help chat history)"],
+      [["message", "edit", "bob", "m1", "x"], "Unknown command: message edit (ghostly edit <chat> <message>; ghostly help edit)"],
+      [["message", "react", "bob", "m1", "👍"], "Unknown command: message react (ghostly react <chat> <message> <emoji>; ghostly help react)"],
+      [["message", "pin", "bob", "m1"], "Unknown command: message pin (ghostly pin <chat> <message>; ghostly help pin)"],
+      [["message", "forward", "bob", "m1"], "Unknown command: message forward (ghostly forward <chat> <message> --to <chat>; ghostly help forward)"],
+      [["help", "unpin"], "Unknown command: unpin (ghostly pin <chat> --remove; ghostly help pin)"],
+      // Before: `group pin`, `group unpin` and `group members` answered only the group's own list.
+      [["group", "pin", "Tea", "m1"], "Unknown command: group pin (ghostly pin <group> <message>; ghostly help pin)"],
+      [["group", "unpin", "Tea"], "Unknown command: group unpin (ghostly pin <group> --remove; ghostly help pin)"],
+      [["group", "members", "Tea"], "Unknown command: group members (ghostly group show <group>; ghostly help group show)"],
+      [["help", "group", "members"], "Unknown command: group members (ghostly group show <group>; ghostly help group show)"],
+      // Before: `chat send` (as `group send`) listed chat's commands, none of which sends; `group delete` and `group
+      // file` listed group's.
+      [["chat", "send", "bob", "hi"], "Unknown command: chat send (ghostly send <chat> [text...]; ghostly help send)"],
+      [["chat", "edit", "bob", "m1", "x"], "Unknown command: chat edit (ghostly edit <chat> <message>; ghostly help edit)"],
+      [["chat", "react", "bob", "m1", "👍"], "Unknown command: chat react (ghostly react <chat> <message> <emoji>; ghostly help react)"],
+      [["chat", "typing", "bob"], "Unknown command: chat typing (ghostly typing <chat>; ghostly help typing)"],
+      [["chat", "pin", "bob", "m1"], "Unknown command: chat pin (ghostly pin <chat> <message>; ghostly help pin)"],
+      [["chat", "forward", "bob", "m1"], "Unknown command: chat forward (ghostly forward <chat> <message> --to <chat>; ghostly help forward)"],
+      [["chat", "file", "bob", "a.txt"], "Unknown command: chat file (ghostly file send <chat> <path>; ghostly help file send)"],
+      [["chat", "delete", "bob"], "Unknown command: chat delete (ghostly chat remove <chat> --yes; ghostly help chat remove)"],
+      [["group", "delete", "Tea"], "Unknown command: group delete (ghostly group forget <group> --yes; ghostly help group forget)"],
+      [["group", "file", "Tea", "a.txt"], "Unknown command: group file (ghostly file send <group> <path>; ghostly help file send)"],
+      // Before: each listed chat's or group's commands, though `unpin`, `reply` and `group unpin` already named theirs.
+      [["chat", "unpin", "bob"], "Unknown command: chat unpin (ghostly pin <chat> --remove; ghostly help pin)"],
+      [["chat", "reply", "bob", "m1", "hi"], "Unknown command: chat reply (ghostly send <chat> --reply <message>; ghostly help send)"],
+      [["group", "forward", "Tea", "m1"], "Unknown command: group forward (ghostly forward <group> <message> --to <chat|group>; ghostly help forward)"],
+      [["group", "reply", "Tea", "m1", "hi"], "Unknown command: group reply (ghostly group send <group> --reply <message>; ghostly help group send)"],
+      [["search", "hi"], "Unknown command: search (the CLI has no search yet: ghostly chat history <chat> --limit n | jq …; ghostly help chat history)"],
+      [["chat", "search", "bob", "hi"], "Unknown command: chat search (the CLI has no search yet: ghostly chat history <chat> --limit n | jq …; ghostly help chat history)"],
+    ] as const) {
+      const result = await ghostly(["--home", dir, ...args]);
+      expect(result.code, args.join(" ")).toBe(2);
+      expect(result.json, args.join(" ")).toEqual({ error: { code: "usage", message } });
+    }
+    expect(existsSync(join(dir, "profiles"))).toBe(false);
+    // Each pointer follows a rename: the command it names has help, and every option it names is one of that command's.
+    for (const pointer of Object.values(APP_WORDS)) {
+      const words = pointer.split(" ").filter((word) => /^[a-z]/.test(word));
+      const { code, stdout } = await ghostly(["help", ...words]);
+      expect(code, pointer).toBe(0);
+      expect(stdout, pointer).toContain(`Usage: ghostly ${words.join(" ")} `);
+      for (const option of pointer.match(/--[a-z-]+/g) ?? []) expect(stdout, `${pointer}: ${option}`).toMatch(new RegExp(`\\n\\s+${option}\\b`));
+    }
   });
 
   it("a mistyped global option before the command is an unknown option, as after it, not a command", async () => {
@@ -219,6 +305,93 @@ describe("help", () => {
     }
   });
 
+  it("help keeps its topic when a global option comes between them", async () => {
+    // `help -p ana chat` printed the whole command list, as `help chat -p ana` did not.
+    for (const args of [["help", "-p", "ana", "chat"], ["help", "--profile=ana", "chat"], ["help", "--pretty", "chat"], ["help", "--no-pretty", "--home", "/h", "chat"], ["help", "chat", "-p", "ana"], ["-p", "ana", "help", "chat"]]) {
+      const { code, stdout } = await ghostly(args);
+      expect(code, args.join(" ")).toBe(0);
+      expect(stdout, args.join(" ")).toContain("ghostly chat:");
+      expect(stdout, args.join(" ")).not.toContain("file accept");
+    }
+    const one = await ghostly(["help", "-p", "ana", "file", "--pretty", "save"]);
+    expect(one.stdout).toContain("Usage: ghostly file save [<chat>] <file>");
+  });
+
+  it("help refuses a global option with no value and an unknown option, as every command does", async () => {
+    // `help -p` and `help --jsn chat` printed the whole command list with exit 0.
+    const unknown = (option: string, near?: string) => `Unknown option ${option} for ghostly help (${near ? `did you mean ${near}? ` : ""}ghostly help help)`;
+    for (const [args, message] of [
+      [["help", "-p"], "--profile needs a value"],
+      [["help", "--profile"], "--profile needs a value"],
+      [["help", "--home"], "--home needs a value"],
+      [["help", "chat", "-p"], "--profile needs a value"],
+      [["help", "--pretty", "chat", "--home"], "--home needs a value"],
+      [["help", "-x"], unknown("-x")],
+      [["help", "-x", "chat"], unknown("-x")],
+      [["help", "--json", "chat"], unknown("--json")],
+      [["help", "--jsn", "chat"], unknown("--jsn")],
+      [["help", "-q", "chat"], unknown("-q")],
+      [["help", "--porfile", "bot", "chat"], unknown("--porfile", "--profile")],
+      [["help", "chat", "--prety"], unknown("--prety", "--pretty")],
+      [["help", "send", "--wiat"], unknown("--wiat", "--wait")],
+      [["help", "send", "--reply", "m", "-p"], "--profile needs a value"],
+      [["help", "send", "--home=x", "--wiat"], unknown("--wiat", "--wait")],
+      [["help", "--wait", "send"], unknown("--wait")],
+      [["help", "--pretty=yes"], "--pretty takes no value"],
+    ] as const) {
+      const result = await ghostly([...args]);
+      expect(result.code, args.join(" ")).toBe(2);
+      expect(result.json, args.join(" ")).toEqual({ error: { code: "usage", message } });
+      expect(result.stdout, args.join(" ")).not.toContain("Usage: ghostly");
+    }
+    // The global options, and the topic's own after it (`help send --wait`, as `send --wait --help`), still go with it.
+    for (const [args, usage] of [
+      [["help", "--profile=ana"], "Usage: ghostly <command>"],
+      [["help", "-h", "chat"], "ghostly chat:"],
+      [["help", "chat", "--help"], "ghostly chat:"],
+      [["help", "send", "--wait"], "Usage: ghostly send "],
+      [["help", "send", "--wait", "sent", "-p", "ana"], "Usage: ghostly send "],
+      // An own option's value is taken as is, even when it starts with `-`, as on `send --reply -p --help`.
+      [["help", "send", "--reply", "-p"], "Usage: ghostly send "],
+      [["help", "send", "--reply", "-x"], "Usage: ghostly send "],
+      [["help", "send", "--reply", "--home"], "Usage: ghostly send "],
+      // So is a global option's, as on `send -p --wait --help`: the profile is named `--wait`.
+      [["help", "send", "-p", "--wait"], "Usage: ghostly send "],
+      [["help", "send", "-p", "--reply", "m"], "Usage: ghostly send "],
+      [["help", "-p", "--wait", "send"], "Usage: ghostly send "],
+      [["help", "--home", "--reply", "send"], "Usage: ghostly send "],
+      [["help", "chat", "history", "--limit", "5"], "Usage: ghostly chat history "],
+      [["help", "--", "-x"], "Usage: ghostly <command>"],
+    ] as const) {
+      const { code, stdout } = await ghostly([...args]);
+      expect(code, args.join(" ")).toBe(0);
+      expect(stdout, args.join(" ")).toContain(usage);
+    }
+  });
+
+  it("help takes the options of every row of its topic, and refuses an empty global value as the command does", async () => {
+    // `engine --list [--verbose]` is a row of its own: `help engine --list --verbose` blamed --list, the flag engine's
+    // help names, where `engine --list --verbose --help` answered the help.
+    for (const args of [["help", "engine", "--list"], ["help", "engine", "--list", "--verbose"], ["help", "engine", "--verbose"], ["help", "engine", "--yes"]]) {
+      const { code, stdout } = await ghostly(args);
+      expect(code, args.join(" ")).toBe(0);
+      expect(stdout, args.join(" ")).toContain("Usage: ghostly engine --list [--verbose]");
+    }
+    // `--profile="$P"` with P unset: the command refuses it, and help answered the help with exit 0.
+    for (const [args, message] of [
+      [["chat", "list", "--profile="], "--profile needs a profile name"],
+      [["help", "chat", "list", "--profile="], "--profile needs a profile name"],
+      [["help", "chat", "list", "-p", ""], "--profile needs a profile name"],
+      [["chat", "list", "--home="], "--home needs a folder"],
+      [["help", "chat", "list", "--home="], "--home needs a folder"],
+      [["help", "--home=", "chat"], "--home needs a folder"],
+    ] as const) {
+      const result = await ghostly([...args], { env: { GHOSTLY_HOME: home("help-empty-global") } });
+      expect(result.code, args.join(" ")).toBe(2);
+      expect(result.json, args.join(" ")).toEqual({ error: { code: "usage", message } });
+    }
+  });
+
   it("version --pretty is indented, as every command's answer is", async () => {
     for (const args of [["version", "--pretty"], ["--pretty", "version"], ["--version", "--pretty"], ["--pretty", "--version"]]) {
       const { code, stdout } = await ghostly(args);
@@ -286,7 +459,7 @@ describe("help", () => {
     expect(wide).toMatch(/^ {2}profile list {2,}Profiles, and which one is current$/m);
     // Piped, as grep reads it: no wrapping.
     const piped = (await ghostly(["help"], { env: { COLUMNS: "" } })).stdout;
-    expect(piped).toMatch(/^ {2}settings set <key> <json-value> \[--force\] {2,}Change one: relays, .* a TURN password stays out of ps$/m);
+    expect(piped).toMatch(/^ {2}settings set <key> <json-value> \[--force\] {2,}Change one: relays, .* a TURN password stays out of ps; pipe it, a terminal is refused$/m);
     expect(piped).toMatch(/^ {2}identity add <provider> \[subject\] .* \[--timeout s\]$/m);
   });
 

@@ -11,8 +11,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use crypto_secretbox::aead::{Aead, KeyInit};
 use crypto_secretbox::XSalsa20Poly1305;
+use pkarr::dns::rdata::RData;
 use pkarr::{Keypair, PublicKey};
-use simple_dns::rdata::RData;
 
 pub const SLOTS: usize = 4;
 pub const NAME_BYTES: usize = 16;
@@ -423,7 +423,7 @@ pub fn read_packet(address: &[u8; 32], seal_key: &[u8; 32], payload: &[u8]) -> P
     if end != value.len() {
         return invalid(Refusal::Label);
     }
-    let Ok(packet) = simple_dns::Packet::parse(value) else {
+    let Ok(packet) = pkarr::dns::Packet::parse(value) else {
         return invalid(Refusal::Label);
     };
     let Ok(key) = PublicKey::try_from(address) else {

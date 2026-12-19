@@ -26,6 +26,10 @@ Then, once:
 
 Keep the private key. Losing it means no app already out there can ever be updated again: every future release would be signed by a key they do not trust, and everyone would have to download the app by hand. Rotating it has the same cost, so back it up where you keep your other keys.
 
+## Breez access
+
+Set the Actions repository secret `VITE_BREEZ_API_KEY` to a Breez **client** key intended for distribution. People can read it in the compiled app. Never use a server credential here. Desktop, Android, extension, web and CLI release builds use this key. A local build without it asks for a personal key on Mainnet.
+
 ## 1. Version
 
 On a branch off `dev`:
@@ -42,7 +46,7 @@ The native Android app is in no release before 1.3.0 (the owner's decision, 2026
 
 Auto-translation is in the Desktop app from 1.7.0 (the owner's decision, 2026-10-27), so an entry about it says `release: 1.7` (the folder's README says which). The `Release` workflow builds the Desktop app with `VITE_TRANSLATE=1` for a tag from its `TRANSLATE_FROM` on, which the check follows, and without it for an older one, so a 1.6.x patch cut from `dev` ships no translation. The web image, the extension and the Android app never carry it in the first version: their builds refuse the flag (`apps/web/translateFlag.ts`).
 
-A patch released from a branch that went into `main` only (a hotfix, or `release/1.7.4`) leaves `dev` at the version before it with that patch's entries still in the folder. The bump refuses to go past a `v*` tag the tree is still before (`dev` at 1.7.3, `v1.7.4` out, a bump to 1.8.0): merge `main` into `dev` first, or the new release announces those entries again and the changelog has no section for the patch.
+A patch released from a branch that went into `main` only (a hotfix, or `release/1.7.4`) leaves `dev` at the version before it with that patch's entries still in the folder. The bump refuses to go past a `v*` tag the tree is still before (`dev` at 1.7.3, `v1.7.4` out, a bump to 1.8.0): merge `main` into `dev` first, or the new release announces those entries again and the changelog has no section for the patch. It also refuses a version that is not after the tree's (a typo, 1.13.9 → 1.13.8) or whose `v*` tag already exists (`v1.7.4` from 1.7.3): the changelog would get a second section for it. Both tag checks read the tags of your clone, so `git fetch --tags` first.
 
 The bump also refuses a version that must not ship a flag that is on (`RELEASE_GUARDS` in `tools/scripts/changes.mjs`). Apps (`APPS_ENABLED` in `packages/browser/src/shared/features.ts`) ship from 1.2.0: while the flag is `true`, a bump to any version before 1.2.0 stops before it changes a file. The other way too: a bump to 1.2.0 or later stops while the flag is still `false` and the Apps entries held for 1.2 would go out. Any refusal (a flag, a broken entry, no `## Unreleased` heading) comes before the first file changes.
 
@@ -84,12 +88,17 @@ A release is not finished while it is a draft: GitHub keeps showing the previous
 
 1. The Release workflow is green and the draft has all its assets (twelve from 1.0; v0.4.0 had sixteen, with the Rust CLI binaries), `latest.json` among them.
 2. Download a few and check them: `shasum -a 256 -c SHA256SUMS.txt --ignore-missing` and `gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt`.
-3. **Apps on macOS, by hand** (releases with Apps on, from 1.2). No e2e covers apps on the macOS Desktop app: `e2e/desktop/apps.spec.ts` runs on Linux only, and `e2e/desktop-macos/` has no apps spec. Install the draft's `.dmg` on a Mac, then:
-   - install Chess from the default store on the Apps page;
-   - open it in a 1:1 chat with a contact on another device: it opens in a window of its own, titled "Chess with" the contact. That is what shows the window was hardened: on macOS, a window that cannot get its content rule list or WebKit configuration never opens. The app shows the reason instead, and `~/Library/Logs/app.ghostly.chat/ghostly.log` has an `app window app-... closed` line with no window before it;
-   - play a few moves each way, close the window and open it again: the game is back.
+3. **Apps on macOS** (releases with Apps on, from 1.2). `e2e/desktop-macos/apps-chess.spec.ts` checks them with no one at the Mac, on the tag, on any Mac:
 
-   If one of these fails, do not publish: fix it and move the tag. A `WebKit has no feature <key>` line in that log (this macOS dropped a switch the window turns off; the window opens anyway) does not block the release by itself. Write the key and the macOS version in the release notes or an issue, and check that the required layers of [WISP 1200](wisps/1200-marketplace.md#per-client), Desktop (the CSP header, the navigation lock, the content rule list), still cover what that switch did.
+   ```bash
+   git worktree add --detach /tmp/ghostly-release-check v1.0.0 && cd /tmp/ghostly-release-check
+   npm ci && npm run desktop:macos:build
+   E2E_RELEASE_CHECK=1 npx playwright test -c e2e/playwright.desktop-macos.config.ts apps-chess
+   ```
+
+   Two Desktop apps pair and go live; one opens the Chess that comes with the build from the chat's Apps and the other from its card, each in a window of its own (on macOS a window that cannot get its content rule list or WebKit configuration never opens); they play two moves each way; one closes its window and opens Chess again from the card, and the game is back. It is the build with the test driver (`tools.ghostly.e2e`), not the draft's `.dmg`: same app code, and never under the real app's bundle id, whose WebKit storage is the person's own.
+
+   If it fails, do not publish: fix it and move the tag. A `WebKit has no feature <key>` line in the app's log (attached to the report; this macOS dropped a switch the window turns off; the window opens anyway) does not block the release by itself. Write the key and the macOS version in the release notes or an issue, and check that the required layers of [WISP 1200](wisps/1200-marketplace.md#per-client), Desktop (the CSP header, the navigation lock, the content rule list), still cover what that switch did.
 4. Publish it as the latest release, with the changelog section as notes:
 
    ```bash
@@ -148,7 +157,7 @@ The key can manage every item of the publisher, and nothing else. To revoke it, 
 Only after publishing.
 
 - **app.ghostly.tools** serves `main`. To move it to the release, from the checkout's root, with `gh` logged in: `tag=$(node tools/scripts/web-image.mjs v1.0.0) && export GHOSTLY_WEB_TAG="$tag"`, then `docker compose -f infra/docker-compose.yml --env-file .env pull` and the same with `up -d`. The script checks the image's provenance (built by `release.yml` from the tag `v1.0.0` of this repository) and prints the tag with the digest it checked, so compose pulls that digest and nothing else; with no provenance it prints nothing and fails, and the `&&` stops there. Never deploy `latest` or a bare tag: anything with write access to the repository can push them. Or build from the checkout with `GHOSTLY_BUILD=$(git rev-parse --short HEAD) docker compose -f infra/docker-compose.yml --env-file .env up -d --build` (`--env-file .env` keeps reading the root `.env`, where the server sets `GHOSTLY_WEB_BIND`). Without `GHOSTLY_BUILD` the image cannot say which commit it serves: `/version.json` says `"build": "dev"` for every image, the same as the one before. Tabs already open are offered a reload when the version number goes up; a new build of the same version is offered only to a tab that already asked the server for a file of its build and found it gone (a wallet's or Iroh's WebAssembly, fetched the first time it is needed), and only when the two builds carry different ids, so an image built without `GHOSTLY_BUILD` never offers it.
-- **ghostly.tools**: rebuild the `apps/website/` container. Its `/latest.json` answers with the version in `apps/website/lib/release.ts`, which is how the extension learns about the release.
+- **ghostly.tools**: rebuild the `apps/website/` container. Its `/latest.json` answers with the version in `apps/website/lib/release.ts`, which is how the extension learns about the release. The image refuses to build when it cannot read the Ghostly Store (each read is tried three times), so the running container keeps serving rather than an `/apps` with no apps: build again once GitHub answers, or, only in an emergency, with `--build-arg GHOSTLY_STORE_REQUIRED=0` (that site's `/apps` says the store could not be read).
 
 How each client picks it up:
 

@@ -18,7 +18,10 @@ export class FakeLndNode {
   pays: FakePay = "succeed";
   /** Makes SendPaymentV2 answer with this error (before or after registering, per `registers`). */
   sendError?: { message: string; registers?: "SUCCEEDED" | "IN_FLIGHT" };
-  readonly invoices = new Map<string, { request: string; amount: number; state: string; created: number }>();
+  /** The node's own clock (ms), which may differ from this device's. */
+  clock = () => Date.now();
+  /** An OPEN one reads CANCELED once its expiry passed on `clock`, as LND's expiry watcher cancels it. */
+  readonly invoices = new Map<string, { request: string; amount: number; state: string; created: number; expiry: number }>();
   readonly payments = new Map<string, { status: string; fee_sat: string; payment_preimage?: string; failure_reason?: string }>();
   readonly requests: LndRequest[] = [];
   closed = false;
@@ -46,14 +49,16 @@ export class FakeLndNode {
       const body = request.body as { value: string; memo: string; expiry: string };
       const preimage = crypto.getRandomValues(new Uint8Array(32)), hash = sha256(preimage);
       const invoice = fakeInvoice(Number(body.value), hash, body.memo, Number(body.expiry));
-      this.invoices.set(hex.encode(hash), { request: invoice, amount: Number(body.value), state: "OPEN", created: Math.floor(Date.now() / 1000) });
+      this.invoices.set(hex.encode(hash), { request: invoice, amount: Number(body.value), state: "OPEN", created: Math.floor(this.clock() / 1000), expiry: Number(body.expiry) });
       return this.ok({ r_hash: base64.encode(hash), payment_request: invoice, add_index: String(this.invoices.size), payment_addr: base64.encode(new Uint8Array(32)) });
     }
     let match = /^\/v1\/invoice\/([0-9a-f]{64})$/.exec(path);
     if (method === "GET" && match) {
       const found = this.invoices.get(match[1]);
       if (!found) return this.fail(404, 5, "unable to locate invoice");
-      return this.ok({ state: found.state, value: String(found.amount), amt_paid_sat: found.state === "SETTLED" ? String(found.amount) : "0", creation_date: String(found.created), expiry: "3600" });
+      // Read, not written: a test may still settle it afterwards (an HTLC that arrived at the boundary).
+      const state = found.state === "OPEN" && (found.created + found.expiry) * 1000 <= this.clock() ? "CANCELED" : found.state;
+      return this.ok({ state, value: String(found.amount), amt_paid_sat: state === "SETTLED" ? String(found.amount) : "0", creation_date: String(found.created), expiry: String(found.expiry) });
     }
     if (method === "POST" && path === "/v2/router/send") return this.send(request.body as { payment_request: string; fee_limit_sat: string });
     match = /^\/v2\/router\/track\/([A-Za-z0-9_-]+(?:%3D)*)\?no_inflight_updates=false$/.exec(path);
@@ -73,7 +78,9 @@ export class FakeLndNode {
     }
     if (this.payments.get(hash)?.status === "SUCCEEDED") return this.ok({ error: { code: 6, message: "invoice is already paid", details: [] } });
     const fee = Math.min(Number(fee_limit_sat), 1);
-    if (this.pays === "lost") throw new Error("Failed to fetch");
+    // The node took the payment and its answer never came back: a lookup by hash finds it in flight, as LND's would.
+    // Thrown before registering, a check in between heard "payment isn't initiated" and called it failed for good.
+    if (this.pays === "lost") { this.payments.set(hash, { status: "IN_FLIGHT", fee_sat: "0" }); throw new Error("Failed to fetch"); }
     if (this.pays === "hang") {
       this.payments.set(hash, { status: "IN_FLIGHT", fee_sat: "0" });
       return { status: 200, lines: [{ result: { payment_hash: hash, status: "IN_FLIGHT" } }], timedOut: true };

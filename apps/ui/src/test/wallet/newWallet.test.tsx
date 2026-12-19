@@ -40,19 +40,23 @@ describe("a profile with no wallet yet", () => {
     expect(await screen.findByTestId("wallet-first-new")).toHaveClass("tap-target");
   });
 
-  it("makes Cashu and USDT on the network chosen, one after the other, and then shows their cards", async () => {
+  it("makes the wallets that need no setup, Cashu, USDT, Ark and Bark, on the network chosen, one after the other, and then shows their cards", async () => {
     const { user, engine } = renderApp(<Wallet />);
     engine.update({ wallet: empty() });
     engine.on("walletCreate", (params) => {
       const wallets = [...(engine.state.wallet.wallets ?? []), made(params.type, params.network)];
-      engine.update({ wallet: walletView({ mints: [mint(TEST_MINT, 0)], usdt: wallets.some((w) => w.type === "usdt") ? usdtReady({ balance: "0" }) : undefined, offers: offers() }) });
+      const has = (type: string) => wallets.some((w) => w.type === type);
+      engine.update({ wallet: walletView({ mints: [mint(TEST_MINT, 0)], usdt: has("usdt") ? usdtReady({ balance: "0" }) : undefined, ark: has("arkade") ? arkReady() : undefined, bark: has("bark") ? barkReady() : undefined, offers: offers() }) });
       return made(params.type, params.network);
     });
+    expect(await screen.findByTestId("wallet-first")).toHaveTextContent(/Start with the wallets that need no setup: Cashu, USDT, Ark,? (and )?Bark\./);
     await user.click(await screen.findByTestId("wallet-first-testnet"));
-    expect(engine.callsTo("walletCreate")).toEqual([{ type: "cashu", network: "testnet" }, { type: "usdt", network: "testnet" }]);
+    expect(engine.callsTo("walletCreate")).toEqual(["cashu", "usdt", "arkade", "bark"].map((type) => ({ type, network: "testnet" })));
     const deck = await screen.findByRole("tablist", { name: "Testnet wallets" });
     expect(within(deck).getByTestId("wallet-card-cashu-testnet")).toHaveTextContent("Testnet");
     expect(within(deck).getByTestId("wallet-card-usdt-testnet")).toBeInTheDocument();
+    expect(within(deck).getByTestId("wallet-card-arkade-testnet")).toBeInTheDocument();
+    expect(within(deck).getByTestId("wallet-card-bark-testnet")).toBeInTheDocument();
     expect(screen.queryByTestId("wallet-first")).not.toBeInTheDocument();
   });
 
@@ -89,6 +93,8 @@ describe("a profile with no wallet yet", () => {
     expect(start).toHaveFocus();
     await settle(); // Cashu
     await settle(); // USDT
+    await settle(); // Ark
+    await settle(); // Bark
     expect(await screen.findByTestId("wallet-first-error-usdt")).toBeInTheDocument();
     expect(start).toHaveFocus();
 
@@ -127,13 +133,16 @@ describe("a profile with no wallet yet", () => {
   it("a first setup that made nothing gives way to a wallet made with New: its card shows, not the setup", async () => {
     const { user, engine } = renderApp(<Wallet />);
     engine.update({ wallet: empty() });
+    let byNew = false;
     engine.on("walletCreate", (params) => {
-      if (params.type !== "arkade") throw new Error(`Could not create the Testnet ${params.type} wallet: unreachable. Nothing was saved; try again.`);
+      if (!byNew || params.type !== "arkade") throw new Error(`Could not create the Testnet ${params.type} wallet: unreachable. Nothing was saved; try again.`);
       engine.update({ wallet: walletView({ ark: arkReady(), offers: offers({ "arkade:testnet": { exists: true } }) }) });
       return made("arkade", "testnet");
     });
     await user.click(await screen.findByTestId("wallet-first-testnet"));
     expect(await screen.findByTestId("wallet-first-error-usdt")).toBeInTheDocument();
+    expect(screen.getByTestId("wallet-first-error-arkade")).toBeInTheDocument();
+    byNew = true;
     await user.click(screen.getByTestId("wallet-add"));
     await user.click(screen.getByTestId("new-wallet-type-arkade"));
     await waitFor(() => expect(screen.queryByTestId("new-wallet")).not.toBeInTheDocument());
@@ -141,12 +150,20 @@ describe("a profile with no wallet yet", () => {
     expect(within(screen.getByRole("tablist", { name: "Testnet wallets" })).getByTestId("wallet-card-arkade-testnet")).toHaveAttribute("aria-selected", "true");
   });
 
-  it("Start on Mainnet makes Bitcoin on-chain too once Mainnet has a one-click on-chain wallet", async () => {
+  it("Start on Mainnet makes the default wallets and never Bitcoin on-chain, even once Mainnet has a one-click on-chain wallet", async () => {
     const { user, engine } = renderApp(<Wallet />);
-    engine.update({ wallet: walletView({ offers: offers({ "bitcoin:mainnet": { available: true, reason: undefined } }) }) });
+    engine.update({ wallet: walletView({ offers: offers({ "bitcoin:mainnet": { available: true, reason: undefined, needs: undefined } }) }) });
     engine.on("walletCreate", (params) => made(params.type, params.network));
     await user.click(await screen.findByTestId("wallet-first-mainnet"));
-    await waitFor(() => expect(engine.callsTo("walletCreate")).toEqual([{ type: "cashu", network: "mainnet" }, { type: "usdt", network: "mainnet" }, { type: "bitcoin", network: "mainnet" }]));
+    await waitFor(() => expect(engine.callsTo("walletCreate")).toEqual(["cashu", "usdt", "arkade", "bark"].map((type) => ({ type, network: "mainnet" }))));
+  });
+
+  it("leaves to New a default kind that asks for something on the network chosen", async () => {
+    const { user, engine } = renderApp(<Wallet />);
+    engine.update({ wallet: walletView({ offers: offers({ "bark:mainnet": { available: false, reason: "Not on this device" } }) }) });
+    engine.on("walletCreate", (params) => made(params.type, params.network));
+    await user.click(await screen.findByTestId("wallet-first-mainnet"));
+    await waitFor(() => expect(engine.callsTo("walletCreate")).toEqual(["cashu", "usdt", "arkade"].map((type) => ({ type, network: "mainnet" }))));
   });
 });
 
@@ -294,13 +311,27 @@ describe("New, in the header", () => {
     await waitFor(() => expect(screen.queryByTestId("new-wallet")).not.toBeInTheDocument());
   });
 
+  it("a failed creation is one alert, its own words: not said twice, and Try again is not read out with it", async () => {
+    const { user, engine } = renderApp(<Wallet />);
+    engine.update({ wallet: walletView({ mints: [mint(REAL_MINT, 10)], balance: 10, offers: offers() }) });
+    engine.on("walletCreate", () => { throw new Error("Could not create the Testnet Cashu wallet: Could not reach testnut.cashu.space. Nothing was saved; try again."); });
+    await user.click(await screen.findByTestId("wallet-add"));
+    await user.click(screen.getByTestId("new-wallet-network-testnet"));
+    await user.click(screen.getByTestId("new-wallet-type-cashu"));
+    await screen.findByTestId("new-wallet-error");
+    const alerts = within(screen.getByTestId("new-wallet")).getAllByRole("alert");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveAttribute("data-testid", "new-wallet-error");
+    expect(alerts[0]).not.toContainElement(screen.getByTestId("new-wallet-retry"));
+  });
+
   it("Spark on Mainnet asks for the person's Breez API key, and makes nothing without one", async () => {
     const { user, engine } = renderApp(<Wallet />);
     engine.update({ wallet: walletView({ mints: [mint(REAL_MINT, 10)], balance: 10, offers: offers() }) });
     engine.on("walletCreate", (params) => made(params.type, params.network));
     await user.click(await screen.findByTestId("wallet-add"));
     await user.click(screen.getByTestId("new-wallet-network-mainnet"));
-    expect(screen.getByTestId("new-wallet-type-spark")).toHaveTextContent("A Spark wallet (Breez) on Bitcoin, with your Breez API key.");
+    expect(screen.getByTestId("new-wallet-type-spark")).toHaveTextContent("A Spark wallet (Breez) on Bitcoin.");
     await user.click(screen.getByTestId("new-wallet-type-spark"));
     expect(engine.callsTo("walletCreate")).toEqual([]);
     expect(screen.getByTestId("new-wallet-step")).toHaveTextContent("Mainnet Spark");

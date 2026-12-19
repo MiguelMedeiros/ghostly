@@ -100,6 +100,23 @@ describe("asking the node", () => {
     await expect(ask(once(async () => Response.json({ url: "https://x", token: "t", room: `g_${g}`, identity: me.pubKeyZ32, expiresIn: 600 })))).rejects.toThrow(failed);
   });
 
+  // Node's `https.request` (the CLI's fetch) rejects a timed-out request with an AbortError whose cause is the
+  // TimeoutError, where a browser's fetch rejects with the TimeoutError itself: both are the node not answering in time.
+  it("a timeout said as an AbortError, with the TimeoutError as its cause or as the signal's reason, is a timeout too", async () => {
+    const once = (error: () => Error) => vi.fn(async () => { throw error(); }) as unknown as typeof fetch;
+    const late = "call.ghostly.test did not answer in time";
+    await expect(ask(once(() => Object.assign(new DOMException("The operation was aborted", "AbortError"), { cause: new DOMException("timed out", "TimeoutError") })))).rejects.toThrow(late);
+    await expect(ask(once(() => new DOMException("timed out", "TimeoutError")))).rejects.toThrow(late);
+    // A network error, or an abort that is not the timeout's, is still the node not reached.
+    await expect(ask(once(() => Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) })))).rejects.toThrow("Could not reach call.ghostly.test");
+    await expect(ask(once(() => new DOMException("The operation was aborted", "AbortError")))).rejects.toThrow("Could not reach call.ghostly.test");
+    // The fetch says only AbortError, but the request's own signal ran out of time.
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort(new DOMException("timed out", "TimeoutError")));
+    try {
+      await expect(ask(once(() => new DOMException("The operation was aborted", "AbortError")))).rejects.toThrow(late);
+    } finally { timeout.mockRestore(); }
+  });
+
   it("follows no redirect and sends no cookie or referrer: a 307 would send my key and name to a host the group never named", async () => {
     const sfu = fakeSfu(g, () => roster);
     await ask(sfu.fetch as typeof fetch);
@@ -124,12 +141,45 @@ describe("asking the node", () => {
     await expect(ask(vi.fn(async () => new Response(pass.padEnd(64 * 1024))) as unknown as typeof fetch)).resolves.toMatchObject({ token: "t" });
   });
 
-  it("a ws:// address is taken only on this machine: LiveKit puts the pass in the address, so elsewhere it would go out in clear", async () => {
+  it("a ws:// address is taken only on this machine, and only under test: LiveKit puts the pass in the address, and the node names it", async () => {
     const reply = (url: string) => vi.fn(async () => Response.json({ url, token: "t", room: `g_${g}`, identity: me.pubKeyZ32, expiresIn: 600 })) as unknown as typeof fetch;
+    const askWith = (url: string, loopback: boolean) => fetchGroupCallToken({ sfu: SFU, g, k: me.pubKeyZ32, seed: me.seed, fetch: reply(url), loopback, sleep: async () => {} });
+    const failed = "call.ghostly.test could not start the group's call. Try again later.";
     for (const url of ["ws://sfu.ghostly.test", "ws://192.168.1.20:7880", "ws://127.0.0.1.example.org", "ws://[::2]:7880"])
-      await expect(ask(reply(url)), url).rejects.toThrow("call.ghostly.test could not start the group's call. Try again later.");
+      for (const loopback of [false, true]) await expect(askWith(url, loopback), url).rejects.toThrow(failed);
+    // A node's pass may not send the member's LiveKit client to a local port with a path of its own.
+    for (const url of ["ws://127.0.0.1:6379/anything?x=1", "ws://localhost:631/admin/", "ws://[::1]:9222/devtools/browser/x"])
+      await expect(ask(reply(url)), url).rejects.toThrow(failed);
+    await expect(ask(reply("wss://sfu.ghostly.test")), "wss").resolves.toMatchObject({ url: "wss://sfu.ghostly.test" });
     for (const url of ["wss://sfu.ghostly.test", "ws://127.0.0.1:47120", "ws://localhost:7880", "ws://[::1]:7880"])
+      await expect(askWith(url, true), url).resolves.toMatchObject({ url });
+  });
+
+  it("a wss:// address is an origin on the public internet: no local or private host, path, query or credentials", async () => {
+    const reply = (url: string) => vi.fn(async () => Response.json({ url, token: "t", room: `g_${g}`, identity: me.pubKeyZ32, expiresIn: 600 })) as unknown as typeof fetch;
+    const failed = "call.ghostly.test could not start the group's call. Try again later.";
+    for (const url of ["wss://127.0.0.1:9222/devtools/browser/x", "wss://127.0.0.1:7880", "wss://localhost:8443", "wss://sfu.localhost", "wss://[::1]:8443",
+      "wss://[::]:7880", "wss://[fe80::1]:7880", "wss://[fd00::1]:7880", "wss://0.0.0.0:7880", "wss://10.0.0.5", "wss://172.16.3.4", "wss://192.168.1.20:7880",
+      "wss://169.254.169.254", "wss://sfu", "wss://sfu.lan", "wss://user:pass@sfu.ghostly.test", "wss://sfu.ghostly.test/custom/path", "wss://sfu.ghostly.test/?x=1",
+      "wss://sfu.ghostly.test/#x"])
+      await expect(ask(reply(url)), url).rejects.toThrow(failed);
+    for (const url of ["wss://sfu.ghostly.test", "wss://sfu.ghostly.test:7880", "wss://sfu.ghostly.test/", "wss://203.0.113.7"])
       await expect(ask(reply(url)), url).resolves.toMatchObject({ url });
+  });
+
+  it("a pass's ICE servers are STUN and TURN ones only, each TURN one with its username and credential: a bad entry is left out, not handed to the browser", async () => {
+    const iceServers = [
+      { urls: "" }, { urls: "http://turn.ghostly.test" }, { urls: ["", "stun:stun.ghostly.test:3478", 7] },
+      { urls: "turn:turn.ghostly.test:3478" }, { urls: "turns:turn.ghostly.test:5349", username: "u" }, { urls: "turn:turn.ghostly.test:3478", username: " ", credential: "c" },
+      { urls: ["turn:turn.ghostly.test:3478?transport=tcp", "turns:turn.ghostly.test:5349"], username: "u", credential: "c" },
+    ];
+    const pass = await ask(vi.fn(async () => Response.json({ url: "wss://sfu.ghostly.test", token: "t", room: `g_${g}`, identity: me.pubKeyZ32, expiresIn: 600, iceServers })) as unknown as typeof fetch);
+    expect(pass.iceServers).toEqual([
+      { urls: ["stun:stun.ghostly.test:3478"] },
+      { urls: ["turn:turn.ghostly.test:3478?transport=tcp", "turns:turn.ghostly.test:5349"], username: "u", credential: "c" },
+    ]);
+    const none = await ask(vi.fn(async () => Response.json({ url: "wss://sfu.ghostly.test", token: "t", room: `g_${g}`, identity: me.pubKeyZ32, expiresIn: 600, iceServers: [{ urls: "turn:t.ghostly.test" }] })) as unknown as typeof fetch);
+    expect(none.iceServers).toBeUndefined();
   });
 });
 
@@ -142,10 +192,10 @@ beforeEach(async () => {
 });
 afterEach(async () => { vi.unstubAllGlobals(); for (const node of nodes.splice(0)) await node.shutdown(); });
 
-async function started() {
+async function started(options: { groupCallFetch?: typeof fetch; groupCallLoopback?: boolean } = {}) {
   await db.putSettings({ online: true, nick: "Ana", relays: [], iceServers: [], mints: [], mintsInitialized: true });
   const transport = { publish: vi.fn(async () => {}), resolve: vi.fn(async () => null), describe: () => ({ protocol: "in-process", relays: [] }) };
-  const node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() } as never, { transport, automaticWallets: false });
+  const node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() } as never, { transport, automaticWallets: false, ...options });
   nodes.push(node);
   await node.start();
   return { node, inner: node as unknown as Inner };
@@ -172,6 +222,40 @@ describe("the engine's groupCallToken", () => {
       expect(sfu.seen[0]).toMatchObject({ method: "POST", type: "application/json", body: { v: 1, g: groupId, k: myKey, room: `g_${groupId}`, name: "Ana" } });
     });
   }
+
+  it("asks the node through the host's groupCallFetch (the CLI's checks the address when it connects), the pass, the moderation and the occupancy alike", async () => {
+    const page = vi.fn();
+    vi.stubGlobal("fetch", page);
+    const host = vi.fn(async (input: string | URL | Request) =>
+      String(input).endsWith("/sfu/group-token") ? new Response("", { status: 429 }) : String(input).endsWith("/sfu/group-occupancy") ? Response.json({ count: 0 }) : Response.json({ muted: {}, banned: [] }));
+    const { node, inner } = await started({ groupCallFetch: host as unknown as typeof fetch });
+    const { groupId } = await node.createGroup({ name: "Plaza", profile: "community" });
+    const session = inner.groups.communities.session(groupId)!;
+    session.state.meta ??= { body: "{}" } as GroupMeta;
+    withCall(session.state);
+    await expect(node.groupCallToken({ groupId })).rejects.toThrow("call.ghostly.test is busy");
+    await node.groupCallModerate({ groupId, act: "state" });
+    expect(await node.groupCallOccupancy({ groupId })).toEqual({ ok: true, count: 0 });
+    expect(host.mock.calls.map(([url]) => String(url))).toEqual([`${SFU}/sfu/group-token`, `${SFU}/sfu/group-moderate`, `${SFU}/sfu/group-occupancy`]);
+    expect(page).not.toHaveBeenCalled();
+  });
+
+  it("takes a pass's ws:// address on this machine only when the host says so (groupCallLoopback, the e2e build's)", async () => {
+    for (const groupCallLoopback of [false, true]) {
+      const reply = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+        const { room, k } = JSON.parse(String(init?.body)) as { room: string; k: string };
+        return Response.json({ url: "ws://127.0.0.1:47120", token: "t", room, identity: k, expiresIn: 600 });
+      });
+      const { node, inner } = await started({ groupCallFetch: reply as unknown as typeof fetch, groupCallLoopback });
+      const { groupId } = await node.createGroup({ name: "Plaza", profile: "community" });
+      const session = inner.groups.communities.session(groupId)!;
+      session.state.meta ??= { body: "{}" } as GroupMeta;
+      withCall(session.state);
+      const asked = node.groupCallToken({ groupId });
+      if (groupCallLoopback) await expect(asked).resolves.toMatchObject({ url: "ws://127.0.0.1:47120" });
+      else await expect(asked).rejects.toThrow("call.ghostly.test could not start the group's call");
+    }
+  });
 
   it("a group without call, or one I am not in: a plain error and nothing asked", async () => {
     const { node } = await started();
