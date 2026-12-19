@@ -1730,6 +1730,21 @@ export class GroupSession {
     });
   }
 
+  /**
+   * Whether an edit of my message `messageId` has someone to go to, as `sendEdit` picks them: a member still in the
+   * group who can open the message or a copy of it said again, its epoch key still here. Without one (I sent it alone
+   * in the group, its readers all left, its key is gone), no member will ever take it.
+   */
+  editHasReaders(messageId: string): boolean {
+    const ref = meshMessageRef(messageId);
+    if (!ref || ref.s !== this.myKey) return false;
+    const copies = [ref, ...this.state.sent.filter(f => f.o && f.o.e === ref.e && f.o.n === ref.n)];
+    return copies.some(copy => {
+      const readers = this.state.chain[copy.e]?.m;
+      return !!readers && !!this.secret(copy.e) && this.others.some(k => rosterHas(readers, k));
+    });
+  }
+
 
   /**
    * What to tell a member whose edge just opened: where I am, what I have from everyone and what never arrived below

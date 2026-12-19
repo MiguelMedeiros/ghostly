@@ -107,6 +107,10 @@ export function Wallet() {
   // The deck paints first and the chosen card's panel follows, in a render React can interrupt for frames: the two
   // together overrun a frame, and opening the wallet (or bringing up another card) would stutter.
   const panel = useDeferredValue<string | null>(selected?.id ?? null, null);
+  // The engine reads a quiet default wallet (empty, never opened) only while this page is open; the one whose panel it
+  // shows is opened for good. Closing says so once, not at each card chosen.
+  useEffect(() => { void wallet?.walletPage?.(true).catch(() => {}); return () => void wallet?.walletPage?.(false).catch(() => {}); }, [wallet]);
+  useEffect(() => { if (wallet && panel) void wallet.walletPage?.(true, panel).catch(() => {}); }, [wallet, panel]);
   // Whether the panel's field (Cashu's amount) takes the focus: when a person chose the wallet (a click, a tap or Enter
   // on its card, a link to it), never as the page opens or as its card comes up under the pointer passing over the
   // deck, a key moving along it or a swipe settling. The field is below the deck: a focus there would move the focus

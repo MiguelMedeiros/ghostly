@@ -141,8 +141,10 @@ export interface EnrollNetwork {
 export const MAX_PKARR_RELAYS = 16;
 export const MAX_ICE_SERVERS = 8;
 export const MAX_PUSH_RELAY_LENGTH = 2048;
+/** The longest Pkarr relay address, and TURN or STUN server `urls`, the copy holds: Settings takes no longer one either. */
+export const MAX_NETWORK_ADDRESS_LENGTH = 2048;
 
-const texts = (value: unknown, max: number): value is string[] => Array.isArray(value) && value.length <= max && value.every((v) => typeof v === "string" && v.length <= 2048);
+const texts = (value: unknown, max: number): value is string[] => Array.isArray(value) && value.length <= max && value.every((v) => typeof v === "string" && v.length <= MAX_NETWORK_ADDRESS_LENGTH);
 /** A grant's network settings, checked as the device record checks them; null when they are not well formed. */
 function readEnrollNetwork(value: unknown): EnrollNetwork | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -157,7 +159,7 @@ function readEnrollNetwork(value: unknown): EnrollNetwork | null {
   if (n.iceServers !== undefined) {
     if (!Array.isArray(n.iceServers) || n.iceServers.length > MAX_ICE_SERVERS) return null;
     for (const server of n.iceServers as Record<string, unknown>[]) {
-      if (!server || typeof server !== "object" || typeof server.urls !== "string" || server.urls.length > 2048) return null;
+      if (!server || typeof server !== "object" || typeof server.urls !== "string" || server.urls.length > MAX_NETWORK_ADDRESS_LENGTH) return null;
       if ((server.username !== undefined && typeof server.username !== "string") || (server.credential !== undefined && typeof server.credential !== "string")) return null;
     }
   }

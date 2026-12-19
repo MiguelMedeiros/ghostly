@@ -298,6 +298,7 @@
     "pictureHost": "写真は Ghostly が取得しないホストにあります。",
     "picturePlaceholder": "画像 https://… (空なら変更なし)",
     "post": "ノートを投稿",
+    "postLabel": "ノート",
     "postPlaceholder": "いま何を考えていますか? これは公開されます。",
     "preparing": "準備中…",
     "profileFrom": "プロフィール: {{relays}} から {{time}}。",
@@ -912,6 +913,7 @@
     "rejected": "連絡先が確認できませんでした",
     "stopping": "停止中…"
   },
+  "signInWindowOpen": "サインインのウィンドウがまだ開いています。閉じてください。今そこでサインインしても何も起こりません。",
   "status": {
     "expired": "期限切れ",
     "previousKey": "以前の鍵によるもの",

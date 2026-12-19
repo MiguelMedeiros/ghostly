@@ -9,6 +9,9 @@ release: 1.20
   keys. Bitcoin on-chain is not one of them: on Mainnet it needs a source of your own. Create your first wallet makes
   the same ones on the network you pick.
 - Each of these wallets reaches its own servers at every start: the Cashu mints, the Ethereum RPC for USDT, Breez for
-  Spark, arkade.computer and mempool.space for Ark, ark.second.tech and mempool.second.tech for Bark. Hide my IP from
+  Spark, arkade.computer and mempool.space for Ark, ark.second.tech and mempool.second.tech for Bark. An Ark, Bark or
+  Spark wallet made this way that is still empty and that you never opened stays quiet: Ark reads once at start, Bark
+  and Spark do not even load, and then they read only while the Wallet page is open, when a coin arrives on Ark, or
+  when a payment needs them. Once one has held money or you opened it, it keeps the usual pace. Hide my IP from
   contacts still hides your address from contacts only; these servers see it, as they did for the wallets you made
   yourself. They hold nothing until you receive, and an empty wallet never asks for a backup.

@@ -309,8 +309,12 @@
     "contactAwayNext": "ادعها عندما تتصل.",
     "currentLink": "يُنضم إلى هذه المجموعة برابطها الحالي",
     "editEmpty": "لا يمكن أن يكون التعديل فارغًا",
+    "editEmptyNext": "احذف الرسالة بدلًا من ذلك.",
     "editEveryoneBeforeAdmin": "لا يمكن لتعديل أن يذكر الجميع في رسالة أُرسلت قبل أن تصبح المشرف",
     "editEveryoneBeforeAdminNext": "أرسل رسالة جديدة لذكر الجميع.",
+    "editJoinNotice": "لا يمكن أن يبدو التعديل كإشعار انضمام",
+    "editJoinNoticeNext": "غيّر كلماته الأولى.",
+    "editOldKey": "لا يمكن تعديل هذه الرسالة الآن",
     "editOwnOnly": "لا يمكن تعديل إلا رسائلك أنت",
     "editTooLong": "أطول من أن يُعدَّل في هذه المجموعة",
     "editTooMany": "عُدّلت هذه الرسالة مرات كثيرة جدًا",
@@ -372,12 +376,15 @@
     "nothingToSend": "لا شيء لإرساله",
     "offline": "أنت غير متصل",
     "offlineNext": "اتصل من الخدمات، ثم حاول مجددًا.",
+    "oldKeyNext": "أُرسلت قبل أن تُزال من المجموعة ثم تُدعى إليها مجددًا.",
     "outKeptNext": "احذفها من هذا الجهاز، ثم افتح الرابط مرة أخرى.",
     "paymentsOff": "المدفوعات متوقفة في هذه المجموعة",
     "picture": "لا يمكن استخدام هذه الصورة",
     "pictureNext": "جرّب صورة أخرى.",
     "privateNotCommunity": "هذا الرابط لإحدى مجموعاتك الخاصة",
     "privateNotCommunityNext": "افتحها من قائمة المحادثات.",
+    "removeOldKey": "لا يمكن حذف هذه الرسالة لدى الجميع الآن",
+    "removeOwnOnly": "لا يمكن حذف إلا رسائلك أنت لدى الجميع",
     "removed": "تمت إزالتك من هذه المجموعة",
     "shareLinkInstead": "شارك معه رابط المجموعة: كل من يفتحه ينضم",
     "tooLong": "الرسالة تتجاوز 16 KiB"
@@ -1024,7 +1031,8 @@
   "turn": {
     "enterAddress": "أدخل عنوان خادم TURN",
     "needsLogin": "يحتاج خادم TURN إلى اسم المستخدم وبيانات الاعتماد",
-    "notAddress": "ليس عنوان TURN أو STUN (مثل \u2066turn:host:port\u2069): \u2066{{address}}\u2069"
+    "notAddress": "ليس عنوان TURN أو STUN (مثل \u2066turn:host:port\u2069): \u2066{{address}}\u2069",
+    "useShorter": "استخدم عنوان خادم TURN أقصر"
   },
   "verify": {
     "closed": "أُغلق الاتصال",

@@ -1197,6 +1197,11 @@ export interface WalletSetupRecord {
 export interface WalletSetupView {
   running: boolean;
   failed: { type: WalletType; network: WalletNetwork; reason: string }[];
+  /**
+   * The kind being made right now, while the setup runs: absent between kinds and once it ends. Held in memory only,
+   * never stored, so a restart in the middle of a run never leaves a kind shown as being made.
+   */
+  making?: WalletType;
 }
 
 export interface WalletView {
