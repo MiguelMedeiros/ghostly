@@ -2,6 +2,7 @@ import type { Locator, Page } from "@playwright/test";
 import { expect, openWallet, showNetwork, test, walletCard } from "../support/fixtures";
 import { mockEthereum } from "../support/ethereum";
 import { mockMainnetMints } from "../support/mint";
+import { defaultMainnetArks } from "../support/ark-mainnet";
 
 /**
  * Which money a screen is about, Mainnet (real) or Testnet, is chosen on Wallets' tabs and New wallet's two cards; their
@@ -33,6 +34,7 @@ test("forced colors mark the chosen network on Wallets' tabs and in New wallet",
   const alice = await peer("alice", { beforeOpen: async (context) => {
     await mockMainnetMints(context);
     await mockEthereum(context);
+    await defaultMainnetArks(context);
     await context.addInitScript(() => { try { localStorage.setItem("ghostly-test-wallet-setup", "on"); } catch { /* opaque origin */ } });
   } });
   const page = alice.page;

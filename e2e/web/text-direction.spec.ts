@@ -2,6 +2,7 @@ import type { Locator, Page } from "@playwright/test";
 import { chat, connect, expect, link, say, test, walletCard } from "../support/fixtures";
 import { mockEthereum } from "../support/ethereum";
 import { mockMainnetMints } from "../support/mint";
+import { defaultMainnetArks } from "../support/ark-mainnet";
 import { strangerInvoice } from "../support/bolt11";
 
 /**
@@ -82,6 +83,7 @@ test("in Arabic the words on a wallet card keep the app's font, so their letters
   const { page } = await peer("ar-cards", { mobile: true, beforeOpen: async (context) => {
     await mockMainnetMints(context);
     await mockEthereum(context);
+    await defaultMainnetArks(context);
     await context.addInitScript(() => { try { localStorage.setItem("ghostly-test-wallet-setup", "on"); } catch { /* opaque origin */ } });
   } });
   await useLanguage(page, "ar");

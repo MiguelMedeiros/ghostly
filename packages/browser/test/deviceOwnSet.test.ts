@@ -143,6 +143,29 @@ describe("a device set of its own, from moving", () => {
     expect(network.puts().length).toBe(putsBefore);
   });
 
+  it.each([["back ten minutes", -600_000], ["back an hour", -3_600_000], ["forward an hour", 3_600_000]])("the device clock set %s right after the put: it still waits T from the put's end, on the monotonic clock", async (_, step) => {
+    const network = await world();
+    let wall = 5_000_000, monotonic = 0;
+    const phone = device(network, 1, {}, async (ms) => { wall += ms; monotonic += ms; });
+    const amendStored = phone.ports.amend;
+    phone.ports = { ...phone.ports, now: () => wall, monotonic: () => monotonic, amend: async (p) => { const record = await amendStored(p); if (p.ownSet?.at) wall += step; return record; } };
+    expect(await startOwnSet(phone.ports, { password: PASSWORD, name: "Desktop" })).toBe("start");
+    expect(phone.slept).toEqual([TURN_SETTLE_MS]);
+  });
+
+  it("a reload after the device clock was set back past the stored end of the put: waits T from now, not the step too", async () => {
+    const network = await world();
+    let wall = 5_000_000, stop = true;
+    const phone = device(network, 1, {}, async (ms) => { if (stop) throw new Error("the app stopped"); wall += ms; });
+    phone.ports = { ...phone.ports, now: () => wall, monotonic: () => 0 };
+    await expect(startOwnSet(phone.ports, { password: PASSWORD, name: "Desktop" })).rejects.toThrow("the app stopped");
+    stop = false;
+    phone.slept.length = 0;
+    wall -= 3_600_000;
+    expect(await resumeOwnSet(phone.ports)).toBe("start");
+    expect(phone.slept).toEqual([TURN_SETTLE_MS]);
+  });
+
   it("two moving devices at once: they read the same packet, one starts and the other is removed", async () => {
     const network = await world();
     const tablet = device(network, 2);

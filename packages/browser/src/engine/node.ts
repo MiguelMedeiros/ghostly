@@ -359,7 +359,6 @@ export class GhostlyNode implements EngineImplementation {
     }
     await this.deviceOps.raiseCounters();
     const stored = await this.storage.getSettings();
-    const fresh = Object.keys(stored).length === 0;
     this.settings = { ...DEFAULT_SETTINGS, ...stored };
     const blocked = blockedKeys(this.settings.blockedContacts);
     if (blocked.length) this.settings.blockedContacts = blocked;
@@ -412,7 +411,7 @@ export class GhostlyNode implements EngineImplementation {
     this.emitState();
     if (this.networkOn) { this.hold.start(); this.startGroupEntries(); this.prepareSpare(STARTUP_QUIET_MS); this.announceOnline(); }
     // Off the network (`NodeOptions.offline`): no payment asked about, no source, SDK or first-run wallet opened.
-    if (!this.limitedMode && !this.options.offline) this.openStartedWallets(fresh);
+    if (!this.limitedMode && !this.options.offline) this.openStartedWallets();
     if (this.appOps.appsOn && !this.appOps.appsWireOnly) void this.appStore.start().catch(() => {});
     if (!this.options.singleDevice && this.networkOn && knownDeviceGate()?.state === "active") void this.startDeviceSet().catch(() => {});
     if (this.options.startCheck) void this.deviceOps.afterStartCheck(this.options.startCheck);
@@ -882,7 +881,7 @@ export class GhostlyNode implements EngineImplementation {
   readRestoredTurn(): Promise<"wait" | "done"> { return this.deviceOps.readRestoredTurn(); }
   deviceRestoreStartOwn(): Promise<void> { return this.deviceOps.deviceRestoreStartOwn(); }
   startWallets(): Promise<void> { return this.walletOps.startWallets(); }
-  openStartedWallets(fresh: boolean): void { return this.walletOps.openStartedWallets(fresh); }
+  openStartedWallets(): void { return this.walletOps.openStartedWallets(); }
   leaveLimited(readAt?: number | null): Promise<void> { return this.deviceOps.leaveLimited(readAt); }
   walletSetupRetry(arg0: { type: WalletType }): Promise<void> { return this.walletOps.walletSetupRetry(arg0); }
   walletSetupDismiss(arg0: { type: WalletType }): Promise<void> { return this.walletOps.walletSetupDismiss(arg0); }

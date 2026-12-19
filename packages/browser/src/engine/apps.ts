@@ -1,5 +1,5 @@
 import {
-  APP_BUNDLE_LIMITS, APP_BUNDLE_MAGIC, APP_ICON_PATH, APP_STATEMENT_LIMITS, APP_STORE_LIMITS, appDigest, appViewOf, appFingerprint, appRef, appRefPublisher, appRevocationFor, appRevocationsNaming, appsListed, appStoreDecision,
+  APP_BUNDLE_LIMITS, APP_BUNDLE_MAGIC, APP_ICON_PATH, APP_STATEMENT_LIMITS, APP_STORE_LIMITS, appDigest, appViewOf, appFingerprint, appRef, appRefPublisher, appRevocationFor, appRevocationId, appRevocationsNaming, appsListed, appStoreDecision,
   addedAppPermissions, appUpdateDecision, canonicalJson, canonicalJsonBytes, checkAppBeforeRun, isAppHash, isAppKey, isAppRef, planAppUpdate, readAppBundleAsync, readAppRevocation, readAppRevocationShape,
   appRevocationsFileEntries,
   pacer, readAppStoreSteps, readCanonicalJson, sha256Paced, toBase64Url, utf8Decode, utf8Encode, verifyAppRevocation,
@@ -433,6 +433,23 @@ function listingUrls(urls: readonly string[]): string[] {
 }
 
 /**
+ * The held index with what a newer index of the store removes and revokes, that newer one refused for its `expires` alone
+ * (this device's clock behind the store's): its takedowns still stop the apps they name, and a listing it removed no
+ * longer installs, while nothing it adds is taken. The held index itself when it adds nothing: a read that changes
+ * nothing is not written. Its `sequence` and digest stay the held one's, so the newer index is taken whole once it reads.
+ */
+function withTakedowns(held: AppStoreIndex, newer: AppStoreIndex): AppStoreIndex {
+  const removal = (r: { ref: string; digest: string }) => `${r.ref} ${r.digest}`;
+  const removals = new Set(held.removed.map(removal));
+  const removed = newer.removed.filter((r) => !removals.has(removal(r)));
+  const revocations = new Set(held.revoked.map(appRevocationId));
+  const revoked = newer.revoked.filter((r) => !revocations.has(appRevocationId(r)));
+  if (!removed.length && !revoked.length) return held;
+  const gone = new Set(removed.map(removal));
+  return { ...held, apps: held.apps.filter((l) => !gone.has(removal(l))), removed: [...held.removed, ...removed], revoked: [...held.revoked, ...revoked] };
+}
+
+/**
  * A read that failed for a reason that may pass: offline, the host not reached or too slow, its own trouble (5xx, 429,
  * its own timeout 408), as the install screen says it with Try again (apps/ui lib/apps/errors.ts `appErrorRetryable`).
  */
@@ -574,6 +591,28 @@ function keptOf(all: ReadonlyMap<string, unknown[]>, ref: string, checked: AppRe
       && verifyAppRevocation(read.revocation, checked).ok ? [read.revocation] : [];
   });
 }
+
+/**
+ * A store index's listings of this app, in the index's order. A store lists up to 4096 apps (`APP_STORE_LIMITS.apps`),
+ * almost all of them ones the person did not install, and the Apps list, the update check and an install look up each
+ * installed app in every store: the listings are gone through once per index, not once per app. An index is never
+ * changed in place (a new one is a new list).
+ */
+function listingsOf(index: AppStoreIndex | undefined, ref: string): readonly AppListing[] {
+  if (!index) return [];
+  let byRef = listingsByRef.get(index.apps);
+  if (!byRef) {
+    listingsByRef.set(index.apps, byRef = new Map());
+    for (const listing of index.apps) {
+      const same = byRef.get(listing.ref);
+      if (same) same.push(listing);
+      else byRef.set(listing.ref, [listing]);
+    }
+  }
+  return byRef.get(ref) ?? [];
+}
+
+const listingsByRef = new WeakMap<readonly AppListing[], Map<string, AppListing[]>>();
 
 /**
  * Queues, on the settings store of an open transaction, these revocations of each app (by reference) kept with the others
@@ -1414,7 +1453,7 @@ export class Apps {
    * listing may have moved on to a newer version the app has not taken yet; it took that store's listed digest.
    */
   private listedBy(version: { ref: string; digest: string }, stores: AddedAppStore[], pin?: string): AppListedBy[] {
-    return stores.filter((s) => s.index?.apps.some((a) => a.ref === version.ref && (a.digest === version.digest || s.key === pin)))
+    return stores.filter((s) => listingsOf(s.index, version.ref).some((a) => a.digest === version.digest || s.key === pin))
       .map((s) => ({ key: s.key, name: s.index!.name, kind: s.index!.kind }));
   }
 
@@ -2055,6 +2094,11 @@ export class Apps {
       const { problemStatus: _status, ...unread } = now;
       let next: AddedAppStore = read.ok ? this.withIndex(now, read.store.index, read.store.digest)
         : { ...unread, problem: read.reason, ...("status" in read && read.status !== undefined && { problemStatus: read.status }) };
+      // A newer index refused for its `expires` alone: what it removes and revokes is taken all the same (`withTakedowns`).
+      const early = !read.ok && "signed" in read ? read.signed : undefined;
+      if (early && next.index && appStoreDecision({ key: next.key, sequence: next.index.sequence, digest: next.digest ?? "" }, { key: early.index.key, sequence: early.index.sequence, digest: early.digest }) === "update") {
+        next = { ...next, index: withTakedowns(next.index, early.index) };
+      }
       const fromCopy = copy?.ok ? this.withIndex(now, copy.store.index, copy.store.digest) : null;
       if (next.copyUrl !== undefined && !next.problem) {
         // Its own URL holds the index held, or a newer one: the copy is not read any more.
@@ -2134,7 +2178,7 @@ export class Apps {
       refusePrivateLink(source.url);
     } else if ("store" in source) {
       const s = await this.storeRecord(source.store);
-      const listing = s && !s.removed ? s.index?.apps.find((a) => a.ref === source.ref) : undefined;
+      const listing = s && !s.removed ? listingsOf(s.index, source.ref)[0] : undefined;
       if (!listing) fail("not-listed", "This store does not list this app");
       urls = listingUrls(listing.urls);
       expect ={ ref: listing.ref, sequence: listing.sequence, digest: listing.digest, exact: true };
@@ -2480,7 +2524,7 @@ export class Apps {
 
   /** An app's listing in the store its updates come from (`InstalledApp.store`), while that store is the person's. */
   private pinnedListing(app: InstalledApp, stores: AddedAppStore[]): AppListing | undefined {
-    return app.store === undefined ? undefined : stores.find((s) => s.key === app.store)?.index?.apps.find((a) => a.ref === app.ref);
+    return app.store === undefined ? undefined : listingsOf(stores.find((s) => s.key === app.store)?.index, app.ref)[0];
   }
 
   /**
@@ -2615,7 +2659,7 @@ export class Apps {
     const views = this.storeViews(stores);
     for (const s of stores) {
       if (pinned !== undefined && s.key !== pinned) continue;
-      const listing = s.index?.apps.find((a) => a.ref === app.ref);
+      const listing = listingsOf(s.index, app.ref)[0];
       if (!listing || !newer(listing)) continue;
       const numberHeld = listing.sequence === app.sequence || listing.sequence === app.pending?.sequence;
       if (pinned !== undefined && !numberHeld && this.runStatus(listing, views).status !== "ok") continue;
@@ -2847,7 +2891,7 @@ export class Apps {
     const urls = [app.from];
     for (const s of stores) {
       if (app.store !== undefined && s.key !== app.store) continue;
-      for (const listing of s.index?.apps ?? []) if (listing.ref === app.ref && listing.digest === app.digest) urls.push(...listingUrls(listing.urls));
+      for (const listing of listingsOf(s.index, app.ref)) if (listing.digest === app.digest) urls.push(...listingUrls(listing.urls));
     }
     if (app.store === undefined) urls.push(...(app.manifest.sources ?? []));
     for (const url of new Set(urls.filter(isAppFetchUrl))) {
