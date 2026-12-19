@@ -9,6 +9,7 @@ import type { CommunitySeq, GroupEvent, GroupJoinStage, GroupLight, GroupLive, G
 import { isHiddenPlsEscrowProtocolMessage } from "../shared/plsEscrowFilter";
 import type { Removal } from "./removals";
 import { groupReply } from "../shared/replies";
+import { keptFromBefore } from "../shared/edits";
 import { droppedPin, pinOfFormerMember, pinView } from "./pins";
 import type { ReactionOutcome } from "./reactions";
 import { db, type ChatMessageSummary, type MessageSummaryOptions } from "./db";
@@ -1006,6 +1007,17 @@ const keptAdminChat = (kept?: StoredGroup): string | undefined => {
 function myFormerKeys(kept: StoredGroup | undefined): string[] {
   return kept?.state ? [...new Set([...kept.myFormerKeys ?? [], identityFromSeedB64(kept.state.seedB64).pubKeyZ32])] : [];
 }
+/**
+ * Removed and invited back (`myFormerKeys`): the first epoch whose roster holds the member key I hold now, which is new.
+ * Every message of an earlier epoch was kept from before: an edit or a deletion for everyone of it goes only to that
+ * epoch's members (`GroupSession.sendEdit`), and I am none of them under this key, nor hold its secret any more.
+ * Read from the chain the session holds (its index is the epoch), so nothing is stored or said for it.
+ */
+function keptBeforeOf(group: StoredGroup, session: GroupSession): { keptBefore?: number } {
+  if (!group.myFormerKeys?.length) return {};
+  const e = session.state.chain.findIndex(c => !!c && rosterHas(c.m, session.myKey));
+  return e > 0 ? { keptBefore: e } : {};
+}
 /** What an invitation says of its group, kept as a claim within what a group can be: an epoch from 0, a roster of 1 to the most a group holds. */
 function invitationClaims(frame: Record<string, unknown>): { e: number; n: number } {
   const e = Number.isSafeInteger(frame.e) ? frame.e as number : 0, n = Number.isSafeInteger(frame.n) ? frame.n as number : 1;
@@ -1406,11 +1418,13 @@ export class Groups {
 
   /**
    * The group's pin as it is shown: one naming a message deleted for everyone is unpinned (no `id`), its number kept.
-   * What an unpin goes by, so a pin shown gone is not removed again.
+   * What an unpin goes by, so a pin shown gone is not removed again. So is one naming a message I kept from before I
+   * was removed and invited back (`GroupView.keptBefore`): its deletion for everyone would never reach me, and the pin
+   * would stay here alone, over a text the others may have changed since.
    */
   pinShown(groupId: string): StoredPin | undefined {
     const kept = this.pinOf(groupId);
-    if (!kept || !this.pinGone(groupId)) return kept;
+    if (!kept || !(this.pinGone(groupId) || this.pinKeptFromBefore(groupId))) return kept;
     const { messageId: _m, k: _k, sig: _s, ...shown } = kept;
     return { ...shown, id: "" };
   }
@@ -1560,6 +1574,12 @@ export class Groups {
     return !!kept && !kept.id && kept.by !== "me" && !!session && !rosterHas(session.roster, kept.by);
   }
 
+  /** Whether a private group's pin names a message I kept from before I was invited back (`keptBeforeOf`). */
+  private pinKeptFromBefore(groupId: string): boolean {
+    const group = this.stored.get(groupId), session = this.sessions.get(groupId);
+    return !!group?.pin?.id && !!session && keptFromBefore(group.pin.id, keptBeforeOf(group, session).keptBefore);
+  }
+
   private meshViews(): GroupView[] {
     return [...this.stored.values()].flatMap(group => this.meshView(group) ?? []);
   }
@@ -1590,7 +1610,7 @@ export class Groups {
     const typing = this.typings.view(session), p2pCall = this.meshCalls.view({ id: session.id, active: session.status === "active" });
     // A name outlives its member's place in the roster: the messages stay, and are still theirs.
     const former = Object.entries(nicks).filter(([key]) => !rosterHas(session.roster, key));
-    return { ...base, name: session.name, ...(former.length ? { formerNames: Object.fromEntries(former) } : {}), ...(group.myFormerKeys?.length ? { myFormerKeys: group.myFormerKeys } : {}), status: session.status, statusReason: session.state.statusReason, epoch: session.epoch, myKey: session.myKey, isAdmin: session.isAdmin,
+    return { ...base, name: session.name, ...(former.length ? { formerNames: Object.fromEntries(former) } : {}), ...(group.myFormerKeys?.length ? { myFormerKeys: group.myFormerKeys } : {}), ...keptBeforeOf(group, session), status: session.status, statusReason: session.state.statusReason, epoch: session.epoch, myKey: session.myKey, isAdmin: session.isAdmin,
       ...(entry ? { entryLink: encodeGroupEntryLink(entry.link) } : {}), ...(entry && (this.unansweredEntries.get(group.id)?.length ?? 0) >= JAMMED_ENTRIES ? { entryJammed: true as const } : {}), ...(session.picture ? { picture: session.picture } : {}),
       canSend: session.status === "active" && session.readableEpochs.includes(session.epoch),
       ...(onHubs ? { hubs: { hub: this.hubs.isHub(group.id) } } : {}), ...(typing ? { typing } : {}), ...(p2pCall ? { p2pCall } : {}),
