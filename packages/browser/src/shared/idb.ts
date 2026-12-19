@@ -394,6 +394,13 @@ export const GROUP_LIVE_RANGE = (): IDBKeyRange => IDBKeyRange.bound(groupLiveKe
 /** A group's pin, reaction line and (a private group's) deletions for everyone, while its record is behind on them (`GroupLight`): the profile's too. */
 export const groupLightKey = (groupId: string): string => `groupLight:${groupId}`;
 export const GROUP_LIGHT_RANGE = (): IDBKeyRange => IDBKeyRange.bound(groupLightKey(""), `${groupLightKey("")}￿`);
+/** A frame of my log in a private group (`GroupLive.frames`, `engine/groupRows.ts`), `id` its `e:n`: the profile's too. */
+export const groupFrameKey = (groupId: string, id: string): string => `groupFrame:${groupId}:${id}`;
+/** Every group's frames' rows, or one group's. */
+export const GROUP_FRAME_RANGE = (groupId?: string): IDBKeyRange => {
+  const from = groupId === undefined ? groupFrameKey("", "").slice(0, -1) : groupFrameKey(groupId, "");
+  return IDBKeyRange.bound(from, `${from}￿`);
+};
 /** A community's counter, ahead of its record after a fleeting frame (`CommunitySeq`): the profile's too. */
 export const communitySeqKey = (groupId: string): string => `communitySeq:${groupId}`;
 export const COMMUNITY_SEQ_RANGE = (): IDBKeyRange => IDBKeyRange.bound(communitySeqKey(""), `${communitySeqKey("")}￿`);
@@ -539,6 +546,7 @@ async function clearStoresOf(db: IDBDatabase): Promise<void> {
     for (const key of PROFILE_SETTINGS_KEYS) settings.delete(key);
     settings.delete(GROUP_LIVE_RANGE());
     settings.delete(GROUP_LIGHT_RANGE());
+    settings.delete(GROUP_FRAME_RANGE());
     settings.delete(COMMUNITY_SEQ_RANGE());
     settings.delete(GROUP_LEFT_RANGE());
     settings.delete(COMPANION_SYNC_RANGE());
