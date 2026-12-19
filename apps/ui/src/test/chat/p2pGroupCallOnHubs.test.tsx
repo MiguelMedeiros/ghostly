@@ -1,6 +1,6 @@
 // covers: calls.group.p2p
 import "fake-indexeddb/auto";
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { anyCallOn, endOtherCalls } from "@ghostly/react";
 import type { GroupView } from "@ghostly/browser/shared/types";
@@ -13,8 +13,8 @@ import { renderApp } from "../render";
 /**
  * A private group on hubs (past 16 members, WISP 902 § Hubs): a member keeps edges with its hubs alone and a call
  * without a node goes on edges only (WISP 603), so two members that are not hubs never see each other in it. The
- * call button is off there and says why, for a hub too, until hubs carry the call; a call joined before the group
- * moved onto hubs goes on.
+ * call button is off there and says why, for a hub too, until hubs carry the call; a call this side is in when the
+ * group moves onto hubs ends and says why (the engine says its leave and refuses it from then on).
  */
 
 vi.mock("../../lib/sounds", () => ({ playSound: vi.fn(() => () => {}), startRinging: vi.fn(() => () => {}), installAudioGestures: () => () => {}, warmSound: () => {} }));
@@ -94,23 +94,36 @@ describe("a private group on hubs", () => {
     expect(joins()).toBe(0);
   });
 
-  it("a call joined before the group moved onto hubs goes on, and is not joined again once left", async () => {
+  it("a call this side is in when the group moves onto hubs ends, says why, and is not joined again; the focus goes back to its button", async () => {
     const { user, again } = button({ occupants: people(1) });
     await user.click(join());
     expect(screen.getByTestId("group-call")).toBeInTheDocument();
-    again({ group: onHubs() });
-    expect(screen.getByTestId("group-call")).toBeInTheDocument();
-    // The call that goes on keeps its header button as it was: not dimmed, with no ⓘ saying calls are off here.
-    expect(join()).not.toHaveAttribute("aria-disabled");
-    expect(screen.queryByTestId("p2p-group-call-info")).not.toBeInTheDocument();
-    expect(left).not.toHaveBeenCalled();
     await waitFor(() => expect(anyCallOn()).toBe(true));
-    await user.click(screen.getByTestId("group-call-leave"));
+    // The focus in the call (its Leave button) when the call goes by itself.
+    screen.getByTestId("group-call-leave").focus();
+    again({ group: onHubs() });
     expect(left).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("group-call")).toBeNull();
+    const problem = screen.getByTestId("p2p-group-call-problem");
+    expect(problem).toHaveTextContent("Call ended: this group is past 16 members now");
+    expect(problem).toHaveTextContent("Hubs don't carry calls yet.");
+    expect(screen.queryByTestId("p2p-group-call-retry")).toBeNull();
+    expect(document.activeElement).toBe(join());
     expect(join()).toHaveAttribute("aria-disabled", "true");
+    await waitFor(() => expect(anyCallOn()).toBe(false));
     const before = joins();
     await user.click(join());
     expect(joins()).toBe(before);
+  });
+
+  it("the engine refusing this side for hubs ends the call with the same words", async () => {
+    const { user } = button({ occupants: people(1) });
+    await user.click(join());
+    const options = createCall.mock.calls[createCall.mock.calls.length - 1][1];
+    act(() => options.takenOut("hubs"));
+    expect(left).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("group-call")).toBeNull();
+    expect(screen.getByTestId("p2p-group-call-problem")).toHaveTextContent("Call ended: this group is past 16 members now");
   });
 
   it("back to a full mesh (no hub any more), Start call starts it again", async () => {
@@ -132,12 +145,17 @@ describe("a private group on hubs", () => {
 
 describe("its words", () => {
   it.each(LANGUAGES)("%s has them", (language) => {
-    expect(["calls.group.p2p.hubs", "calls.group.p2p.hubsInfo"].filter((k) => !lookup(language, k)?.trim())).toEqual([]);
+    expect(["calls.group.p2p.hubs", "calls.group.p2p.hubsEnded", "calls.group.p2p.hubsInfo"].filter((k) => !lookup(language, k)?.trim())).toEqual([]);
   });
 
   it("in Arabic", async () => {
-    const { user } = button({ group: onHubs() }, { language: "ar" });
+    const { user, again } = button({ group: onHubs() }, { language: "ar" });
     await user.click(join());
     expect(screen.getByTestId("p2p-group-call-problem")).toHaveTextContent("المكالمات غير متاحة في هذه المجموعة بعد");
+    // Back on the full mesh and in the call; the group moves onto hubs again: the call ends, saying why.
+    again({ group: group() });
+    await user.click(join());
+    again({ group: onHubs() });
+    expect(screen.getByTestId("p2p-group-call-problem")).toHaveTextContent("انتهت المكالمة: تجاوزت هذه المجموعة الآن 16 عضوًا");
   });
 });
