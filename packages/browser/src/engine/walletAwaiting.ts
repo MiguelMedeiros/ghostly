@@ -3,6 +3,7 @@ import type { StoredPayment, StoredQuote, WalletAwaitingView, WalletType } from 
 import { paymentNetwork } from "./paymentAdapters/walletInstances";
 import { CASHU_MINT_SOURCE } from "./paymentAdapters/providers/cashuMint";
 import type { LightningOp } from "./paymentAdapters/providers/lightningService";
+import { invoiceLifetime } from "./invoicePace";
 
 /** What one network's wallets are read from to tell what they still wait for. */
 export interface AwaitingSources {
@@ -64,7 +65,13 @@ export function walletAwaiting({ network, mints, quotes, lightningOps, lightning
     out.push({ type: "cashu", kind: q.issuedUnclaimed ? "unclaimed" : "paid", amount: q.amount, ...withOwner(owner) });
     if (owner) claimedBy.add(owner);
   }
-  const openQuotes = cashuQuotes.filter((q) => !q.issuedUnclaimed && !q.paid && live(q.expiresAt));
+  // A quote expires its invoice's lifetime after it was made here, as the wallet's polling takes it: its mint's expiry
+  // read on this device's clock, which may run ahead of the mint's, did not count a quote still payable.
+  const quoteExpiry = (q: StoredQuote) => {
+    const lifetime = invoiceLifetime(q.invoice, q.expiresAt ?? null, q.createdAt);
+    return lifetime === null ? null : q.createdAt + lifetime;
+  };
+  const openQuotes = cashuQuotes.filter((q) => !q.issuedUnclaimed && !q.paid && live(quoteExpiry(q)));
   const cashuInvoices = new Set(openQuotes.map((q) => invoiceKey(q.invoice)));
   const openOps = lightningOps.filter((op) => op.direction === "in" && op.mode === network && op.state === "open" && !op.selfSettled && op.providerId !== CASHU_MINT_SOURCE && live(op.expiresAt));
   /** Each open invoice's Lightning card. */

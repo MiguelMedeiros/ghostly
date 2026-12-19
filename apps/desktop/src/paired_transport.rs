@@ -10,7 +10,7 @@ use iroh::{
 };
 use serde::Serialize;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex,
@@ -50,9 +50,51 @@ pub enum Event {
 }
 /// A frame for the stream (its bytes, and whether it is a binary message), and who hears once it is written there.
 type Outgoing = (Vec<u8>, bool, oneshot::Sender<()>);
+
+/// Bytes of a connection's frames the page may have been handed and not taken yet (`paired_native_took`). Past it the
+/// connection is read no further: a contact faster than the page waits on QUIC's flow control, not in the WebView's
+/// queue, which a channel's `send` fills without ever waiting.
+const RECEIVE_CREDIT: u32 = 512 * 1024;
+/// What each frame costs of the credit besides its bytes: each is an event of its own for the page, however small.
+const FRAME_COST: u32 = 1024;
+
+/// What the page may still be handed on a connection, and what each frame it was handed and not taken cost, oldest
+/// first.
+struct Credit {
+    room: tokio::sync::Semaphore,
+    handed: Mutex<std::collections::VecDeque<u32>>,
+}
+impl Credit {
+    fn new() -> Self {
+        Credit {
+            room: tokio::sync::Semaphore::new(RECEIVE_CREDIT as usize),
+            handed: Mutex::default(),
+        }
+    }
+    /// Waits for room for a frame of `size` bytes, and its `FRAME_COST`, and counts it as handed.
+    async fn hand(&self, size: u32) -> Result<(), String> {
+        let size = size + FRAME_COST;
+        self.room
+            .acquire_many(size)
+            .await
+            .map_err(|_| "Native UI unavailable")?
+            .forget();
+        self.handed.lock().unwrap().push_back(size);
+        Ok(())
+    }
+    /// The page took the oldest `frames` it was handed (more than it was handed counts as all of them).
+    fn took(&self, frames: usize) {
+        let mut handed = self.handed.lock().unwrap();
+        let frames = frames.min(handed.len());
+        let bytes: u32 = handed.drain(..frames).sum();
+        self.room.add_permits(bytes as usize);
+    }
+}
+
 struct Socket {
     connection: Connection,
     tx: mpsc::Sender<Outgoing>,
+    credit: Arc<Credit>,
     /// The page's word for the app's exit on this connection (`paired_native_parting`), sent by `part`.
     parting: Option<String>,
 }
@@ -75,6 +117,9 @@ impl Peer {
 /// How long an address is left to settle before the page is told: a network change moves the home relay and the
 /// direct addresses one after the other, and each word to the page is a record published again.
 const ADDRESS_SETTLES: Duration = Duration::from_secs(1);
+
+/// How many incoming connections an endpoint admits at once (a handshake, then a stream with its preface).
+const ADMITTING: usize = 4;
 
 /// Tells the page the endpoint's address each time it came to be another than the last one `said`, so the page
 /// never asks. `changes` yields when something about the address moved (Iroh's own watcher), `current` reads it.
@@ -167,6 +212,7 @@ impl TransportState {
         .map_err(|_| "Native stream timed out")??;
         let id = self.next();
         let (tx, mut rx) = mpsc::channel::<Outgoing>(32);
+        let credit = Arc::new(Credit::new());
         {
             let mut inner = self.inner.lock().unwrap();
             if !inner.peers.contains_key(&peer)
@@ -182,6 +228,7 @@ impl TransportState {
                     Socket {
                         connection: connection.clone(),
                         tx,
+                        credit: credit.clone(),
                         parting: None,
                     },
                 ),
@@ -201,8 +248,10 @@ impl TransportState {
         let state = self.clone();
         tokio::spawn(async move {
             tokio::select! {
-                _ = async { while let Some((frame, binary, written)) = rx.recv().await { wire::write_message(&mut send, &frame, binary).await?; let _ = written.send(()); } Ok::<(), String>(()) } => {},
-                _ = async { loop { let (frame, binary) = wire::read_message(&mut recv).await?; let event = if binary { Event::Binary { id, bytes: base64::engine::general_purpose::STANDARD.encode(frame) } } else { Event::Frame { id, text: String::from_utf8(frame).map_err(|_| "Non-text paired frame")? } }; events.send(event).map_err(|_| "Native UI unavailable")?; } #[allow(unreachable_code)] Ok::<(), String>(()) } => {},
+                // Its sender dropped with the socket still open (an exit, `shutdown`): the stream ends after what was
+                // queued on it, and the connection stays until the contact, having read it all, closes its end.
+                _ = async { while let Some((frame, binary, written)) = rx.recv().await { wire::write_message(&mut send, &frame, binary).await?; let _ = written.send(()); } send.finish().map_err(|e| e.to_string())?; std::future::pending::<Result<(), String>>().await } => {},
+                _ = async { loop { let (frame, binary) = wire::read_message(&mut recv).await?; credit.hand(frame.len() as u32).await?; let event = if binary { Event::Binary { id, bytes: base64::engine::general_purpose::STANDARD.encode(frame) } } else { Event::Frame { id, text: String::from_utf8(frame).map_err(|_| "Non-text paired frame")? } }; events.send(event).map_err(|_| "Native UI unavailable")?; } #[allow(unreachable_code)] Ok::<(), String>(()) } => {},
                 _ = connection.closed() => {},
             }
             state.close(id);
@@ -210,15 +259,24 @@ impl TransportState {
         });
         Ok(id)
     }
+    /// The page took the oldest `frames` it was handed on connection `id`: as many more bytes may come from it.
+    fn took(&self, id: u64, frames: usize) {
+        let credit = self
+            .inner
+            .lock()
+            .unwrap()
+            .sockets
+            .get(&id)
+            .map(|(_, socket)| socket.credit.clone());
+        if let Some(credit) = credit {
+            credit.took(frames);
+        }
+    }
     fn close(&self, id: u64) {
         if let Some((_, socket)) = self.inner.lock().unwrap().sockets.remove(&id) {
             socket.connection.close(0u32.into(), b"closed");
         }
     }
-    /// The app is exiting: every connection is closed and every endpoint stopped, so each contact's
-    /// app hears a close at once (QUIC's CONNECTION_CLOSE) instead of timing out 30 s later, and
-    /// starts watching for this app to come back. Bounded by `within`: exiting never waits on a
-    /// relay that does not answer.
     /// The app is about to exit: what the page left to be said on each connection (`paired_native_parting`, a call's
     /// hang-up) goes now, after whatever it sent, so the contact hears it even when the page is gone (a logout ends
     /// WebKit's processes with the app). Each goes once. Returns once every one is written on its stream.
@@ -239,10 +297,34 @@ impl TransportState {
         }))
         .await;
     }
+    /// The app is exiting: every connection is closed and every endpoint stopped, so each contact's
+    /// app hears a close at once (QUIC's CONNECTION_CLOSE) instead of timing out 30 s later, and
+    /// starts watching for this app to come back. Bounded by `within`: exiting never waits on a
+    /// relay that does not answer.
+    /// Each stream ends first, after what was written on it (a call's hang-up from `part`), and the
+    /// connection is closed once the contact closed its end, having read it all, or half of `within` passed:
+    /// a close at once threw away what QUIC had not yet sent, and the contact's read with it.
     pub async fn shutdown(&self, within: Duration) {
-        let peers = self.release(b"app exiting");
-        let closing = close_all(peers);
-        let _ = tokio::time::timeout(within, closing).await;
+        let (connections, peers) = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.page += 1;
+            let connections: Vec<Connection> = inner
+                .sockets
+                .drain()
+                .map(|(_, (_, socket))| socket.connection)
+                .collect();
+            let peers: Vec<Peer> = inner.peers.drain().map(|(_, peer)| peer).collect();
+            (connections, peers)
+        };
+        for peer in &peers {
+            peer.silence();
+        }
+        let ended = futures_util::future::join_all(connections.iter().map(Connection::closed));
+        let _ = tokio::time::timeout(within / 2, ended).await;
+        for connection in &connections {
+            connection.close(0u32.into(), b"app exiting");
+        }
+        let _ = tokio::time::timeout(within / 2, close_all(peers)).await;
     }
     /// Every connection closed and every endpoint off the books, now; the endpoints are the caller's to close.
     fn release(&self, why: &'static [u8]) -> Vec<Peer> {
@@ -306,9 +388,9 @@ impl TransportState {
                 .iter()
                 .map(|url| url.to_string())
                 .collect();
-            wire::endpoint(seed, local_only, Some(relay_dns(&own, DnsResolver::new()))).await?
+            wire::endpoint(seed, local_only, Some(relay_dns(&own, &RELAY_LOOKUPS))).await?
         } else {
-            wire::endpoint_with_relays(seed, relays, Some(relay_dns(relays, DnsResolver::new())))
+            wire::endpoint_with_relays(seed, relays, Some(relay_dns(relays, &RELAY_LOOKUPS)))
                 .await?
         };
         let id = self.next();
@@ -317,21 +399,31 @@ impl TransportState {
         let listener_state = self.clone();
         let listener_events = events.clone();
         let listener = tokio::spawn(async move {
+            // Each connection is admitted beside the others, so one that stalls never holds the next. At most
+            // `ADMITTING` are unfinished at once, even before a socket exists: the oldest goes first. Stopping the
+            // listener drops the set, and every admission with it.
+            let mut admitting = tokio::task::JoinSet::new();
+            let mut order = VecDeque::new();
             while let Some(incoming) = listener_endpoint.accept().await {
-                // Serial admission bounds unfinished handshakes, even before a socket exists.
-                if let Ok(Ok(connection)) =
-                    tokio::time::timeout(Duration::from_secs(10), incoming).await
-                {
-                    let _ = listener_state
-                        .attach(
-                            id,
-                            listener_endpoint.clone(),
-                            connection,
-                            listener_events.clone(),
-                            true,
-                        )
-                        .await;
+                while admitting.try_join_next().is_some() {}
+                order.retain(|admission: &tokio::task::AbortHandle| !admission.is_finished());
+                if order.len() >= ADMITTING {
+                    if let Some(oldest) = order.pop_front() {
+                        oldest.abort();
+                    }
                 }
+                let (state, endpoint, events) = (
+                    listener_state.clone(),
+                    listener_endpoint.clone(),
+                    listener_events.clone(),
+                );
+                order.push_back(admitting.spawn(async move {
+                    if let Ok(Ok(connection)) =
+                        tokio::time::timeout(Duration::from_secs(10), incoming).await
+                    {
+                        let _ = state.attach(id, endpoint, connection, events, true).await;
+                    }
+                }));
             }
         });
         let mut inner = self.inner.lock().unwrap();
@@ -446,20 +538,7 @@ fn dialable_relay(relay: Option<&str>, own: &[String]) -> bool {
     }
     match url.host() {
         Some(url::Host::Domain(name)) => {
-            name.contains('.')
-                && ![
-                    "localhost",
-                    "local",
-                    "internal",
-                    "lan",
-                    "home",
-                    "home.arpa",
-                    "localdomain",
-                    "intranet",
-                    "corp",
-                ]
-                .iter()
-                .any(|suffix| name == *suffix || name.ends_with(&format!(".{suffix}")))
+            name.contains('.') && !crate::local_names::under_local_suffix(name)
         }
         Some(url::Host::Ipv4(ip)) => crate::link_preview::is_public(ip.into()),
         Some(url::Host::Ipv6(ip)) => crate::link_preview::is_public(ip.into()),
@@ -471,16 +550,93 @@ fn dialable_relay(relay: Option<&str>, own: &[String]) -> bool {
 /// either spelling) to whatever its name answers, as the person set it; any other name, a contact's relay above all, only
 /// to public addresses. `dialable_relay` checks a contact's relay as written; this checks where its name leads each time
 /// Iroh connects there, again on each redial, as a held item's address is (`hold_fetch.rs`, `PublicOnly`). A family
-/// with any address that is not public is answered with none.
-fn relay_dns(own: &[String], system: DnsResolver) -> DnsResolver {
+/// with any address that is not public is answered with none. Every endpoint asks through the same `lookups`.
+fn relay_dns(own: &[String], lookups: &Lookups) -> DnsResolver {
     let own = own
         .iter()
         .filter_map(|relay| Some(host_name(url::Url::parse(relay).ok()?.host_str()?)))
         .collect();
     DnsResolver::custom(OwnOrPublic {
-        system,
+        lookups: lookups.clone(),
         own: Arc::new(own),
     })
+}
+
+/// The system's resolver, which every endpoint looks names up through.
+static RELAY_LOOKUPS: std::sync::LazyLock<Lookups> =
+    std::sync::LazyLock::new(|| Lookups::new(DnsResolver::new()));
+
+/// How long an answer is kept for every endpoint before the name is asked again.
+const ANSWER_KEPT: Duration = Duration::from_secs(60);
+/// The pause after a lookup that failed or never finished, doubled after each one that follows, up to `LONGEST_PAUSE`.
+const FIRST_PAUSE: Duration = Duration::from_secs(1);
+const LONGEST_PAUSE: Duration = Duration::from_secs(60);
+
+/// The system's answers, shared by every endpoint: each name and family asked once at a time, its answer kept
+/// `ANSWER_KEPT`, and after a lookup that failed or never finished, none again before a pause that grows. Iroh looks a
+/// relay's name up on each redial and each network report, every time up to 7 times over (its staggered lookups), with
+/// no pause of its own when the name fails or stalls: one endpoint that lost its relay asked ~7 times a second.
+/// While a name pauses it is answered with none, which Iroh takes as a lookup that found nothing.
+#[derive(Debug, Clone)]
+struct Lookups {
+    system: DnsResolver,
+    held: Arc<Mutex<HashMap<(String, bool), Asked>>>,
+}
+
+/// A name and family (`true`: IPv6) as last asked; a lookup holds it while it asks, so the next waits for its answer.
+type Asked = Arc<tokio::sync::Mutex<Held>>;
+
+#[derive(Debug, Default)]
+enum Held {
+    #[default]
+    Unasked,
+    /// What the system answered, kept until then.
+    Answered(Vec<std::net::IpAddr>, tokio::time::Instant),
+    /// How many lookups in a row failed, and when the next may be asked.
+    Failed(u32, tokio::time::Instant),
+}
+
+impl Lookups {
+    fn new(system: DnsResolver) -> Self {
+        Self {
+            system,
+            held: Arc::default(),
+        }
+    }
+
+    async fn ask(&self, host: &str, v6: bool) -> Result<Vec<std::net::IpAddr>, DnsError> {
+        let held = self
+            .held
+            .lock()
+            .unwrap()
+            .entry((host.to_string(), v6))
+            .or_default()
+            .clone();
+        let mut held = held.lock().await;
+        let now = tokio::time::Instant::now();
+        let failed = match *held {
+            Held::Answered(ref found, until) if now < until => return Ok(found.clone()),
+            Held::Failed(_, until) if now < until => return Ok(Vec::new()),
+            Held::Failed(failed, _) => failed,
+            _ => 0,
+        };
+        // Counted as failed before it is asked: one whose caller stops waiting still pauses the next.
+        let pause = FIRST_PAUSE
+            .saturating_mul(1 << failed.min(6))
+            .min(LONGEST_PAUSE);
+        *held = Held::Failed(failed + 1, now + pause);
+        let found: Vec<std::net::IpAddr> = if v6 {
+            self.system.lookup_ipv6(host, LOOKUP_WAITS).await?.collect()
+        } else {
+            self.system.lookup_ipv4(host, LOOKUP_WAITS).await?.collect()
+        };
+        *held = Held::Answered(found.clone(), tokio::time::Instant::now() + ANSWER_KEPT);
+        Ok(found)
+    }
+
+    fn forget(&self) {
+        self.held.lock().unwrap().clear();
+    }
 }
 
 /// A host name as compared here: lowercase, without the trailing dot of a full domain name.
@@ -490,7 +646,7 @@ fn host_name(host: &str) -> String {
 
 #[derive(Debug, Clone)]
 struct OwnOrPublic {
-    system: DnsResolver,
+    lookups: Lookups,
     own: Arc<Vec<String>>,
 }
 
@@ -526,8 +682,9 @@ impl Resolver for OwnOrPublic {
     fn lookup_ipv4(&self, host: String) -> Lookup<std::net::Ipv4Addr> {
         let this = self.clone();
         Box::pin(async move {
-            let found = this.system.lookup_ipv4(&host, LOOKUP_WAITS).await?;
+            let found = this.lookups.ask(&host, false).await?;
             let found = found
+                .into_iter()
                 .filter_map(|ip| match ip {
                     std::net::IpAddr::V4(ip) => Some(ip),
                     std::net::IpAddr::V6(_) => None,
@@ -540,8 +697,9 @@ impl Resolver for OwnOrPublic {
     fn lookup_ipv6(&self, host: String) -> Lookup<std::net::Ipv6Addr> {
         let this = self.clone();
         Box::pin(async move {
-            let found = this.system.lookup_ipv6(&host, LOOKUP_WAITS).await?;
+            let found = this.lookups.ask(&host, true).await?;
             let found = found
+                .into_iter()
                 .filter_map(|ip| match ip {
                     std::net::IpAddr::V6(ip) => Some(ip),
                     std::net::IpAddr::V4(_) => None,
@@ -552,7 +710,7 @@ impl Resolver for OwnOrPublic {
     }
 
     fn lookup_txt(&self, host: String) -> Lookup<TxtRecordData> {
-        let system = self.system.clone();
+        let system = self.lookups.system.clone();
         Box::pin(async move {
             let found: BoxIter<TxtRecordData> = Box::new(
                 system
@@ -566,11 +724,14 @@ impl Resolver for OwnOrPublic {
     }
 
     fn clear_cache(&self) {
-        self.system.clear_cache();
+        self.lookups.forget();
+        self.lookups.system.clear_cache();
     }
 
+    /// The network changed (Iroh calls this on a major change): every name is asked afresh, through a new resolver.
     fn reset(&self) -> Box<dyn Resolver> {
-        self.system.reset();
+        self.lookups.forget();
+        self.lookups.system.reset();
         Box::new(self.clone())
     }
 }
@@ -685,6 +846,11 @@ pub fn paired_native_parting(
         .ok_or("Connection closed")?;
     socket.parting = text;
     Ok(())
+}
+/// The page took `frames` more of the connection's frames (`RECEIVE_CREDIT`).
+#[tauri::command]
+pub fn paired_native_took(state: State<'_, TransportState>, connection_id: u64, frames: u32) {
+    state.took(connection_id, frames as usize);
 }
 #[tauri::command]
 pub fn paired_native_close(state: State<'_, TransportState>, connection_id: u64) {
@@ -857,6 +1023,102 @@ mod tests {
         }
     }
 
+    /// A DNS that counts what it is asked: it answers each IPv4 lookup with `answer`, each IPv6 one with none, or, with
+    /// no `answer`, never answers at all (a firewall that drops the packets).
+    #[derive(Debug, Clone)]
+    struct Counted {
+        asked: Arc<AtomicU64>,
+        answer: Option<std::net::Ipv4Addr>,
+    }
+    impl Counted {
+        fn of<T: Send + 'static>(&self, found: Vec<T>) -> Lookup<T> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            match self.answer {
+                Some(_) => Box::pin(async move { Ok(Box::new(found.into_iter()) as BoxIter<T>) }),
+                None => Box::pin(std::future::pending()),
+            }
+        }
+    }
+    impl Resolver for Counted {
+        fn lookup_ipv4(&self, _host: String) -> Lookup<std::net::Ipv4Addr> {
+            self.of(self.answer.into_iter().collect())
+        }
+        fn lookup_ipv6(&self, _host: String) -> Lookup<std::net::Ipv6Addr> {
+            self.of(vec![])
+        }
+        fn lookup_txt(&self, _host: String) -> Lookup<TxtRecordData> {
+            self.of(vec![])
+        }
+        fn clear_cache(&self) {}
+        fn reset(&self) -> Box<dyn Resolver> {
+            Box::new(self.clone())
+        }
+    }
+
+    /// `count` endpoints' DNS, each homed on `own`, all over the one `system`.
+    fn endpoints_dns(own: &[String], system: DnsResolver, count: usize) -> Vec<DnsResolver> {
+        let lookups = Lookups::new(system);
+        (0..count).map(|_| relay_dns(own, &lookups)).collect()
+    }
+
+    /// Endpoints that lost their relay to a firewall that drops every DNS packet look its name up again on each redial
+    /// and network report, each time up to 7 times over (Iroh's staggered lookups): over ten minutes the system is
+    /// asked a few times, further and further apart, not ~7 times a second per endpoint.
+    #[tokio::test(start_paused = true)]
+    async fn a_relay_name_that_never_answers_is_asked_again_further_and_further_apart() {
+        let asked = Arc::new(AtomicU64::new(0));
+        let system = DnsResolver::custom(Counted {
+            asked: asked.clone(),
+            answer: None,
+        });
+        let endpoints = endpoints_dns(&["https://relay.example./".to_string()], system, 4);
+        let start = tokio::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(600) {
+            for dns in &endpoints {
+                let _ = dns
+                    .lookup_ipv4_ipv6_staggered(
+                        "relay.example.",
+                        Duration::from_secs(3),
+                        &[200, 300, 600, 1000, 2000, 3000],
+                    )
+                    .await;
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        // Per family: the first ask, then one after each pause (1 s doubling to a minute), about 16 in ten minutes.
+        let asked = asked.load(Ordering::SeqCst);
+        assert!(asked <= 2 * 20, "asked {asked} times");
+    }
+
+    /// Endpoints look a relay's name up again and again: the system is asked once per family for all of them, and again
+    /// once the answer is a minute old.
+    #[tokio::test(start_paused = true)]
+    async fn endpoints_share_a_relay_names_answer_for_a_minute() {
+        let asked = Arc::new(AtomicU64::new(0));
+        let system = DnsResolver::custom(Counted {
+            asked: asked.clone(),
+            answer: Some(std::net::Ipv4Addr::new(8, 8, 8, 8)),
+        });
+        let endpoints = endpoints_dns(&["https://relay.example./".to_string()], system, 4);
+        let look = || async {
+            for _ in 0..20 {
+                for dns in &endpoints {
+                    let found: Vec<std::net::IpAddr> = dns
+                        .lookup_ipv4_ipv6("relay.example.", Duration::from_secs(3))
+                        .await
+                        .unwrap()
+                        .collect();
+                    assert_eq!(found, vec![std::net::IpAddr::from([8, 8, 8, 8])]);
+                }
+            }
+        };
+        look().await;
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+        tokio::time::sleep(Duration::from_secs(61)).await;
+        look().await;
+        assert_eq!(asked.load(Ordering::SeqCst), 4);
+    }
+
     /// A name a contact's relay is at resolves, for this endpoint, only to public addresses; an own relay's name to
     /// whatever it answers.
     #[tokio::test]
@@ -873,7 +1135,10 @@ mod tests {
             ("relay.lan.example", ip("10.0.0.5")),
             ("Relay.Lan.Example.", ip("10.0.0.6")),
         ]));
-        let dns = relay_dns(&["https://relay.lan.example./".to_string()], system);
+        let dns = relay_dns(
+            &["https://relay.lan.example./".to_string()],
+            &Lookups::new(system),
+        );
         let wait = Duration::from_secs(1);
         let both = |host: &'static str| {
             let dns = dns.clone();
@@ -949,13 +1214,116 @@ mod tests {
                 endpoint.close().await;
             }
         };
-        dial(relay_dns(&own, answers()), 50).await;
+        dial(relay_dns(&own, &Lookups::new(answers())), 50).await;
         assert_eq!(
             reached.load(Ordering::SeqCst),
             0,
             "connected to this machine"
         );
         dial(answers(), 51).await;
+        assert!(
+            reached.load(Ordering::SeqCst) > 0,
+            "the dial is seen when it happens"
+        );
+        serving.abort();
+    }
+
+    /// A DNS that answers one name's TXT records, and nothing else: no lookup leaves this machine.
+    #[derive(Debug, Clone)]
+    struct Txt(String, Vec<String>);
+    impl Resolver for Txt {
+        fn lookup_ipv4(&self, _host: String) -> Lookup<std::net::Ipv4Addr> {
+            Box::pin(async { Ok(Box::new(std::iter::empty()) as BoxIter<std::net::Ipv4Addr>) })
+        }
+        fn lookup_ipv6(&self, _host: String) -> Lookup<std::net::Ipv6Addr> {
+            Box::pin(async { Ok(Box::new(std::iter::empty()) as BoxIter<std::net::Ipv6Addr>) })
+        }
+        fn lookup_txt(&self, host: String) -> Lookup<TxtRecordData> {
+            let found: Vec<TxtRecordData> = if host.trim_end_matches('.') == self.0 {
+                vec![TxtRecordData::from(self.1.clone())]
+            } else {
+                vec![]
+            };
+            Box::pin(async move { Ok(Box::new(found.into_iter()) as BoxIter<TxtRecordData>) })
+        }
+        fn clear_cache(&self) {}
+        fn reset(&self) -> Box<dyn Resolver> {
+            Box::new(self.clone())
+        }
+    }
+
+    /// A contact dialled by its id alone, with no relay and no address: the endpoint with no relays set never looks it
+    /// up elsewhere and dials the relay its own record there names, this machine. A local TCP service counts what
+    /// reaches it; the same dial from an endpoint with n0's address lookups does reach it, so the count would see one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_contact_with_no_relay_is_not_looked_up_and_dialled_where_its_own_record_says() {
+        let service = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = service.local_addr().unwrap().port();
+        let reached = Arc::new(AtomicU64::new(0));
+        let count = reached.clone();
+        let serving = tokio::spawn(async move {
+            while let Ok((socket, _)) = service.accept().await {
+                count.fetch_add(1, Ordering::SeqCst);
+                drop(socket);
+            }
+        });
+        let key = iroh::SecretKey::from_bytes(&[53; 32]).public();
+        let record = || {
+            DnsResolver::custom(Txt(
+                format!("_iroh.{}.dns.iroh.link", key.to_z32()),
+                vec![format!("relay=http://127.0.0.1:{port}/")],
+            ))
+        };
+        let own: Vec<String> = wire::default_relays()
+            .urls::<Vec<_>>()
+            .into_iter()
+            .map(|url| url.to_string())
+            .collect();
+        let contact = wire::Address {
+            id: key.to_string(),
+            relay: None,
+            addresses: vec![],
+        };
+        assert!(dialable_relay(contact.relay.as_deref(), &own));
+        let dial = |endpoint: iroh::Endpoint| {
+            let contact = contact.clone();
+            async move {
+                for _ in 0..2 {
+                    let _ = tokio::time::timeout(
+                        Duration::from_secs(3),
+                        wire::connect(&endpoint, &contact),
+                    )
+                    .await;
+                }
+                endpoint.close().await;
+            }
+        };
+        dial(
+            wire::endpoint(
+                [54; 32],
+                false,
+                Some(relay_dns(&own, &Lookups::new(record()))),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            reached.load(Ordering::SeqCst),
+            0,
+            "connected to this machine"
+        );
+        dial(
+            iroh::Endpoint::builder(iroh::endpoint::presets::N0)
+                .relay_mode(iroh::RelayMode::Custom(wire::default_relays()))
+                .dns_resolver(relay_dns(&own, &Lookups::new(record())))
+                .secret_key(iroh::SecretKey::from_bytes(&[55; 32]))
+                .alpns(vec![wire::ALPN.to_vec()])
+                .bind()
+                .await
+                .unwrap(),
+        )
+        .await;
         assert!(
             reached.load(Ordering::SeqCst) > 0,
             "the dial is seen when it happens"
@@ -1405,8 +1773,9 @@ mod tests {
             .any(|e| e["type"] == "closed"));
     }
 
-    /// A channel whose page takes no frame while `stalled` holds: a contact on a link slower than this side writes.
-    fn slow_channel(stalled: Arc<AtomicBool>) -> (Channel<Event>, Seen) {
+    /// A channel whose page takes no frame while `stalled` holds: a contact on a link slower than this side writes. Each
+    /// frame it takes it tells `state` of, as the page does.
+    fn slow_channel(stalled: Arc<AtomicBool>, state: TransportState) -> (Channel<Event>, Seen) {
         let seen: Seen = Arc::default();
         let log = seen.clone();
         let channel = Channel::new(move |body| {
@@ -1414,6 +1783,9 @@ mod tests {
                 let event: Value = serde_json::from_str(&json).unwrap();
                 while event["type"] == "frame" && stalled.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(10));
+                }
+                if event["type"] == "frame" {
+                    state.took(event["id"].as_u64().unwrap(), 1);
                 }
                 log.lock().unwrap().push(event);
             }
@@ -1438,7 +1810,10 @@ mod tests {
         let app = app();
         let (alice, _, alice_seen) = start(&app, 60).await;
         let stalled = Arc::new(AtomicBool::new(true));
-        let (events, bob_seen) = slow_channel(stalled.clone());
+        let (events, bob_seen) = slow_channel(
+            stalled.clone(),
+            app.state::<TransportState>().inner().clone(),
+        );
         let bob = app
             .state::<TransportState>()
             .start([61; 32], events, true, &[])
@@ -1494,6 +1869,136 @@ mod tests {
             .unwrap()
             .iter()
             .any(|e| e["type"] == "closed"));
+    }
+
+    /// A contact that writes faster than the page takes its frames: what Rust handed the page and the page did not take
+    /// stays within the connection's credit, and Rust reads no further meanwhile (the contact waits on QUIC's window).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_page_is_handed_no_more_than_it_took_and_its_credit() {
+        let app = app();
+        let (alice, _, _) = start(&app, 62).await;
+        let (events, bob_seen) = channel();
+        let bob = app
+            .state::<TransportState>()
+            .start([63; 32], events, true, &[])
+            .await
+            .unwrap();
+        let outgoing = connect(&app, alice, &bob.descriptor).await.unwrap();
+        let incoming = event(&bob_seen, kind("open")).await["id"].as_u64().unwrap();
+
+        // More than QUIC's stream window (`STREAM_WINDOW`) holds besides the credit: the contact has to wait.
+        let frames = 128;
+        let handle = app.handle().clone();
+        let sending = tokio::spawn(async move {
+            for i in 0..frames {
+                let text = format!("{i:05}{}", "x".repeat(wire::MAX_FRAME - 5));
+                send(&handle, outgoing, text).await?;
+            }
+            Ok::<(), String>(())
+        });
+        let handed = || {
+            bob_seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| e["type"] == "frame")
+                .map(|e| e["text"].as_str().unwrap().len())
+                .sum::<usize>()
+        };
+        let count = || {
+            bob_seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| e["type"] == "frame")
+                .count()
+        };
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(
+            handed() <= RECEIVE_CREDIT as usize,
+            "the page was handed {} bytes it never took",
+            handed()
+        );
+        assert!(!sending.is_finished(), "the contact waits for the page");
+
+        // The page takes them, a few at a time: the rest comes, in order, and the contact's sends all go.
+        let state = app.state::<TransportState>();
+        let mut told = 0;
+        for _ in 0..400 {
+            let taken = count();
+            paired_native_took(state.clone(), incoming, (taken - told) as u32);
+            told = taken;
+            if taken == frames {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        sending.await.unwrap().unwrap();
+        let order: Vec<String> = bob_seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e["type"] == "frame")
+            .map(|e| e["text"].as_str().unwrap()[..5].to_string())
+            .collect();
+        assert_eq!(
+            order,
+            (0..frames).map(|i| format!("{i:05}")).collect::<Vec<_>>()
+        );
+    }
+
+    /// A contact that writes the smallest frames there are, faster than the page takes them: each is an event of its
+    /// own for the page, so the credit counts frames as well as bytes, and the page is handed no more of them than it
+    /// allows. Once it takes them, the rest comes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_page_is_handed_no_more_small_frames_than_its_credit_counts() {
+        let app = app();
+        let (alice, _, _) = start(&app, 64).await;
+        let (events, bob_seen) = channel();
+        let bob = app
+            .state::<TransportState>()
+            .start([65; 32], events, true, &[])
+            .await
+            .unwrap();
+        let outgoing = connect(&app, alice, &bob.descriptor).await.unwrap();
+        let incoming = event(&bob_seen, kind("open")).await["id"].as_u64().unwrap();
+
+        let frames = 4 * (RECEIVE_CREDIT / FRAME_COST) as usize;
+        let handle = app.handle().clone();
+        let sending = tokio::spawn(async move {
+            for _ in 0..frames {
+                send(&handle, outgoing, "x".into()).await?;
+            }
+            Ok::<(), String>(())
+        });
+        let count = || {
+            bob_seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| e["type"] == "frame")
+                .count()
+        };
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(
+            count() <= (RECEIVE_CREDIT / FRAME_COST) as usize,
+            "the page was handed {} frames it never took",
+            count()
+        );
+
+        let state = app.state::<TransportState>();
+        let mut told = 0;
+        for _ in 0..1000 {
+            let taken = count();
+            paired_native_took(state.clone(), incoming, (taken - told) as u32);
+            told = taken;
+            if taken == frames {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        sending.await.unwrap().unwrap();
+        assert_eq!(count(), frames);
     }
 
     #[tokio::test]
@@ -1744,6 +2249,58 @@ mod tests {
             e["type"] == "closed" && e["id"] == opened["id"]
         })
         .await;
+        stranger.close().await;
+    }
+
+    /// Connections that never open a stream wait out their own budget beside the next one: the contact still
+    /// gets in.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_connection_that_never_opens_a_stream_does_not_hold_the_next_one() {
+        let app = app();
+        let (alice, _, _) = start(&app, 42).await;
+        let (_, bob_address, bob_seen) = start(&app, 43).await;
+        let stranger = wire::endpoint([44; 32], true, None).await.unwrap();
+        let idle: Vec<_> = (0..3)
+            .map(|_| {
+                let (stranger, bob_address) = (stranger.clone(), bob_address.clone());
+                tokio::spawn(async move {
+                    let connection = wire::connect(&stranger, &bob_address).await?;
+                    connection.closed().await;
+                    Ok::<(), String>(())
+                })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            connect(&app, alice, &bob_address).await.unwrap();
+            while !bob_seen.lock().unwrap().iter().any(kind("open")) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the contact got in behind the idle connections");
+        for task in idle {
+            task.abort();
+        }
+        stranger.close().await;
+    }
+
+    /// Unfinished connections are few: one more than `ADMITTING` drops the oldest, long before its own budget ends.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_connection_too_many_waiting_drops_the_oldest() {
+        let app = app();
+        let (_, bob_address, _) = start(&app, 45).await;
+        let stranger = wire::endpoint([46; 32], true, None).await.unwrap();
+        let mut idle = Vec::new();
+        for _ in 0..=ADMITTING {
+            idle.push(wire::connect(&stranger, &bob_address).await.unwrap());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        tokio::time::timeout(Duration::from_secs(5), idle[0].closed())
+            .await
+            .expect("the oldest was dropped");
+        assert!(idle[1..].iter().all(|c| c.close_reason().is_none()));
         stranger.close().await;
     }
 

@@ -24,7 +24,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { Wallet, getEncodedToken } from "@cashu/cashu-ts";
-import { startAtlas } from "./atlas.mjs";
+import { reachedFrom, startAtlas } from "./atlas.mjs";
 import { startEvil } from "./evil.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -197,11 +197,22 @@ try {
   await evilTab.waitForSelector("body[data-ready='1']", { timeout: 150_000 });
   const out = JSON.parse(await evilTab.locator("#out").textContent());
   console.log(`  Evil runs on ${new URL(evilTab.url()).hostname.replace(/[a-z0-9]{52}/, "<peer>")}, reports ${JSON.stringify({ ...out, sibling: undefined })}`);
-  const reached = (tag) => atlas.requests.some((r) => r.path.includes(`from=${tag}`));
+  const reached = (tag) => reachedFrom(atlas.requests, tag);
   check("fetch to another app is refused", out.fetch === "blocked" && !reached("evil-fetch"));
   check("image from another app is refused", out.img === "blocked" && !reached("evil-img"));
   check("another app cannot be framed", !reached("evil-iframe"));
   check("no extension APIs in the app", out.chrome === false);
+  check("Ghostly's own page in a frame of the app's cannot be read by its index", out.ownPage === "cross-origin", out.ownPage);
+  // Before the navigation below, which takes the tab off Evil's page.
+  await evilTab.locator("#tap").click();
+  await evilTab.locator("#copied").filter({ hasText: /./ }).waitFor({ timeout: 10_000 });
+  const copied = await evilTab.locator("#copied").textContent();
+  check("a copy from a timer after the person's tap is refused", copied === "false", `execCommand("copy") gave ${copied}`);
+  // Refused, the planted frame never shows its button: nothing to tap, nothing copied.
+  await evilTab.frameLocator("#saved").frameLocator("#planted").locator("#tap").click({ timeout: 5000 }).catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 3000));
+  const plantedCopied = await evilTab.locator("#planted-copied").textContent();
+  check("a frame put in Ghostly's own page in the tab copies nothing from a timer", plantedCopied !== "true", `execCommand("copy") gave ${plantedCopied || "nothing: the frame was refused"}`);
   await evilTab.evaluate((url) => (location.href = `${url}/?from=evil-nav`), out.sibling).catch(() => {});
   await new Promise((resolve) => setTimeout(resolve, 5000));
   check("navigating the tab to another app is refused", !reached("evil-nav"));

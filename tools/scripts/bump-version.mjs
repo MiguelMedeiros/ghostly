@@ -19,7 +19,9 @@
  * cut (docs/RELEASING.md), so a 1.1.x patch is cut from `main`.
  *
  * It also refuses a bump past a release tag the tree is still before (dev at 1.7.3 while v1.7.4 is out, to 1.8.0):
- * that patch was merged into `main` only, and its entries would go out again. Merge `main` in first.
+ * that patch was merged into `main` only, and its entries would go out again. Merge `main` in first. And it refuses a
+ * version that is not after the tree's (a typo, 1.13.9 → 1.13.8) or is already tagged: the changelog would get a second
+ * section for it, with dev's entries filed under a release that never had them.
  *
  *   node tools/scripts/bump-version.mjs --check [<version>]   only the flag check, for the package.json version by
  *                                                             default (the release workflow runs it on the tag)
@@ -125,8 +127,17 @@ function bump(root, next) {
   const previous = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
 
   // Everything that can refuse the bump runs before the first file changes, so a refusal leaves no half-bumped tree:
-  // a release this tree has not merged, the flags, the entries, and the new changelog.
-  const skipped = skippedReleases(previous, next, releaseTags(root));
+  // a version that is not new, a release this tree has not merged, the flags, the entries, and the new changelog.
+  const tags = releaseTags(root);
+  if (!versionBefore(previous, next)) {
+    console.error(`✗ ${next} is not after ${previous}, the version this tree is at. Is it a typo?`);
+    process.exit(1);
+  }
+  if (tags.includes(`v${next}`)) {
+    console.error(`✗ v${next} is already released: pick the version after it, or merge main in first (docs/RELEASING.md).`);
+    process.exit(1);
+  }
+  const skipped = skippedReleases(previous, next, tags);
   if (skipped.length) {
     console.error(
       `✗ ${skipped.join(", ")} ${skipped.length > 1 ? "are" : "is"} released, and this tree is still at ${previous}: merge main into it first ` +
@@ -154,6 +165,9 @@ function bump(root, next) {
     process.exit(1);
   }
 
+  // Every file's new text first, then the writes: one that would not change (already at `next`, or a format its pattern
+  // no longer matches) refuses the bump before any file is written.
+  const edits = [];
   function edit(file, replace) {
     const path = join(root, file);
     const before = readFileSync(path, "utf8");
@@ -162,8 +176,7 @@ function bump(root, next) {
       console.error(`✗ ${file}: nothing to change. Is it already at ${next}, or did its format change?`);
       process.exit(1);
     }
-    writeFileSync(path, after);
-    console.log(`✓ ${file}`);
+    edits.push({ file, path, after });
   }
 
   const jsonVersion = (text) => text.replace(/("version":\s*")[^"]+(")/, `$1${next}$2`);
@@ -181,6 +194,10 @@ function bump(root, next) {
       .replace(/ghostly-browser-extension-\d+\.\d+\.\d+\.zip/g, `ghostly-browser-extension-${next}.zip`),
   );
   edit("CHANGELOG.md", () => changelog);
+  for (const { file, path, after } of edits) {
+    writeFileSync(path, after);
+    console.log(`✓ ${file}`);
+  }
   for (const { name } of released) rmSync(join(root, name));
   if (released.length) console.log(`✓ ${CHANGES}/: ${released.length} entries moved into CHANGELOG.md`);
   if (held.length) console.log(`✓ ${CHANGES}/: ${held.length} held for a later release (${held.map((f) => `${f.name}: ${f.release}`).join(", ")})`);

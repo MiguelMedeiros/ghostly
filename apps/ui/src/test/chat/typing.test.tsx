@@ -156,6 +156,22 @@ describe("this side typing", () => {
     expect(await told()).toEqual([true, true, false]);
   });
 
+  it("goes on saying typing after the device clock is set back", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    answering();
+    renderApp(<Composer />);
+    fireEvent.change(box(), { target: { value: "h" } });
+    expect(await told()).toEqual([true]);
+    // An NTP step or a wrong date set right: the last word reads as said a minute "ahead" of now.
+    vi.setSystemTime(Date.now() - 60_000);
+    fireEvent.change(box(), { target: { value: "he" } });
+    expect(await told()).toEqual([true]);
+    // A second later the engine is told again, as it would be without the step: its `start` keeps the contact's on.
+    act(() => { vi.advanceTimersByTime(1_000); });
+    fireEvent.change(box(), { target: { value: "hel" } });
+    expect(await told()).toEqual([true, true]);
+  });
+
   it("stops after a few seconds without a keystroke, even with text left", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: false });
     answering();

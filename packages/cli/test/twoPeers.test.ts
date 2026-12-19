@@ -372,9 +372,9 @@ describe("two headless peers", { timeout: 180_000 }, () => {
     for (const i of stops) expect((typing[i + 1].at as number) - (typing[i].at as number), shown).toBeLessThan(TYPING_REFRESH_MS);
     const ended = listen.lines.length;
     await listen.waitFor((l) => l.type === "typing.stopped" && listen.lines.indexOf(l) >= ended);
-    // What the contact's app would not show is refused here.
-    const refused = error(await as(alice, "typing", "bob", "--status", "see https://x.example"), "bad_request", 1);
-    expect(refused.message).toContain("no link or markup");
+    // What the contact's app would not show is refused here, as a usage error that names the option.
+    const refused = error(await as(alice, "typing", "bob", "--status", "see https://x.example"), "usage", 2);
+    expect(refused.message).toBe("--status is plain text: no link or markup");
     await listen.stop();
   });
 
@@ -719,7 +719,7 @@ describe("two headless peers", { timeout: 180_000 }, () => {
     error(await ghostly(["--home", alice, "identity", "complete", started.draft as string, "--stdin"], { env, input: "not a signature" }), "bad_request", 1);
     // Nothing given: where to give it, not the API's "evidence is required"; piped without --stdin, read as a send's text.
     expect(error(await ghostly(["--home", alice, "identity", "complete", started.draft as string], { env, input: "" }), "usage", 2).message)
-      .toBe(`Missing what ssh-keygen printed: give it from a file (--evidence-file f) or on stdin (… | ghostly identity complete ${started.draft as string})`);
+      .toBe(`Missing the output of the signing step (ssh-keygen): give it from a file (--evidence-file f) or on stdin (… | ghostly identity complete ${started.draft as string})`);
     const done = ok(await ghostly(["--home", alice, "identity", "complete", started.draft as string], { env, input: signature }));
     const proof = done.proof as { id: string; provider: string };
     expect(proof.provider).toBe("ssh");
@@ -1001,6 +1001,16 @@ describe("two headless peers", { timeout: 180_000 }, () => {
     expect(reacted.reactions).toMatchObject([{ by: "peer", emoji: "🎈" }]);
     expect(ok(await as(alice, "pin", "bob", mine.id, "--timeout", "50"))).toMatchObject({ messageId: mine.id, confirmed: true });
     expect(ok(await as(bob, "chat", "show", "alice")).pin).toMatchObject({ messageId: theirs.id, by: "peer" });
+  });
+
+  it("rename a private group as a one-shot: it stays until Bob's edge took the name, and Bob shows it as the command ends", async () => {
+    // Before, it answered the new name at once, exit 0, and left before any edge was open: Bob kept "Mesh crew" until
+    // Alice's next command that opened the group. A fresh process, as the send above. Its group edge's offer waits for
+    // the relays' requests of the minute the one-shots above spent (44 s after three sends on zero): 120 s.
+    const renamed = ok(await as(alice, "group", "rename", "Mesh crew", "Mesh crew, renamed", "--timeout", "120"));
+    expect(renamed).toMatchObject({ name: "Mesh crew, renamed", sent: true });
+    expect(renamed.edges).toBeGreaterThanOrEqual(1);
+    await expect.poll(async () => ok(await as(bob, "group", "show", renamed.id as string)).name, { timeout: 10_000 }).toBe("Mesh crew, renamed");
   });
 
   it("task send and task update as one-shots: each stays until it went out, and the contact has the card done as the update ends", async () => {

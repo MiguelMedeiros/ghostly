@@ -35,7 +35,7 @@ beforeEach(async () => {
 
 describe("the Bark adapter", () => {
   it("a server sync made in the last 3 s is not made again, and one under way is shared", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
     try {
       const c = config(), adapter = await connect(c);
       const syncs = vi.spyOn(walletOf(c), "sync");
@@ -54,6 +54,25 @@ describe("the Bark adapter", () => {
       expect(syncs).toHaveBeenCalledTimes(4);
     } finally { vi.useRealTimers(); }
   });
+
+  it("syncs again 3 s after the last sync, whether the device clock was set back or forward meanwhile", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    try {
+      const c = config(), adapter = await connect(c);
+      const syncs = vi.spyOn(walletOf(c), "sync");
+      await adapter.sync();
+      let made = 1;
+      for (const step of [-3_600_000, 3_600_000]) {
+        vi.setSystemTime(Date.now() + step);
+        await adapter.sync();
+        expect(syncs, `clock moved ${step} ms: a sync made just now is not made again`).toHaveBeenCalledTimes(made);
+        vi.advanceTimersByTime(3_000);
+        await adapter.sync();
+        expect(syncs, `clock moved ${step} ms: 3 s later it syncs`).toHaveBeenCalledTimes(++made);
+      }
+    } finally { vi.useRealTimers(); }
+  });
+
   it("pays a Bark address of the same server after review, and the payee's own history proves it", async () => {
     const aliceConfig = config(), alice = await connect(aliceConfig), bob = await connect();
     walletOf(aliceConfig).fund(10_000);
@@ -199,6 +218,31 @@ describe("the Bark wallet", () => {
 
   const barkDatabases = async () => (await indexedDB.databases()).map((d) => d.name ?? "").filter((n) => n.startsWith("ghostly-bark-")).sort();
 
+  it("renews coins close to expiry again 5 minutes after the last time, whether the device clock was set back or forward meanwhile", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    const maintain = vi.fn(async () => {});
+    const wallet = new BarkWallet("testnet", vi.fn(), async () => { throw new Error("not opened here"); });
+    Object.assign(wallet, { adapter: {
+      config: { network: "signet", provider: "http://127.0.0.1:43020" },
+      address: async () => "tark1bark", onchainAddress: async () => "tb1bark", sync: async () => {},
+      balance: async () => ({ spendableSats: 0, pendingInRoundSats: 0, pendingBoardSats: 0, pendingLightningSendSats: 0, claimableLightningReceiveSats: 0, pendingExitSats: 0 }),
+      onchainBalance: async () => ({ totalSats: 0 }), expiry: async () => ({ soonest: null }), maintain, dispose: async () => {},
+    } });
+    try {
+      await wallet.refresh();
+      let renewals = 1;
+      expect(maintain).toHaveBeenCalledTimes(renewals);
+      for (const step of [-3_600_000, 3_600_000]) {
+        vi.setSystemTime(Date.now() + step);
+        await wallet.refresh();
+        expect(maintain, `clock moved ${step} ms: not again within 5 minutes`).toHaveBeenCalledTimes(renewals);
+        vi.advanceTimersByTime(5 * 60_000 + 1);
+        await wallet.refresh();
+        expect(maintain, `clock moved ${step} ms: again after 5 minutes`).toHaveBeenCalledTimes(++renewals);
+      }
+    } finally { await wallet.lock(); vi.useRealTimers(); }
+  });
+
   it("Mainnet makes a Bitcoin wallet on Second's server in one click: key pinned, terms and coin expiry shown", async () => {
     const main = new FakeBarkServer("03" + "cd".repeat(32), "bitcoin", "main");
     const wallet = new BarkWallet("mainnet", vi.fn(), async () => main.sdk());
@@ -229,12 +273,13 @@ describe("the Bark wallet", () => {
     expect((readableBarkError(new Error("x".repeat(500))) as Error).message).toHaveLength(240);
     const wrong = new WrongNetworkError("mainnet", "Bitcoin is a Mainnet network");
     expect(readableBarkError(wrong), "short errors and their kind are kept").toBe(wrong);
-    // Through a creation: the server's chain source refuses, and what the person reads is short.
+    // Through a creation: the server's chain source could not be reached, and the person reads which host, as the
+    // other wallets say it (said in the app's language), never the SDK's words.
     const main = new FakeBarkServer("03" + "cd".repeat(32), "bitcoin", "main");
     const sdk = main.sdk();
     const failing = new BarkWallet("mainnet", vi.fn(), async () => ({ ...sdk, open: async () => { throw new Error(raw); } }));
     await failing.start();
-    await expect(failing.createDefaultNow()).rejects.toThrow(/^Failed to create chain source: error sending request$/);
+    await expect(failing.createDefaultNow()).rejects.toThrow(/^Could not reach mempool\.second\.tech$/);
   });
 
   it("networks never mix: Mainnet refuses a test server or backup, Testnet refuses Bitcoin, and nothing is half made", async () => {

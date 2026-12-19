@@ -140,6 +140,8 @@ describe("a chat's Tech Info", () => {
       const row = screen.getByTestId("tech-forward-secrecy");
       expect(row).toHaveTextContent("Forward secrecy");
       expect(row).toHaveTextContent("On");
+      // In the primary text colour: the success green read about 3:1 as a word on a light dialog.
+      expect(within(row).getByText("On")).toHaveClass("text-text-primary");
       expect(row).not.toHaveTextContent("stolen");
       await user.click(within(row).getByTestId("tech-forward-secrecy-info"));
       expect(row).toHaveTextContent("a key stolen later cannot open them");
@@ -168,10 +170,11 @@ describe("a chat's Tech Info", () => {
     it("has its values that copy a thumb's height, at least 24 px", async () => {
       // The session id's row was 230 x 16 px on a phone on its side.
       await techInfo("on");
-      // The session id and both keys (the connection panel's keys have the same title).
+      // The session id and both keys, and the connection panel's keys (the same title): those are 44 px, as the
+      // panel's other buttons on a phone.
       const copies = screen.getAllByTitle("Click to copy");
       expect(copies.length).toBeGreaterThan(0);
-      for (const copy of copies) expect(copy.className.split(/\s+/)).toContain("max-md:min-h-6");
+      for (const copy of copies) expect(copy.className.split(/\s+/)).toContain(copy.dataset.testid?.startsWith("connection-key-") ? "touch:min-h-[44px]" : "max-md:min-h-6");
     });
   });
 });

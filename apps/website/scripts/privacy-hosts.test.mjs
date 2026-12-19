@@ -57,6 +57,14 @@ test("the terms name the default relays the project runs among what it runs", ()
   assert.doesNotMatch(section, /nothing else that Ghostly depends on|do not run any relay/);
 });
 
+test("the /developers map's Iroh block names Ghostly's own relay among the default ones", () => {
+  const own = defaultHosts("packages/browser/src/platform/irohWeb.ts", "DEFAULT_IROH_RELAYS").filter((host) => host.endsWith(".miguelmedeiros.dev"));
+  assert.deepEqual(own, ["iroh.miguelmedeiros.dev"]);
+  const block = read("apps/website/lib/composition.ts").match(/b\("iroh",[^\n]*/);
+  assert.ok(block, "the composition map has an Iroh block");
+  assert.match(block[0], /Ghostly's own/, `the Iroh block says the default relays include Ghostly's own: ${block[0]}`);
+});
+
 test("the privacy page and /developers name every resolver a domain lookup may ask, in its order", () => {
   const names = dohResolvers();
   assert.deepEqual(names, ["Quad9", "Cloudflare", "Google"]);
@@ -66,4 +74,12 @@ test("the privacy page and /developers name every resolver a domain lookup may a
     for (const [i, name] of names.entries()) assert.ok(at[i] >= 0, `${file} names ${name} as a DNS resolver: "${sentence}"`);
     assert.deepEqual([...at].sort((a, b) => a - b), at, `${file} names the resolvers in the order they are asked: "${sentence}"`);
   }
+});
+
+test("the privacy page names the wallet services contacted before the wallet is opened", () => {
+  const wallets = read("apps/website/app/privacy/page.tsx").split("<Term>Wallets.</Term>")[1].split("</li>")[0].replace(/\s+/g, " ");
+  for (const service of ["Cashu", "ethereum.publicnode.com", "Spark", "Breez", "Spark operators", "Lightspark"]) {
+    assert.ok(wallets.includes(service), `missing first-run service: ${service}`);
+  }
+  assert.match(wallets, /before you open/i);
 });

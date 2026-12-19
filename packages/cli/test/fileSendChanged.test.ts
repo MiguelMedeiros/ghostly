@@ -9,7 +9,7 @@ import { callApi, type ApiContext } from "../src/api";
 import { asCliError } from "../src/errors";
 import { NodeFileBytes } from "../src/runtime/fileBytes";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
-import { chatViewOf } from "./support/chatView";
+import { chatViewOf, groupViewOf } from "./support/chatView";
 // covers: headless.files
 
 /**
@@ -38,12 +38,13 @@ afterEach(() => {
 
 function contextFor() {
   const node = {
-    chatView: chatViewOf,
+    chatView: chatViewOf, groupView: groupViewOf,
     getState: () => ({ links: [link], groups: [group], settings: {}, transport: {}, transfers: {} }) as unknown as EngineState,
     getMessages: vi.fn(async () => []),
     getMessage: vi.fn(async () => undefined),
     sendFile: vi.fn(async () => {}),
     groupFileCheck: vi.fn(async () => ({ error: null })),
+    groupTaken: vi.fn(() => 1),
     sendGroupFile: vi.fn(async () => ({ error: null, messageId: "m1" })),
     setTyping: vi.fn(async () => {}),
     setGroupTyping: vi.fn(async () => {}),

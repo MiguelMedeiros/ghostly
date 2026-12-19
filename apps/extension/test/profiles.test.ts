@@ -206,6 +206,48 @@ describe("switching", () => {
     expect(log()).toEqual(["start ghostly", "stop ghostly", `start ghostly_${WORK}`, `stop ghostly_${WORK}`, `start ghostly_${HOME}`]);
   });
 
+  it("a second switch made while the first one's peer restores its chats, its links never done: the page gets the second profile's peer", async () => {
+    await ensure();
+    // The peers from here restore their chats once let go; their links are still starting after that, for good.
+    let restored!: () => void;
+    engineControl().restored = new Promise<void>((resolve) => (restored = resolve));
+    engineControl().ready = new Promise<void>(() => {});
+    useProfile(world, WORK);
+    const first = ensure();
+    while (engineControl().servers.length < 2) await settle(1);
+    // Meanwhile another tab switches again, and its page asks for the peer: the registry is read as the chats are restored.
+    useProfile(world, HOME, [WORK]);
+    const second = ensure();
+    await settle();
+    restored();
+    expect(await Promise.all([first, second])).toEqual([{ ok: true }, { ok: true }]);
+    expect(engineControl().servers.at(-1)!.database).toBe(`ghostly_${HOME}`);
+    expect(log()).toEqual(["start ghostly", "stop ghostly", `start ghostly_${WORK}`, `stop ghostly_${WORK}`, `start ghostly_${HOME}`]);
+  });
+
+  it("a switch made after a page connected while the links still start: that page goes, the next one gets the next profile's peer", async () => {
+    await ensure();
+    // Work's peer has its chats restored; its links are still starting, for good.
+    engineControl().ready = new Promise<void>(() => {});
+    engineControl().restored = Promise.resolve();
+    useProfile(world, WORK);
+    expect(await ensure()).toEqual({ ok: true });
+    const page = world.chrome.runtime.connect({ name: "ui" });
+    let dropped = 0;
+    page.onDisconnect.addListener(() => dropped++);
+    await settle();
+    const work = engineControl().servers.at(-1)!;
+    expect(work.database).toBe(`ghostly_${WORK}`);
+    expect(work.attached).toHaveLength(1);
+
+    useProfile(world, HOME, [WORK]);
+    expect(await ensure()).toEqual({ ok: true });
+    await settle();
+    expect(dropped).toBe(1);
+    expect(engineControl().servers.at(-1)!.database).toBe(`ghostly_${HOME}`);
+    expect(log()).toEqual(["start ghostly", "stop ghostly", `start ghostly_${WORK}`, `stop ghostly_${WORK}`, `start ghostly_${HOME}`]);
+  });
+
   it("switches made one after another while each next peer starts: the page of the last profile gets that profile's peer", async () => {
     const reload = vi.fn();
     Object.assign(globalThis, { window: new EventTarget(), location: { reload }, history: { replaceState: vi.fn() } });
@@ -394,6 +436,13 @@ describe("a page that follows a switch starts again where the profile in use was
     expect(overlays).toEqual([{ name, reloadsBefore: 0 }]);
     expect(JSON.parse(session.get("ghostly_switching")!)).toMatchObject({ id: WORK, name });
   });
+
+  // Its overlay says the switch was made in another tab: nothing else here tells the person why their profile changed.
+  it("as a switch another tab made, for its overlay's words", async () => {
+    useProfile(world, WORK);
+    await startAgain();
+    expect(JSON.parse(session.get("ghostly_switching")!)).toMatchObject({ id: WORK, elsewhere: true });
+  });
 });
 
 describe("pages follow a peer started again in another tab", () => {
@@ -453,6 +502,27 @@ describe("a contact's app open as the profile before", () => {
     await expectClosed(tabId);
     // Only the viewer: no other tab is touched.
     expect(world.tabs.has(other.id!)).toBe(true);
+  });
+
+  it("closes when another profile is the one in use as the peer comes back, its notices going with it", async () => {
+    const tabId = await openViewer(world);
+    world.session.set("notice:n1", "chatOfPersonal");
+    world.session.set("notice:n2", `profile:${HOME}`);
+    // Its document went away (a crash, the task manager), and a switch came before anything made it again.
+    world.endOffscreen();
+    useProfile(world, WORK, [HOME]);
+    expect(await ensure()).toEqual({ ok: true });
+    expect(servers().at(-1)!.database).toBe(`ghostly_${WORK}`);
+    await expectClosed(tabId);
+    expect([...world.session.keys()].filter((key) => key.startsWith("notice:"))).toEqual(["notice:n2"]);
+  });
+
+  it("stays open when the peer comes back as the same profile", async () => {
+    const tabId = await openViewer(world);
+    world.endOffscreen();
+    expect(await ensure()).toEqual({ ok: true });
+    expect(world.tabs.has(tabId)).toBe(true);
+    expect(world.session.has(`viewer:${tabId}`)).toBe(true);
   });
 
   it("closes when the peer starts again (Clear all data)", async () => {
@@ -543,6 +613,59 @@ describe("a contact's app open as the profile before", () => {
     closeServiceWindows();
     await settle(5);
     await expectClosed(tabId);
+  });
+
+  describe("a tab that locks alone (it started locked, or its own time away was up)", () => {
+    /** Another Ghostly tab, unlocked: it holds its lock until the returned function lets it go. */
+    async function otherTabUnlocked(): Promise<() => void> {
+      let letGo!: () => void;
+      world.within("page", () => void navigator.locks.request("ghostly-unlocked:other", () => new Promise<void>((resolve) => (letGo = resolve))));
+      await settle(5);
+      return letGo;
+    }
+    const lockAlone = async () => {
+      await world.load("page", () => import("../src/host.ts"));
+      const { closeServiceWindows } = await world.load("page", () => import("../../ui/src/lib/serviceWindows.ts"));
+      closeServiceWindows("page");
+      await settle(5);
+    };
+
+    it("leaves the contact's app open while another tab is unlocked: that one is in use", async () => {
+      const tabId = await openViewer(world);
+      await otherTabUnlocked();
+      await lockAlone();
+      expect(world.callsTo("tabs.remove")).toEqual([]);
+      expect(world.tabs.has(tabId)).toBe(true);
+    });
+
+    it("closes it when no other tab is unlocked", async () => {
+      const tabId = await openViewer(world);
+      const letGo = await otherTabUnlocked();
+      letGo();
+      await settle(5);
+      await lockAlone();
+      await expectClosed(tabId);
+    });
+
+    it("closes it when this tab was the one unlocked: its own lock does not count", async () => {
+      const tabId = await openViewer(world);
+      const { holdUnlocked } = await world.load("page", () => import("../../ui/src/lib/serviceWindows.ts"));
+      const letGo = await world.load("page", async () => holdUnlocked());
+      await settle(5);
+      letGo();
+      await lockAlone();
+      await expectClosed(tabId);
+    });
+
+    it("Lock Now closes it even while another tab is unlocked: it locks that one too", async () => {
+      const tabId = await openViewer(world);
+      await otherTabUnlocked();
+      await world.load("page", () => import("../src/host.ts"));
+      const { closeServiceWindows } = await world.load("page", () => import("../../ui/src/lib/serviceWindows.ts"));
+      closeServiceWindows("profile");
+      await settle(5);
+      await expectClosed(tabId);
+    });
   });
 
   it("does not open from a page of the profile before a switch: that page starts again instead", async () => {

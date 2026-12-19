@@ -1,7 +1,8 @@
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { liftGlobals, nearest, parseArgs } from "../src/args";
-import { idSlot, numberSlot, positionals, COMMANDS, TEXT_COMMANDS } from "../src/commands";
+import { idSlot, numberSlot, positionals, takesText, COMMANDS, TEXT_COMMANDS } from "../src/commands";
+import { sats } from "../src/commands/shared";
 import { GhostlyHttpError, TYPING_KINDS, engineError } from "@ghostly/core";
 import { asCliError, CliError, EXIT } from "../src/errors";
 // covers: headless.cli
@@ -19,6 +20,13 @@ describe("the argument parser", () => {
     expect(parseArgs([`--label=${HYPHEN_KEY}`], { label: { type: "string", description: "" } }).options.label).toBe(HYPHEN_KEY);
   });
 
+  it("refuses an option named like a member every object has as unknown, not as one the command takes", () => {
+    const list = COMMANDS["chat list"];
+    for (const argv of [["--constructor", "x"], ["--toString"], ["--valueOf"], ["--__proto__", "x"], ["--hasOwnProperty=1"], ["--no-constructor"], ["--no-toString"], ["--no-__proto__"]]) {
+      expect(() => parseArgs(argv, list.options ?? {}, idSlot(list), { command: "chat list" }), argv.join(" ")).toThrow(new RegExp(`^Unknown option ${argv[0].split("=")[0]} for ghostly chat list`));
+    }
+  });
+
   it("refuses a text positional that starts with a dash, unless it comes after --", () => {
     expect(() => parseArgs(["chat", "-oops"], {})).toThrow(/Unknown option -oops/);
     expect(parseArgs(["--profile", "bot", "--", "chat", "-a dash"], {})).toEqual({ positionals: ["chat", "-a dash"], options: { profile: "bot" } });
@@ -32,6 +40,62 @@ describe("the argument parser", () => {
     for (const argv of [["--lable", "work"], ["--lable"]]) {
       expect(() => parseArgs(argv, credential.options!, idSlot(credential)), argv.join(" ")).toThrow(/Unknown option --lable \(did you mean --label\?\)/);
     }
+  });
+
+  it("does not print a pasted private key, or a long word, as the unknown option's name", () => {
+    const body = Array.from({ length: 6 }, (_, i) => `b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW${i}`);
+    const openssh = ["-----BEGIN OPENSSH PRIVATE KEY-----", ...body, "-----END OPENSSH PRIVATE KEY-----"].join("\n");
+    const pgp = ["-----BEGIN PGP PRIVATE KEY BLOCK-----", "", ...body, "=Zx3a", "-----END PGP PRIVATE KEY BLOCK-----"].join("\n");
+    const long = `--${"x".repeat(410)}`;
+    const add = { signer: { type: "string" as const, description: "" } };
+    const send = TEXT_COMMANDS.send;
+    for (const [argv, spec, slot, command, shown] of [
+      [["ssh", openssh, "--signer", "ssh-keygen"], add, undefined, "identity add", /^Unknown option \(a private key\) for ghostly identity add/],
+      [["pgp", pgp], add, undefined, "identity add", /^Unknown option \(a private key\) for ghostly identity add/],
+      [["ssh", long], add, undefined, "identity add", /^Unknown option \(a 412-character word\) for ghostly identity add/],
+      [["alice", openssh], send.options, idSlot(send), "send", /^Unknown option \(a private key\) for ghostly send/],
+    ] as const) {
+      let message = "";
+      try { parseArgs(argv, spec, slot, { command, text: command === "send" }); } catch (error) { message = (error as Error).message; }
+      expect(message).toMatch(shown);
+      expect(message).toMatch(/never paste a private key|character word/);
+      for (const line of [...body, "x".repeat(40)]) expect(message).not.toContain(line);
+    }
+  });
+
+  it("does not print a long or secret-looking word a value refusal quotes", () => {
+    const cashu = `cashuB${"o2FteBtodHRwczovL21pbnQuZXhhbXBsZS5jb20".repeat(2)}`;
+    const nwc = "nostr+walletconnect://abc?relay=wss://r&secret=0123456789abcdef";
+    const seed = "abandon ability able about above absent absorb abstract absurd abuse access accident";
+    const refusals: [() => unknown, RegExp][] = [
+      [() => sats(cashu), /^<sats> takes a whole number from 1 up, not \(a Cashu token\)$/],
+      [() => sats(seed), /^<sats> takes a whole number from 1 up, not \(a 84-character word\)$/],
+      [() => sats("abc"), /^<sats> takes a whole number from 1 up, not "abc"$/],
+      [() => positionals(COMMANDS["wallet create"], [nwc]), /^<type> takes .*, not \(a wallet connection link\)$/],
+      [() => positionals(COMMANDS["chat transport"], ["foo", cashu]), /^<transport> takes .*, not \(a Cashu token\)$/],
+      [() => parseArgs(["--limit", cashu], { limit: { type: "number", description: "" } }), /^--limit takes a number, not \(a Cashu token\)$/],
+      [() => parseArgs(["--net", "nsec1abc"], { net: { type: "string", description: "", choices: ["a", "b"] } }), /^--net takes a or b, not \(a private key\)$/],
+      [() => parseArgs(["--net", "line\nbreak"], { net: { type: "string", description: "", choices: ["a", "b"] } }), /^--net takes a or b, not \(a 10-character word\)$/],
+    ];
+    for (const [refuse, shown] of refusals) {
+      let message = "";
+      try { refuse(); } catch (error) { message = (error as Error).message; }
+      expect(message).toMatch(shown);
+      for (const secret of [cashu, nwc, seed, "nsec1abc", "line\nbreak"]) expect(message).not.toContain(secret);
+    }
+  });
+
+  it("quotes no typed value whole in a refusal: every one goes through shownValue", async () => {
+    const { readdir, readFile } = await import("node:fs/promises");
+    const root = resolve(__dirname, "../src");
+    const files = (await readdir(root, { recursive: true })).filter((file) => file.endsWith(".ts"));
+    const echoes: string[] = [];
+    for (const file of files) {
+      for (const [i, line] of (await readFile(resolve(root, file), "utf8")).split("\n").entries()) {
+        if (/not \$\{[^}]*JSON\.stringify/.test(line)) echoes.push(`${file}:${i + 1}`);
+      }
+    }
+    expect(echoes).toEqual([]);
   });
 
   it("takes a draft that starts with a dash (identity complete, the #357 failure)", () => {
@@ -54,8 +118,8 @@ describe("the argument parser", () => {
       expect(parseArgs(argv, command.options ?? {}, takesId).positionals, name).toEqual(argv);
       slots.forEach((slot, i) => { if (takesId(i)) named.add(slot.replace(/\?$/, "")); });
     }
-    // Every kind of generated id a command takes: drafts, proofs, payments, messages, files, groups, calls, …
-    expect([...named].sort()).toEqual(["call...", "card", "chat", "draft", "file", "group", "id", "member", "message", "message...", "payment", "service"]);
+    // Every kind of generated id a command takes: drafts, proofs, payments, messages, files, groups, calls, devices, …
+    expect([...named].sort()).toEqual(["call...", "card", "chat", "device", "draft", "escrow", "file", "group", "id", "member", "message", "message...", "payment", "service"]);
     // forward: several messages, and --to once per chat or group, a dash-leading id either way.
     expect(parseArgs(["alice", HYPHEN_KEY, DOUBLE_DASH_ID, "--to", "bob", `--to=${HYPHEN_KEY}`, "--to", DOUBLE_DASH_ID, "--wait", "sent"], COMMANDS.forward!.options!, idSlot(COMMANDS.forward!)))
       .toEqual({ positionals: ["alice", HYPHEN_KEY, DOUBLE_DASH_ID], options: { to: ["bob", HYPHEN_KEY, DOUBLE_DASH_ID], wait: "sent" } });
@@ -85,6 +149,57 @@ describe("the argument parser", () => {
     // A word after a lone --voice that the line has room for is still a positional, and a word too many elsewhere is still that.
     expect(run(["bob", "--voice", "v.wav"])).toEqual({ chat: "bob", path: "v.wav" });
     expect(() => run(["bob", "v.wav", "extra", "--voice"])).toThrow(/^Too many arguments: ghostly file send /);
+  });
+
+  it("answers a mistyped option an id slot took on a line with a word too many as that option, not as too many", () => {
+    const run = (name: string, argv: string[]) => {
+      const command = COMMANDS[name];
+      const parsed = parseArgs(argv, command.options ?? {}, idSlot(command), { command: name, text: takesText(command), number: numberSlot(command) });
+      return positionals(command, parsed.positionals);
+    };
+    const refusal = (name: string, argv: string[]) => { try { run(name, argv); } catch (error) { return (error as CliError).message; } return "no refusal"; };
+    // Before, "Too many arguments: ghostly chat history <chat> [--limit n] …", whose usage line shows the right name.
+    expect(refusal("chat history", ["--limt", "5", "alice"])).toBe("Unknown option --limt for ghostly chat history (did you mean --limit? ghostly help chat history)");
+    expect(refusal("group show", ["--sho-secret", "team"])).toBe("Unknown option --sho-secret for ghostly group show (did you mean --show-secret? ghostly help group show)");
+    expect(refusal("file list", ["--bogus-opt", "alice"])).toBe("Unknown option --bogus-opt for ghostly file list (ghostly help file list)");
+    // The same refusal as the same word after the chat, a value written with `=` included.
+    for (const [name, before, after] of [
+      ["chat history", ["--limt", "5", "alice"], ["alice", "--limt", "5"]],
+      ["chat history", ["--limt=5", "alice"], ["alice", "--limt=5"]],
+      ["group show", ["--sho-secret", "team"], ["team", "--sho-secret"]],
+      ["file list", ["--bogus-opt", "alice"], ["alice", "--bogus-opt"]],
+    ] as const) {
+      const error = new CliError("usage", refusal(name, [...after]));
+      expect(error.message, `${name} ${after.join(" ")}`).toMatch(/^Unknown option /);
+      expect(() => run(name, [...before]), `${name} ${before.join(" ")}`).toThrow(error);
+    }
+    // An id that starts with a dash, with the words the usage has room for, is still the id; a typo after it is still that.
+    expect(run("chat history", [HYPHEN_KEY])).toEqual({ chat: HYPHEN_KEY });
+    expect(run("chat history", [DOUBLE_DASH_ID, "--limit", "5"])).toEqual({ chat: DOUBLE_DASH_ID });
+    expect(run("file list", [HYPHEN_KEY])).toEqual({ chat: HYPHEN_KEY });
+    expect(() => run("chat history", [HYPHEN_KEY, "--limt", "5"])).toThrow(new CliError("usage", "Unknown option --limt for ghostly chat history (did you mean --limit? ghostly help chat history)"));
+    // Alone, a mistyped option is the chat and fails as not found, as the id slot says; no dash word: still too many.
+    expect(run("chat show", ["--bogus-opt"])).toEqual({ chat: "--bogus-opt" });
+    expect(() => run("chat history", ["alice", "bob"])).toThrow(/^Too many arguments: ghostly chat history /);
+    // A lone option's value is still refused as that value.
+    expect(() => run("file send", ["bob", "v.wav", "--voice", "2s"])).toThrow(new CliError("usage", "--voice takes a length in milliseconds, not \"2s\""));
+  });
+
+  it("answers an id that starts with a dash on a line with a word too many as too many, not as an unknown option", () => {
+    const run = (name: string, argv: string[]) => {
+      const command = COMMANDS[name];
+      const parsed = parseArgs(argv, command.options ?? {}, idSlot(command), { command: name, text: takesText(command), number: numberSlot(command) });
+      return positionals(command, parsed.positionals);
+    };
+    // Before, "Unknown option -wtTajMuVtb91WDQOVyEcg for ghostly group show": the group's own id named an option.
+    for (const [name, argv] of [
+      ["group show", [HYPHEN_DRAFT, "extra"]],
+      ["chat history", [HYPHEN_KEY, "bob"]],
+      ["chat history", [DOUBLE_DASH_ID, "5", "bob"]],
+    ] as const) expect(() => run(name, [...argv]), `${name} ${argv.join(" ")}`).toThrow(/^Too many arguments: ghostly /);
+    // A word written as an option is (`--limt`, `-limit`, `--sho-secret=true`) is still refused as one.
+    expect(() => run("chat history", ["-limit", "5", "alice"])).toThrow(/^Unknown option -limit for ghostly chat history /);
+    expect(() => run("group show", ["--sho-secret=true", "team"])).toThrow(/^Unknown option --sho-secret for ghostly group show /);
   });
 
   it("answers --voice \"$MS\" with MS unset as --voice's empty value, not a word too many or a missing <path>", () => {
@@ -189,7 +304,7 @@ describe("the argument parser", () => {
   it("refuses a long word that starts with a dash as fast as a short one", () => {
     const send = TEXT_COMMANDS.send, long = `-${"a".repeat(100_000)}`;
     const started = performance.now();
-    expect(() => parseArgs(["bob", long], send.options, idSlot(send), { command: "send", text: true })).toThrow(/^Unknown option -a+ for ghostly send/);
+    expect(() => parseArgs(["bob", long], send.options, idSlot(send), { command: "send", text: true })).toThrow(/^Unknown option \(a 100001-character word\) for ghostly send/);
     expect(nearest(long.slice(1), Object.keys(COMMANDS))).toBeUndefined();
     expect(performance.now() - started).toBeLessThan(100);
     expect(nearest(`wait${"x".repeat(2)}`, ["wait", "wai"])).toBe("wait");
@@ -298,7 +413,8 @@ describe("the argument parser", () => {
     const refused = (name: string, values: string[], message: string) =>
       expect(() => positionals(COMMANDS[name], values), `${name} ${values.join(" ")}`).toThrow(new CliError("usage", message));
     const types = "cashu, lightning, arkade, bark, spark, bitcoin, fedimint or usdt";
-    for (const name of ["wallet create", "wallet remove", "wallet faucet"]) refused(name, ["weird"], `<type> takes ${types}, not "weird"`);
+    for (const name of ["wallet create", "wallet remove"]) refused(name, ["weird"], `<type> takes ${types}, not "weird"`);
+    refused("wallet faucet", ["weird"], "<type> takes cashu, lightning or usdt, not \"weird\"");
     refused("wallet create", ["Cashu"], `<type> takes ${types}, not "Cashu"`);
     refused("wallet address", ["cashu"], "<type> takes bitcoin, arkade, spark or usdt, not \"cashu\"");
     refused("chat accept", ["bob", "weird"], "<method> takes cashu, lightning, arkade, usdt, bark, bitcoin, fedimint or spark, not \"weird\"");
@@ -411,10 +527,13 @@ describe("the argument parser", () => {
     };
     usage("group create", [], "Missing <name>: ghostly group create <name...> [--mesh] [--force]");
     usage("group create", ["--mesh"], "Missing <name>: ghostly group create <name...> [--mesh] [--force]");
-    usage("group rename", ["g1"], "Missing <name>: ghostly group rename <group> <name...> [--force] [--show-secret]");
+    usage("group rename", ["g1"], "Missing <name>: ghostly group rename <group> <name...> [--force] [--wait none|sent] [--timeout s] [--show-secret]");
     usage("lightning rename", ["c1"], "Missing <name>: ghostly lightning rename <card> <name...> [--network testnet]");
-    usage("profile picture", [], "Missing <jpeg>: ghostly profile picture <jpeg> | --clear");
-    usage("group picture", ["g1"], "Missing <jpeg>: ghostly group picture <group> <jpeg> | --clear");
+    usage("profile picture", [], `Missing <jpeg>: ghostly ${COMMANDS["profile picture"].usage}`);
+    usage("group picture", ["g1"], `Missing <jpeg>: ghostly ${COMMANDS["group picture"].usage}`);
+    // app send's own check of its message sits behind the positional one (which prints the same line): called directly.
+    expect(() => COMMANDS["app send"].params!(parseArgs([], {}), { chat: "bob", ref: "chess", data: undefined }))
+      .toThrow(new CliError("usage", `The message is needed, as JSON or - for stdin: ghostly ${COMMANDS["app send"].usage}`));
     usage("forward", ["g1"], `Missing <message>: ghostly ${COMMANDS.forward.usage}`);
     usage("forward", ["g1", "m1"], `Missing --to: ghostly ${COMMANDS.forward.usage}`);
     // Auto-answer's chats and rate are only kept when it goes on: elsewhere they would be dropped without a word.
@@ -442,6 +561,52 @@ describe("the argument parser", () => {
     expect(params("forward", ["g1", "m1", "m2", "--to", "bob"])).toMatchObject({ chat: "g1", messages: ["m1", "m2"], to: ["bob"] });
   });
 
+  it("says an escrow or on-chain withdrawal flag left out or out of range as a usage error that names the flag", () => {
+    const params = (name: string, argv: string[]) => {
+      const command = COMMANDS[name];
+      const parsed = parseArgs(argv, command.options ?? {}, idSlot(command), { command: name, number: numberSlot(command) });
+      return command.params!(parsed, positionals(command, parsed.positionals));
+    };
+    const usage = (name: string, argv: string[], message: string) => {
+      let error: unknown;
+      try { params(name, argv); } catch (caught) { error = caught; }
+      expect(error, `${name} ${argv.join(" ")}`).toBeInstanceOf(CliError);
+      expect((error as CliError).code, `${name} ${argv.join(" ")}`).toBe("usage");
+      expect((error as CliError).message, `${name} ${argv.join(" ")}`).toBe(message);
+    };
+    // Before, the API answered once the profile had opened, exit 1, in its parameter's words: "feeRate must be a number
+    // from 1 to 9007199254740991", "reason is required"; and `escrow list --state funded` listed nothing, exit 0.
+    for (const [name, argv] of [
+      ["escrow fund", ["e1"]], ["escrow release", ["e1"]], ["escrow refund", ["e1"]], ["escrow arbitrate", ["e1"]], ["escrow sweep", ["e1", "tb1qx"]],
+    ] as const) {
+      usage(name, [...argv, "--auto-approve-sats", "-1"], "--auto-approve-sats takes a whole number of sats from 0 up, not -1");
+      usage(name, [...argv, "--timeout", "0"], "--timeout takes a number of seconds from 1 to 3600, not 0");
+      expect(params(name, [...argv, "--auto-approve-sats", "0", "--timeout", "3600"])).toMatchObject({ autoApproveSats: 0, timeout: 3600 });
+      // `escrow fund` takes no --fee-rate: the connected wallet prices the deposit.
+      if (name === "escrow fund") continue;
+      usage(name, [...argv, "--fee-rate", "0.5"], "--fee-rate takes a fee rate in sat/vB from 1 up, not 0.5");
+      expect(params(name, [...argv, "--fee-rate", "2"])).toMatchObject({ feeRate: 2 });
+      usage(name, [...argv, "--max-fee-percent", "20"], "--max-fee-percent takes a percent from 0.1 to 10, not 20");
+    }
+    usage("escrow fund", ["e1", "--amount", "0"], "--amount takes a whole number of sats from 1 up, not 0");
+    usage("escrow fund", ["e1", "--max-fee", "0.5"], "--max-fee takes a whole number of sats from 0 up, not 0.5");
+    const propose = ["bob", "1000", "--title", "Logo"];
+    usage("escrow propose", [...propose, "--seller-bond", "1.5"], "--seller-bond takes a whole number of sats from 0 up, not 1.5");
+    usage("escrow propose", [...propose, "--min-confirmations", "0"], "--min-confirmations takes a whole number from 1 to 144, not 0");
+    usage("escrow propose", [...propose, "--timelock-blocks", "52561"], "--timelock-blocks takes a number of blocks from 0 to 52560, not 52561");
+    usage("escrow propose", [...propose, "--deadline-at", "-1"], "--deadline-at takes a time in milliseconds from 0 up, not -1");
+    usage("escrow market post", ["bob", "--type", "offer", "--title", "Logo", "--price-sats", "-5"], "--price-sats takes a whole number of sats from 0 up, not -5");
+    usage("escrow list", ["--state", "funded"], "--state takes proposed, joined, funded_mempool, funded_confirmed, settling, disputed, settled or cancelled, not \"funded\"");
+    expect(params("escrow list", ["--state", "funded_confirmed"])).toMatchObject({ state: "funded_confirmed" });
+    const noReason = "Missing --reason: ghostly escrow dispute <escrow> --reason <text> (or the reason on stdin with --stdin)";
+    usage("escrow dispute", ["e1"], noReason);
+    usage("escrow dispute", ["e1", "--reason", ""], "--reason needs a reason");
+    expect(params("escrow dispute", ["e1", "--stdin"])).toMatchObject({ reason: undefined, stdin: true });
+    expect(params("escrow dispute", ["e1", "--reason", "Late"])).toMatchObject({ reason: "Late" });
+    usage("wallet withdraw-onchain", ["1000", "--fee-rate", "0"], "--fee-rate takes a fee rate in sat/vB from 1 to 5000, not 0");
+    expect(params("wallet withdraw-onchain", ["1000", "--fee-rate", "12"])).toMatchObject({ feeRate: 12 });
+  });
+
   it("says a flag left out or out of range as a usage error that names the flag, not the API's parameter", () => {
     const params = (name: string, argv: string[]) => {
       const command = COMMANDS[name];
@@ -457,8 +622,8 @@ describe("the argument parser", () => {
     };
     usage("button update", ["alice", "m1"], `Give --chosen, --close or --text: ghostly ${COMMANDS["button update"].usage}`);
     usage("button update", ["alice", "m1", "--wait", "confirmed", "--text", ""], `Give --chosen, --close or --text: ghostly ${COMMANDS["button update"].usage}`);
-    usage("chat verify", ["alice"], "--code is needed: ghostly chat verify <chat> --code <code>");
-    usage("chat verify", ["alice", "--code", " "], "--code is needed: ghostly chat verify <chat> --code <code>");
+    usage("chat verify", ["alice"], `--code is needed: ghostly ${COMMANDS["chat verify"].usage}`);
+    usage("chat verify", ["alice", "--code", " "], `--code is needed: ghostly ${COMMANDS["chat verify"].usage}`);
     for (const [name, target] of [["typing", "alice"], ["group typing", "g1"]] as const) {
       usage(name, [target, "--for", "9999"], "--for takes a number of seconds from 1 to 600, not 9999");
       usage(name, [target, "--for", "0"], "--for takes a number of seconds from 1 to 600, not 0");
@@ -467,6 +632,19 @@ describe("the argument parser", () => {
       expect(params(name, [target, "--stop"])).toMatchObject({ for: undefined, stop: true });
       // A kind no typing takes: before, the API answered after the profile opened ("kind must be one of …", exit 1).
       usage(name, [target, "--kind", "foo"], "--kind takes typing, recording or thinking, not \"foo\"");
+      // The status and a stop's kind or status, as `status set` checks its text: before, the API answered after the
+      // profile opened (`bad_request`, exit 1) in its socket words, with no count.
+      usage(name, [target, "--status", "x".repeat(41)], "--status is up to 40 characters, not 41 characters");
+      usage(name, [target, "--status", "see https://x.example"], "--status is plain text: no link or markup");
+      usage(name, [target, "--status", "\u202E\u200B"], "--status needs a character that shows");
+      usage(name, [target, "--stop", "--kind", "thinking"], "--kind goes with a start, not with --stop");
+      usage(name, [target, "--stop", "--status", "done"], "--status goes with a start, not with --stop");
+      // Blank is no status, as "" is: it was refused as "no link or markup".
+      for (const status of ["   ", "\t \n", ""]) {
+        expect(params(name, [target, "--status", status]), JSON.stringify(status)).toMatchObject({ status: undefined, stop: false });
+        expect(params(name, [target, "--stop", "--status", status])).toMatchObject({ status: undefined, stop: true });
+      }
+      expect(params(name, [target, "--status", "Reading the thread"])).toMatchObject({ status: "Reading the thread" });
       usage(name, [target, "--kind", ""], "--kind takes typing, recording or thinking, not \"\"");
       expect(COMMANDS[name].options!.kind.choices).toEqual(TYPING_KINDS);
       expect(params(name, [target, "--kind", "recording"])).toMatchObject({ kind: "recording" });
@@ -516,13 +694,21 @@ describe("the argument parser", () => {
     usage("file send", ["alice", "a.wav", "--voice", "2000", "--peaks", "a,b"], `${peaks} "a,b"`);
     usage("file send", ["alice", "a.wav", "--voice", "--peaks", "1,,2"], `${peaks} "1,,2"`);
     usage("file send", ["alice", "a.wav", "--voice", "--peaks", ""], `${peaks} ""`);
-    usage("file send", ["alice", "a.wav", "--voice", "--peaks", new Array(129).fill(1).join(",")], `${peaks} "${new Array(129).fill(1).join(",")}"`);
+    usage("file send", ["alice", "a.wav", "--voice", "--peaks", new Array(129).fill(1).join(",")], `${peaks} (a 257-character word)`);
     usage("file send", ["alice", "a.wav", "--peaks", "1,2"], "--peaks is a voice note's waveform: not without --voice");
     // A file that is there: `file send` looks at it before the profile opens.
     const sound = import.meta.filename;
     expect(params("file send", ["alice", sound, "--voice"])).toMatchObject({ voice: true, peaks: undefined });
     expect(params("file send", ["alice", sound, "--voice", "900000", "--peaks", "0,40,255"])).toMatchObject({ voice: 900000, peaks: ["0", "40", "255"] });
     expect(params("file send", ["alice", sound])).toMatchObject({ voice: undefined, peaks: undefined });
+    // A --mime that is no type went as application/octet-stream with exit 0: the contact got a file to download, not
+    // the picture or the text asked for, and nothing said why.
+    const mime = "--mime takes a type such as text/plain or image/png, with no parameters, not";
+    usage("file send", ["alice", "a.txt", "--mime", "text"], `${mime} "text"`);
+    usage("file send", ["alice", "a.txt", "--mime", "bad mime"], `${mime} "bad mime"`);
+    usage("file send", ["alice", "a.txt", "--mime", "text/plain; charset=utf-8"], `${mime} "text/plain; charset=utf-8"`);
+    usage("file send", ["alice", "a.txt", "--mime", ""], "--mime needs a type");
+    expect(params("file send", ["alice", sound, "--mime", "Text/Markdown"])).toMatchObject({ mime: "Text/Markdown" });
     // Each of the three is enough for an update, and a code is taken as typed.
     expect(params("button update", ["alice", "m1", "--chosen", "yes"])).toMatchObject({ chosen: "yes", close: false });
     expect(params("button update", ["alice", "m1", "--close"])).toMatchObject({ close: true });
@@ -564,7 +750,7 @@ describe("the argument parser", () => {
     expect(params("task send", ["bob", "--title", "t", "--progress", "10"]).card).toMatchObject({ progress: 10 });
     expect(params("usage send", ["bob", "--used", "1", "--limit", "2"]).card).toMatchObject({ used: 1, limit: 2 });
     expect(params("usage send", ["bob", "--left", "5"]).card).toMatchObject({ left: 5 });
-    expect(params("group link", ["g1", "--reset"])).toEqual({ group: "g1", on: true, reset: true });
+    expect(params("group link", ["g1", "--reset"])).toEqual({ group: "g1", reset: true });
     expect(params("group link", ["g1", "--off"])).toEqual({ group: "g1", on: false, reset: false });
     for (const role of ["pin", "exclude", "auto"]) expect(params("group hub", ["g1", "m1", `--${role}`])).toMatchObject({ role });
     expect(params("group hub", ["g1", "m1"])).toMatchObject({ role: "auto" });
@@ -606,10 +792,11 @@ describe("errors", () => {
     expect(asCliError(engineError("contactNoWallet")).toJSON()).toEqual({ code: "refused", message: "Your contact has no wallet yet: they need one to pay or be paid (on a CLI: ghostly wallet create cashu)", details: { reason: "contact_no_wallet" } });
     expect(asCliError(engineError("contactNoPayments")).toJSON()).toEqual({ code: "refused", message: "Your contact has payments off in this chat, or needs an updated Ghostly", details: { reason: "contact_payments_off" } });
     // A mint that failed `pay`'s quote or `wallet faucet` (a 500, a closed socket) said only its own words ("internal
-    // error"): now it is named, with nothing paid and the next step, its words kept last. Its code is still `engine`.
+    // error"): now it is named, with nothing paid and the next step, its words kept last. `unavailable` (try again
+    // later), as `wallet receive`'s; it was `engine`.
     const mint = { host: "testnut.cashu.space", reason: "internal error" };
-    expect(asCliError(engineError("mintFailedQuote", mint)).toJSON()).toEqual({ code: "engine", message: "testnut.cashu.space could not take this payment right now, and no sats left your wallet: try again later. The mint said: internal error" });
-    expect(asCliError(engineError("mintFailedFaucet", mint)).toJSON()).toEqual({ code: "engine", message: "testnut.cashu.space could not give test coins right now: try again later. The mint said: internal error" });
+    expect(asCliError(engineError("mintFailedQuote", mint)).toJSON()).toEqual({ code: "unavailable", message: "testnut.cashu.space could not take this payment right now, and no sats left your wallet: try again later. The mint said: internal error" });
+    expect(asCliError(engineError("mintFailedFaucet", mint)).toJSON()).toEqual({ code: "unavailable", message: "testnut.cashu.space could not give test coins right now: try again later. The mint said: internal error" });
     // `wallet receive` at a mint that failed (a 503) said "No mint could create an invoice: down" as `engine`: now the mint
     // is named, with the next step, and it is `unavailable` (try again later), as a mint with no answer at all.
     expect(asCliError(engineError("mintFailedInvoice", { host: "127.0.0.1:4701", reason: "down" })).toJSON()).toEqual({ code: "unavailable", message: "127.0.0.1:4701 could not create an invoice right now: try again later. The mint said: down" });
@@ -671,6 +858,17 @@ describe("errors", () => {
     ]) expect(asCliError(new Error(message)).toJSON(), message).toEqual({ code: "refused", message });
     const community = "Share the group's link with them: anyone who opens it joins";
     expect(asCliError(new Error(community)).toJSON()).toEqual({ code: "bad_request", message: community });
+  });
+
+  // A community's engine says a profile out of the group in its own words: a removal (or a lost place) learned after the
+  // CLI's own check, while the command waited for the engine, came back as `engine`, which a bot retries.
+  it("say a community's reason a profile is out of the group as refused", () => {
+    for (const message of [
+      "You were removed from this group", "You left this group", "You are not in this group",
+      "Two members let people in at the same moment and yours did not count. Asking to be let in again…",
+    ]) expect(asCliError(new Error(message)).toJSON(), message).toEqual({ code: "refused", message });
+    // Only the words as the engine throws them: a longer line that merely starts the same stays the engine's.
+    expect(asCliError(new Error("You were removed from this group's relay list")).code).toBe("engine");
   });
 
   // `group invite`'s other refusals were `engine` too: a bot that retries on `unavailable` never retried a contact

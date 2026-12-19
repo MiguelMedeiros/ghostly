@@ -43,7 +43,7 @@ const SPECIAL_USE = ['localhost', 'local', 'internal', 'lan', 'home', 'corp', 'i
   'test', 'example', 'invalid', 'onion', 'alt', 'arpa'];
 
 /**
- * Normalizes what a person typed ("Example.COM.", "https://example.com/") into
+ * Normalizes what a person typed ("Example.COM.", "https://example.com/", "_@example.com") into
  * a lowercase ASCII host name, or throws with a message fit for the UI.
  * Internationalized names become punycode (xn--), the form DNS carries.
  */
@@ -54,10 +54,15 @@ export function normalizeDomain(input: string): string {
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
     let url: URL;
     try { url = new URL(value); } catch { throw new Error('Enter a domain name, like example.com'); }
-    if (url.protocol !== 'https:' || url.username || url.password || url.port || (url.pathname !== '/' && url.pathname !== '') || url.search || url.hash)
+    if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password || url.port || (url.pathname !== '/' && url.pathname !== '') || url.search || url.hash)
       throw new Error('Enter only the domain name, without a path or port');
     value = url.hostname;
   } else {
+    // NIP-05's root identifier names the domain itself (`_@example.com`, as Nostr clients write it); a site's address
+    // keeps one trailing slash when copied. A person's NIP-05 name (`alice@example.com`) is not the domain.
+    if (value.startsWith('_@')) value = value.slice(2);
+    if (value.endsWith('/')) value = value.slice(0, -1);
+    if (!value) throw new Error('Enter a domain name, like example.com');
     if (/[/:@?#\s\\]/.test(value)) throw new Error('Enter only the domain name, without a path or port');
     try { value = new URL(`https://${value}`).hostname; } catch { throw new Error('That is not a valid domain name'); }
   }
@@ -272,7 +277,8 @@ export function txtValue(rdata: Uint8Array): string {
 // Addresses: a proof may only make a contact's app fetch from the public Internet
 
 /** False for loopback, private, link-local, shared (CGNAT), multicast, reserved
- * and unspecified addresses, including IPv4 embedded in IPv6. */
+ * and unspecified addresses, including IPv4 embedded in IPv6, and for 6to4, Teredo and documentation IPv6, as
+ * Desktop's link_preview::is_public and apps/ui/src/lib/localHost.ts refuse them. */
 export function isPublicAddress(address: Uint8Array): boolean {
   if (address.length === 4) {
     const [a, b, c] = address;
@@ -292,5 +298,8 @@ export function isPublicAddress(address: Uint8Array): boolean {
   if (address[0] === 0xfe && (address[1] & 0xc0) === 0xc0) return false; // fec0::/10 site-local
   if (address[0] === 0xff) return false; // multicast
   if (address[0] === 0x01 && address.subarray(1, 8).every(x => x === 0)) return false; // 100::/64 discard
+  if (address[0] === 0x20 && address[1] === 0x02) return false; // 2002::/16 6to4: carries an IPv4 address a gateway may reach
+  if (address[0] === 0x20 && address[1] === 0x01 && address[2] === 0x00 && address[3] === 0x00) return false; // 2001::/32 Teredo, the same
+  if (address[0] === 0x20 && address[1] === 0x01 && address[2] === 0x0d && address[3] === 0xb8) return false; // 2001:db8::/32 documentation
   return (address[0] & 0xe0) === 0x20; // only 2000::/3 is global unicast
 }

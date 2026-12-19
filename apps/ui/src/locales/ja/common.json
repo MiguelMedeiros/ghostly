@@ -15,8 +15,10 @@
   "delete": "削除",
   "deleteChatCallOn": "このチャットで通話中です。先に通話を終了してから、チャットを削除してください。",
   "deleteChatLocal": "この端末のチャットと履歴を削除します。相手側のコピーは削除されません。",
+  "deleteChatRemovalPending": "全員から削除したメッセージがまだ相手に届いていません。今チャットを削除すると、そのメッセージは相手の端末に残ります。",
   "deleteChatTitle": "チャットを削除しますか？",
   "goHome": "ホームへ",
+  "labelValue": "{{label}}：{{value}}",
   "loading": "読み込み中...",
   "moreInfo": "詳細",
   "needsYou": {
@@ -27,6 +29,7 @@
   "notCopied": "コピーできませんでした",
   "quotedName": "「{{name}}」",
   "save": "保存",
+  "sentences": "{{first}}。{{second}}",
   "size": {
     "b": "{{n}} B",
     "gb": "{{n}} GB",

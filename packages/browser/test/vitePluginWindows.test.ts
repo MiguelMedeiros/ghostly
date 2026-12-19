@@ -1,10 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+// guards: #1864
 
 /**
  * The Desktop app for Windows is built on Windows (release.yml), where `node:path` writes `\` and Vite hands every
- * resolved id with `/` (its `normalizePath`). A swap list keyed by `node:path` paths then matches nothing: the Windows
- * app shipped Desktop's own chat (the Pkarr loop of `apps/ui/src/hooks/useChat.ts`) instead of the shared peer's, and
- * its texts never reached a paired contact (ghostly#1864). This builds the plugin as Windows would.
+ * resolved id with `/` (its `normalizePath`). `ghostlyPlatformModules()` normalizes Windows paths for SDK and crypto
+ * package deduping, while `apps/ui/src/` modules are never swapped in Vite (wired explicitly via `registerPlatformHost`).
  */
 vi.mock("node:path", async () => {
   const path = await vi.importActual<typeof import("node:path")>("node:path");
@@ -15,32 +16,70 @@ vi.mock("node:url", async () => {
   return { ...url, fileURLToPath: () => "C:\\repo\\packages\\browser\\" };
 });
 
-const SWAPS = [
-  ["apps/ui/src/hooks/useChat.ts", "packages/browser/src/platform/useChat.ts"],
-  ["apps/ui/src/hooks/useBackgroundPoller.ts", "packages/browser/src/platform/useBackgroundPoller.ts"],
-  ["apps/ui/src/lib/pkarr.ts", "packages/browser/src/platform/pkarr.ts"],
-  ["apps/ui/src/lib/crypto.ts", "packages/browser/src/platform/crypto.ts"],
-  ["apps/ui/src/lib/platform.ts", "packages/browser/src/platform/services.ts"],
-  ["apps/ui/src/lib/updates.ts", "packages/browser/src/platform/updates.ts"],
-] as const;
+type ResolveId = (
+  this: { resolve: (source: string, importer?: string, options?: object) => Promise<{ id: string } | null> },
+  source: string,
+  importer: string | undefined,
+  options: object,
+) => Promise<string | { id: string } | null>;
 
-type ResolveId = (this: { resolve: (source: string) => Promise<{ id: string }> }, source: string, importer: string | undefined, options: object) => Promise<string | null>;
-
-describe("the platform swap, built on Windows", () => {
-  it("replaces each Desktop module by the id Vite gives it", async () => {
-    const { ghostlyPlatformModules } = await import("../vite-plugin");
-    const resolveId = ghostlyPlatformModules().resolveId as unknown as ResolveId;
-    for (const [desktop, platform] of SWAPS) {
-      const vite = { resolve: async () => ({ id: `C:/repo/${desktop}` }) };
-      expect(await resolveId.call(vite, "./module", "C:/repo/apps/ui/src/pages/Chat.tsx", {}), desktop).toBe(`C:/repo/${platform}`);
-    }
+describe("ghostlyPlatformModules on Windows", () => {
+  afterEach(() => {
+    delete process.env.GHOSTLY_PLUGINS;
   });
 
-  it("leaves the stand-ins' own imports alone", async () => {
+  it("normalizes SDK and browser package replacements with forward slashes", async () => {
     const { ghostlyPlatformModules } = await import("../vite-plugin");
     const resolveId = ghostlyPlatformModules().resolveId as unknown as ResolveId;
-    // platform/useChat.ts reads Desktop's storage and types: the stand-in never stands in for itself.
-    const vite = { resolve: async () => ({ id: "C:/repo/apps/ui/src/hooks/useChat.ts" }) };
-    expect(await resolveId.call(vite, "../../../../apps/ui/src/hooks/useChat", "C:/repo/packages/browser/src/platform/useChat.ts", {})).toBeNull();
+    const vite = { resolve: async () => null };
+    expect(await resolveId.call(vite, "@ghostlytools/sdk", "C:\\repo\\apps\\ui\\src\\main.tsx", {})).toBe(
+      "C:/repo/packages/sdk/src/index.ts",
+    );
+    expect(await resolveId.call(vite, "noise-curve-ed", "C:\\repo\\packages\\browser\\src\\engine\\node.ts", {})).toBe(
+      "C:/repo/packages/browser/src/platform/noiseCurveEd.ts",
+    );
+  });
+
+  it("deduplicates bitcoinerlab secp256k1 and nostr-tools noble imports on Windows paths", async () => {
+    const { ghostlyPlatformModules } = await import("../vite-plugin");
+    const resolveId = ghostlyPlatformModules().resolveId as unknown as ResolveId;
+    const resolvedFrom: string[] = [];
+    const vite = {
+      resolve: async (_source: string, importer?: string) => {
+        resolvedFrom.push(importer ?? "");
+        return { id: "C:/repo/node_modules/@noble/hashes/sha2.js" };
+      },
+    };
+    expect(
+      await resolveId.call(
+        vite,
+        "@noble/curves/secp256k1",
+        "C:\\repo\\node_modules\\@bitcoinerlab\\descriptors-scure\\dist\\index.js",
+        {},
+      ),
+    ).toBe("C:/repo/packages/browser/src/platform/nobleSecp256k1.ts");
+    await resolveId.call(
+      vite,
+      "@noble/hashes/sha2",
+      "C:\\repo\\node_modules\\nostr-tools\\lib\\esm\\nip04.js",
+      {},
+    );
+    expect(resolvedFrom).toEqual(["C:/repo/package.json"]);
+  });
+
+  it("never swaps apps/ui/src modules (platform DI is explicit through registerPlatformHost)", async () => {
+    const { ghostlyPlatformModules } = await import("../vite-plugin");
+    const resolveId = ghostlyPlatformModules().resolveId as unknown as ResolveId;
+    for (const uiFile of [
+      "apps/ui/src/hooks/useChat.ts",
+      "apps/ui/src/hooks/useBackgroundPoller.ts",
+      "apps/ui/src/lib/pkarr.ts",
+      "apps/ui/src/lib/crypto.ts",
+      "apps/ui/src/lib/platform.ts",
+      "apps/ui/src/lib/updates.ts",
+    ]) {
+      const vite = { resolve: async () => ({ id: `C:/repo/${uiFile}` }) };
+      expect(await resolveId.call(vite, "./module", "C:/repo/apps/ui/src/pages/Chat.tsx", {}), uiFile).toBeNull();
+    }
   });
 });

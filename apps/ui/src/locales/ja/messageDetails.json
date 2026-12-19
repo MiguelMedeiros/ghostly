@@ -207,6 +207,7 @@
   },
   "unit": {
     "bytes": "{{n}} バイト",
+    "bytes_one": "{{n}} バイト",
     "daysHours": "{{d}} 日 {{h}} 時間",
     "hoursMinutes": "{{h}} 時間 {{min}} 分",
     "kbits": "{{n}} kbit/s",

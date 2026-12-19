@@ -15,9 +15,9 @@ import { expect, it } from "vitest";
  *   https://services.gradle.org/distributions/gradle-<ver>-bin.zip.sha256
  * and put the second one in gradle-wrapper.properties as distributionSha256Sum.
  */
-const GRADLE = "9.6.1";
-const WRAPPER_JAR_SHA256 = "497c8c2a7e5031f6aa847f88104aa80a93532ec32ee17bdb8d1d2f67a194a9c7";
-const DISTRIBUTION_SHA256 = "9c0f7faeeb306cb14e4279a3e084ca6b596894089a0638e68a07c945a32c9e14";
+const GRADLE = "9.9.4";
+const WRAPPER_JAR_SHA256 = "621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8";
+const DISTRIBUTION_SHA256 = "b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b";
 
 const WRAPPER = join(import.meta.dirname, "../../../apps/desktop/gen/android/gradle/wrapper");
 const properties = () =>
@@ -37,4 +37,13 @@ it("downloads that version's distribution from Gradle, pinned by its checksum", 
   const { distributionUrl, distributionSha256Sum } = properties();
   expect(distributionUrl).toBe(`https://services.gradle.org/distributions/gradle-${GRADLE}-bin.zip`);
   expect(distributionSha256Sum).toBe(DISTRIBUTION_SHA256);
+});
+
+it("waits out a slow services.gradle.org and tries again, instead of failing the build at its first 10 s", () => {
+  // The wrapper's defaults are a 10 s timeout and one attempt: a slow minute there failed CI's APK builds, merge train
+  // batches included. The wrapper reads these three from its properties (WrapperConfiguration).
+  const { networkTimeout, retries, retryBackOffMs } = properties();
+  expect(Number(networkTimeout)).toBeGreaterThanOrEqual(60_000);
+  expect(Number(retries)).toBeGreaterThanOrEqual(3);
+  expect(Number(retryBackOffMs)).toBeGreaterThanOrEqual(5_000);
 });

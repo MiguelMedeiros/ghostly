@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState, useRef, type RefObject } from "react";
 import { useI18n } from "../contexts/I18nContext";
 import { useBackdropDismiss, useDialogFocus } from "../hooks/useDismiss";
 import { deleteProfile, profileLock, profileSummary, type ProfileSummary } from "../lib/profileData";
@@ -19,13 +19,14 @@ import { FocusSafeButton } from "./ui/FocusSafeButton";
 
 /**
  * Deleting a profile removes its chats, keys and wallets for good. The dialog says what is inside, offers
- * a backup first, and asks for the profile's name.
+ * a backup first, and asks for the profile's name. Deleted, the control that asked goes with its row: `returnFocus`
+ * has the focus then.
  */
-export function DeleteProfileDialog({ entry, onClose }: { entry: ProfileEntry; onClose: () => void }) {
+export function DeleteProfileDialog({ entry, onClose, returnFocus }: { entry: ProfileEntry; onClose: () => void; returnFocus?: RefObject<HTMLElement | null> }) {
   const { t, language } = useI18n();
   const backdrop = useBackdropDismiss(onClose);
   const dialogRef = useRef<HTMLDivElement>(null);
-  useDialogFocus(dialogRef, onClose);
+  useDialogFocus(dialogRef, onClose, undefined, returnFocus);
   const [summary, setSummary] = useState<ProfileSummary | null>(null);
   const [typed, setTyped] = useState(""), [passphrase, setPassphrase] = useState("");
   const [backingUp, setBackingUp] = useState(false), [saved, setSaved] = useState(false);
@@ -53,6 +54,9 @@ export function DeleteProfileDialog({ entry, onClose }: { entry: ProfileEntry; o
   const parts = summary ? [
     summary.chats === 1 ? t("profile.chatOne") : t("profile.chatCount", { count: summary.chats }),
     summary.cashuSats ? t("profile.delete.cashuSats", { amount: formatAmount(summary.cashuSats, language) }) : "",
+    // Sats a withdrawal has taken from Cashu and not yet paid out, and escrows only this profile's keys spend.
+    summary.withdrawalSats ? t("profile.delete.withdrawalSats", { amount: formatAmount(summary.withdrawalSats, language) }) : "",
+    summary.escrows ? t("profile.delete.escrowCount", { count: summary.escrows }) : "",
     ...summary.wallets.map((name) => t("profile.delete.wallet", { name })),
     summary.services ? (summary.services === 1 ? t("profile.delete.serviceOne") : t("profile.delete.serviceCount", { count: summary.services })) : "",
   ].filter(Boolean) : [];
@@ -63,20 +67,22 @@ export function DeleteProfileDialog({ entry, onClose }: { entry: ProfileEntry; o
       if (locked) { setNow(Date.now()); setRetryAt(lockRetryAt(entry.id)); }
     } finally { setBusy(false); }
   };
-  const button = "px-4 py-2 min-h-10 whitespace-nowrap rounded-lg text-sm cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed";
+  const button = "px-4 py-2 min-h-10 touch:min-h-11 whitespace-nowrap rounded-lg text-sm cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed";
 
+  // Padded clear of the notch, the home bar and the sides, as Set status is (StatusPicker.tsx).
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 animate-fade-in" {...backdrop}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] [[data-keyboard=true]_&]:pb-2 animate-fade-in" {...backdrop}>
       <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="delete-profile-title" data-testid="delete-profile" className="focus:outline-none w-full max-w-sm max-h-full overflow-y-auto bg-panel-header border border-border rounded-2xl shadow-2xl p-5 space-y-4">
         {job && <BackupProgress job={job} onCancel={cancel} />}
         <div className="space-y-1">
           <h2 id="delete-profile-title" className="text-base font-semibold text-text-primary break-words">{fillNames(t("profile.delete.title"), { name: entry.name })}</h2>
           <p className="text-sm text-text-muted" data-testid="delete-profile-summary">{summary ? parts.join(" · ") : t("profile.delete.reading")}</p>
+          {!!summary?.removalsPending && <p className="text-sm text-text-muted" data-testid="delete-profile-removals">{t("profile.delete.removalsPending", { count: summary.removalsPending })}</p>}
           <p className="text-sm text-danger">{t("profile.delete.warning")}</p>
         </div>
 
         {!backingUp ? (
-          <button type="button" onClick={() => setBackingUp(true)} className="min-h-10 text-sm text-accent hover:underline cursor-pointer">{saved ? t("profile.delete.downloaded") : t("profile.delete.backupFirst")}</button>
+          <button type="button" onClick={() => setBackingUp(true)} className="min-h-10 touch:min-h-11 text-sm text-accent hover:underline cursor-pointer">{saved ? t("profile.delete.downloaded") : t("profile.delete.backupFirst")}</button>
         ) : (
           <InputGroup>
             <input type="password" autoComplete="new-password" aria-label={t("profile.delete.backupPassphrase")} className={input} placeholder={t("profile.backups.passphraseNew")} value={passphrase} onChange={(e) => setPassphrase(e.target.value)} />
@@ -100,7 +106,7 @@ export function DeleteProfileDialog({ entry, onClose }: { entry: ProfileEntry; o
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" onClick={onClose} className={`${button} bg-surface-alt text-text-primary border border-border`}>{t("common.cancel")}</button>
           <FocusSafeButton type="button" data-testid="delete-profile-go" disabled={busy || typed.trim() !== plain || (locked && (!lockPassword || waitSeconds > 0))} onClick={() => void run(async () => { await deleteProfile(entry.id, lockPassword); onClose(); })}
-            className={`${button} bg-danger-fill text-white font-semibold`}>{busy ? t("profile.delete.deleting") : t("common.delete")}</FocusSafeButton>
+            className={`${button} bg-danger-fill text-white font-semibold forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText]`}>{busy ? t("profile.delete.deleting") : t("common.delete")}</FocusSafeButton>
         </div>
       </div>
     </div>

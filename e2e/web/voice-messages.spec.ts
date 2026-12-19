@@ -117,10 +117,11 @@ test("voice messages: hold to record, the contact plays it", { tag: ["@feature:f
   await expect(received).toHaveAttribute("data-state", "idle", { timeout: 15_000 });
   await expect(received.getByTestId("voice-time")).toHaveText(/^0:0[2-3]$/);
 
-  // Scrubbing: a tap three quarters along the waveform moves the position there.
+  // Scrubbing: a tap half along the waveform moves the position there. Half, not three quarters: under load the
+  // recording runs up to ~3.5 s, and three quarters of that is past 2.5 s, which the slider rounds to its end (3).
   const wave = received.getByTestId("voice-waveform");
   const box = (await wave.boundingBox())!;
-  await bob.page.mouse.click(box.x + box.width * 0.75, box.y + box.height / 2);
+  await bob.page.mouse.click(box.x + box.width * 0.5, box.y + box.height / 2);
   await expect(wave).toHaveAttribute("aria-valuenow", /^[12]$/);
   await expect(received.getByTestId("voice-time")).toHaveText(/^0:0[12]$/);
   // It plays on from there (seeking works in a recorder's WebM, which has no index), not from the start.
@@ -365,7 +366,7 @@ test("voice messages: on a phone the recorder's hint stays on the screen in a lo
   });
   const hint = page.getByTestId("voice-hint");
   await expect(hint).toHaveText("Mantén pulsado para grabar, suelta para enviar");
-  // Its longest line, in the same box: a hold between 300 and 400 ms, which shows it, is too fine a timing to ask for.
+  // Its longest line, in the same box: a hold between 300 and 500 ms, which shows it, is too fine a timing to ask for.
   const edges = await hint.evaluate((element) => {
     element.textContent = "Demasiado corto. Mantén pulsado para grabar, suelta para enviar";
     const box = element.getBoundingClientRect();
@@ -373,6 +374,94 @@ test("voice messages: on a phone the recorder's hint stays on the screen in a lo
   });
   expect(edges.left).toBeGreaterThanOrEqual(0);
   expect(edges.right).toBeLessThanOrEqual(edges.width);
+});
+
+test("voice messages: on a phone a slide past the line and let go throws it away; slid back, it sends", { tag: ["@feature:files.voice.record", "@feature:app.mobile-layout"] }, async ({ peer }) => {
+  // A slide meant to cancel went out as ~3 s of silence, and the hint slid over the field's edge as a block.
+  const [alice, bob] = await Promise.all([peer("voice-slide-alice", { mobile: true }), peer("voice-slide-bob")]);
+  await pair(alice, bob);
+  const page = alice.page;
+  const cdp = await alice.context.newCDPSession(page);
+  const touch = (type: "touchStart" | "touchMove" | "touchEnd", at?: { x: number; y: number }) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: at ? [{ x: at.x, y: at.y }] : [] });
+  const slide = async (from: { x: number; y: number }, dx: number) => {
+    for (let step = 1; step <= 8; step++) await touch("touchMove", { x: from.x + (dx * step) / 8, y: from.y });
+  };
+  const bar = page.getByTestId("voice-bar");
+  const box = (await mic(page).boundingBox())!;
+  const start = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+
+  // Past the line: still recording, the bin shows and the mic went with the finger; let go there, nothing is sent.
+  await touch("touchStart", start);
+  await expect(bar).toHaveAttribute("data-phase", "recording");
+  await page.waitForTimeout(1_200);
+  await slide(start, -60);
+  await expect(bar).not.toHaveAttribute("data-cancel");
+  await expect(page.getByTestId("voice-slide")).toHaveText("Slide to cancel");
+  await slide(start, -150);
+  await expect(bar).toHaveAttribute("data-cancel", "armed");
+  await expect(page.getByTestId("voice-slide")).toHaveText("Release to cancel");
+  const moved = (await mic(page).boundingBox())!;
+  expect(start.x - (moved.x + moved.width / 2)).toBeGreaterThan(90);
+  // The hint is a line inside the field, not a block over its edge.
+  const [field, hint] = await Promise.all([bar.boundingBox(), page.getByTestId("voice-slide").boundingBox()]);
+  expect(hint!.y).toBeGreaterThan(field!.y + 4);
+  expect(hint!.y + hint!.height).toBeLessThan(field!.y + field!.height - 4);
+  await touch("touchEnd");
+  await expect(bar).toHaveCount(0);
+  await expect(page.getByTestId("voice-binned")).toBeVisible();
+  await page.waitForTimeout(1_000);
+  await expect(voices(alice)).toHaveCount(0);
+
+  // Past the line and back, let go: it sends.
+  await touch("touchStart", start);
+  await expect(bar).toHaveAttribute("data-phase", "recording");
+  await page.waitForTimeout(1_200);
+  await slide(start, -150);
+  await expect(bar).toHaveAttribute("data-cancel", "armed");
+  await slide({ x: start.x - 150, y: start.y }, 140);
+  await expect(bar).not.toHaveAttribute("data-cancel");
+  await touch("touchEnd");
+  await expect(voices(alice)).toHaveCount(1);
+  await expect(voices(bob)).toHaveCount(1, { timeout: 30_000 });
+  await cdp.detach();
+});
+
+test("voice messages: on a phone a long status reads whole under the time, not cut with …", { tag: ["@feature:files.voice.play", "@feature:app.mobile-layout", "@feature:app.i18n"] }, async ({ peer }) => {
+  // At 375 px "· Mis en pause par votre contact · 0% sur 44,5 Ko" needed 242 px of the 200 beside the time: cut before its 0%.
+  const [alice, bob] = await Promise.all([peer("voice-status-alice", { mobile: true, viewport: { width: 375, height: 667 } }), peer("voice-status-bob")]);
+  await pair(alice, bob);
+  const page = alice.page;
+  await page.evaluate(() => {
+    const settings = JSON.parse(localStorage.getItem("ghostly_app_settings") ?? "{}");
+    localStorage.setItem("ghostly_app_settings", JSON.stringify({ ...settings, language: "fr" }));
+  });
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("lang", /^fr/);
+  // The note's bytes (frames over 2 KB) stay in Alice's page, so it stays on its way; its message and the link's own
+  // frames still go.
+  await page.evaluate(() => {
+    const send = RTCDataChannel.prototype.send as (this: RTCDataChannel, data: unknown) => void;
+    RTCDataChannel.prototype.send = function (this: RTCDataChannel, data: unknown) {
+      const bytes = data as { byteLength?: number; size?: number; length?: number };
+      if ((bytes.byteLength ?? bytes.size ?? bytes.length ?? 0) <= 2048) send.call(this, data);
+    } as RTCDataChannel["send"];
+  });
+  await mic(page).click();
+  await expect(page.getByTestId("voice-bar")).toHaveAttribute("data-mode", "locked");
+  await expect(page.getByTestId("voice-timer")).toHaveText("0:06", { timeout: 15_000 });
+  await page.getByTestId("voice-send").click();
+  // Bob pauses it: Alice's says by whom, how far and how large.
+  await voices(bob).last().getByTestId("voice-pause-transfer").click();
+  const status = voices(alice).last().getByTestId("voice-status");
+  await expect(status).toHaveText(/^· Mis en pause par votre contact · \d+% sur [\d,]+\sKo$/, { timeout: 30_000 });
+  const box = await status.evaluate((element) => ({
+    cut: element.scrollWidth > element.clientWidth + 1,
+    right: element.getBoundingClientRect().right,
+    bubble: element.closest("[data-testid=voice-bubble]")!.getBoundingClientRect().right,
+  }));
+  expect(box.cut, "the status is not cut with …").toBe(false);
+  expect(box.right).toBeLessThanOrEqual(box.bubble + 1);
+  expect(await overhang(voices(alice).last())).toBeLessThanOrEqual(1);
 });
 
 // Beside Keep and Discard, the question had what was left of the bar on one line: "¿Descartar …" in Spanish at 375 px.

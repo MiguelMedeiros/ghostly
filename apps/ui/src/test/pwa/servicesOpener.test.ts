@@ -1,11 +1,11 @@
 import { afterEach, beforeAll, describe, expect, it, vi, beforeEach } from "vitest";
-import { ANSWER_BY_MS, CookieJar, MAX_PENDING_REQUESTS, MAX_WAITING_REQUESTS, openServiceView, serve, serviceLabel } from "../../../../web/src/svc/opener";
-import { closeServiceWindows, hostErrorText, serviceFraming, setServiceWindowsCloser } from "../../lib/serviceWindows";
+import { ANSWER_BY_MS, CookieJar, MAX_PENDING_REQUESTS, READ_STALL_MS, MAX_WAITING_REQUESTS, openServiceView, serve, serviceLabel } from "../../../../web/src/svc/opener";
+import { closeServiceWindows, hostErrorText, serviceFrameTitle, serviceFraming, setServiceWindowsCloser } from "../../lib/serviceWindows";
 import { loadLocale, translatorFor } from "../../locales";
 import { onAppInput } from "../../lib/apps/open";
-import { ANSWER_AHEAD_BYTES, BRIDGE_OPEN_LINK, BRIDGE_READY, BRIDGE_REFUSED, BRIDGE_SHOWN, HEAD_TIMEOUT_MS, MAX_REQUEST_BYTES, SERVICE_VIEW_ID, closeServiceView, isServiceHostname, parseServicesHost, serviceOrigin, type ServiceReply, BRIDGE_PAGE, answerStatus, fromView, readRequest, BRIDGE_CLEAR, BRIDGE_CLEARED, BRIDGE_PORT, parseAppOrigin, CLEAR_COOKIES } from "../../../../web/src/svc/protocol";
+import { ANSWER_AHEAD_BYTES, ANSWER_CHUNK_BYTES, BRIDGE_OPEN_LINK, BRIDGE_READY, BRIDGE_REFUSED, BRIDGE_SHOWN, HEAD_TIMEOUT_MS, MAX_REQUEST_BYTES, SERVICE_VIEW_ID, closeServiceView, isServiceHostname, parseServicesHost, serviceOrigin, type ServiceReply, BRIDGE_PAGE, answerStatus, fromView, readRequest, BRIDGE_CLEAR, BRIDGE_CLEARED, BRIDGE_PORT, parseAppOrigin, CLEAR_COOKIES } from "../../../../web/src/svc/protocol";
 import { createHash } from "node:crypto";
-import { CHUNK_KIND, CLIPBOARD_GUARD_HASH, CLIPBOARD_GUARD_SCRIPT, GhostlyHttpError, HttpClient, LIMITS, MAX_CHUNK_PAYLOAD_BYTES, VIEWER_GUARD_CSP, VIEWER_GUARD_HASH, VIEWER_GUARD_SCRIPT, VIEWER_SERVICE_CSP, VIEWER_SERVICE_CSP_RELAY_ONLY, decodeChunk, decodeControl, encodeChunk, type ClientRequest, type ClientResponse } from "@ghostly/core";
+import { CHUNK_KIND, GhostlyHttpError, HttpClient, LIMITS, MAX_CHUNK_PAYLOAD_BYTES, decodeChunk, decodeControl, encodeChunk, type ClientRequest, type ClientResponse } from "@ghostly/core";
 import { precacheList } from "../../../../web/src/sw/policy";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -33,11 +33,16 @@ describe("opening a contact's app", () => {
 
     it("names the contact as this side calls them, else their nickname, else by their key", () => {
       expect(serviceFraming("Demo", { label: "Ana (work)", nick: "Ghostly" }, PEER, t)).toEqual({
-        label: "Demo, shared by \u2068Ana (work)\u2069",
+        label: "\u2068Demo\u2069, shared by \u2068Ana (work)\u2069",
         owner: "\u2068Ana (work)\u2069's app, running on their machine. Not Ghostly: never type your recovery words or passwords here.",
       });
-      expect(serviceFraming("Demo", { label: " ", nick: "Demo bot" }, PEER, t).label).toBe("Demo, shared by \u2068Demo bot\u2069");
-      expect(serviceFraming("Demo", undefined, PEER, t).label).toBe(`Demo, shared by \u2068${t("common.unnamedContact", { key: PEER.slice(0, 6) })}\u2069`);
+      expect(serviceFraming("Demo", { label: " ", nick: "Demo bot" }, PEER, t).label).toBe("\u2068Demo\u2069, shared by \u2068Demo bot\u2069");
+      expect(serviceFraming("Demo", undefined, PEER, t).label).toBe(`\u2068Demo\u2069, shared by \u2068${t("common.unnamedContact", { key: PEER.slice(0, 6) })}\u2069`);
+    });
+
+    it("names the app's frame only as the contact knows themselves: the app reads it, never the chat's label", () => {
+      expect(serviceFrameTitle("Demo", { label: "Mom", nick: "Ana" }, PEER, t)).toBe("\u2068Demo\u2069, shared by \u2068Ana\u2069");
+      expect(serviceFrameTitle("Demo", { label: "Mom" }, PEER, t)).toBe(`\u2068Demo\u2069, shared by \u2068${t("common.unnamedContact", { key: PEER.slice(0, 6) })}\u2069`);
     });
 
     it("is said in every language, with the contact in each", async () => {
@@ -153,7 +158,7 @@ describe("opening a contact's app", () => {
     };
   }
 
-  const words = { unreachable: "Not reachable", failed: "Failed", close: "Close", callOn: "End the call to open it.", tooSlow: "Too slow", offline: "Your contact is offline", retry: "Try again", blocked: "This browser blocks Demo here", unguarded: "This page of Demo cannot be shown here", label: "Demo, shared by Demo bot", owner: "Demo bot's app, running on their machine. Not Ghostly.", openLink: (site: string) => `Open ${site}`, hostError: () => null };
+  const words = { unreachable: "Not reachable", failed: "Failed", close: "Close", callOn: "End the call to open it.", tooSlow: "Too slow", offline: "Your contact is offline", retry: "Try again", blocked: "This browser blocks Demo here", unguarded: "This page of Demo cannot be shown here", label: "Demo, shared by Demo bot", owner: "Demo bot's app, running on their machine. Not Ghostly.", frameTitle: "Demo, shared by Demo bot", openLink: (site: string) => `Open ${site}`, hostError: () => null };
 
   describe("one request from the app, over the contact's link", () => {
     it("goes with the page's headers and the app's cookies, and its answer streams back: cookies kept here, never handed to the page", async () => {
@@ -163,10 +168,11 @@ describe("opening a contact's app", () => {
       const { port, replies, closed } = recorder();
       await serve(port, { type: "request", method: "POST", path: "/api", headers: [["content-type", "text/plain"], ["cookie", "forged=1"]], body: new TextEncoder().encode("hi").buffer },
         async (request) => { sent.push(request); return answer(200, [["content-type", "text/plain"], ["set-cookie", "theme=dark; Path=/"], ["x-bad", "a\r\nb"]], ["he", "llo"]); }, jar, words);
-      expect(sent[0]).toMatchObject({ method: "POST", path: "/api", headers: [["content-type", "text/plain"], ["cookie", "sid=abc"]] });
+      // Handed on as it comes and let go when the page stops: an event stream may stay open through quiet spells.
+      expect(sent[0]).toMatchObject({ method: "POST", path: "/api", headers: [["content-type", "text/plain"], ["cookie", "sid=abc"]], stream: true });
       expect(new TextDecoder().decode(sent[0]!.body!)).toBe("hi");
-      // A page the clipboard guard cannot go into (no destination said, so taken for one) runs no script.
-      expect(replies[0]).toEqual({ type: "head", status: 200, headers: [["content-type", "text/plain"], ["content-security-policy", VIEWER_GUARD_CSP], ["content-security-policy", "script-src 'none'; frame-src 'none'; object-src 'none'"], ["content-security-policy", VIEWER_SERVICE_CSP]] });
+      // A viewer's headers: no cookie, none a header could not carry. The guards and Ghostly's policy are the worker's.
+      expect(replies[0]).toEqual({ type: "head", status: 200, headers: [["content-type", "text/plain"]] });
       expect(replies.slice(1, 3).map((r) => r.type === "chunk" && new TextDecoder().decode(r.bytes))).toEqual(["he", "llo"]);
       expect(replies[replies.length - 1]).toEqual({ type: "end" });
       expect(jar.header()).toBe("sid=abc; theme=dark");
@@ -188,46 +194,13 @@ describe("opening a contact's app", () => {
       expect(cookies).toEqual(["sid=admin; sid=root", "sid=root", "cart=3; sid=root", "sid=root"]);
     });
 
-    it("keeps the app to its own origin while Hide my IP from contacts is on: Ghostly's policy goes after the contact's", async () => {
-      const { port, replies } = recorder();
-      await serve(port, { type: "request", method: "GET", path: "/", headers: [], body: null },
-        async () => answer(200, [["content-type", "text/html"], ["content-security-policy", "img-src *"]], ["<img src=\"https://contact.example/p.png\">"]), new CookieJar(), words, undefined, true);
-      expect(replies[0]).toEqual({ type: "head", status: 200, headers: [["content-type", "text/html"], ["content-security-policy", "img-src *"], ["content-security-policy", VIEWER_GUARD_CSP], ["content-security-policy", VIEWER_SERVICE_CSP_RELAY_ONLY]] });
-      // Off: the viewer policy every Ghostly viewer adds (its own origin to talk to, no plain http), after the contact's
-      // and the clipboard guard's.
-      const off = recorder();
-      await serve(off.port, { type: "request", method: "GET", path: "/", headers: [], body: null },
-        async () => answer(200, [["content-type", "text/html"], ["content-security-policy", "img-src *"]], ["<p>hi</p>"]), new CookieJar(), words, undefined, false);
-      expect(off.replies[0]).toEqual({ type: "head", status: 200, headers: [["content-type", "text/html"], ["content-security-policy", "img-src *"], ["content-security-policy", VIEWER_GUARD_CSP], ["content-security-policy", VIEWER_SERVICE_CSP]] });
-    });
-
-    it("puts the clipboard guard first in each page of an app, and the WebRTC guard after it while Hide my IP from contacts is on", async () => {
+    it("hands the worker the contact's page as it is: the guards and Ghostly's policy are the worker's to add", async () => {
       const page = "<!doctype html><title>Atlas</title><script nonce=a>new RTCPeerConnection()</script>";
-      const served = async (destination: string | undefined, relayOnly: boolean, type = "text/html") => {
-        const { port, replies } = recorder();
-        await serve(port, { type: "request", method: "GET", path: "/", headers: [], body: null, ...(destination === undefined ? {} : { destination }) },
-          async () => answer(200, [["content-type", type], ["content-length", String(page.length)], ["content-security-policy", "script-src 'nonce-a'"]], [page.slice(0, 7), page.slice(7)]), new CookieJar(), words, undefined, relayOnly);
-        const head = replies[0] as Extract<ServiceReply, { type: "head" }>;
-        const text = replies.filter((r) => r.type === "chunk").map((r) => new TextDecoder().decode((r as { bytes: Uint8Array }).bytes)).join("");
-        return { headers: head.headers, text };
-      };
-      const guarded = await served("iframe", true);
-      expect(guarded.text).toBe(`<!doctype html><script>${CLIPBOARD_GUARD_SCRIPT}</script><script>${VIEWER_GUARD_SCRIPT}</script><title>Atlas</title><script nonce=a>new RTCPeerConnection()</script>`);
-      // The contact's policy lets it run; its length is not the page's any more.
-      expect(guarded.headers).toEqual([
-        ["content-type", "text/html"],
-        ["content-security-policy", `script-src 'nonce-a' ${CLIPBOARD_GUARD_HASH} ${VIEWER_GUARD_HASH}`],
-        ["content-security-policy", VIEWER_GUARD_CSP],
-        ["content-security-policy", VIEWER_SERVICE_CSP_RELAY_ONLY],
-      ]);
-      // A page the guard cannot go into runs no script.
-      expect((await served("iframe", true, "image/svg+xml")).headers).toContainEqual(["content-security-policy", "script-src 'none'; frame-src 'none'; object-src 'none'"]);
-      // What is not a page (a fetch, a script) is the contact's as it was; with it off, a page has the clipboard guard alone.
-      expect((await served("", true)).text).toBe(page);
-      expect((await served("script", true, "text/javascript")).text).toBe(page);
-      const off = await served("iframe", false);
-      expect(off.text).toBe(`<!doctype html><script>${CLIPBOARD_GUARD_SCRIPT}</script><title>Atlas</title><script nonce=a>new RTCPeerConnection()</script>`);
-      expect(off.headers).toEqual([["content-type", "text/html"], ["content-security-policy", `script-src 'nonce-a' ${CLIPBOARD_GUARD_HASH}`], ["content-security-policy", VIEWER_GUARD_CSP], ["content-security-policy", VIEWER_SERVICE_CSP]]);
+      const { port, replies } = recorder();
+      await serve(port, { type: "request", method: "GET", path: "/", headers: [], body: null, destination: "iframe" },
+        async () => answer(200, [["content-type", "text/html"], ["content-security-policy", "script-src 'nonce-a'"]], [page.slice(0, 7), page.slice(7)]), new CookieJar(), words);
+      expect(replies[0]).toEqual({ type: "head", status: 200, headers: [["content-type", "text/html"], ["content-security-policy", "script-src 'nonce-a'"]] });
+      expect(replies.filter((r) => r.type === "chunk").map((r) => new TextDecoder().decode((r as { bytes: Uint8Array }).bytes)).join("")).toBe(page);
     });
 
     it("says the contact is not reachable, in the profile's words, when the link is gone; any other failure as failed", async () => {
@@ -253,7 +226,7 @@ describe("opening a contact's app", () => {
         const { port, replies } = recorder();
         await serve(port, { type: "request", method: "GET", path: "/", headers: [], body: null },
           async () => answer(status, [["content-type", "text/plain; charset=utf-8"], ["x-ghostly-error", code]], [`${english}\n`]), new CookieJar(), said);
-        expect(replies).toEqual([{ type: "error", status, text: t(key, { app: "Demo" }) }]);
+        expect(replies).toEqual([{ type: "error", status, text: t(key, { app: "⁨Demo⁩" }) }]);
         expect(replies[0]!.type === "error" && replies[0]!.text).not.toContain(english);
       }
     });
@@ -501,7 +474,9 @@ describe("opening a contact's app", () => {
       for (let i = 0; i < 10; i++) link.chunk(1, new Uint8Array(1024).fill(i), false);
       await done;
       expect(replies.filter((r) => r.type === "chunk").map((r) => r.type === "chunk" && r.bytes[0])).toEqual([0, 1, 2]);
-      expect(replies.map((r) => r.type)).toEqual(["head", "chunk", "chunk", "chunk", "end"]);
+      // The answer stopped here: what the link still held for it went with it, so the page's port (closed by now) gets
+      // the error in place of the rest.
+      expect(replies.map((r) => r.type)).toEqual(["head", "chunk", "chunk", "chunk", "error"]);
       expect(link.controls()).toContainEqual(expect.objectContaining({ t: "rst", id: 1 }));
       expect(closed()).toBe(true);
     });
@@ -549,6 +524,26 @@ describe("opening a contact's app", () => {
       await done;
     });
 
+    it("counts each chunk it sends the worker ahead as at least what keeping it there costs: an answer in tiny chunks left unread stays on the link", async () => {
+      const { link, replies, cancel, done } = await flowing(false);
+      for (let i = 0; i < 20_000; i++) link.chunk(1, new Uint8Array(1), false);
+      await vi.waitFor(() => expect(replies.filter((r) => r.type === "chunk").length).toBe(ANSWER_AHEAD_BYTES / ANSWER_CHUNK_BYTES + 1));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(replies.filter((r) => r.type === "chunk").length).toBe(ANSWER_AHEAD_BYTES / ANSWER_CHUNK_BYTES + 1);
+      cancel();
+      await done;
+    });
+
+    it("sends an answer in tiny chunks whole to a frame that reads it", async () => {
+      const { link, replies, done } = await flowing(true);
+      for (let i = 0; i < 20_000; i++) link.chunk(1, Uint8Array.of(i & 0xff), i === 19_999);
+      await done;
+      const got = replies.flatMap((r) => (r.type === "chunk" ? [...r.bytes] : []));
+      expect(got.length).toBe(20_000);
+      expect(got.every((b, i) => b === (i & 0xff))).toBe(true);
+      expect(replies[replies.length - 1]).toEqual({ type: "end" });
+    });
+
     it("sends the whole answer to a frame that reads it", async () => {
       const { link, replies, done, feed, worker } = await flowing(true);
       const step = 512 * 1024;
@@ -569,6 +564,210 @@ describe("opening a contact's app", () => {
       expect(worker()).toBe(16 * 1024 * 1024);
       expect(replies[replies.length - 1]).toEqual({ type: "end" });
       expect(link.controls()).not.toContainEqual(expect.objectContaining({ t: "rst" }));
+    });
+
+    it("gives back a request's place once the link lets go of the answer its frame left unread: the app's next request goes out", async () => {
+      const link = linkClient();
+      const jar = new CookieJar();
+      const requests = Array.from({ length: MAX_PENDING_REQUESTS + 1 }, (_, i) => {
+        const { port, replies } = workerPort();
+        const done = serve(port, { type: "request", method: "GET", path: `/video/${i}.mp4`, headers: [], body: null, flow: true }, (request) => link.client.request("app", request), jar, words);
+        return { replies, done };
+      });
+      const asked = () => link.controls().filter((f) => f.t === "req").map((f) => f.id);
+      const feed = (id: number, bytes: number) => {
+        for (let left = bytes; left > 0; left -= MAX_CHUNK_PAYLOAD_BYTES) link.chunk(id, new Uint8Array(Math.min(MAX_CHUNK_PAYLOAD_BYTES, left)), false);
+      };
+      // Each answer goes on past the MiB the opener sends ahead of the app's frame, which reads none of it (a paused
+      // video): the opener waits for the frame to read on, and the link holds the rest, 6 MiB in all, till it lets go.
+      const started = new Set<number>();
+      const filled = new Set<number>();
+      const answer = () => {
+        for (const id of started) if (!filled.has(id)) { filled.add(id); feed(id, 5 * 1024 * 1024); }
+        for (const id of asked().slice(0, MAX_PENDING_REQUESTS)) {
+          if (started.has(id)) continue;
+          started.add(id);
+          link.client.handleResponse({ t: "res", id, st: 200, h: [], b: true });
+          feed(id, ANSWER_AHEAD_BYTES + MAX_CHUNK_PAYLOAD_BYTES);
+        }
+        return asked().length;
+      };
+      await vi.waitFor(() => expect(answer()).toBe(MAX_PENDING_REQUESTS + 1), { timeout: 3 * LIMITS.unreadStallMs });
+      const next = asked()[MAX_PENDING_REQUESTS]!;
+      link.client.handleResponse({ t: "res", id: next, st: 200, h: [], b: true });
+      link.chunk(next, new Uint8Array(16), true);
+      await Promise.all(requests.map((r) => r.done));
+      const last = (replies: ServiceReply[]) => replies[replies.length - 1];
+      for (const r of requests.slice(0, MAX_PENDING_REQUESTS)) expect(last(r.replies)).toEqual({ type: "error", status: 502, text: "Failed" });
+      expect(last(requests[MAX_PENDING_REQUESTS]!.replies)).toEqual({ type: "end" });
+    }, 5 * LIMITS.unreadStallMs);
+
+    it("ends the link's request when the app's frame stops reading an answer still on its way: the contact stops sending it", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const { link, replies, done, feed } = await flowing(false);
+        feed(2 * 1024 * 1024);
+        await vi.advanceTimersByTimeAsync(READ_STALL_MS - 1_000);
+        // The contact keeps it coming, a little at a time: never idle on the link, never past what it lets go unread.
+        feed(16);
+        expect(link.controls()).not.toContainEqual(expect.objectContaining({ t: "rst", id: 1 }));
+        await vi.advanceTimersByTimeAsync(2_000);
+        await done;
+        expect(link.controls()).toContainEqual(expect.objectContaining({ t: "rst", id: 1 }));
+        expect(replies[replies.length - 1]).toEqual({ type: "error", status: 502, text: "Failed" });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("gives back a request's place when its answer arrived whole and the app's frame stops reading with no cancel", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const link = linkClient();
+        const jar = new CookieJar();
+        const requests = Array.from({ length: MAX_PENDING_REQUESTS + 1 }, (_, i) => {
+          const { port, replies } = workerPort();
+          const done = serve(port, { type: "request", method: "GET", path: `/clip/${i}.mp4`, headers: [], body: null, flow: true }, (request) => link.client.request("app", request), jar, words);
+          return { replies, done };
+        });
+        const asked = () => link.controls().filter((f) => f.t === "req").map((f) => f.id);
+        // Each answer 2 MiB, whole off the link: under what the link lets go unread, and its frame reads none of it (a
+        // media element that stopped, the worker gone mid-body), with no `cancel`.
+        const answered = new Set<number>();
+        for (let turn = 0; turn < 100 && answered.size < MAX_PENDING_REQUESTS; turn++) {
+          for (const id of asked().slice(0, MAX_PENDING_REQUESTS)) {
+            if (answered.has(id)) continue;
+            answered.add(id);
+            link.client.handleResponse({ t: "res", id, st: 200, h: [], b: true });
+            for (let left = 2 * 1024 * 1024; left > 0; left -= MAX_CHUNK_PAYLOAD_BYTES) link.chunk(id, new Uint8Array(Math.min(MAX_CHUNK_PAYLOAD_BYTES, left)), left <= MAX_CHUNK_PAYLOAD_BYTES);
+          }
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        expect(asked()).toHaveLength(MAX_PENDING_REQUESTS);
+        await vi.advanceTimersByTimeAsync(READ_STALL_MS - 1_000);
+        expect(asked()).toHaveLength(MAX_PENDING_REQUESTS);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(asked()).toHaveLength(MAX_PENDING_REQUESTS + 1);
+        const next = asked()[MAX_PENDING_REQUESTS]!;
+        link.client.handleResponse({ t: "res", id: next, st: 200, h: [], b: true });
+        link.chunk(next, new Uint8Array(16), true);
+        await vi.advanceTimersByTimeAsync(0);
+        await Promise.all(requests.map((r) => r.done));
+        const last = (replies: ServiceReply[]) => replies[replies.length - 1];
+        for (const r of requests.slice(0, MAX_PENDING_REQUESTS)) expect(last(r.replies)).toEqual({ type: "error", status: 502, text: "Failed" });
+        expect(last(requests[MAX_PENDING_REQUESTS]!.replies)).toEqual({ type: "end" });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    /**
+     * A streamed answer the worker says what the frame read of (`flow`), of `type` (an event stream unless said): the
+     * frame reads chunk `i` `readAfter(i)` ms after it went, or never (null). `event` feeds one chunk off the link.
+     */
+    async function streamed(readAfter: (i: number) => number | null, type = "text/event-stream; charset=utf-8") {
+      const link = linkClient();
+      const { port, replies } = workerPort();
+      const sent = port.postMessage.bind(port);
+      let chunks = 0;
+      let taken = 0;
+      port.postMessage = ((reply: ServiceReply, transfer?: Transferable[]) => {
+        const length = reply.type === "chunk" ? reply.bytes.byteLength : 0;
+        sent(reply, transfer as Transferable[]);
+        if (reply.type !== "chunk") return;
+        const after = readAfter(chunks++);
+        if (after !== null) setTimeout(() => { taken += length; port.onmessage?.({ data: { type: "read", bytes: taken } } as MessageEvent); }, after);
+      }) as typeof port.postMessage;
+      let ended = false;
+      const done = serve(port, { type: "request", method: "GET", path: "/events", headers: [["accept", type]], body: null, flow: true }, (request) => link.client.request("app", request), new CookieJar(), words).then(() => { ended = true; });
+      await vi.waitFor(() => expect(link.controls().some((f) => f.t === "req")).toBe(true));
+      link.client.handleResponse({ t: "res", id: 1, st: 200, h: [["content-type", type]], b: true });
+      const event = (bytes: number, end = false) => link.chunk(1, new Uint8Array(bytes), end);
+      const reset = () => link.controls().some((f) => f.t === "rst" && f.id === 1);
+      const last = () => replies[replies.length - 1];
+      return { done, ended: () => ended, event, reset, last };
+    }
+
+    it("lets go of an event stream its frame reads none of after READ_STALL_MS, not after the minutes the link keeps a quiet one open", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const answer = await streamed(() => null);
+        answer.event(10);
+        await vi.advanceTimersByTimeAsync(READ_STALL_MS - 1_000);
+        expect(answer.reset()).toBe(false);
+        expect(answer.ended()).toBe(false);
+        await vi.advanceTimersByTimeAsync(2_000);
+        // The link's request ended, and the page's own place for it given back: the app's next request goes.
+        expect(answer.reset()).toBe(true);
+        expect(answer.ended()).toBe(true);
+        expect(answer.last()).toEqual({ type: "error", status: 502, text: "Failed" });
+        await vi.advanceTimersByTimeAsync(11 * 60_000);
+        expect(answer.last()).toEqual({ type: "error", status: 502, text: "Failed" });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("lets go of an event stream its frame stopped reading, though an event comes in every 9.5 minutes", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        // The frame reads the first event, then none.
+        const answer = await streamed((i) => (i === 0 ? 0 : null));
+        answer.event(10);
+        // All read, and quiet: kept open, as a browser keeps it.
+        await vi.advanceTimersByTimeAsync(9.5 * 60_000);
+        expect(answer.reset()).toBe(false);
+        answer.event(1);
+        await vi.advanceTimersByTimeAsync(READ_STALL_MS - 1_000);
+        expect(answer.reset()).toBe(false);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(answer.reset()).toBe(true);
+        expect(answer.ended()).toBe(true);
+        expect(answer.last()).toEqual({ type: "error", status: 502, text: "Failed" });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each([
+      ["as each event comes", 0],
+      ["each one 25 s after it came, a slow reader", 25_000],
+    ])("keeps open an event stream with an event every 20 s that its frame reads %s", async (_, delay) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const answer = await streamed(() => delay);
+        for (let i = 0; i < 60; i++) {
+          answer.event(1);
+          await vi.advanceTimersByTimeAsync(20_000);
+        }
+        expect(answer.reset()).toBe(false);
+        expect(answer.ended()).toBe(false);
+        answer.event(1, true);
+        await vi.advanceTimersByTimeAsync(READ_STALL_MS);
+        await answer.done;
+        expect(answer.last()).toEqual({ type: "end" });
+        expect(answer.reset()).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("leaves an answer that is no event stream, coming in a byte every 20 s, to the link while its frame reads none of it", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const answer = await streamed(() => null, "application/x-ndjson");
+        for (let i = 0; i < 15; i++) {
+          answer.event(1);
+          await vi.advanceTimersByTimeAsync(20_000);
+        }
+        expect(answer.reset()).toBe(false);
+        expect(answer.ended()).toBe(false);
+        answer.event(1, true);
+        await answer.done;
+        expect(answer.last()).toEqual({ type: "end" });
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 
@@ -743,6 +942,66 @@ describe("opening a contact's app", () => {
       expect(notice.textContent).toBe("This page of Demo cannot be shown hereTry again");
     });
 
+    it("says why the app's page did not come when the bridge shows the worker's page for it, not that the page keeps Ghostly's protections out", async () => {
+      // The worker says this view's words in a page of its own origin (`said` in worker.ts), which the bridge cannot
+      // read, and so refuses as unguarded: the words it held are this view's own, from the last page the frame asked for.
+      const stopped = "Demo is not running on your contact's machine.";
+      const pages: string[] = [];
+      const send = async (request: ClientRequest) => {
+        pages.push(request.path);
+        if (request.path === "/next") return answer(502, [["x-ghostly-error", "unreachable"]], []);
+        if (request.path === "/broken.png") throw new Error("boom");
+        return answer(200, [["content-type", "text/html"]], ["<p>hi</p>"]);
+      };
+      const hostError = (headers: readonly (readonly [string, string])[]) => headers.some(([name]) => name === "x-ghostly-error") ? stopped : null;
+      await openServiceView({ host, tag: "ybndrfg8ejkmcpqx", peer: PEER, service: "demo", title: "Demo", send, words: { ...words, hostError } });
+      const view = document.getElementById(SERVICE_VIEW_ID)!;
+      const notice = view.querySelector<HTMLElement>("[data-testid=service-view-offline]")!;
+      const frame = view.querySelector<HTMLIFrameElement>("[data-testid=service-view-frame]")!;
+      const origin = new URL(frame.src).origin;
+      const inFrame = { postMessage: vi.fn() };
+      Object.defineProperty(frame, "contentWindow", { value: inFrame, configurable: true });
+      const say = (data: unknown) => dispatchEvent(new MessageEvent("message", { data, origin, source: inFrame as unknown as Window }));
+      const ready = () => {
+        inFrame.postMessage.mockClear();
+        say({ type: BRIDGE_READY });
+        return (inFrame.postMessage.mock.calls[0]![2] as MessagePort[])[0]!;
+      };
+      const ask = (channel: MessagePort, path: string, destination?: string) => new Promise<ServiceReply>((resolve) => {
+        const reply = new MessageChannel();
+        reply.port1.onmessage = (event) => resolve(event.data as ServiceReply);
+        channel.postMessage({ type: "request", method: "GET", path, headers: [], body: null, ...(destination ? { destination } : {}) }, [reply.port2]);
+      });
+      let channel = ready();
+      expect(await ask(channel, "/", "iframe")).toMatchObject({ type: "head", status: 200 });
+      say({ type: BRIDGE_SHOWN });
+      // The app stops, and the person follows a link in it.
+      expect(await ask(channel, "/next", "iframe")).toMatchObject({ type: "error", status: 502, text: stopped });
+      say({ type: BRIDGE_REFUSED, reason: "unguarded" });
+      expect(notice.hidden).toBe(false);
+      expect(notice.textContent).toBe(`${stopped}Try again`);
+      // A page of the app that came in the same frame forgets those words: a later refusal is the page's own.
+      expect(await ask(channel, "/", "iframe")).toMatchObject({ type: "head", status: 200 });
+      say({ type: BRIDGE_REFUSED, reason: "unguarded" });
+      expect(notice.textContent).toBe("This page of Demo cannot be shown hereTry again");
+      // Try again loads the bridge anew: a page of the app it would not show is said as such, its picture's failure
+      // aside (no page of its own the worker says it in).
+      view.querySelector<HTMLButtonElement>("[data-testid=service-view-retry]")!.click();
+      channel = ready();
+      expect(await ask(channel, "/", "iframe")).toMatchObject({ type: "head", status: 200 });
+      expect(await ask(channel, "/broken.png", "image")).toMatchObject({ type: "error", text: "Failed" });
+      say({ type: BRIDGE_REFUSED, reason: "unguarded" });
+      expect(notice.textContent).toBe("This page of Demo cannot be shown hereTry again");
+      // A browser that refuses the bridge its worker is said as that, whatever the last page was.
+      view.querySelector<HTMLButtonElement>("[data-testid=service-view-retry]")!.click();
+      channel = ready();
+      expect(await ask(channel, "/next", "iframe")).toMatchObject({ type: "error", text: stopped });
+      say({ type: BRIDGE_REFUSED, reason: "blocked" });
+      expect(notice.textContent).toBe("This browser blocks Demo hereTry again");
+      expect(pages).toEqual(["/", "/next", "/", "/", "/broken.png", "/next"]);
+      closeServiceView();
+    });
+
     it("says the app is opening, over its frame, until a page of it has loaded, and again once Try again loads it anew", async () => {
       // Until then the frame shows only the bridge's empty white page, for as long as the contact takes to answer.
       let offline = false;
@@ -875,7 +1134,7 @@ describe("opening a contact's app", () => {
       expect(signals.every((s) => s.aborted), "closed: every request ends").toBe(true);
     });
 
-    it("answers every request of an app with the viewer policy, and the one that keeps it to its own origin while Hide my IP from contacts is on", async () => {
+    it("answers every request of an app, and tells the bridge whether Hide my IP from contacts is on: the worker it registers guards by it", async () => {
       for (const relayOnly of [true, false]) {
         await openServiceView({ host, tag: "ybndrfg8ejkmcpqx", peer: PEER, service: "demo", title: "Demo", send: async () => answer(200, [["content-type", "text/html"]], ["<p>hi</p>"]), words, relayOnly });
         const frame = document.querySelector<HTMLIFrameElement>("[data-testid=service-view-frame]")!;
@@ -887,9 +1146,9 @@ describe("opening a contact's app", () => {
         const head = new Promise<ServiceReply>((resolve) => { reply.port1.onmessage = (event) => resolve(event.data as ServiceReply); });
         channel.postMessage({ type: "request", method: "GET", path: "/", headers: [], body: null }, [reply.port2]);
         const headers = (await head) as Extract<ServiceReply, { type: "head" }>;
-        expect(headers.headers.filter(([name]) => name === "content-security-policy"), String(relayOnly)).toEqual(relayOnly ? [["content-security-policy", VIEWER_GUARD_CSP], ["content-security-policy", VIEWER_SERVICE_CSP_RELAY_ONLY]] : [["content-security-policy", VIEWER_GUARD_CSP], ["content-security-policy", VIEWER_SERVICE_CSP]]);
-        // The bridge, on the app's origin, runs the WebRTC guard too while it is on.
-        expect(inFrame.postMessage.mock.calls[0]![0], String(relayOnly)).toEqual({ type: "ghostly-svc-port", relayOnly });
+        expect(headers, String(relayOnly)).toEqual({ type: "head", status: 200, headers: [["content-type", "text/html"]] });
+        // The bridge, on the app's origin, runs the WebRTC guard too while it is on, and registers the worker for it.
+        expect(inFrame.postMessage.mock.calls[0]![0], String(relayOnly)).toEqual({ type: "ghostly-svc-port", relayOnly, title: words.frameTitle });
         document.querySelector<HTMLButtonElement>("[data-testid=service-view-close]")!.click();
       }
     });
@@ -1041,6 +1300,53 @@ describe("opening a contact's app", () => {
         expect(offer.hidden).toBe(true);
         offer.click();
         expect(opened).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+        opened.mockRestore();
+        delete (navigator as { userActivation?: unknown }).userActivation;
+      }
+    });
+
+    it("opens the link the offer named when it was pressed: one the app asks for while the press is down never takes its place", async () => {
+      const activation = { isActive: true };
+      Object.defineProperty(navigator, "userActivation", { configurable: true, value: activation });
+      const opened = vi.spyOn(window, "open").mockReturnValue(null);
+      vi.useFakeTimers();
+      try {
+        await open("demo");
+        const frame = document.querySelector<HTMLIFrameElement>("[data-testid=service-view-frame]")!;
+        const origin = new URL(frame.src).origin;
+        const inFrame = { postMessage: vi.fn() };
+        Object.defineProperty(frame, "contentWindow", { value: inFrame, configurable: true });
+        const asks = (url: string) => dispatchEvent(new MessageEvent("message", { data: { type: BRIDGE_OPEN_LINK, url }, origin, source: inFrame as unknown as Window }));
+        const offer = document.querySelector<HTMLButtonElement>("[data-testid=service-view-link]")!;
+        vi.advanceTimersByTime(6_000);
+        dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
+        vi.advanceTimersByTime(800);
+        asks("https://docs.example/guide");
+        expect(offer.textContent).toBe("Open ⁨docs.example⁩");
+        // The press takes the focus out of the app's frame, and the app asks for another site right then.
+        offer.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        asks("https://evil.example/phish");
+        expect(offer.textContent).toBe("Open ⁨docs.example⁩");
+        offer.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+        offer.click();
+        expect(opened).toHaveBeenCalledTimes(1);
+        expect(opened).toHaveBeenLastCalledWith("https://docs.example/guide", "_blank", "noopener,noreferrer");
+        // Once let go, the app's next ask is offered again, and only a press on it opens it.
+        vi.advanceTimersByTime(0);
+        asks("https://docs.example/next");
+        expect(offer.textContent).toBe("Open ⁨docs.example⁩");
+        expect(offer.title).toBe("https://docs.example/next");
+        // By the keyboard too: Space's click comes on its keyup, after the app's ask.
+        offer.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+        asks("https://evil.example/phish");
+        expect(offer.title).toBe("https://docs.example/next");
+        offer.dispatchEvent(new KeyboardEvent("keyup", { key: " ", bubbles: true }));
+        offer.click();
+        expect(opened).toHaveBeenCalledTimes(2);
+        expect(opened).toHaveBeenLastCalledWith("https://docs.example/next", "_blank", "noopener,noreferrer");
+        expect(opened).not.toHaveBeenCalledWith("https://evil.example/phish", expect.anything(), expect.anything());
       } finally {
         vi.useRealTimers();
         opened.mockRestore();
@@ -1304,7 +1610,7 @@ describe("a services host given with a port", () => {
   });
 
   it("hands the bridge its port when it says it loaded, from the origin the browser gives it", async () => {
-    const words = { unreachable: "Not reachable", failed: "Failed", close: "Close", callOn: "End the call to open it.", tooSlow: "Too slow", offline: "Your contact is offline", retry: "Try again", blocked: "", unguarded: "", label: "Demo, shared by Demo bot", owner: "Demo bot's app, running on their machine. Not Ghostly.", openLink: (site: string) => `Open ${site}`, hostError: () => null };
+    const words = { unreachable: "Not reachable", failed: "Failed", close: "Close", callOn: "End the call to open it.", tooSlow: "Too slow", offline: "Your contact is offline", retry: "Try again", blocked: "", unguarded: "", label: "Demo, shared by Mom", owner: "Mom's app, running on their machine. Not Ghostly.", frameTitle: "Demo, shared by Demo bot", openLink: (site: string) => `Open ${site}`, hostError: () => null };
     try {
       await openServiceView({ host, tag: "ybndrfg8ejkmcpqx", peer: PEER, service: "demo", title: "Demo", send: async () => { throw new Error("not asked"); }, words });
       const origin = `https://${await serviceLabel("ybndrfg8ejkmcpqx", PEER, "demo")}.svc.ghostly.example`;
@@ -1313,7 +1619,9 @@ describe("a services host given with a port", () => {
       Object.defineProperty(frame, "contentWindow", { value: inFrame, configurable: true });
       dispatchEvent(new MessageEvent("message", { data: { type: BRIDGE_READY }, origin, source: inFrame as unknown as Window }));
       expect(inFrame.postMessage).toHaveBeenCalledTimes(1);
-      expect(inFrame.postMessage.mock.calls[0]![0]).toMatchObject({ type: BRIDGE_PORT });
+      // Named in the profile's language, not "Ghostly", but never by the chat's label ("Mom"): the app reads its frame's title.
+      expect(inFrame.postMessage.mock.calls[0]![0]).toMatchObject({ type: BRIDGE_PORT, title: words.frameTitle });
+      expect(JSON.stringify(inFrame.postMessage.mock.calls[0]![0])).not.toContain("Mom");
       expect(inFrame.postMessage.mock.calls[0]![1]).toBe(origin);
     } finally {
       closeServiceView();
@@ -1695,7 +2003,8 @@ describe("a contact's app while Hide my IP is on", () => {
     vi.unstubAllEnvs();
   });
 
-  it("opens no contact's app while Hide my IP from contacts is on, and says why", async () => {
+  // Its time is the web host's fresh import (its whole graph, after vi.resetModules()), not the check: a bound of its own.
+  it("opens no contact's app while Hide my IP from contacts is on, and says why", { timeout: 30_000 }, async () => {
     const host = await webHost();
     await expect(host.openService!("o".repeat(52), "demo", "ybndrfg8ejkmcpqx", true))
       .rejects.toThrow("A contact's app does not open in the web app while Hide my IP from contacts is on");

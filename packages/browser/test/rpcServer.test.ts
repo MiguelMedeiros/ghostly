@@ -32,6 +32,8 @@ vi.mock("../src/engine/node", () => ({
     start() { return fake.start(); }
     getState() { return this.state; }
     async getMessages(linkId: string) { return [{ id: `${linkId}-1` }]; }
+    // A page attaches for each chat's newest page (`ATTACH_NEWEST`): its start reads that page, not the whole history.
+    async messagePage({ linkId }: { linkId: string }) { return { messages: [{ id: `${linkId}-1` }], more: false }; }
     deletedIdsOf() { return []; }
     echo(params: unknown) { return { params, self: this === fake.nodes.at(-1) }; }
     async fail() { throw new Error("That payment was refused"); }
@@ -43,6 +45,7 @@ vi.mock("../src/engine/node", () => ({
 
 const { EngineServer } = await import("../src/engine/server");
 const { createInPageHost, becomeThePeer, untilAskedFor } = await import("../src/inPageHost");
+const { pageHiddenNow } = await import("../src/engine/paymentAdapters/walletPace");
 
 type Posted = EngineEvent | RpcResponse;
 const sink = () => { const posted: Posted[] = []; return { posted, post: (m: Posted) => void posted.push(m) }; };
@@ -218,7 +221,8 @@ describe("the in-page host", () => {
     const b = await inPage.connect((m) => second.push(m), () => {});
     expect(fake.nodes).toHaveLength(1);
     expect(onServer).toHaveBeenCalledTimes(1);
-    expect(fake.nodes[0].options).toEqual({ platform: "web" });
+    // The engine runs in the page: its wallets' own timers rest while the page is hidden.
+    expect(fake.nodes[0].options).toEqual({ platform: "web", pageHidden: pageHiddenNow });
 
     a.send(request("echo", "one", 1));
     b.send(request("dropDatabase", undefined, 2));
