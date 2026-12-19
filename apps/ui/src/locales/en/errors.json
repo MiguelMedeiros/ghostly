@@ -6,6 +6,8 @@
     "localAddressNext": "Try again, and choose Allow when you're asked.",
     "lostPeer": "This tab lost Ghostly before this was done",
     "lostPeerNext": "It may be done already. Check once Ghostly is back, then try again.",
+    "maybeSent": "This tab lost Ghostly before this was confirmed",
+    "maybeSentNext": "It may have been sent already. Check the chat once Ghostly is back before you try again.",
     "noRoom": "Not enough space on this device",
     "noRoomNext": "Free some space, then try again.",
     "noRoomToSave": "No room left on this device",

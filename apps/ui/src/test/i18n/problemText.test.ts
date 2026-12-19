@@ -83,6 +83,14 @@ describe("problemText: an error in a few words, its English behind the ⓘ", () 
     }
   });
 
+  it("says a send cut off by the extension's peer going away as maybe gone, with a look at the chat before trying again", () => {
+    // A file, a forward, an edit the next peer may send: never said lost, so it is not done twice.
+    expect(problemText("Ghostly went away before this was confirmed", english)).toEqual({
+      tone: "error", title: "This tab lost Ghostly before this was confirmed", next: "It may have been sent already. Check the chat once Ghostly is back before you try again.",
+    });
+    expect(problemText(new Error("Ghostly went away before this was confirmed"), pt)).toEqual({ tone: "error", title: pt("errors.app.maybeSent"), next: pt("errors.app.maybeSentNext") });
+  });
+
   it("never shows an unknown technical error as the line: a generic title, the English behind the ⓘ", () => {
     const fetchFailed = "TypeError: Failed to fetch (https://relay.example.test/abc)";
     expect(problemText(fetchFailed, english)).toEqual({ tone: "error", title: "Something went wrong", detail: "Failed to fetch (https://relay.example.test/abc)" });
