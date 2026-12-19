@@ -298,6 +298,7 @@
     "pictureHost": "Their picture is on a host Ghostly does not fetch from.",
     "picturePlaceholder": "Picture https://… (unchanged if empty)",
     "post": "Post a note",
+    "postLabel": "Note",
     "postPlaceholder": "What is on your mind? This will be public.",
     "preparing": "Preparing…",
     "profileFrom": "Profile from {{relays}} {{time}}.",
