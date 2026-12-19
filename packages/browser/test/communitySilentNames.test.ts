@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { GroupStore } from "../src/engine/groups";
 import { CommunityWorld, type Peer } from "./communityWorld";
 // covers: groups.community.join, groups.hubs
 
@@ -31,5 +32,32 @@ describe("a member that never writes, in a community", () => {
     // Bob and Carol through no edge of their own.
     const unlinked = peers.flatMap(p => view(p).members.filter(m => !m.me && !m.online).map(m => `${p.name}→${m.nick}`));
     expect(unlinked.sort()).toEqual(["bob→carol", "carol→bob"]);
+  }, 300_000);
+
+  it("a new name record writes the small row, not the whole record, and is there after a kill", async () => {
+    const world = new CommunityWorld();
+    const alice = world.add("alice"), bob = world.add("bob");
+    const id = await alice.groups.create("Quiet");
+    await bob.groups.joinByLink(await alice.groups.enableLink(id));
+    await world.until(() => world.member(bob, id), 5 * 60_000, 500);
+    const aliceKey = world.view(alice, id)!.myKey!;
+    const nickOf = () => world.view(bob, id)!.members.find(m => m.key === aliceKey)?.nick;
+    await world.until(() => nickOf() === "alice", 5 * 60_000, 1000);
+    await bob.groups.flush();
+
+    const raw = bob.store as Required<GroupStore>;
+    const records = vi.spyOn(raw, "putGroup"), rows = vi.spyOn(raw, "putGroupLive");
+    alice.nick = "Alice Lima";
+    await world.until(() => nickOf() === "Alice Lima", 5 * 60_000, 1000);
+    await bob.groups.flush();
+    // The record (its chain, up to ~1 MB) was written whole for each new name a member signed.
+    expect(records.mock.calls.filter(([g]) => g.id === id)).toHaveLength(0);
+    expect(rows.mock.calls.filter(([groupId]) => groupId === id).length).toBeGreaterThan(0);
+    expect(world.texts(bob, id)).toEqual([]);
+    vi.restoreAllMocks();
+
+    await world.restart(bob, true);
+    expect(bob.groups.communities.session(id)!.state.names?.[aliceKey]?.nm).toBe("Alice Lima");
+    expect(nickOf()).toBe("Alice Lima");
   }, 300_000);
 });
