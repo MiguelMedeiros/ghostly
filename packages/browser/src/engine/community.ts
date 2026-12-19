@@ -3,7 +3,7 @@ import {
   beaconKeys, beaconRecords, communityCommitHash, createIdentity, decodeCommunityLink, doorHubs, groupName, entryParams, publicKeyFromZ32, encodeCommunityLink, freshHubs, identityFromSeedB64, knockIdentity, knockRecords, lobbyKeys, lobbyRecords, memberAdmissions, mergeBeacon, newerHead, readBeaconHead, type CommunityHead,
   mentionsMember, receivedTimestamp, mergeKnocks, mergeLobby, pickHubs, rankHubs, readBeacon, readKnocks, readLobby, rosterHas, routedCommunityFrame, shouldBeHub,
   GROUP_HAVE_FRAME, WATCH_PEER_MS, COMMUNITY_PIN_FRAME, COMMUNITY_EDIT_FRAME, COMMUNITY_REACTION_FRAME, communitySeqAtLoad, communityCallFrameFresh,
-  type CommunityCommit, type CommunityFrame, type CommunityLeaveFrame, type CommunityMessageFrame, type GroupEdit, type GroupFileMeta, type GroupMention, type WireReply, type StatusCard, type CommunityState, type GroupEntryLink, type GroupMeta, type GroupMetaChange, type Hub, type Knock, type Roster,
+  type CommunityCommit, type CommunityFrame, type CommunityIncomingApp, type CommunityLeaveFrame, type CommunityMessageFrame, type GroupEdit, type GroupFileMeta, type GroupMention, type WireReply, type StatusCard, type CommunityState, type GroupEntryLink, type GroupMeta, type GroupMetaChange, type Hub, type Knock, type Roster,
 } from "@ghostly/core";
 import type { CommunitySeq, GroupEvent, GroupJoinStage, GroupView, StoredGroup, StoredLeftCommunity, StoredMessage } from "../shared/types";
 import { groupReply } from "../shared/replies";
@@ -242,6 +242,14 @@ function membersAtBound(s: CommunitySession): boolean {
  */
 function adminAtDoor(s: CommunitySession): boolean {
   return s.isAdmin && s.adminWork && !!s.entryKey && !!s.state.entry.seedB64 && membersAtBound(s);
+}
+/**
+ * Whether a community's application frame is a pin its author said as the admin (WISP 903 § Pinned message): the admin
+ * now, or the admin at the frame's epoch with its number at most the clock skew past the commit that moved the role
+ * away (`CommunitySession.saidAsAdmin`). Every member, away when the role moved or not, keeps and shows the same pin.
+ */
+function adminPin(s: CommunitySession, m: CommunityIncomingApp): boolean {
+  return m.frame.t === COMMUNITY_PIN_FRAME && s.saidAsAdmin(m.sender, m.epoch, typeof m.frame.n === "number" ? m.frame.n : Infinity);
 }
 const RELAYED_KEPT = 4096;
 /** Heads members said they were at, kept per community (`Live.syncHeads`). */
@@ -2863,12 +2871,18 @@ export class Communities {
       // A row of its own, small (`forgetFrame` on the host).
       forgetFrame: rowId => { void this.host.forgetFrame?.(MESSAGE_LINK(id), rowId).catch(() => {}); },
       // Outside the session's queue, in order: what they carry (a payment) may send through the session again.
-      // Who holds which files (WISP 503) is the file desk's; anything else the engine's.
+      // Who holds which files (WISP 503) is the file desk's; anything else the engine's, a pin with whether its author
+      // said it as the admin (`adminPin`), as of the frame's epoch: the admin now may be another.
       // A call's frame (WISP 603) is live: taken at once, never behind a payment the queue is still on.
-      app: m => isCommunityCallFrame(m.frame) ? this.callHeard(id, session, m.sender, m.frame, m.timestamp) : this.deliver(id, () => m.frame.t === GROUP_HAVE_FRAME ? this.files?.communityApp(id, m.sender, m.frame) : this.host.communityApp?.(id, m.sender, m.frame)),
+      app: m => {
+        if (isCommunityCallFrame(m.frame)) return this.callHeard(id, session, m.sender, m.frame, m.timestamp);
+        const admin = m.frame.t === COMMUNITY_PIN_FRAME ? adminPin(session, m) : undefined;
+        return this.deliver(id, () => m.frame.t === GROUP_HAVE_FRAME ? this.files?.communityApp(id, m.sender, m.frame) : this.host.communityApp?.(id, m.sender, m.frame, admin));
+      },
       // The admin's pin is the group's state, said once: kept past the store and handed to whoever was away however
       // much was said since, an unpin too (WISP 903, agents#1095). Only the admin's: no one else's pin is taken.
-      lasting: m => m.frame.t === COMMUNITY_PIN_FRAME && m.sender === session.admin ? COMMUNITY_PIN_FRAME : undefined,
+      // The admin's at the frame's epoch (`adminPin`), so a member back after the role moved keeps the one the others keep.
+      lasting: m => adminPin(session, m) ? COMMUNITY_PIN_FRAME : undefined,
       // In the order members show it live: by its number, which a new pin keeps past the one shown, whatever the clock.
       lastingRank: m => m.frame.t === COMMUNITY_PIN_FRAME && typeof m.frame.n === "number" ? m.frame.n : undefined,
       // Who holds a file is a hint (WISP 503: no file is given up for lack of one): kept, every holder of every photo

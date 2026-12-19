@@ -11,6 +11,7 @@ import {
 import { engineError } from "./engineErrors";
 import { GROUP_ADMIN_OFF_ERROR, GROUP_ID, OWN_FRAME_LIMIT, MEMBER_KEY, SAID_AGAIN, rememberAlone, rosterAdmin, rosterHas, sortRoster, type GroupRole, type Roster } from "./groupCommits";
 import { mentionsBytes, validMentions, wireMentions, type GroupMention } from "./groupMentions";
+import { PIN_CLOCK_SKEW_MS } from "./pins";
 import { groupReplyAuthor, readReply, wireReply, type WireReply } from "./replies";
 import { readForwarded } from "./forwards";
 import { cardEditNumber, readStatusCard, statusCardBytes, type StatusCard } from "./statusCards";
@@ -4263,6 +4264,25 @@ export class CommunitySession {
     if (moved !== undefined) return s.ts > this.state.chain[moved].ts ? s.by : undefined;
     if (cpMovedTs !== undefined) return s.ts > cpMovedTs ? s.by : undefined;
     return s.by;
+  }
+
+  /**
+   * Whether `member` said a frame sealed under the commit of my main branch at epoch `e` as the community's admin, its
+   * author dating it `at` (a pin's number): they are the admin now, or they were the admin under that commit and `at` is
+   * at most `PIN_CLOCK_SKEW_MS` past the time of the commit that moved the role away from them (WISP 903 § Pinned
+   * message). The admin's pin said while a member was away counts the same for that member once the role moved; the
+   * former admin, who still holds the secrets of the epochs before, cannot have a pin it says later taken as the admin's.
+   */
+  saidAsAdmin(member: string, e: number, at: number): boolean {
+    if (member === this.admin) return true;
+    const chain = this.state.chain, cp = this.state.checkpoint, i = chain.length - 1 - (this.epoch - e);
+    if (!Number.isSafeInteger(e) || e < 0 || i >= chain.length) return false;
+    const roster = i >= 0 ? this.rosterAt(this.hashOf(chain[i])) : undefined;
+    const then = roster ? rosterAdmin(roster) : cp && i < 0 ? checkpointAdminAt(cp, e) : undefined;
+    if (then !== member) return false;
+    // The first role commit after `e` signed by them: the hand-over (older ones only in the checkpoint's list).
+    const moved = [...(cp?.handovers ?? []), ...chain].find(c => c.k === "role" && c.e > e && c.by === member);
+    return !!moved && at <= moved.ts + PIN_CLOCK_SKEW_MS;
   }
 
   /** The roster after the last commit of my main branch under which `admin` was the admin. */

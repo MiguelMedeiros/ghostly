@@ -181,8 +181,11 @@ export interface GroupsHost {
   transfersChanged?(delayMs?: number): void;
   /** My name, sealed with my messages in every group: past 16 members, most members hold no edge with me to hear it there. */
   myNick?(): string | undefined;
-  /** An application frame a member of a community sent the group (a note about a payment, a request to everyone). */
-  communityApp?(groupId: string, sender: string, frame: Record<string, unknown>): Promise<void> | void;
+  /**
+   * An application frame a member of a community sent the group (a note about a payment, a request to everyone). For a
+   * pin, `admin`: whether its author said it as the admin, as of the frame's epoch (WISP 903 § Pinned message).
+   */
+  communityApp?(groupId: string, sender: string, frame: Record<string, unknown>, admin?: boolean): Promise<void> | void;
   /** A payload a member of a community sealed to me (a payment between the two of us). */
   communityPair?(groupId: string, sender: string, payload: Record<string, unknown>): Promise<void> | void;
   /** An edit a member of a private group made of its message, authenticated as theirs (WISP 902 § Edits). */
