@@ -1,4 +1,4 @@
-import { cueAudioSession, cuesQuiet, holdAudioForCalls } from "./audioSession";
+import { cueAudioSession, cuesQuiet, holdAudioFocus, holdAudioForCalls } from "./audioSession";
 import { followSpeaker } from "./mediaDevices";
 import { loadSettings } from "./settings";
 import { SoundGate, type SoundKind } from "./soundGate";
@@ -313,6 +313,8 @@ const RING_LOCK = "ghostly-ring:";
 
 export function startRinging(kind: "ring" | "ringback"): () => void {
   ringing++;
+  // A ringing call takes the audio as a call does (lib/audioSession.ts): not mixed under another app's audio.
+  const unhold = holdAudioFocus();
   const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
   let mine = !locks, asked = false, done = false;
   let stop = () => {}, letGo = () => {};
@@ -336,5 +338,5 @@ export function startRinging(kind: "ring" | "ringback"): () => void {
   // the end clears, not one overwritten here and left ringing.
   const loop = () => { clearInterval(timer); timer = setInterval(tick, RING_EVERY_MS); tick(); };
   loop();
-  return ()=>{if(done)return;done=true;ringing--;clearInterval(timer);stop();letGo();idleLater();};
+  return ()=>{if(done)return;done=true;ringing--;unhold();clearInterval(timer);stop();letGo();idleLater();};
 }

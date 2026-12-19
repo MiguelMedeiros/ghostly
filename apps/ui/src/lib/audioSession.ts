@@ -3,8 +3,8 @@ import { anyCallOn, subscribeCalls } from "@ghostly/react";
 /**
  * How the page's sound meets what other apps play, where the engine lets the page say (WebKit's
  * `navigator.audioSession`, Safari 16.4+). The app's cues (lib/sounds.ts) are "ambient": they mix with a video or music
- * playing in another app, which paused for each message on an iPhone and did not start again. A call, a recording and
- * a voice message, audio file or video the person plays take the audio as before: while one holds it
+ * playing in another app, which paused for each message on an iPhone and did not start again. A call (and its ring), a
+ * recording and a voice message, audio file or video the person plays take the audio as before: while one holds it
  * (`holdAudioFocus`), the type is the engine's own again, and the cues leave it alone.
  */
 type AudioSessionType = "auto" | "playback" | "transient" | "transient-solo" | "ambient" | "play-and-record";

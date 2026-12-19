@@ -17,6 +17,7 @@ class FakeAudioContext {
   constructor() { FakeAudioContext.made.push(this); }
   resume() { this.resumedAs.push(session.type); this.state = "running"; return Promise.resolve(); }
   suspend() { this.state = "suspended"; return Promise.resolve(); }
+  close() { this.state = "closed"; return Promise.resolve(); }
   decodeAudioData() { return Promise.reject(new Error("no decoder")); }
   createGain() { return { connect: (to: unknown) => to, gain: { value: 0, setValueAtTime() {}, exponentialRampToValueAtTime() {} } }; }
   createOscillator() { return { type: "sine", connect: (to: unknown) => to, frequency: { setValueAtTime() {} }, start() {}, stop() {} }; }
@@ -119,6 +120,64 @@ describe("the app's sounds and the audio other apps play", () => {
     expect(session.type).toBe("auto");
     playback.releasePlayback("voice-2");
     await vi.advanceTimersByTimeAsync(NOTICE_GAP);
+    sounds.playSound("message");
+    await flush();
+    expect(session.type).toBe("ambient");
+  });
+});
+
+describe("a call ringing in", () => {
+  it("rings as before, not mixed under another app's audio, and the sounds mix again once it stops", async () => {
+    sounds.playSound("message");
+    await flush();
+    expect(session.type).toBe("ambient");
+    const stop = sounds.startRinging("ring");
+    await flush();
+    expect(session.type).toBe("auto");
+    await vi.advanceTimersByTimeAsync(3_500);
+    expect(session.type).toBe("auto");
+    stop();
+    await vi.advanceTimersByTimeAsync(NOTICE_GAP);
+    sounds.playSound("message");
+    await flush();
+    expect(session.type).toBe("ambient");
+  });
+});
+
+describe("a voice recording", () => {
+  class FakeMediaRecorder extends EventTarget {
+    static isTypeSupported() { return true; }
+    state: RecordingState = "inactive";
+    ondataavailable: ((event: BlobEvent) => void) | null = null;
+    start() { this.state = "recording"; }
+    stop() { this.state = "inactive"; this.dispatchEvent(new Event("stop")); }
+  }
+  const stream = { getTracks: () => [{ stop() {} }] } as unknown as MediaStream;
+  const microphone = (getUserMedia: () => Promise<MediaStream>) =>
+    Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia }, configurable: true });
+
+  beforeEach(() => { vi.stubGlobal("MediaRecorder", FakeMediaRecorder); });
+  afterEach(() => { delete (navigator as { mediaDevices?: unknown }).mediaDevices; });
+
+  it("holds the audio while it records, and the sounds mix again once it stops", async () => {
+    microphone(async () => stream);
+    const { VoiceRecorder } = await import("../../lib/voiceRecorder");
+    const recorder = new VoiceRecorder();
+    await recorder.start();
+    sounds.playSound("message");
+    await flush();
+    expect(session.type).toBe("auto");
+    await recorder.stop();
+    await vi.advanceTimersByTimeAsync(NOTICE_GAP);
+    sounds.playSound("message");
+    await flush();
+    expect(session.type).toBe("ambient");
+  });
+
+  it("lets the audio go when the microphone is refused", async () => {
+    microphone(() => Promise.reject(new DOMException("no", "NotAllowedError")));
+    const { VoiceRecorder } = await import("../../lib/voiceRecorder");
+    await expect(new VoiceRecorder().start()).rejects.toMatchObject({ problem: "denied" });
     sounds.playSound("message");
     await flush();
     expect(session.type).toBe("ambient");
