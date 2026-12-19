@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { appCardId, appRef, canonicalJsonBytes, checkStatusCard, seedSigner, signAppRevocation, type AppManifest } from "@ghostly/core";
 import type { EngineState, LinkView } from "@ghostly/browser/shared/types";
 import { callApi, type ApiContext } from "../src/api";
+import { parseArgs } from "../src/args";
+import { COMMANDS, idSlot, numberSlot, positionals, takesText } from "../src/commands";
 import { reportAppFrames } from "../src/appEvents";
 import type { ServedApp } from "../src/appServe";
 import { chatViewOf } from "./support/chatView";
@@ -255,5 +257,94 @@ describe("app send", () => {
     await expect(callApi(fake({ served: [] }).ctx, "app.send", { chat: "Alice", ref: REF, data: 1 })).rejects.toMatchObject({ code: "not_found" });
     await expect(callApi(fake({ mode: "one-shot" }).ctx, "app.send", { chat: "Alice", ref: REF, data: 1 })).rejects.toMatchObject({ code: "unavailable" });
     expect(node.appSend).not.toHaveBeenCalled();
+  });
+});
+
+describe("the app methods refuse a key they do not take", () => {
+  /** What each method takes: the keys its command sends, and no other. */
+  const TAKES: Record<string, string[]> = {
+    "app.open": ["chat", "ref", "noCard"],
+    "app.close": ["chat", "ref"],
+    "app.send": ["chat", "ref", "data"],
+    "app.serve": ["bundle", "grant", "url"],
+    "app.served": [],
+    "app.unserve": ["ref"],
+  };
+  const RAW = "https://raw.githubusercontent.com/ana/chess/HEAD/app.ghostlyapp";
+  const plain = vectors.valid.find((v) => v.name === "the entry only")!;
+  const plainRef = appRef(plain.read.manifest.publisher, plain.read.manifest.name);
+  /** Each method's keys, all of them, and a near word for one: the command line's flag, a plural, a snake case. */
+  const params = (dir: string): Record<string, { full: Record<string, unknown>; wrong: Record<string, unknown> }> => {
+    const bundle = join(dir, "plain.ghostlyapp");
+    writeFileSync(bundle, bytesOf(plain.bytes));
+    return {
+      // By the whole reference: the bundle served below is a chess app too.
+      "app.open": { full: { chat: "Alice", ref: REF, noCard: true }, wrong: { chat: "Alice", ref: "chess", "no-card": true } },
+      "app.close": { full: { chat: "Alice", ref: REF }, wrong: { chat: "Alice", ref: "chess", force: true } },
+      "app.send": { full: { chat: "Alice", ref: REF, data: { k: "move" } }, wrong: { chat: "Alice", ref: "chess", data: 1, message: 2 } },
+      "app.serve": { full: { bundle, grant: ["chat"], url: RAW }, wrong: { bundle, grants: ["chat"] } },
+      "app.served": { full: {}, wrong: { ref: "chess" } },
+      "app.unserve": { full: { ref: REF }, wrong: { ref: "chess", all: true } },
+    };
+  };
+  const refusal = (method: string, keys: string[]) => ({
+    code: "bad_request",
+    message: `${method} takes no ${keys.map((k) => JSON.stringify(k)).join(", ")}: it takes ${TAKES[method].join(", ")}`,
+    details: { unknown: keys, takes: TAKES[method] },
+  });
+
+  it.each(Object.keys(TAKES))("%s: a key it does not take is refused naming it, and nothing is opened, sent or written", async (method) => {
+    const { ctx, node, dir } = fake();
+    const { wrong } = params(dir)[method];
+    const before = readFileSync(join(dir, "apps.json"), "utf8");
+    const unknown = Object.keys(wrong).filter((key) => !TAKES[method].includes(key));
+    expect(unknown, "the row has one key the method does not take").toHaveLength(1);
+    await expect(callApi(ctx, method, wrong)).rejects.toMatchObject(refusal(method, unknown));
+    for (const call of [node.appOpen, node.appClose, node.appSend, node.appsCloseOf, node.sendMessage]) expect(call).not.toHaveBeenCalled();
+    expect(readFileSync(join(dir, "apps.json"), "utf8")).toBe(before);
+  });
+
+  it("app.open with the command line's \"no-card\" sends no card and opens nothing", async () => {
+    const { ctx, node } = fake();
+    await expect(callApi(ctx, "app.open", { chat: "Alice", ref: "chess", "no-card": true })).rejects.toMatchObject(refusal("app.open", ["no-card"]));
+    expect(node.sendMessage).not.toHaveBeenCalled();
+    expect(node.appIsOpen({ linkId: "chat-one", ref: REF })).toBe(false);
+    expect(await callApi(ctx, "app.open", { chat: "Alice", ref: "chess", noCard: true })).toMatchObject({ card: null });
+    expect(node.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("each takes every key it lists at once", async () => {
+    const { ctx, node, dir } = fake();
+    const rows = params(dir);
+    for (const method of Object.keys(TAKES)) expect(Object.keys(rows[method].full).sort(), method).toEqual([...TAKES[method]].sort());
+    expect(await callApi(ctx, "app.serve", rows["app.serve"].full)).toMatchObject({ served: { ref: plainRef, url: RAW, granted: ["chat"] } });
+    expect(await callApi(ctx, "app.served", rows["app.served"].full)).toMatchObject({ apps: expect.arrayContaining([expect.objectContaining({ ref: plainRef }), expect.objectContaining({ ref: REF })]) });
+    expect(await callApi(ctx, "app.open", rows["app.open"].full)).toMatchObject({ app: REF, card: null });
+    expect(await callApi(ctx, "app.send", rows["app.send"].full)).toEqual({ chat: "chat-one", app: REF, sent: true });
+    expect(node.appSend).toHaveBeenCalledWith({ linkId: "chat-one", ref: REF, data: { k: "move" } });
+    expect(await callApi(ctx, "app.close", rows["app.close"].full)).toEqual({ chat: "chat-one", app: REF, closed: true });
+    expect(await callApi(ctx, "app.unserve", rows["app.unserve"].full)).toMatchObject({ unserved: REF, apps: 1 });
+  });
+
+  it("each command sends only keys its method takes, every flag given", () => {
+    const { dir } = fake();
+    const bundle = join(dir, "plain.ghostlyapp");
+    writeFileSync(bundle, bytesOf(plain.bytes));
+    const argv: Record<string, [command: string, argv: string[]]> = {
+      "app.open": ["app open", ["Alice", "chess", "--no-card"]],
+      "app.close": ["app close", ["Alice", "chess"]],
+      "app.send": ["app send", ["Alice", "chess", '{"k":"move"}']],
+      "app.serve": ["app serve", [bundle, "--grant", "chat", "--grant", "name", "--url", RAW]],
+      "app.served": ["app served", []],
+      "app.unserve": ["app unserve", ["chess"]],
+    };
+    expect(Object.keys(argv).sort()).toEqual(Object.keys(TAKES).sort());
+    for (const [method, [name, args]] of Object.entries(argv)) {
+      const command = COMMANDS[name];
+      expect(command.method).toBe(method);
+      const parsed = parseArgs(args, command.options ?? {}, idSlot(command), { command: name, text: takesText(command), number: numberSlot(command) });
+      const sent = command.params?.(parsed, positionals(command, parsed.positionals)) ?? {};
+      expect(Object.keys(sent).sort(), method).toEqual([...TAKES[method]].sort());
+    }
   });
 });

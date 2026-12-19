@@ -1,7 +1,7 @@
 import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { appCardUrl, appRef, isAppRef, isAppUrl, type AppPermission } from "@ghostly/core";
-import { list, node, state, str, type ApiContext, type Method } from "./apiKit";
+import { list, node, onlyKeys, state, str, type ApiContext, type Method } from "./apiKit";
 import { isAppFetchUrl } from "@ghostly/browser/engine/appFetch";
 import { forgetServedApp } from "./appEvents";
 import { checkedBundle, revokedDetails, revokedIn } from "./apps";
@@ -130,6 +130,8 @@ const offered = (ctx: ApiContext, apps: ServedApp[]) =>
 
 export const APP_SERVE_METHODS: Record<string, Method> = {
   async "app.serve"(ctx, params) {
+    // A key it does not take is refused before the bundle is read: `grants` for `grant` was read as no grant at all.
+    onlyKeys(params, "app.serve", ["bundle", "grant", "url"]);
     const source = str(params, "bundle", true);
     const grant = list(params, "grant");
     if (grant.includes("internet")) throw new CliError("refused", "internet cannot be granted here: no app's page runs on the CLI, and a bot reaches the network as its own program");
@@ -178,12 +180,14 @@ export const APP_SERVE_METHODS: Record<string, Method> = {
     return { served: app, ...offered(ctx, next) };
   },
 
-  async "app.served"(ctx) {
+  async "app.served"(ctx, params) {
+    onlyKeys(params, "app.served", []);
     const apps = servedApps(ctx.runtime.paths.dir);
     return { apps: await Promise.all(apps.map(servedNow)), ...offered(ctx, apps) };
   },
 
   async "app.unserve"(ctx, params) {
+    onlyKeys(params, "app.unserve", ["ref"]);
     const ref = str(params, "ref", true);
     const apps = servedApps(ctx.runtime.paths.dir);
     const app = servedApp(apps, ref);
