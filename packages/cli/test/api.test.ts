@@ -1809,6 +1809,10 @@ describe("settings", () => {
     const capabilities = redactSettings({ wake: { endpoint: "https://fcm.googleapis.com/x", p256dh: "P", auth: "AUTH", vapid: { publicKey: "VP", privateKey: "VK" } }, holdStorage: { s3: {}, space: "SPACE" } } as unknown as Settings);
     expect(capabilities).toMatchObject({ wake: "<set>", holdStorage: { space: "<hidden>" } });
     expect(JSON.stringify(capabilities)).not.toMatch(/fcm|AUTH|VK|SPACE/);
+    // A TURN address saved with a user and password in it (taken before they were refused): said without them.
+    const ice = redactSettings({ iceServers: [{ urls: "turn:alice:PW@turn.example.org:3478", username: "alice", credential: "x" }] } as unknown as Settings);
+    expect(ice).toMatchObject({ iceServers: [{ urls: "turn:turn.example.org:3478", credential: "<hidden>" }] });
+    expect(JSON.stringify(ice)).not.toContain("PW");
     await expect(callApi(ctx, "settings.set", { mints: [] })).rejects.toMatchObject({ code: "bad_request" });
     await expect(callApi(ctx, "settings.set", { relays: "x" })).rejects.toMatchObject({ code: "bad_request" });
     await callApi(ctx, "settings.set", { relays: ["http://127.0.0.1:1"] });
@@ -1922,9 +1926,11 @@ describe("settings", () => {
     const tcp = await callApi(ctx, "settings.set", { iceServers: [turn("turn:t.example.org:3478, turn:t.example.org:3478?transport=tcp"), turn("turns:t.example.org:443?transport=tcp")] }) as Record<string, unknown>;
     expect(node.updateSettings).toHaveBeenLastCalledWith({ settings: { iceServers: [turn("turn:t.example.org:3478, turn:t.example.org:3478?transport=tcp"), turn("turns:t.example.org:443?transport=tcp")] } });
     expect(tcp.warning).toBe("The CLI reaches TURN over UDP only: it does not use turn:t.example.org:3478?transport=tcp, turns:t.example.org:443?transport=tcp (the apps do). Add a turn: server over UDP for the CLI");
-    // A user and password in the address, which the check takes, are not said.
-    const login = await callApi(ctx, "settings.set", { iceServers: [turn("turn:u:s3cr3t@t.example.org:3478?transport=tcp, turns:u:s3cr3t@t.example.org:443")] }) as Record<string, unknown>;
-    expect(login.warning).toBe("The CLI reaches TURN over UDP only: it does not use turn:t.example.org:3478?transport=tcp, turns:t.example.org:443 (the apps do). Add a turn: server over UDP for the CLI");
+    // A user and password in the address are refused (a browser refuses every connection with one), and not said.
+    node.updateSettings.mockClear();
+    const login = callApi(ctx, "settings.set", { iceServers: [turn("turn:u:s3cr3t@t.example.org:3478?transport=tcp, turns:u:s3cr3t@t.example.org:443")] });
+    await expect(login).rejects.toMatchObject({ code: "bad_request", message: "iceServers: Leave the user and password out of the address" });
+    expect(node.updateSettings).not.toHaveBeenCalled();
   });
 
   it("take as many Pkarr relays and ICE servers as the device record's copy holds, and say one more as a wrong value", async () => {

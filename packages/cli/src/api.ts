@@ -1,6 +1,6 @@
 import { AWAITING_PEER_MS, COMMUNITY_LIMITS, DHT_EDIT_FITS, DHT_PACKET_BUDGET, DHT_TEXT_FITS, decodeCommunityLink, decodeGroupEntryLink, ESCROW_LIMITS, GROUP_EDIT_TEXT_BYTES, GROUP_LIMITS, inviteLink, LIMITS, MAX_ICE_SERVERS, MAX_PKARR_RELAYS, MENTION_EVERYONE, MENTION_LIMITS, normalizeRelayUrl, ownInviteRefusal, parseLinkPreview, PlsEscrowError, relayUrlProblem, replySnippet, STATUS_CARD_LIMITS, statusCardBytes, TYPING_KINDS, type GroupMention, type LinkPreview, type TypingKind } from "@ghostly/core";
 import type { EngineState, GroupView, LinkView, Settings, StoredMessage } from "@ghostly/browser/shared/types";
-import { iceServerProblem, iceServerSetting } from "@ghostly/browser/shared/ice";
+import { iceServerProblem, iceServerSetting, shownIceUrls } from "@ghostly/browser/shared/ice";
 import { shownAddress } from "@ghostly/browser/shared/shownAddress";
 import { DEFAULT_HYPERDHT_RELAY, hyperdhtRelayProblem } from "@ghostly/browser/shared/hyperdhtRelay";
 import { groupPayLineId, groupPayNoteId } from "@ghostly/browser/shared/groupPayNotes";
@@ -73,6 +73,8 @@ export function redactSettings(settings: Settings, showSecret = false): Record<s
     if (value && typeof value === "object" && !Array.isArray(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, mask(v, k)]));
     if (Array.isArray(value)) return value.map((item) => mask(item, key));
     if (typeof value === "string" && (/secret|password|token|credential|privatekey|nsec|bunker/i.test(key) || key === "auth" || key === "space")) return "<hidden>";
+    // An ICE server's addresses: one saved with a user and password in it says neither.
+    if (typeof value === "string" && key === "urls") return shownIceUrls(value);
     return value;
   };
   // The push subscription (wake-up push) is a capability: who holds it can wake this profile's web app.
