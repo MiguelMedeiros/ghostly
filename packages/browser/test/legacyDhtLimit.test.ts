@@ -41,7 +41,9 @@ describe("a compatibility chat's DHT limit", () => {
   it("still refuses it once the link runs without a data link, and sends it over an open one", async () => {
     const node = engine();
     const sendMessage = vi.fn(async () => null);
-    const link = { isDataLinkOpen: false, sendMessage, stop: vi.fn(async () => {}), depart: vi.fn(), wake: vi.fn(), setTyping: vi.fn() };
+    // A chat's view reads its link's payment methods (`capabilitiesOf`): a compatibility chat offers none.
+    const link = { isDataLinkOpen: false, sendMessage, stop: vi.fn(async () => {}), depart: vi.fn(), wake: vi.fn(), setTyping: vi.fn(),
+      allowsPayment: vi.fn(() => false), paymentEnabled: vi.fn(() => false) };
     const chat = await addLegacyChat(node, link);
     const long = `boo ${"x".repeat(600)}`;
     expect((await node.sendMessage({ linkId: chat.id, text: long })).refused).toBe(true);
@@ -49,5 +51,7 @@ describe("a compatibility chat's DHT limit", () => {
     link.isDataLinkOpen = true;
     expect((await node.sendMessage({ linkId: chat.id, text: long })).error).toBeNull();
     expect(sendMessage).toHaveBeenCalledOnce();
+    // The state the send asked for is built with this link inside the test, not after it on a slow runner.
+    await vi.waitFor(() => expect(node.events.onState).toHaveBeenCalled());
   });
 });
