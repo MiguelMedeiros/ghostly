@@ -1,4 +1,4 @@
-import { WALLET_NETWORKS, identityFromSeedB64, type WalletNetwork } from "@ghostly/core";
+import { WALLET_NETWORKS, identityFromSeedB64, messageHasReaders, type WalletNetwork } from "@ghostly/core";
 import { databaseExists } from "@ghostly/browser/backup/database";
 import { forgetServicesOf, releaseUnusedLocalAccessOf } from "@ghostly/browser/host";
 import { runsEngine } from "@ghostly/browser/devices/state";
@@ -7,7 +7,10 @@ import { handoffProfileHost } from "@ghostly/browser/devices/handoffHost";
 import { dropFileSpace } from "@ghostly/browser/shared/fileBytes";
 import { dropBreezDatabasesOf } from "@ghostly/browser/engine/paymentAdapters/providers/breezDatabases";
 import { satsInOpenOnchainSwaps, swapRange } from "@ghostly/browser/engine/cashuOnchainRows";
-import { ESCROW_MASTER_SEED_KEY, isSpendableEscrowRecord } from "@ghostly/browser/shared/idb";
+import { ESCROW_MASTER_SEED_KEY, GROUP_LIGHT_RANGE, GROUP_LIVE_RANGE, groupLightKey, groupLiveKey, isSpendableEscrowRecord } from "@ghostly/browser/shared/idb";
+import { isSealedField } from "@ghostly/browser/shared/profileKey";
+import type { GroupLight, GroupLive, StoredGroup, StoredLink } from "@ghostly/browser/shared/types";
+import { GroupRows } from "@ghostly/browser/engine/groupRows";
 import { activeProfileId, chosenProfileId, forgetProfileHere, homeDatabaseOf, listProfiles, namespaceOf, prefixOf, registryKey, settingsKeyFor, unregisterProfile } from "./profiles";
 import { LEGACY_JOIN_PREFIX, getStorageProfile, originalKeyOwner, retryUnsaved, unreadUnder } from "./storage";
 import { clearPeek, peekFresh, storeKey as peekStoreKey } from "./profilePeek";
@@ -28,6 +31,11 @@ export interface ProfileSummary {
   withdrawalSats: number;
   /** Escrows that may still hold coins only this profile's escrow keys spend. */
   escrows: number;
+  /**
+   * My messages deleted for everyone whose removal has not reached the others yet: a 1:1 chat's, and a group's no member
+   * took while I am in it (`removalsPending` of the engine). Deleting the profile drops them, and the others keep the message.
+   */
+  removalsPending: number;
 }
 export type WalletName = "Ark" | "USDT" | "Bark" | "Spark" | "Fedimint" | "Lightning" | "Bitcoin";
 
@@ -58,18 +66,53 @@ function chatsOf(prefix: string): number {
   return count;
 }
 
+/**
+ * My removals in the groups `stored`, as `Groups.removalsPending` counts them in each group I am in: the records read as
+ * the engine loads them (`GroupRows.load`: a private group's removals and frames sent are in its rows of `settings` while
+ * its record is behind), and in a private group only the ones a member still in it can take (`messageHasReaders`).
+ */
+async function groupRemovalsPending(stored: StoredGroup[], live: Map<string, GroupLive>, light: Map<string, GroupLight>): Promise<number> {
+  const groups = structuredClone(stored);
+  const nothing = async () => { throw new Error("read only"); };
+  await new GroupRows({ getGroups: async () => groups, putGroup: nothing, deleteGroup: nothing, getMessages: async () => [], getGroupLive: async () => live, getGroupLight: async () => light }).load(groups);
+  let count = 0;
+  for (const g of groups) {
+    const state = g.state;
+    if (g.left || (state ?? g.community)?.status !== "active") continue;
+    // An encrypted profile keeps the epoch secrets sealed, as one field: their epochs can't be told apart without the profile's key, so each counts as held.
+    const hasKey = (e: number) => isSealedField(state?.secrets) || !!state?.secrets?.[e];
+    count += (g.removals ?? []).filter((r) => (r.pending || r.reached === false) && (!state || messageHasReaders(state, r.id, hasKey))).length;
+  }
+  return count;
+}
+
+const settingsRows = async <T>(settings: IDBObjectStore, range: IDBKeyRange, prefix: string): Promise<Map<string, T>> => {
+  const [keys, rows] = await Promise.all([request(settings.getAllKeys(range)), request(settings.getAll(range))]);
+  return new Map(keys.map((key, i) => [String(key).slice(prefix.length), rows[i] as T]));
+};
+
 export async function profileSummary(id: string): Promise<ProfileSummary> {
   const ns = namespaceOf(id);
-  const summary: ProfileSummary = { chats: chatsOf(`ghostly_${ns}_`), cashuSats: 0, wallets: [], services: 0, withdrawalSats: 0, escrows: 0 };
+  const summary: ProfileSummary = { chats: chatsOf(`ghostly_${ns}_`), cashuSats: 0, wallets: [], services: 0, withdrawalSats: 0, escrows: 0, removalsPending: 0 };
   // A profile this device is on standby for (WISP 06 § The gate): its database is not opened, even to count.
   if (!(await deviceStateOf(`ghostly_${ns}`).then(runsEngine, () => false))) return summary;
   const db = await openExisting(`ghostly_${ns}`);
   if (!db) return summary;
   try {
     const has = (name: string) => db.objectStoreNames.contains(name);
-    const tx = db.transaction(["proofs", "settings", "services", "groups"].filter(has), "readonly");
+    const tx = db.transaction(["proofs", "settings", "services", "groups", "links"].filter(has), "readonly");
     // Its groups are chats too, as the chat list shows them, and go with it.
-    if (has("groups")) summary.chats += await request(tx.objectStore("groups").count());
+    let groupRows: Parameters<typeof groupRemovalsPending> | undefined;
+    if (has("groups")) {
+      const groups = await request(tx.objectStore("groups").getAll()) as StoredGroup[];
+      summary.chats += groups.length;
+      const settings = has("settings") ? tx.objectStore("settings") : undefined;
+      const live = settings ? await settingsRows<GroupLive>(settings, GROUP_LIVE_RANGE(), groupLiveKey("")) : new Map<string, GroupLive>();
+      const light = settings ? await settingsRows<GroupLight>(settings, GROUP_LIGHT_RANGE(), groupLightKey("")) : new Map<string, GroupLight>();
+      groupRows = [groups, live, light];
+    }
+    // A 1:1 chat keeps a removal until the contact confirms it.
+    if (has("links")) summary.removalsPending += (await request(tx.objectStore("links").getAll()) as StoredLink[]).reduce((sum, l) => sum + (l.removals?.length ?? 0), 0);
     if (has("proofs")) summary.cashuSats = (await request(tx.objectStore("proofs").getAll()) as { amount: number; reserved?: boolean }[]).reduce((sum, p) => sum + (p.reserved ? 0 : p.amount), 0);
     if (has("settings")) {
       const settings = tx.objectStore("settings");
@@ -84,6 +127,8 @@ export async function profileSummary(id: string): Promise<ProfileSummary> {
       }
     }
     if (has("services")) summary.services = (await request(tx.objectStore("services").count()));
+    // Read with nothing of the transaction left to ask.
+    if (groupRows) summary.removalsPending += await groupRemovalsPending(...groupRows);
   } finally { db.close(); }
   return summary;
 }
