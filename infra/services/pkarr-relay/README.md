@@ -7,7 +7,7 @@ A self-hostable Node.js proxy for Pkarr relays that preserves standard single-ke
 - **Push subscriptions** over WebSocket (`GET /subscribe` with `Upgrade: websocket`) and Server-Sent Events (`GET /subscribe?keys=...`) so clients receive updates immediately without polling.
 - **Strict verification and abuse controls**: every packet is verified for canonical 52-character z-base32 key encoding, BEP44 size (84 to 1,072 bytes), Ed25519 signature, and monotonic timestamp before caching, forwarding, or fanning out.
 
-The relay holds no user accounts, no private keys, and never decrypts DNS TXT payloads. Logs contain counts and refusal reasons only, never public keys, IP addresses, or packet bytes.
+The relay holds no user accounts, no private keys, and never decrypts DNS TXT payloads. Logs contain counts and refusal reasons only, never public keys, IP addresses, or packet bytes. An upstream's `5xx` is logged with the reason in the first 200 bytes of its answer (`upstream put_http_500 <reason>`), cut to one line of printable ASCII with anything shaped like an address, a key or a packet taken out.
 
 ## Quick start
 
@@ -196,6 +196,8 @@ Every limit in `DEFAULT_LIMITS` can be overridden with `GHOSTLY_RELAY_<SCREAMING
 | `GHOSTLY_RELAY_WS_MAX_FRAGMENTS` | `16` | Max fragments one incoming WebSocket message may arrive in (the app sends each whole); a client past it is closed (1008) and logged as `refused ws message fragments`. |
 | `GHOSTLY_RELAY_WS_QUEUED_BYTES` | `262144` (256 KiB) | Max buffered outbound bytes per subscriber before dropping slow consumers (live updates; cached snapshots are written with backpressure). |
 | `GHOSTLY_RELAY_UPSTREAM_TIMEOUT_MS` | `5000` | Timeout per upstream HTTP call. |
+| `GHOSTLY_RELAY_UPSTREAM_PUT_RETRY_MS` | `1500` | Wait before putting a packet once more on an upstream that answered its `PUT` with `500` (a Pkarr relay's answer when no DHT node confirmed the store); `0` disables. Only `500` is retried: a `409`, another `4xx`, a `429` or a `502`/`503`/`504` never is. The retry sends the same bytes, and is dropped when another upstream took the packet during the wait or a newer packet for the key came in (that `PUT` then gets `409`). |
+| `GHOSTLY_RELAY_UPSTREAM_PUT_BUDGET_MS` | `9000` | Time one client `PUT` (or `PUT /batch`) may spend on upstream writes: the retry runs only when its wait plus a whole `GHOSTLY_RELAY_UPSTREAM_TIMEOUT_MS` still fit since the request arrived, so the answer comes within the app's 10 s request timeout. With the defaults, an upstream `500` that took more than 2.5 s is not retried. |
 | `GHOSTLY_RELAY_UPSTREAM_CONCURRENCY` | `8` | Max concurrent in-flight upstream requests. |
 | `GHOSTLY_RELAY_UPSTREAM_QUEUE_MAX` | `64` | Max queued upstream requests waiting for a slot (`503` + `Retry-After` past this). |
 | `GHOSTLY_RELAY_UPSTREAM_FETCHES_PER_MINUTE_PER_IP` | `120` | Max interactive cache-miss / `NetworkOnly` upstream lookups or writes per minute per IP. |
