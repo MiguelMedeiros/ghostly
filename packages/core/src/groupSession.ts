@@ -374,6 +374,8 @@ const AUTHOR_OWED = {
  * said them, so a frame members refuse is never one this takes.
  */
 const OWN_BURST = { frames: GROUP_LIMITS.outlog, bytes: GROUP_LIMITS.outlogBytes };
+/** Copies of one message said again to members let in after it, at the app's asking (`sayAgainToNewcomers`). */
+const SAID_TO_NEWCOMERS = 8;
 class AuthorPace {
   private frames: number;
   private bytes: number;
@@ -1647,13 +1649,8 @@ export class GroupSession {
       if (this.isRemoved(f)) continue;
       const target = this.saidAgainEpoch(f);
       if (target === undefined) continue;
-      const before = this.state.chain[f.e], key = epochKeys(this.secret(f.e)!, this.id, f.e).message;
-      const text = decryptText(key, messageAad(f), f.nn, f.c);
-      if (text === null) continue;
-      const mentions = this.openMentions(key, f, text, rosterAdmin(before.m) === this.myKey);
-      const frame = this.seal(target, this.nextSeq(target), f.ts, text, { mentions, reply: this.openReply(key, f), forwarded: readForwarded(f.f) ? f.f : undefined, card: this.openCard(key, f), file: this.openFile(key, f) },
-        // Said again once already (I was behind twice): it still names the very first.
-        readFirstPlace(f.o, f.e) ?? { e: f.e, n: f.n });
+      const frame = this.sealAgain(f, target);
+      if (!frame) continue;
       this.logOwn(frame);
       await this.say(frame);
     }
@@ -1663,6 +1660,52 @@ export class GroupSession {
     if (left.join() === (this.state.alone ?? []).join()) return;
     this.state.alone = left;
     await this.persist();
+  }
+
+  /** My frame `f`'s text, boxes and time sealed again under `target`, with `o` naming where it was first said; none when its box does not open. */
+  private sealAgain(f: GroupMessageFrame, target: number): GroupMessageFrame | undefined {
+    const before = this.state.chain[f.e], key = epochKeys(this.secret(f.e)!, this.id, f.e).message;
+    const text = decryptText(key, messageAad(f), f.nn, f.c);
+    if (text === null) return undefined;
+    const mentions = this.openMentions(key, f, text, rosterAdmin(before.m) === this.myKey);
+    return this.seal(target, this.nextSeq(target), f.ts, text, { mentions, reply: this.openReply(key, f), forwarded: readForwarded(f.f) ? f.f : undefined, card: this.openCard(key, f), file: this.openFile(key, f) },
+      // Said again once already (I was behind twice): it still names the very first.
+      readFirstPlace(f.o, f.e) ?? { e: f.e, n: f.n });
+  }
+
+  /**
+   * Says my message `messageId` again, when the app asks, to the members in the roster now whom none of its frames
+   * reached: those let in after it (WISP 902 § Catch-up, Said again to a newcomer). Only for a line the app still needs
+   * them to read, an open escrow proposal (WISP 208 § 4.1): a new member gets no history otherwise. The
+   * same text, boxes and time are sealed under the current epoch with `o` naming the first frame, as `resealBehind`
+   * does, and sent to those members alone; a member who read the first keeps a copy handed on without showing it twice.
+   * A member key is reached once: anyone in the roster of an epoch the message or a copy of it was sealed under is
+   * skipped. A member let in again comes with a new key, so it is a newcomer again; at most `SAID_TO_NEWCOMERS` copies
+   * per message keep members coming and going from having it said without end.
+   * `"sent"`: a copy went out. `"reached"`: nobody new. `"wait"`: the current epoch's key has not arrived yet.
+   * `"gone"`: not my message, no longer in my log, deleted for everyone, its epoch's key gone, past the copies, or I am
+   * out of the group.
+   */
+  sayAgainToNewcomers(messageId: string): Promise<"sent" | "reached" | "wait" | "gone"> {
+    return this.serialize(async () => {
+      if (this.state.status !== "active") return "gone";
+      const ref = meshMessageRef(messageId);
+      const first = ref && ref.s === this.myKey ? this.state.sent.find(f => f.e === ref.e && f.n === ref.n) : undefined;
+      if (!first || first.o || this.isRemoved(first) || !this.secret(first.e)) return "gone";
+      const copies = [first, ...this.state.sent.filter(f => f.o && f.o.e === first.e && f.o.n === first.n)];
+      const newcomers = this.others.filter(k => !copies.some(c => rosterHas(this.state.chain[c.e]?.m ?? [], k)));
+      if (!newcomers.length) return "reached";
+      if (copies.length > SAID_TO_NEWCOMERS) return "gone";
+      const epoch = this.epoch;
+      if (!this.secret(epoch)) return "wait";
+      const frame = this.sealAgain(first, epoch);
+      if (!frame) return "gone";
+      this.logOwn(frame);
+      await this.persist();
+      // An edge that is down now: the frame is in my log, and the member's catch-up asks for it when the edge opens.
+      for (const k of newcomers) this.hooks.send(k, frame);
+      return "sent";
+    });
   }
 
   /**
