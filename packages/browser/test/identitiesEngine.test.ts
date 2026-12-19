@@ -2,16 +2,20 @@ import "fake-indexeddb/auto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import {
-  createIdentity, DEFAULT_RELAYS, DiscoveryBudgetError, domainWellKnownFile, emptyIdentityLedger, IdentityCheckUnavailable, identityFromSeed, identityRevocationValue, identityStatement, IDENTITY_REVOCATION_LABEL,
+  ATPROTO_PROOF_COLLECTION, atprotoProofRecord, createIdentity, DEFAULT_RELAYS, DiscoveryBudgetError, domainWellKnownFile, emptyIdentityLedger, IdentityCheckUnavailable, identityFromSeed, identityRevocationValue, identityStatement, IDENTITY_REVOCATION_LABEL,
   newIdentityBinding, RelayTransport, type IdentityDisplay, type IdentityLedger, type VerifiedIdentity,
 } from "@ghostly/core";
 import { STORES, clearProfileStores, store, transact, wrap } from "../src/shared/idb";
 import { IdentityProofs, type IdentityLinkHost } from "../src/engine/identities";
 import { fakeKey, fakeKeySign, fakeKeySubject } from "../src/proofs/testing";
-import type { IdentityProofProvider } from "../src/proofs/contract";
+import type { ExternalToolSigner, IdentityProofProvider } from "../src/proofs/contract";
 import { domain } from "../src/proofs/providers/domain";
+import { sshGithub, type SshEvidence } from "../src/proofs/providers/ssh";
+import { sshTestKey } from "./helpers/sshKeygen";
+import { createAtprotoIdentityProvider } from "../src/proofs/providers/atproto";
 import { clearDomainCache } from "../src/proofs/domain";
 import { answerDoh, queryFromUrl, type Zone } from "./helpers/dohZone";
+import { testAtprotoNetwork } from "./helpers/atprotoNetwork";
 import { signNostr } from "./helpers/nostrSign";
 // covers: proofs.revoke, proofs.expiry, proofs.recheck, proofs.binding, profiles.public
 
@@ -66,15 +70,27 @@ function pair() {
   };
   const make = (me: Me) => new IdentityProofs(host(me), () => state.providers[me]);
   engines.a = make("a"); engines.b = make("b");
-  return { engines, ledgers, state, pkarr, resolved, make };
+  return { engines, ledgers, state, pkarr, resolved, make, host };
 }
 
+/** The lookup under way is written in parts beside the single record earlier versions kept (and still read). */
+const ROUND_PARTS = () => IDBKeyRange.bound("identityRevocationsRound:", "identityRevocationsRound:\uffff");
 async function clearStorage() {
   await transact([STORES.settings], stores => {
-    for (const key of ["identityProofs", "identityRevocations", "identityRevocationsCheckedAt", "identityRevocationsRound"]) stores[STORES.settings].delete(key);
+    for (const key of ["identityProofs", "identityRevocations", "identityRevocationsCheckedAt", "identityRevocationsRound", "identityWithdrawnLookups"]) stores[STORES.settings].delete(key);
+    stores[STORES.settings].delete(ROUND_PARTS());
   });
 }
 const stored = async <T,>(key: string) => wrap<T | undefined>((await store(STORES.settings, "readonly")).get(key));
+type StoredRound = { startedAt: number; done: string[] };
+/** The lookup under way as stored: the single record, the parts, and every proof they hold. */
+async function storedRound() {
+  const s = await store(STORES.settings, "readonly");
+  const [whole, keys, parts] = await Promise.all([
+    wrap<StoredRound | undefined>(s.get("identityRevocationsRound")), wrap(s.getAllKeys(ROUND_PARTS())), wrap<StoredRound[]>(s.getAll(ROUND_PARTS())),
+  ]);
+  return { whole, keys, parts, done: new Set([...(whole?.done ?? []), ...parts.flatMap(p => p.done)]) };
+}
 
 async function prove(engine: IdentityProofs, validityDays?: number) {
   const { draftId, binding } = engine.begin({ provider: "fake-key", subject: fakeKeySubject(), validityDays });
@@ -101,7 +117,8 @@ function received(checkedAt: number) {
 /** A host for many chats, none connected: their ledgers only. */
 function ledgerHost(ledgers: Map<string, IdentityLedger>): Omit<IdentityLinkHost, "resolve"> {
   return { ledger: id => ledgers.get(id), updateLedger: async (id, change) => { ledgers.set(id, change(structuredClone(ledgers.get(id)!))); return ledgers.get(id)!; },
-    channel: () => undefined, keys: () => ({}), linkIds: () => [...ledgers.keys()], online: () => true, emit: () => {}, publish: async () => {} };
+    // The contact's key and this side's, as `received` records them.
+    channel: () => undefined, keys: () => ({ mine: "a", theirs: "p" }), linkIds: () => [...ledgers.keys()], online: () => true, emit: () => {}, publish: async () => {} };
 }
 
 afterEach(() => { vi.useRealTimers(); });
@@ -239,6 +256,91 @@ describe("removing a proof and its revocation", () => {
     expect([...pkarr.keys()].sort()).toEqual([binding.key, other.binding.key].sort());
   });
 
+  /**
+   * Remove withdraws the proof chat by chat: a chat deleted between its ledger's read and its write threw "Paired chat
+   * unavailable", and the Remove stopped there. The chats after it kept it verified, the proof stayed, nothing was revoked.
+   */
+  it("a chat deleted while Remove withdraws from it does not stop the others' withdraw nor the revocation", async () => {
+    const p = await shared();
+    const base = p.host("a");
+    const gone = { ledger: structuredClone(p.ledgers.a), deleted: false };
+    const host: IdentityLinkHost = {
+      ...base,
+      linkIds: () => ["gone", "chat", "plain"],
+      ledger: id => (id === "gone" ? (gone.deleted ? undefined : gone.ledger) : base.ledger(id)),
+      updateLedger: async (id, change) => {
+        if (id !== "gone") return base.updateLedger(id, change);
+        gone.deleted = true;
+        throw new Error("Paired chat unavailable");
+      },
+      channel: id => (id === "gone" ? undefined : base.channel(id)),
+    };
+    const a = new IdentityProofs(host, () => p.state.providers.a);
+    await a.load();
+    p.engines.a = a;
+    await a.remove({ id: p.id });
+    expect(a.views()).toEqual([]);
+    await vi.waitFor(() => expect(p.ledgers.b.received.find(r => r.id === p.id)?.status).toBe("withdrawn"));
+    await vi.waitFor(() => expect(p.pkarr.get(p.binding.key)?.[0]).toMatchObject({ label: "_ghostly-revoked", value: expect.stringContaining(p.id) }));
+  });
+
+  /**
+   * Remove withdraws chat by chat, then drops the proof: a share in a chat it had already withdrawn from (another tab,
+   * a CLI `identity share`) found the proof still there and presented it again. The contact read it verified, with no
+   * withdraw to look its revocation up after, until its 12 h lookup; this side's chat said it was shared.
+   */
+  it("a share while Remove withdraws is refused: the contact keeps it withdrawn, then finds it revoked", async () => {
+    const p = await shared();
+    const base = p.host("a");
+    let again: Promise<unknown> | undefined;
+    const host: IdentityLinkHost = {
+      ...base,
+      updateLedger: async (id, change) => {
+        const ledger = await base.updateLedger(id, change);
+        if (!again && ledger.shared.some(s => s.id === p.id && s.status === "withdrawn")) again = a.share({ linkId: "chat", id: p.id }).catch((error: unknown) => error);
+        return ledger;
+      },
+    };
+    const a = new IdentityProofs(host, () => p.state.providers.a);
+    await a.load();
+    p.engines.a = a;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await a.remove({ id: p.id });
+    expect(await again).toMatchObject({ message: "That identity is no longer in your profile" });
+    expect(a.views()).toEqual([]);
+    expect(p.ledgers.a.shared.find(s => s.id === p.id)?.status, "this side's chat").toBe("withdrawn");
+    await vi.waitFor(() => expect(p.ledgers.b.received.find(r => r.id === p.id)?.status).toBe("withdrawn"));
+    await vi.advanceTimersByTimeAsync(20_000);
+    await vi.waitFor(() => expect(p.ledgers.b.received.find(r => r.id === p.id)?.status).toBe("revoked"));
+    p.engines.b.stop();
+  });
+
+  /**
+   * A share waits for the proof's shared mark and its key's seed before the chat's ledger names it: a Stop sharing
+   * meanwhile (another tab, a CLI `identity withdraw`) found nothing to withdraw, and the share went out after it.
+   */
+  it("a Stop sharing sent while a share of the same proof is under way takes it back before it goes", async () => {
+    const { engines, ledgers } = pair();
+    await clearStorage(); await engines.a.load(); await engines.b.load();
+    const { id } = await prove(engines.a);
+    const settled = () => new Promise(resolve => setTimeout(resolve, 300));
+    await Promise.all([engines.a.share({ linkId: "chat", id }), engines.a.withdraw({ linkId: "chat", id })]);
+    await settled();
+    expect(ledgers.a.shared.find(s => s.id === id), "this side's chat").toBeUndefined();
+    expect(ledgers.b.received.find(r => r.id === id), "the contact's").toBeUndefined();
+
+    // Shared, stopped, then shared again and stopped at once: the contact keeps it withdrawn.
+    await engines.a.share({ linkId: "chat", id });
+    await vi.waitFor(() => expect(ledgers.b.received.find(r => r.id === id)?.status).toBe("verified"));
+    await engines.a.withdraw({ linkId: "chat", id });
+    await vi.waitFor(() => expect(ledgers.b.received.find(r => r.id === id)?.status).toBe("withdrawn"));
+    await Promise.all([engines.a.share({ linkId: "chat", id }), engines.a.withdraw({ linkId: "chat", id })]);
+    await settled();
+    expect(ledgers.a.shared.find(s => s.id === id)?.status ?? "none", "this side's chat").not.toMatch(/queued|pending|accepted/);
+    expect(ledgers.b.received.find(r => r.id === id)?.status, "the contact's").toBe("withdrawn");
+    engines.a.stop(); engines.b.stop();
+  });
+
   it("a proof never shared is removed without publishing anything; an unknown id changes nothing", async () => {
     const { engines, pkarr } = pair();
     await clearStorage(); await engines.a.load();
@@ -268,13 +370,54 @@ describe("removing a proof and its revocation", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     await vi.waitFor(() => expect(pkarr.get(binding.key)?.[0]).toMatchObject({ label: "_ghostly-revoked", value: expect.stringContaining(id) }));
 
-    // Thirty-one days on (the proof lived thirty), the next republish drops it.
+    // Thirty-one days on (the proof lived thirty), it is no longer published, but kept: this clock may be the one that is wrong.
     pkarr.clear();
     vi.setSystemTime(Date.now() + 31 * 86_400_000);
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(pkarr.size).toBe(0);
+    expect(await stored<{ id: string }[]>("identityRevocations")).toEqual([expect.objectContaining({ id })]);
+    // Past its expiry by more than the longest a proof may last, the next republish drops it.
+    vi.setSystemTime(Date.now() + 401 * 86_400_000);
     await vi.advanceTimersByTimeAsync(60 * 60_000);
     await vi.waitFor(async () => expect(await stored("identityRevocations")).toEqual([]));
     expect(pkarr.size).toBe(0);
     again.stop();
+  });
+
+  /**
+   * The revocation was dropped by this device's clock: one run with the clock 40 days ahead deleted it for good, and a
+   * removal made then kept none, so once the clock was put right nothing republished it and the contact, told by no
+   * withdraw (the chat deleted first), kept the proof verified until its real expiry.
+   */
+  for (const when of ["after the removal", "during the removal"] as const) it(`a clock once set ahead ${when} does not end the revocation: put right, it is republished and the contact sees it revoked`, async () => {
+    const { engines, state, pkarr, make, id, binding } = await shared();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const right = Date.now();
+    const ahead = () => vi.setSystemTime(right + 40 * 86_400_000);
+    state.deleted.a = true;
+    engines.a.forget("chat");
+    const run = async (ms: number) => { const a = make("a"); await a.load(); a.start(); await vi.advanceTimersByTimeAsync(ms); a.stop(); return a; };
+
+    if (when === "during the removal") ahead();
+    const removing = make("a");
+    await removing.load();
+    await removing.remove({ id });
+    if (when === "after the removal") { ahead(); await run(10_000); }
+    expect(await stored<{ id: string }[]>("identityRevocations")).toEqual([expect.objectContaining({ id })]);
+
+    // The clock put right, the relays forgot the record; the app runs again for two hours.
+    vi.setSystemTime(right + 60_000);
+    pkarr.clear();
+    const a = await run(2 * 60 * 60_000);
+    expect(pkarr.get(binding.key)?.[0]).toMatchObject({ label: "_ghostly-revoked", value: expect.stringContaining(id) });
+    await engines.b.checkRevocations();
+    expect(engines.b.linkView("chat", true)!.received[0].status).toBe("revoked");
+
+    // Clear all data with the clock ahead again still publishes it, once more.
+    ahead();
+    pkarr.clear();
+    await a.revokeAll();
+    expect([...pkarr.keys()]).toEqual([binding.key]);
   });
 
   it("revocations are looked up only online, for proofs standing or withdrawn, never for one revoked or expired", async () => {
@@ -511,9 +654,11 @@ describe("removing a proof and its revocation", () => {
 
   /**
    * The lookup under way (`identityRevocationsRound`) was written whole after every proof read: n writes growing to n
-   * entries, about n²/2 entries a lookup, twice a day. 300 contacts with 3 proofs each: 900 writes, 45 MB.
+   * entries, about n²/2 entries a lookup, twice a day. 300 contacts with 3 proofs each: 900 writes, 45 MB. Then whole
+   * once a minute: 45 writes, still 2.3 MB (25 MB at 3,000 proofs) for a 100 KB record. Now each write holds only the
+   * proofs read since the one before.
    */
-  it("the lookup under way is written about once a minute, not after every proof: 300 contacts × 3 proofs", async () => {
+  it("the lookup under way is written about once a minute, each write only what was read since: about the record's own size in all, 300 contacts × 3 proofs", async () => {
     await clearStorage();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const at = Math.floor(Date.now() / 1000);
@@ -523,7 +668,7 @@ describe("removing a proof and its revocation", () => {
     const written: number[] = [];
     const put = IDBObjectStore.prototype.put;
     IDBObjectStore.prototype.put = function (this: IDBObjectStore, value: unknown, key?: IDBValidKey) {
-      if (key === "identityRevocationsRound") written.push(JSON.stringify(value).length);
+      if (typeof key === "string" && key.startsWith("identityRevocationsRound")) written.push(JSON.stringify(value).length);
       return put.call(this, value, key);
     };
     const engine = new IdentityProofs({ ...ledgerHost(ledgers), resolve: async () => null }, () => [fakeKey]);
@@ -536,16 +681,18 @@ describe("removing a proof and its revocation", () => {
       engine.stop();
     }
     expect(await stored("identityRevocationsCheckedAt"), "the lookup completed").toBeTypeOf("number");
-    expect(await stored("identityRevocationsRound")).toBeUndefined();
+    const left = await storedRound();
+    expect(left.whole).toBeUndefined();
+    expect(left.keys, "its end deletes every part").toEqual([]);
     const done = [...ledgers].flatMap(([linkId, l]) => l.received.map(r => `${linkId}|${r.id}`));
     const whole = JSON.stringify({ startedAt: Date.now(), done }).length;
     const bytes = written.reduce((a, b) => a + b, 0);
     // About one write a minute (20 reads): 45, not 900.
     const seen = `${written.length} writes, ${bytes} bytes; the whole record is ${whole}`;
     expect(written.length, seen).toBeLessThanOrEqual(900 / 20 + 2);
-    // Each write is the round so far: about 23 times the whole record in all, not 450 times (45 MB).
-    expect(bytes, seen).toBeLessThanOrEqual(25 * whole);
-  });
+    // Every proof is written once: about the whole record in all (a few bytes of each part's time), not 23 times it.
+    expect(bytes, seen).toBeLessThanOrEqual(2 * whole);
+  }, 20_000);
 
   /** Written once a minute, the lookup must still go on from where it stopped: a restart reads again at most that minute's proofs, and skips none. */
   it("a lookup cut short goes on from its last write: a crash reads again at most the last minute's proofs, a stop none, and no proof is skipped", async () => {
@@ -562,7 +709,7 @@ describe("removing a proof and its revocation", () => {
       resolve: key => dead ? new Promise(() => {}) : (reads.set(key, (reads.get(key) ?? 0) + 1), Promise.resolve(null)),
     };
     const total = () => [...reads.values()].reduce((a, b) => a + b, 0);
-    const saved = async () => (await stored<{ done: string[] }>("identityRevocationsRound"))?.done.length ?? 0;
+    const saved = async () => (await storedRound()).done.size;
 
     // Run 1: 60 s to the lookup, about 50 proofs read, then the app crashes (no stop).
     const first = new IdentityProofs(host, () => [fakeKey]);
@@ -574,6 +721,10 @@ describe("removing a proof and its revocation", () => {
     expect(crashed).toBeGreaterThan(40);
     expect(crashed - await saved(), "read since the last write").toBeLessThanOrEqual(20);
     expect(await saved()).toBeGreaterThan(0);
+    const midway = await storedRound();
+    // A version that reads only the single record finds no lookup under way, and starts one: it skips no proof.
+    expect(midway.whole, "the record earlier versions read is not written").toBeUndefined();
+    expect(midway.parts.every(p => p.done.length <= 20), "each part holds at most a minute's reads").toBe(true);
 
     // Run 2: goes on, and is stopped (the app closed) a minute and a half in: the stop writes every proof read.
     dead = false;
@@ -596,6 +747,74 @@ describe("removing a proof and its revocation", () => {
     expect(total() - stopped, "run 3 reads only what was left").toBe(100 - lookedUp);
     expect(total(), "read again: at most the crash's unsaved minute").toBeLessThanOrEqual(100 + 20);
     expect(Math.max(...reads.values())).toBeLessThanOrEqual(2);
+    expect((await storedRound()).keys, "its end deletes every part").toEqual([]);
+  });
+
+  /** Many chats of one proof each, and a host that counts each proof key's reads. */
+  function countedChats(n: number) {
+    const at = Math.floor(Date.now() / 1000);
+    const ledgers = new Map<string, IdentityLedger>();
+    for (let i = 0; i < n; i++) ledgers.set(String(i).padStart(43, "L"), { ...emptyIdentityLedger(), received: [received(at)] });
+    const reads = new Map<string, number>();
+    const host: IdentityLinkHost = { ...ledgerHost(ledgers), resolve: key => { reads.set(key, (reads.get(key) ?? 0) + 1); return Promise.resolve(null); } };
+    /** Each proof as the lookup notes it (`linkId|id`), and its key. */
+    const proofs = [...ledgers].map(([linkId, l]) => ({ done: `${linkId}|${l.received[0].id}`, key: l.received[0].binding.key }));
+    return { host, reads, proofs };
+  }
+  const seedRound = (records: Record<string, StoredRound>) => transact([STORES.settings], s => { for (const [key, value] of Object.entries(records)) s[STORES.settings].put(value, key); });
+
+  /** An earlier version kept the lookup in one record: updated to this one mid-lookup, it goes on from there. */
+  it("a lookup an earlier version began goes on from its record, which stays as it was until the lookup ends", async () => {
+    await clearStorage();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const { host, reads, proofs } = countedChats(60);
+    const startedAt = Date.now() - 60 * 60_000;
+    const old = { startedAt, done: proofs.slice(0, 25).map(p => p.done) };
+    // A part of an older lookup beside it (an earlier version went on with a newer one): not counted.
+    await seedRound({ identityRevocationsRound: old, "identityRevocationsRound:7": { startedAt: startedAt - 4 * 60 * 60_000, done: proofs.slice(25, 30).map(p => p.done) } });
+
+    // 60 s to the lookup, about 20 reads, then the app closes.
+    const first = new IdentityProofs(host, () => [fakeKey]);
+    await first.load(); first.start();
+    await vi.advanceTimersByTimeAsync(60_000 + 60_000);
+    first.stop();
+    await vi.advanceTimersByTimeAsync(0);
+    const midway = await storedRound();
+    expect(midway.whole, "the earlier version's record is not rewritten").toEqual(old);
+    expect(midway.parts.filter(p => p.startedAt === startedAt).flatMap(p => p.done), "the parts hold what was read here").toHaveLength(reads.size);
+    expect(proofs.slice(0, 25).filter(p => reads.has(p.key)), "none the record holds is read again").toEqual([]);
+
+    // Started again: the record and the parts together say what is left.
+    const second = new IdentityProofs(host, () => [fakeKey]);
+    await second.load(); second.start();
+    await vi.advanceTimersByTimeAsync(60_000 + 40 * 3_000);
+    second.stop();
+    expect(await stored("identityRevocationsCheckedAt"), "the lookup completed").toBeTypeOf("number");
+    expect(proofs.slice(0, 25).filter(p => reads.has(p.key)), "none the record holds is read").toEqual([]);
+    expect(proofs.slice(25).filter(p => reads.get(p.key) !== 1), "every other proof read once, the older lookup's too").toEqual([]);
+    const left = await storedRound();
+    expect([left.whole, left.keys], "its end deletes the record and every part").toEqual([undefined, []]);
+  });
+
+  /** A lookup cut short and not gone on with within 12 h, by this version or an earlier one: its parts go when the next begins. */
+  it("a new lookup drops what an older one left, parts and record, and reads every proof", async () => {
+    await clearStorage();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const { host, reads, proofs } = countedChats(30);
+    const stale = Date.now() - 13 * 60 * 60_000, all = proofs.map(p => p.done);
+    await seedRound({ identityRevocationsRound: { startedAt: stale, done: all }, "identityRevocationsRound:0": { startedAt: stale, done: all.slice(0, 10) }, "identityRevocationsRound:1": { startedAt: stale, done: all.slice(10) } });
+
+    const engine = new IdentityProofs(host, () => [fakeKey]);
+    await engine.load(); engine.start();
+    // 60 s to the lookup, about 25 reads: the app closes before it ends.
+    await vi.advanceTimersByTimeAsync(60_000 + 75_000);
+    engine.stop();
+    await vi.advanceTimersByTimeAsync(0);
+    const midway = await storedRound();
+    expect(midway.whole, "the older lookup's record is gone").toBeUndefined();
+    expect(midway.parts.filter(p => p.startedAt === stale), "and its parts").toEqual([]);
+    expect(midway.done.size).toBe(reads.size);
+    expect(reads.size, "13 h old, it says nothing: every proof is read again").toBeGreaterThan(20);
   });
 
   /** Removed while offline mid-run: the revocation went out only at the next hourly republish, up to an hour after the network came back. */
@@ -650,7 +869,66 @@ describe("removing a proof and its revocation", () => {
     engines.b.stop();
   });
 
-  it("a proof removed while the contact is still checking it: the contact keeps it withdrawn, not verified, then finds it revoked", async () => {
+  it("a proof removed just before the contact's app stops is looked up again after its next start, not 12 h later", async () => {
+    const { engines, resolved, make, id } = await shared();
+    // A lookup a moment ago: the next 12 h one is not due for hours.
+    expect(await engines.b.checkRevocations()).toBe(true);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await engines.a.remove({ id });
+    await vi.waitFor(() => expect(engines.b.linkView("chat", true)!.received[0].status).toBe("withdrawn"));
+    // B's app stops before its first lookup, and starts again.
+    engines.b.stop();
+    resolved.length = 0;
+    const b = make("b");
+    await b.load(); b.start();
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(b.linkView("chat", true)!.received[0].status).toBe("revoked");
+    expect(resolved, "found on the first try").toHaveLength(1);
+    b.stop();
+    // Found: the next start looks nothing up again.
+    resolved.length = 0;
+    const c = make("b");
+    await c.load(); c.start();
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(resolved).toEqual([]);
+    c.stop();
+  });
+
+  it("a withdrawn proof whose lookups all ran is not looked up again at the next start", async () => {
+    const { engines, resolved, make, id } = await shared();
+    expect(await engines.b.checkRevocations()).toBe(true);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await engines.a.withdraw({ linkId: "chat", id });
+    await vi.waitFor(() => expect(engines.b.linkView("chat", true)!.received[0].status).toBe("withdrawn"));
+    resolved.length = 0;
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(resolved).toHaveLength(3);
+    engines.b.stop();
+    resolved.length = 0;
+    const b = make("b");
+    await b.load(); b.start();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(resolved).toEqual([]);
+    b.stop();
+  });
+
+  it("a contact's request that is never presented leaves the chat's timeline once its challenge ends, with no request after it", async () => {
+    const { engines, ledgers } = pair();
+    await clearStorage();
+    await engines.b.load();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    engines.b.start();
+    // A asks for a challenge and never presents (its app closed, or the proof left its profile): A's engine has no such share.
+    await engines.b.frame("chat", { t: "idp-request", id: "e".repeat(64), provider: "fake-key" });
+    expect(ledgers.b.timeline).toEqual([expect.objectContaining({ side: "theirs", state: "verifying" })]);
+    expect(ledgers.b.challenges).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(ledgers.b.timeline).toEqual([]);
+    expect(ledgers.b.challenges).toEqual([]);
+    engines.b.stop();
+  });
+
+  it("a proof removed while the contact is still checking it:the contact keeps it withdrawn, not verified, then finds it revoked", async () => {
     const { engines, state, resolved, pkarr } = pair();
     await clearStorage();
     await engines.a.load(); await engines.b.load();
@@ -829,6 +1107,21 @@ describe("per chat", () => {
     expect(engines.a.views()[0].sharedWith).toBe(0);
   });
 
+  it("a proof shared late in its life says when its owner made it, not only when this side checked it", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-09-01T12:00:00Z") });
+    const p = pair();
+    await clearStorage();
+    await p.engines.a.load(); await p.engines.b.load();
+    const { id, binding } = await prove(p.engines.a, 90);
+    // Shared in this chat 85 days in: the contact's mark counts its last week from when it was made (contactBadges.ts).
+    vi.setSystemTime(new Date("2026-11-25T12:00:00Z"));
+    await p.engines.a.share({ linkId: "chat", id });
+    await vi.waitFor(() => expect(p.ledgers.b.received.find(r => r.id === id)?.status).toBe("verified"));
+    const view = p.engines.b.linkView("chat", true)!.received[0];
+    expect({ issuedAt: view.issuedAt, verifiedAt: view.verifiedAt }).toEqual({ issuedAt: binding.issuedAt, verifiedAt: binding.issuedAt + 85 * 86_400 });
+    p.engines.a.stop(); p.engines.b.stop();
+  });
+
   it("two proofs of the same identity shared in one chat: the profile counts only the one the contact keeps, and removing it leaves both sides with none", async () => {
     const { engines, ledgers, id: older } = await shared();
     const { id: newer } = await prove(engines.a);
@@ -900,6 +1193,26 @@ describe("per chat", () => {
     } finally { vi.restoreAllMocks(); }
   });
 
+  it("a contact's proof is read through the host's fetch when it gives one (the CLI's, on public addresses only), never the global one", async () => {
+    const reads: IdentityProofProvider = { ...fakeKey,
+      verify: async (statement, evidence, ctx) => { await ctx.fetch("https://contact.example/proof.json"); return fakeKey.verify(statement, evidence as never, ctx); } } as IdentityProofProvider;
+    const global = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}", { status: 200 }));
+    const fetcher = vi.fn<typeof fetch>(async () => new Response("{}", { status: 200 }));
+    try {
+      const p = pair();
+      await clearStorage();
+      p.state.providers = { a: [reads], b: [reads] };
+      p.engines.b = new IdentityProofs({ ...p.host("b"), fetcher }, () => p.state.providers.b);
+      await p.engines.a.load(); await p.engines.b.load();
+      const own = await prove(p.engines.a);
+      global.mockClear();
+      await p.engines.a.share({ linkId: "chat", id: own.id });
+      await vi.waitFor(() => expect(p.ledgers.b.received.find(r => r.id === own.id)?.status).toBe("verified"));
+      expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual(["https://contact.example/proof.json"]);
+      expect(global).not.toHaveBeenCalled();
+    } finally { vi.restoreAllMocks(); }
+  });
+
   it("the hosts a contact's proof is checked on with Hide my IP on are the ones this app names", async () => {
     const { fixedIdentityHosts } = await import("../src/proofs/fixedHosts");
     expect([...fixedIdentityHosts()]).toEqual(expect.arrayContaining(["dns.quad9.net", "cloudflare-dns.com", "dns.google", "plc.directory", "pkarr.pubky.org",
@@ -926,6 +1239,43 @@ describe("per chat", () => {
     expect(engines.b.linkView("chat", true)!.received[0].display).toEqual(found.display);
   });
 
+  it("a looked-up public name is stored without hidden or direction-changing characters, and none when nothing visible is left", async () => {
+    const { engines, ledgers, state } = await shared();
+    const id = engines.b.linkView("chat", true)!.received[0].id;
+    const found: { display?: IdentityDisplay } = { display: { name: "‮a​b@x.io ", source: "Test directory‏", fetchedAt: 1 } };
+    state.providers.b = [{ ...fakeKey, lookupDisplay: async () => found.display } as IdentityProofProvider];
+    await engines.b.lookupDisplay({ linkId: "chat", id });
+    expect(ledgers.b.received[0].display).toEqual({ name: "ab@x.io", source: "Test directory", fetchedAt: 1 });
+    found.display = { name: "‏​", source: "Test directory", fetchedAt: 2 };
+    await engines.b.lookupDisplay({ linkId: "chat", id });
+    expect(ledgers.b.received[0].display).toEqual({ source: "Test directory", fetchedAt: 2 });
+  });
+
+  it("a looked-up public name survives the contact presenting the same proof again (result lost)", async () => {
+    const p = await shared();
+    const display: IdentityDisplay = { name: "Alice PGP", source: "keys.openpgp.org", fetchedAt: Math.floor(Date.now() / 1000) };
+    p.state.providers.b = [{ ...fakeKey, lookupDisplay: async () => display } as IdentityProofProvider];
+    await p.engines.b.lookupDisplay({ linkId: "chat", id: p.id });
+    expect(p.ledgers.b.received.find(r => r.id === p.id)?.display?.name).toBe("Alice PGP");
+    p.ledgers.a = { ...p.ledgers.a, shared: p.ledgers.a.shared.map(s => s.id === p.id ? { ...s, status: "pending" as const } : s) };
+    p.engines.a.closed("chat"); p.engines.b.closed("chat");
+    p.engines.a.ready("chat"); p.engines.b.ready("chat");
+    await vi.waitFor(() => expect(p.ledgers.a.shared.find(s => s.id === p.id)?.status).toBe("accepted"));
+    expect(p.ledgers.b.received.find(x => x.id === p.id)?.display?.name).toBe("Alice PGP");
+    expect(p.engines.b.linkView("chat", true)!.received.find(x => x.id === p.id)?.display).toEqual(display);
+  });
+
+  it("a new proof of the same identity does not take the name looked up for the one it replaces", async () => {
+    const p = await shared();
+    p.state.providers.b = [{ ...fakeKey, lookupDisplay: async () => ({ name: "Alice PGP", source: "keys.openpgp.org", fetchedAt: 1 }) } as IdentityProofProvider];
+    await p.engines.b.lookupDisplay({ linkId: "chat", id: p.id });
+    const next = await prove(p.engines.a);
+    await p.engines.a.share({ linkId: "chat", id: next.id });
+    await vi.waitFor(() => expect(p.ledgers.b.received.find(r => r.id === next.id)?.status).toBe("verified"));
+    expect(p.ledgers.b.received.find(r => r.id === next.id)).not.toHaveProperty("display");
+    expect(p.engines.b.linkView("chat", true)!.received.find(x => x.id === next.id)?.display).toBeUndefined();
+  });
+
   it("a proof received under the contact's previous key is shown as such, not verified", async () => {
     const { engines, state } = await shared();
     expect(engines.b.linkView("chat", true)!.received[0].status).toBe("verified");
@@ -933,14 +1283,77 @@ describe("per chat", () => {
     expect(engines.b.linkView("chat", true)!.received[0].status).toBe("previous-key");
   });
 
-  it("a recheck is due only for providers that ask for one, once their interval passed", async () => {
+  it("a recheck is due only for providers that ask for one, once the app's own interval passed", async () => {
     const { engines, state } = await shared();
     expect(engines.b.linkView("chat", true)!.received[0].recheckDue).toBe(false);
     state.providers.b = [{ ...fakeKey, recheck: { afterSeconds: 3600 } } as IdentityProofProvider];
     expect(engines.b.linkView("chat", true)!.received[0].recheckDue).toBe(false);
     vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(Date.now() + 2 * 3600_000);
+    const t0 = Date.now();
+    // The provider's hour passed, but the app checks again on its own only a day after the last check.
+    vi.setSystemTime(t0 + 2 * 3600_000);
+    expect(engines.b.linkView("chat", true)!.received[0].recheckDue).toBe(false);
+    vi.setSystemTime(t0 + 86_400_000);
     expect(engines.b.linkView("chat", true)!.received[0].recheckDue).toBe(true);
+  });
+
+  /**
+   * `recheckDue` (printed by the CLI's `identity contact`) said a check was due for withdrawn, revoked and expired proofs,
+   * which the app never checks again, and 10 minutes after a GitHub/GitLab check, which the app repeats only after a day.
+   */
+  it("recheckDue is true only when the app itself would check the proof again: a GitHub key a day after its check, never a withdrawn, revoked or expired one", async () => {
+    const { engines, ledgers, state, id } = await shared();
+    // ssh-github / ssh-gitlab's own interval: ten minutes.
+    state.providers.b = [{ ...fakeKey, recheck: { afterSeconds: 600 } } as IdentityProofProvider];
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const t0 = ledgers.b.received[0].checkedAt * 1000;
+    const due = (afterMs: number) => { vi.setSystemTime(t0 + afterMs); return engines.b.linkView("chat", true)!.received[0]; };
+    expect(due(11 * 60_000)).toMatchObject({ status: "verified", recheckDue: false });
+    expect(due(86_400_000)).toMatchObject({ status: "verified", recheckDue: true });
+    const as = (status: "withdrawn" | "revoked" | "unconfirmed") => { ledgers.b.received = ledgers.b.received.map(r => r.id === id ? { ...r, status } : r); };
+    as("unconfirmed");
+    expect(due(11 * 60_000)).toMatchObject({ status: "unconfirmed", recheckDue: false });
+    expect(due(86_400_000)).toMatchObject({ status: "unconfirmed", recheckDue: true });
+    for (const status of ["withdrawn", "revoked"] as const) {
+      as(status);
+      for (const after of [11 * 60_000, 86_400_000, 40 * 86_400_000]) expect(due(after), `${status} ${after} ms`).toMatchObject({ status, recheckDue: false });
+    }
+    as("unconfirmed");
+    // Past the proof's own expiry (30 days here): expired, never checked again.
+    expect(due(40 * 86_400_000)).toMatchObject({ status: "expired", recheckDue: false });
+  });
+
+  it("the automatic re-check picks exactly the proofs the chat's view marks due", async () => {
+    await clearStorage();
+    const t = Math.floor(Date.now() / 1000);
+    const day = 86_400;
+    const proof = (checkedAt: number, change: (r: ReturnType<typeof received>) => object = r => r) => ({ ...emptyIdentityLedger(), received: [change(received(checkedAt))] } as IdentityLedger);
+    const ledgers = new Map<string, IdentityLedger>([
+      ["verified-11min", proof(t - 11 * 60)],
+      ["verified-day", proof(t - day)],
+      ["verified-2days", proof(t - 2 * day)],
+      ["unconfirmed-day", proof(t - day, r => ({ ...r, status: "unconfirmed", error: "The record is not published" }))],
+      ["unconfirmed-hour", proof(t - 3600, r => ({ ...r, status: "unconfirmed", error: "The record is not published" }))],
+      ["withdrawn-2days", proof(t - 2 * day, r => ({ ...r, status: "withdrawn" }))],
+      ["revoked-2days", proof(t - 2 * day, r => ({ ...r, status: "revoked" }))],
+      ["expired-2days", proof(t - 2 * day, r => ({ ...r, verified: { ...r.verified, expiresAt: t - 60 } }))],
+      ["previous-key-2days", proof(t - 2 * day, r => ({ ...r, presenter: "an-earlier-key" }))],
+    ]);
+    const checked: string[] = [];
+    const provider = { ...fakeKey, recheck: { afterSeconds: 600 },
+      verify: async ({ id, binding }) => { checked.push(id); return { subject: binding.subject, source: "Test record" }; } } as IdentityProofProvider;
+    const engine = new IdentityProofs({ ...ledgerHost(ledgers), resolve: async () => null }, () => [provider]);
+    await engine.load();
+    const idOf = (linkId: string) => ledgers.get(linkId)!.received[0].id;
+    const marked = [...ledgers.keys()].filter(linkId => engine.linkView(linkId, true)!.received[0].recheckDue).sort();
+    expect(marked).toEqual(["unconfirmed-day", "verified-2days", "verified-day"]);
+    // The app runs for 20 minutes: its first re-check round (3 minutes after the start) and the next.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    engine.start();
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    engine.stop();
+    expect(checked.map(id => [...ledgers.keys()].find(linkId => idOf(linkId) === id)).sort()).toEqual(marked);
+    expect([...ledgers.keys()].filter(linkId => engine.linkView(linkId, true)!.received[0].recheckDue)).toEqual([]);
   });
 
   it("a contact's proof is checked again on its own a day after the last check: one whose record is gone stops reading verified", async () => {
@@ -957,6 +1370,49 @@ describe("per chat", () => {
     expect(verify).toHaveBeenCalledTimes(1);
     expect(engines.b.linkView("chat", true)!.received[0]).toMatchObject({ status: "unconfirmed", error: "The record is not published" });
     engines.b.stop();
+  });
+
+  it("a contact's proof checked while this device's clock ran ahead is due again once the clock is put right, not at that future date", async () => {
+    const { engines, ledgers, state } = pair();
+    await clearStorage();
+    await engines.a.load(); await engines.b.load();
+    const proof = await prove(engines.a, 365);
+    const realNow = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(realNow + 60 * 86_400_000);
+    await engines.a.share({ linkId: "chat", id: proof.id });
+    await vi.waitFor(() => expect(ledgers.b.received[0]?.status).toBe("verified"));
+    // The clock is put right.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], now: realNow });
+    const verify = vi.fn(async () => { throw new Error("The record is not published"); });
+    state.providers.b = [{ ...fakeKey, recheck: { afterSeconds: 86_400 }, verify } as unknown as IdentityProofProvider];
+    expect(engines.b.linkView("chat", true)!.received[0].recheckDue).toBe(true);
+    engines.b.start();
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(verify).toHaveBeenCalledTimes(1);
+    expect(engines.b.linkView("chat", true)!.received[0]).toMatchObject({ status: "unconfirmed", error: "The record is not published", recheckDue: false });
+    expect(ledgers.b.received[0].checkedAt).toBeLessThanOrEqual(Math.floor(Date.now() / 1000));
+    engines.b.stop();
+  });
+
+  it("a contact's proof checked while this device's clock ran ahead, for a provider with no recheck, reads as checked now, not at that future date", async () => {
+    const { engines, ledgers } = pair();
+    await clearStorage();
+    await engines.a.load(); await engines.b.load();
+    const proof = await prove(engines.a, 365);
+    const realNow = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(realNow + 2 * 86_400_000);
+    await engines.a.share({ linkId: "chat", id: proof.id });
+    await vi.waitFor(() => expect(ledgers.b.received[0]?.status).toBe("verified"));
+    // The clock is put right; nothing checks the proof again.
+    vi.setSystemTime(realNow);
+    const now = Math.floor(realNow / 1000);
+    expect(ledgers.b.received[0].checkedAt).toBeGreaterThan(now);
+    const view = engines.b.linkView("chat", true)!.received[0];
+    expect(view).toMatchObject({ status: "verified", recheckDue: false });
+    expect(view.checkedAt).toBeLessThanOrEqual(now);
+    expect(view.verifiedAt).toBeLessThanOrEqual(now);
   });
 
   it("a check that could not reach the server changes nothing and backs off; offline nothing is checked; a check that holds is due a day later", async () => {
@@ -1051,6 +1507,123 @@ describe("per chat", () => {
     } finally { vi.unstubAllGlobals(); clearDomainCache(); }
   });
 
+  it("an AT Protocol proof of a did:web account whose domain stops existing reads unconfirmed at the next daily check; its server's name gone, or resolvers that fail, keep it verified", async () => {
+    // The contact's real AT Protocol provider over the in-memory network, behind the global fetch.
+    const net = testAtprotoNetwork();
+    const web = net.account("web");
+    net.accounts.delete(web.did);
+    const host = "alice.example.com";
+    web.did = `did:web:${host}`;
+    web.doc.id = web.did;
+    (web.doc.verificationMethod as { id: string }[])[0].id = "#atproto";
+    net.accounts.set(web.did, web);
+    net.zone.a![host] = ["203.0.113.11"];
+    const resolvers = { down: false };
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (resolvers.down && new URL(url).hostname === "dns.quad9.net") throw new TypeError("Failed to fetch");
+      const r = await net.fetch(url);
+      return new Response(r.bytes, { status: r.status, headers: { "content-type": r.contentType } });
+    });
+    clearDomainCache();
+    try {
+      const atproto = createAtprotoIdentityProvider({ host: () => undefined });
+      const p = pair();
+      p.state.providers = { a: [atproto], b: [atproto] };
+      await clearStorage();
+      await p.engines.a.load(); await p.engines.b.load();
+      const { draftId, binding } = p.engines.a.begin({ provider: "atproto", subject: web.did });
+      const s = identityStatement(binding);
+      web.records.set(`${ATPROTO_PROOF_COLLECTION}/${binding.key}`, atprotoProofRecord(s, new Date(binding.issuedAt * 1000)));
+      const view = await p.engines.a.complete({ draftId, evidence: {} });
+      await p.engines.a.share({ linkId: "chat", id: view.id });
+      await vi.waitFor(() => expect(p.ledgers.b.received.find(r => r.id === view.id)?.status).toBe("verified"));
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      p.engines.b.start();
+      const status = () => p.engines.b.linkView("chat", true)!.received[0].status;
+      // The server the account's document names has no address: the operator's name, which may come back.
+      delete net.zone.a!["pds.example.com"];
+      const asked = net.asked.length;
+      await vi.advanceTimersByTimeAsync(25 * 60 * 60_000);
+      expect(net.asked.length, "checked").toBeGreaterThan(asked);
+      expect(status()).toBe("verified");
+      net.zone.a!["pds.example.com"] = ["203.0.113.10"];
+      // No resolver answers: the check could not run, and the proof stands.
+      resolvers.down = true;
+      await vi.advanceTimersByTimeAsync(25 * 60 * 60_000);
+      expect(status()).toBe("verified");
+      // The account's domain is gone: for a did:web account that is the identity, an answer about the proof.
+      resolvers.down = false;
+      delete net.zone.a![host];
+      for (let day = 0; day < 3 && status() === "verified"; day++) await vi.advanceTimersByTimeAsync(25 * 60 * 60_000);
+      expect(p.engines.b.linkView("chat", true)!.received[0]).toMatchObject({ status: "unconfirmed", error: `The account's DID no longer resolves: ${host} has no address` });
+      p.engines.b.stop();
+    } finally { vi.unstubAllGlobals(); clearDomainCache(); }
+  });
+
+  /**
+   * The app was closed for a day: 200 contacts' GitHub SSH proofs are due at the start. GitHub answers 60 lookups an
+   * hour per IP without a login (403 past it); the daily re-check must stay well under that, so a new contact's proof
+   * shared half an hour in is still checked, and every proof is still checked about a day after the last time.
+   */
+  it("after a day away, the daily re-check of many GitHub proofs stays under GitHub's hourly limit, and a new contact's proof is still checked", async () => {
+    const key = sshTestKey();
+    const sign = async (s: ReturnType<typeof identityStatement>) => (sshGithub.signers[0] as ExternalToolSigner<SshEvidence>).parse(key.sign(s.text), s);
+    const lookups: { at: number; ok: boolean }[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (new URL(url).hostname !== "api.github.com") throw new TypeError("Failed to fetch");
+      const ok = lookups.filter(l => l.ok && Date.now() - l.at < 60 * 60_000).length < 60;
+      lookups.push({ at: Date.now(), ok });
+      return ok ? new Response(JSON.stringify([{ id: 1, key: key.publicKey }]), { headers: { "content-type": "application/json" } })
+        : new Response(JSON.stringify({ message: "API rate limit exceeded" }), { status: 403 });
+    });
+    try {
+      const p = pair();
+      p.state.providers = { a: [sshGithub as IdentityProofProvider], b: [sshGithub as IdentityProofProvider] };
+      await clearStorage();
+      await p.engines.a.load();
+      const { draftId, binding } = p.engines.a.begin({ provider: "ssh-github", subject: "new-contact" });
+      const view = await p.engines.a.complete({ draftId, evidence: await sign(identityStatement(binding)) });
+
+      // Making the new contact's proof (`complete`) looked it up on the real clock, and the fake clock starts from that
+      // clock: the lookup can fall in t0's millisecond and count in the first hour. Count only the lookups from here on.
+      const before = lookups.length;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const t0 = Date.now(), at = Math.floor(t0 / 1000);
+      // Last checked 25 to 49 hours ago.
+      const many = new Map<string, IdentityLedger>();
+      for (let i = 0; i < 200; i++) {
+        const { binding } = newIdentityBinding({ provider: "ssh-github", subject: `contact-${i}`, validitySeconds: 90 * 86_400 });
+        const s = identityStatement(binding), checkedAt = at - 25 * 3600 - Math.floor(i * 86_400 / 200);
+        many.set(`c${i}`, { ...emptyIdentityLedger(), received: [{ id: s.id, binding, evidence: await sign(s), verified: { provider: "ssh-github", subject: binding.subject } as VerifiedIdentity,
+          presenter: "p", audience: "a", context: "c".repeat(64), verifiedAt: checkedAt, checkedAt, status: "verified" }] });
+      }
+      const hb = p.host("b");
+      p.engines.b = new IdentityProofs({ ...hb, ledger: id => many.get(id) ?? hb.ledger(id), linkIds: () => [...hb.linkIds(), ...many.keys()],
+        // The many chats' keys are the ones their proofs were presented under ("p" to "a"), as a paired chat's are.
+        keys: id => (many.has(id) ? { mine: "a", theirs: "p" } : hb.keys(id)),
+        updateLedger: async (id, change) => many.has(id) ? (many.set(id, change(structuredClone(many.get(id)!))), many.get(id)!) : hb.updateLedger(id, change) }, () => p.state.providers.b);
+      await p.engines.b.load(); p.engines.b.start();
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      // A new contact shares a GitHub SSH proof.
+      await p.engines.a.share({ linkId: "chat", id: view.id });
+      for (let i = 0; i < 100 && !p.ledgers.b.received.some(r => r.id === view.id); i++) await vi.advanceTimersByTimeAsync(100);
+      const first = lookups.slice(before);
+      expect(p.ledgers.b.received.find(r => r.id === view.id), `${first.length} GitHub lookups in the first half hour, ${first.filter(l => !l.ok).length} refused`).toMatchObject({ status: "verified" });
+      await vi.advanceTimersByTimeAsync(t0 + 48 * 60 * 60_000 - Date.now());
+      p.engines.b.stop();
+
+      const hourly = Array.from({ length: 48 }, (_, h) => lookups.slice(before).filter(l => l.at >= t0 + h * 3_600_000 && l.at < t0 + (h + 1) * 3_600_000).length);
+      const seen = `GitHub lookups per hour: ${hourly.join(" ")}`;
+      expect(lookups.filter(l => !l.ok), seen).toEqual([]);
+      // The re-check's 30 an hour, and the new contact's one.
+      expect(Math.max(...hourly), seen).toBeLessThanOrEqual(31);
+      const proofs = [...many.values()].map(l => l.received[0]);
+      expect(proofs.filter(r => r.status !== "verified"), "none left unconfirmed").toEqual([]);
+      expect(proofs.filter(r => r.checkedAt < at + 24 * 3600), "each checked again on the second day").toEqual([]);
+    } finally { vi.unstubAllGlobals(); }
+  }, 120_000);
+
   it("what the contact verifies is shown only where identities are supported, and forgotten with the chat", async () => {
     const { engines } = await shared();
     engines.b.ready("chat");
@@ -1058,5 +1631,41 @@ describe("per chat", () => {
     expect(engines.a.linkView("chat", false)!.contactProviders).toBeUndefined();
     engines.a.forget("chat");
     expect(engines.a.linkView("chat", true)!.contactProviders).toBeUndefined();
+  });
+
+  /**
+   * The engine builds a chat's view again only when that chat is named: the contact's hello changes nothing stored, so
+   * without its own emit the composer kept not saying which identities the contact cannot verify.
+   */
+  it("the contact's word on what it verifies draws that chat again", async () => {
+    const p = pair();
+    await clearStorage();
+    const host = p.host("a");
+    p.engines.a = new IdentityProofs(host, () => p.state.providers.a);
+    await p.engines.a.load(); await p.engines.b.load();
+    p.engines.b.ready("chat");
+    await vi.waitFor(() => expect(host.emit).toHaveBeenCalledWith("chat"));
+    expect(p.engines.a.linkView("chat", true)!.contactProviders).toEqual(["fake-key"]);
+    // The same word again on the same connection changes nothing.
+    vi.mocked(host.emit).mockClear();
+    await p.engines.a.frame("chat", { t: "idp-hello", providers: ["fake-key"] });
+    expect(host.emit).not.toHaveBeenCalled();
+  });
+
+  /**
+   * Each contact says hello on each connection, and an emit has the engine look over every chat's proofs again (the DID's
+   * list, the public profiles kept): ~2 ms at 2,000 chats, so seconds when they all connect. The hello redraws its chat.
+   */
+  it("the contact's hello builds only that chat's view again, with no emit", async () => {
+    const p = pair();
+    await clearStorage();
+    const host = { ...p.host("a"), redraw: vi.fn() };
+    p.engines.a = new IdentityProofs(host, () => p.state.providers.a);
+    await p.engines.a.load(); await p.engines.b.load();
+    vi.mocked(host.emit).mockClear();
+    p.engines.b.ready("chat");
+    await vi.waitFor(() => expect(host.redraw).toHaveBeenCalledWith("chat"));
+    expect(p.engines.a.linkView("chat", true)!.contactProviders).toEqual(["fake-key"]);
+    expect(host.emit).not.toHaveBeenCalled();
   });
 });

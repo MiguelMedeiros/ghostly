@@ -122,7 +122,7 @@ export function checkAppListing(value: unknown, options: AppFormatOptions = {}):
  * The first object key `text` writes twice in one object, as JSON.parse reads it (`"title"` is `title`), or null.
  * `text` is JSON that JSON.parse already took: one pass, each string read to its closing quote.
  */
-function repeatedJsonKey(text: string): string | null {
+export function repeatedJsonKey(text: string): string | null {
   /** Each open object's keys so far; null for an array. */
   const open: (Set<string> | null)[] = [];
   let keyNext = false;
@@ -250,15 +250,19 @@ export interface AppStoreReading {
   expired: boolean;
 }
 
-export type AppStoreRead = { ok: true; store: AppStoreReading } | { ok: false; reason: AppStoreRefusal; detail?: string };
+/**
+ * A refusal for `expires-too-far` alone carries the index (`signed`): its signature and revocations verified, so a reader
+ * that holds an older index of the store can still take what it removes and revokes, which only stops apps.
+ */
+export type AppStoreRead = { ok: true; store: AppStoreReading } | { ok: false; reason: AppStoreRefusal; detail?: string; signed?: AppStoreReading };
 
 /**
  * Reads `ghostly-store.json` with its `ghostly-store.sig`, in this order: size, JSON, canonical bytes, fields and the
  * shape of each revocation, the signature statement, the key the reader holds for this store (when it holds one), the
  * signature, the signature of each revocation, then `expires` against `now` (seconds): more than 90 days ahead is
- * refused, past is `expired`. The index's own signature comes before its revocations': an index nobody signed costs
- * its reader one signature check, whatever it carries. A key it does not know is ignored (a later store's optional
- * field) and stays in the bytes the signature covers. With `checked`, a revocation it holds is not checked again.
+ * refused (with the index, `signed`), past is `expired`. The index's own signature comes before its revocations': an
+ * index nobody signed costs its reader one signature check, whatever it carries. A key it does not know is ignored (a
+ * later store's optional field) and stays in the bytes the signature covers. With `checked`, a revocation it holds is not checked again.
  */
 export function readAppStore(indexBytes: Uint8Array, sigBytes: Uint8Array, now: number, heldKey?: string, checked?: AppRevocationsChecked): AppStoreRead {
   return inOneRun(readAppStoreSteps(indexBytes, sigBytes, now, heldKey, checked));
@@ -285,8 +289,9 @@ export function* readAppStoreSteps(indexBytes: Uint8Array, sigBytes: Uint8Array,
   yield;
   const revocations = yield* checkAppStoreRevocationsSteps(index, checked);
   if (!revocations.ok) return revocations;
-  if (index.expires > now + APP_STORE_LIMITS.expiresAheadS) return { ok: false, reason: "expires-too-far" };
-  return { ok: true, store: { index, digest: toBase64Url(sha256(indexBytes)), expired: index.expires < now } };
+  const store = { index, digest: toBase64Url(sha256(indexBytes)), expired: index.expires < now };
+  if (index.expires > now + APP_STORE_LIMITS.expiresAheadS) return { ok: false, reason: "expires-too-far", signed: store };
+  return { ok: true, store };
 }
 
 /**

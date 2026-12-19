@@ -5,7 +5,8 @@ import { createLink, encodeInviteCode } from "@ghostly/core";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test as base, expect, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
+import { test as base, expect, type Browser, type BrowserContext, type Locator, type Page, type Request } from "@playwright/test";
+import { shouldReloadAfterBoot } from "./bootReload";
 import { MAINNET_MINTS, attachMint } from "./mint";
 import { LocalRelay } from "./relay";
 import { useLocalStun } from "./stun";
@@ -73,14 +74,18 @@ export async function guardPublicProfiles(context: BrowserContext): Promise<void
 }
 
 /**
- * The real-money servers a new profile's first-run wallets reach (packages/browser/src/engine/walletSetup.ts): the
- * default Mainnet mints, the Ethereum RPC of Mainnet USDT, and Mainnet Esplora servers (Bitcoin on-chain).
+ * The real-money servers a profile's default wallets reach (packages/browser/src/engine/walletSetup.ts): the default
+ * Mainnet mints, the Ethereum RPC of Mainnet USDT, Mainnet Esplora servers (Bitcoin on-chain, Ark's explorer),
+ * Arkade's Ark server and Second's Ark server and Esplora (Bark).
  */
 export const MAINNET_SETUP_SERVICES: ((url: URL) => boolean)[] = [
   ...MAINNET_MINTS.map((mint) => (url: URL) => url.origin === new URL(mint).origin),
   (url) => url.origin === "https://ethereum.publicnode.com",
   (url) => url.origin === "https://blockstream.info" && url.pathname.startsWith("/api/"),
   (url) => url.origin === "https://mempool.space" && url.pathname.startsWith("/api/"),
+  (url) => url.origin === "https://arkade.computer",
+  (url) => url.origin === "https://ark.second.tech",
+  (url) => url.origin === "https://mempool.second.tech",
 ];
 
 /** Requests that got past every stub to a real Mainnet server during this test. */
@@ -110,8 +115,8 @@ export const NO_IROH_RELAY = "http://127.0.0.1:9/";
  */
 export const deployedBuild = !!process.env.E2E_WEB_URL && !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(process.env.E2E_WEB_URL);
 
-/** The Mainnet Ark server and explorer, and the Ethereum RPC: what a spec that moves test coins only refuses at once. */
-export const MAINNET_SERVICES = [/^https:\/\/arkade\.computer\//, /^https:\/\/mempool\.space\/api\//, /^https:\/\/ethereum\.publicnode\.com/];
+/** The Mainnet Ark servers (Arkade's and Second's) and their explorers, and the Ethereum RPC: what a spec that moves test coins only refuses at once. */
+export const MAINNET_SERVICES = [/^https:\/\/arkade\.computer\//, /^https:\/\/mempool\.space\/api\//, /^https:\/\/ark\.second\.tech\//, /^https:\/\/mempool\.second\.tech\//, /^https:\/\/ethereum\.publicnode\.com/];
 
 type Fixtures = {
   /** Fails the test if any request got past the stubs to the real Internet Archive (see `guardArchive`). Automatic. */
@@ -152,11 +157,48 @@ export async function openPeer(browser: Browser, relay: LocalRelay, baseURL: str
   // A busy CI runner on a quiet machine: E2E_CPU_RATE=6 runs every page six times slower (Chromium only).
   const cpuRate = Number(process.env.E2E_CPU_RATE) || 1;
   if (cpuRate > 1 && browser.browserType().name() === "chromium") await (await context.newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate: cpuRate });
-  await page.goto("/");
-  await expect(page.getByTitle("New Chat")).toBeVisible();
+  await openApp(page, name, () => page.goto("/"));
   const irohRelay = options.irohRelay ?? (deployedBuild ? NO_IROH_RELAY : undefined);
   if (irohRelay) await setIrohRelay(page, irohRelay);
   return { name, context, page };
+}
+
+/**
+ * Loads the app (`load`: a `goto`, or a `reload` once a test has set something the app reads as it starts) and waits
+ * for it to draw. A load Chromium broke off because the machine's network changed under it is done again, at most
+ * `MAX_BOOT_RELOADS` times, and the log says so (support/bootReload.ts); anything else fails as it always did.
+ */
+export async function openApp(page: Page, name: string, load: () => Promise<unknown>): Promise<void> {
+  const ready = page.getByTitle("New Chat");
+  const bootError = page.locator("[data-testid=boot-fallback][data-reason=error]");
+  for (let reloads = 0; ; reloads++) {
+    const failures: string[] = [];
+    const failed = (request: Request) => { failures.push(request.failure()?.errorText ?? ""); };
+    page.on("requestfailed", failed);
+    let broken: unknown = null;
+    let said: string | null = null;
+    try {
+      await load();
+      await expect(ready.or(bootError)).toBeVisible();
+      if (await bootError.isVisible()) said = await bootError.getByTestId("boot-fallback-details").inputValue().catch(() => "");
+    } catch (error) {
+      broken = error;
+    } finally {
+      page.off("requestfailed", failed);
+    }
+    if (broken === null && said === null) return;
+    const why = shouldReloadAfterBoot(failures, said, reloads);
+    if (!why) {
+      if (broken !== null) throw broken;
+      break;
+    }
+    console.log(`  ↻ ${testTitle()} [${name}] reloaded: ${why} during the first load`);
+  }
+  await expect(ready).toBeVisible();
+}
+
+function testTitle(): string {
+  try { return base.info().title; } catch { return "(no test)"; }
 }
 
 /** Points this peer's Iroh at `relay` (Settings → Network), before it has a chat to start an endpoint for. */
@@ -307,7 +349,9 @@ export async function chooseDhtOnly(page: Page): Promise<void> {
  * Off leaves it for Automatic, or for the one transport a browser runs (which is Automatic there too).
  */
 export async function setDhtOnly(page: Page, on: boolean): Promise<void> {
-  if ((await page.getByTestId("connection-menu").getAttribute("open")) === null) await page.getByTestId("connection-options").click();
+  const menu = page.getByTestId("connection-menu"), trigger = page.getByTestId("connection-options");
+  if ((await menu.getAttribute("open")) === null) await trigger.click();
+  if ((await menu.getAttribute("open")) === null) await trigger.click();
   const panel = page.getByRole("dialog", { name: "Connection options" });
   const choice = panel.getByRole("radio", { name: "DHT only", exact: true });
   const back = panel.getByRole("radio", { name: "Automatic", exact: true }).or(panel.getByRole("radio", { name: "WebRTC", exact: true })).first();
@@ -456,8 +500,7 @@ export async function openProfilePage(page: Page): Promise<void> {
  */
 export async function useFakeProviders(peer: Peer): Promise<void> {
   await peer.page.evaluate(() => localStorage.setItem("ghostly-test-providers", "1"));
-  await peer.page.reload();
-  await expect(peer.page.getByTitle("New Chat")).toBeVisible();
+  await openApp(peer.page, peer.name, () => peer.page.reload());
 }
 
 /** Back from the wallet to the chat it was opened from. */

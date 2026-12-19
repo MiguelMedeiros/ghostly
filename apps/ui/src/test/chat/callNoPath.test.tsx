@@ -1,4 +1,8 @@
 import { screen, within } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { useRef, useState } from "react";
 import { Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CALLS_BLOCKED_GUIDE, CallNoPathNotice } from "../../components/CallNoPathNotice";
@@ -39,6 +43,20 @@ describe("the note when a call found no path to the contact", () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
+  // Closed from the keyboard, the note went with its focused × and the focus fell to the page.
+  it("closed from the keyboard, gives the focus to the chat's ⋮", async () => {
+    function Chat() {
+      const options = useRef<HTMLButtonElement>(null);
+      const [shown, setShown] = useState(true);
+      return <><button ref={options} data-testid="chat-options">⋮</button>{shown && <CallNoPathNotice returnFocus={options} onClose={() => setShown(false)} />}<textarea data-testid="composer" /></>;
+    }
+    const { user } = renderApp(<Chat />);
+    screen.getByRole("button", { name: "Close" }).focus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByTestId("chat-options")).toHaveFocus();
+  });
+
   it("with a TURN server set, says the call did not get through it either and what to check, not to add one", () => {
     const turn = [{ urls: "stun:stun.example.org:3478, turn:turn.example.org:3478", username: "ghostly", credential: "x" }];
     renderApp(<CallNoPathNotice iceServers={turn} onClose={() => {}} />);
@@ -64,6 +82,14 @@ describe("the note when a call found no path to the contact", () => {
     for (const name of ["Network settings", "How to fix it"])
       expect(within(note).getByRole("link", { name })).toHaveClass("relative", "before:absolute", "before:-inset-y-3");
     expect(within(note).getByRole("button", { name: "Close" })).toHaveClass("before:-inset-3");
+  });
+
+  // A phone on its side with the keyboard up leaves 175 px: the note put the message field under the keyboard.
+  it("goes behind the keyboard on a short touch screen, as the offline line does (chat-banner)", () => {
+    const css = readFileSync(join(fileURLToPath(import.meta.url), "../../../index.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(css).toMatch(/@media \(pointer: coarse\) and \(max-height: 500px\) \{[^@]*html\[data-keyboard="true"\] \.chat-banner \{ display: none; \}/);
+    renderApp(<CallNoPathNotice onClose={() => {}} />);
+    expect(screen.getByRole("alert")).toHaveClass("chat-banner");
   });
 
   it("is in every language", () => {

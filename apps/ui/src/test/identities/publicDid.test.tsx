@@ -1,5 +1,5 @@
 import { act, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ProfileDidView } from "@ghostly/browser/shared/types";
 import { IdentityProofsSection } from "../../components/identities/IdentityProofsSection";
 import { renderApp as render } from "../render";
@@ -45,13 +45,85 @@ describe("Public DID", () => {
     const at = Date.UTC(2026, 8, 25, 12, 0);
     act(() => engine.update({ did: didView({ published: { at, versionId: "1790000000" }, upToDate: true }) }));
     expect(screen.getByTestId("did-published")).toHaveTextContent("Published");
-    expect(screen.getByTestId("did-status")).toHaveTextContent(`Published ${formatAt(at, { dateStyle: "medium", timeStyle: "short" }, "en")}`);
+    // The text is read with its spaces made plain: compare it with the time's spaces made plain too (where the engine
+    // writes a plain space before "AM", formatAt keeps them together with a no-break one).
+    expect(screen.getByTestId("did-status")).toHaveTextContent(`Published ${formatAt(at, { dateStyle: "medium", timeStyle: "short" }, "en").replace(/\s+/g, " ")}`);
     act(() => engine.update({ did: didView({ published: { at, versionId: "1790000000" }, upToDate: false }) }));
     expect(screen.getByTestId("did-status")).toHaveTextContent("Publishing the change…");
     act(() => engine.update({ did: didView({ published: { at, versionId: "1790000000" }, error: "Publish failed on every relay" }) }));
     expect(screen.getByTestId("did-status")).toHaveTextContent("Could not publish: Can't reach the relays. Trying again in a few minutes.");
     act(() => engine.update({ did: didView(), settings: { online: false } }));
     expect(screen.getByTestId("did-status")).toHaveTextContent("Not published while the network is off.");
+  });
+
+  it("keeps a published document Published when only its refresh failed, and says offline while the device has no network", () => {
+    const at = Date.UTC(2026, 8, 25, 12, 0);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(at + 30 * 60_000);
+    try {
+      const { engine } = renderApp(<IdentityProofsSection />);
+      const time = formatAt(at, { dateStyle: "medium", timeStyle: "short" }, "en").replace(/\s+/g, " ");
+      // The hourly refresh of an unchanged document failed: it is still out there, so it stays Published, with a muted note.
+      act(() => engine.update({ did: didView({ published: { at, versionId: "1790000000" }, upToDate: true, error: "Publish failed on every relay" }) }));
+      expect(screen.getByTestId("did-published")).toHaveTextContent(/^Published$/);
+      expect(screen.getByTestId("did-status")).toHaveTextContent(`Published ${time}. The last refresh did not go out; trying again in a few minutes.`);
+      expect(screen.getByTestId("did-status")).not.toHaveTextContent("Could not publish");
+      expect(screen.getByTestId("did-status")).toHaveAttribute("data-tone", "muted");
+
+      // Never published, and the device has no network: offline, not a relay error.
+      const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+      try {
+        act(() => { engine.update({ did: didView({ error: "Publish failed on every relay" }) }); window.dispatchEvent(new Event("offline")); });
+        expect(screen.getByTestId("did-published")).toHaveTextContent("Not published");
+        expect(screen.getByTestId("did-status")).toHaveTextContent("Not published while the network is off.");
+      } finally { onLine.mockRestore(); act(() => { window.dispatchEvent(new Event("online")); }); }
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("turns Not published with the red line once the last good put is older than Mainline keeps it", () => {
+    const at = Date.UTC(2026, 8, 25, 12, 0);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(at + 3 * 60 * 60_000);
+    try {
+      const { engine } = renderApp(<IdentityProofsSection />);
+      // Three hours of failed refreshes with the relays out of reach: resolvers no longer find the document.
+      act(() => engine.update({ did: didView({ published: { at, versionId: "1790000000" }, upToDate: true, error: "Publish failed on every relay" }) }));
+      expect(screen.getByTestId("did-published")).toHaveTextContent("Not published");
+      expect(screen.getByTestId("did-status")).toHaveTextContent("Could not publish: Can't reach the relays. Trying again in a few minutes.");
+      expect(screen.getByTestId("did-status")).toHaveAttribute("data-tone", "error");
+      // The same with the network off in Settings: nothing is tried, so it says so instead of the relay error.
+      act(() => engine.update({ settings: { online: false } }));
+      expect(screen.getByTestId("did-published")).toHaveTextContent("Not published");
+      expect(screen.getByTestId("did-status")).toHaveTextContent("Not published while the network is off.");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("after the device clock is set back, a last good put dated ahead of now counts as long ago, not as just now", () => {
+    const at = Date.UTC(2026, 8, 25, 12, 0);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    // Put at 12:00, then the clock went back a day while every refresh failed: how long Mainline kept it is unknown.
+    vi.setSystemTime(at - 24 * 60 * 60_000);
+    try {
+      const { engine } = renderApp(<IdentityProofsSection />);
+      act(() => engine.update({ did: didView({ published: { at, versionId: "1790000000" }, upToDate: true, error: "Publish failed on every relay" }) }));
+      expect(screen.getByTestId("did-published")).toHaveTextContent("Not published");
+      expect(screen.getByTestId("did-status")).toHaveTextContent("Could not publish: Can't reach the relays. Trying again in a few minutes.");
+      expect(screen.getByTestId("did-status")).toHaveAttribute("data-tone", "error");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("with the network off in Settings, a published document whose last refresh failed does not promise another try", () => {
+    const at = Date.UTC(2026, 8, 25, 12, 0);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(at + 30 * 60_000);
+    try {
+      const { engine } = renderApp(<IdentityProofsSection />);
+      const time = formatAt(at, { dateStyle: "medium", timeStyle: "short" }, "en").replace(/\s+/g, " ");
+      act(() => engine.update({ did: didView({ published: { at, versionId: "1790000000" }, upToDate: true, error: "Publish failed on every relay" }), settings: { online: false } }));
+      expect(screen.getByTestId("did-published")).toHaveTextContent(/^Published$/);
+      expect(screen.getByTestId("did-status")).toHaveTextContent(`Published ${time}.`);
+      expect(screen.getByTestId("did-status")).not.toHaveTextContent("trying again");
+    } finally { vi.useRealTimers(); }
   });
 
   it("warns that listed identities are public for good, and has nothing to list without identities that have an address", async () => {
@@ -86,6 +158,36 @@ describe("Public DID", () => {
     expect(switches().map(s => s.getAttribute("aria-checked"))).toEqual(["false", "true"]);
     await user.click(switches()[1]);
     expect(engine.callsTo("setDidListed")).toEqual([{ id: "github", listed: true }, { id: "github", listed: false }]);
+  });
+
+  it("keeps the keyboard focus on a switch while its listing is saved, and takes no second press then", async () => {
+    let release!: () => void;
+    const { engine, user } = renderApp(<IdentityProofsSection />);
+    engine.on("setDidListed", () => new Promise<void>((resolve) => { release = resolve; }));
+    act(() => engine.update({ did: didView(), identityProofs: [
+      proofView({ id: "domain", provider: "domain", subject: "example.com", publicUri: "https://example.com" }),
+      proofView({ id: "github", provider: "ssh-github", subject: "octocat", verified: { subject: "octocat", source: "SSH signature" }, publicUri: "https://github.com/octocat" }),
+    ] }));
+    await ghostlyCard(user);
+    const toggle = switches()[1];
+    toggle.focus();
+    await user.keyboard(" ");
+    expect(engine.callsTo("setDidListed")).toEqual([{ id: "github", listed: true }]);
+    // Busy, not disabled: a disabled button would drop the focus to the page, and the next Tab would start from the top.
+    expect(toggle).toHaveFocus();
+    expect(toggle).toBeEnabled();
+    expect(toggle).toHaveAttribute("aria-busy", "true");
+    expect(toggle).toHaveAttribute("aria-disabled", "true");
+    await user.keyboard(" ");
+    expect(engine.callsTo("setDidListed")).toHaveLength(1);
+    // The other switch waits for this call to end.
+    expect(switches()[0]).toBeDisabled();
+    await act(async () => { release(); });
+    act(() => engine.update({ did: didView({ listed: ["github"], alsoKnownAs: ["https://github.com/octocat"] }) }));
+    expect(switches()[1]).not.toHaveAttribute("aria-busy");
+    expect(switches()[1]).toHaveAttribute("aria-checked", "true");
+    expect(switches()[1]).toHaveFocus();
+    expect(switches()[0]).toBeEnabled();
   });
 
   it("says why a listing was refused, and keeps an expired identity out until it is renewed", async () => {

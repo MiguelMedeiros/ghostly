@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { fromBase64, toBase64, utf8Encode } from '../src/bytes';
-import { parseSshPublicKey, parseSshSignature, sameSshKey, sshKeyDigestHex, sshSignCommand, SshSigError, verifySshSignature, SSHSIG_MAX_ARMOR } from '../src/sshsig';
+import { parseSshPublicKey, parseSshSignature, sameSshKey, sshSignCommand, SshSigError, verifySshSignature, SSHSIG_MAX_ARMOR } from '../src/sshsig';
 import fixture from './fixtures/sshsig/sshsig-vectors.json';
 // covers: proofs.ssh
 
@@ -48,8 +49,8 @@ describe('SSHSIG verification against ssh-keygen vectors', () => {
       const v = byName(name);
       await refused(verifySshSignature(v.signature, `${message} `), /does not match this statement/);
       await refused(verifySshSignature(v.signature, message.replace('2027-04-15', '2028-04-15')), /does not match/);
-      await refused(verifySshSignature(v.otherNamespace, message), /namespace "git", not "ghostly"/);
-      await refused(verifySshSignature(v.signature, message, { namespace: 'git' }), /namespace "ghostly", not "git"/);
+      await refused(verifySshSignature(v.otherNamespace, message), /^Signed for another namespace, not "ghostly"\. Use -n ghostly\.$/);
+      await refused(verifySshSignature(v.signature, message, { namespace: 'git' }), /another namespace, not "git"/);
       const blob = unarmor(v.signature);
       blob[blob.length - 9] ^= 1;
       await expect(verifySshSignature(armor(blob), message)).rejects.toThrow(SshSigError);
@@ -107,8 +108,7 @@ describe('SSH public keys', () => {
     const key = parseSshPublicKey(`${v.publicKey} someone@laptop\n`);
     expect(key.line).toBe(v.publicKey);
     expect(key.fingerprint).toMatch(/^SHA256:[A-Za-z0-9+/]{43}$/);
-    expect(sshKeyDigestHex(key)).toMatch(/^[0-9a-f]{64}$/);
-    expect(Buffer.from(sshKeyDigestHex(key), 'hex').toString('base64').replace(/=+$/, '')).toBe(key.fingerprint.slice(7));
+    expect(key.fingerprint.slice(7)).toBe(createHash('sha256').update(key.blob).digest('base64').replace(/=+$/, ''));
     expect(parseSshPublicKey(byName('sk-ed25519').publicKey).application).toBe('ssh:');
     expect(parseSshPublicKey(`\n\t ${v.publicKey.replace(' ', '\t')}\t a comment \n\n`).line).toBe(v.publicKey);
     expect(() => parseSshPublicKey(`${v.publicKey} a comment\nand another line`)).toThrow();

@@ -72,13 +72,13 @@ describe("reclaim", () => {
     expect(state("p1")?.token).toBeUndefined();
   });
 
-  it("calls a spent token settled only while the payment is still pending", async () => {
+  it("calls a spent token settled while the payment still waits on the contact, or was refused and kept its token", async () => {
     const { desk, wallet, state } = await setup([sentPayment, { ...sentPayment, id: "p2", state: "failed" }]);
     wallet.receiveToken.mockRejectedValue(new Error("Token already spent"));
     await desk.reclaim("p1");
     await desk.reclaim("p2");
     expect(state("p1")).toMatchObject({ state: "settled" });
-    expect(state("p2")).toMatchObject({ state: "failed" });
+    expect(state("p2")).toMatchObject({ state: "settled", token: undefined });
   });
 });
 
@@ -212,12 +212,12 @@ describe("a contact refusing ecash", () => {
     wallet.receiveToken.mockRejectedValue(new Error("Ecash from other.example is not accepted"));
     await desk.onPayment("l1", { id: "in2", timestamp: 7, amount: { value: "10", asset: "sat" }, endpoint: [ENDPOINT.cashu, "cashuBtoken"] });
     expect(link.sendPaymentResult).toHaveBeenCalledWith(expect.objectContaining({ id: "in2", ok: false }));
-    expect(host.storeMessage).toHaveBeenCalledWith(expect.objectContaining({ id: "peer_7_refused", text: "Could not receive 10 sats: Ecash from other.example is not accepted" }));
+    expect(host.storeMessage).toHaveBeenCalledWith(expect.objectContaining({ id: "peer_7_refused", text: "Could not receive a payment: Ecash from other.example is not accepted" }));
   });
   // agents#2252: the app says the line in its own language from these values, and test sats as test sats.
   it("stores the refusal's values with its line, test sats for ecash of a test mint", async () => {
     const { desk, wallet, host } = await setup([]);
-    Object.assign(wallet, { inspect: vi.fn(async () => ({ kind: "token", mint: "http://127.0.0.1:3338" })) });
+    Object.assign(wallet, { inspect: vi.fn(async () => ({ kind: "token", amount: 21, unit: "sat", mint: "http://127.0.0.1:3338" })) });
     wallet.receiveToken.mockRejectedValue(new Error("Ecash from 127.0.0.1 is not accepted"));
     await desk.onPayment("l1", { id: "in3", timestamp: 8, amount: { value: "21", asset: "sat" }, endpoint: [ENDPOINT.cashu, "cashuBtoken"] });
     expect(host.storeMessage).toHaveBeenCalledWith(expect.objectContaining({
@@ -225,6 +225,21 @@ describe("a contact refusing ecash", () => {
       text: "Could not receive 21 test sats: Ecash from 127.0.0.1 is not accepted",
       notice: { type: "paymentRefused", amount: 21, network: "testnet", reason: "Ecash from 127.0.0.1 is not accepted" },
     }));
+  });
+  it("says the amount the token holds, not the one the contact wrote, and none when the token could not be read", async () => {
+    const { desk, wallet, host } = await setup([]);
+    Object.assign(wallet, { inspect: vi.fn(async () => ({ kind: "token", amount: 1, unit: "sat", mint: "https://testnut.cashu.space" })) });
+    wallet.receiveToken.mockRejectedValue(new Error("This ecash was already spent somewhere else"));
+    await desk.onPayment("l1", { id: "in4", timestamp: 9, amount: { value: "1000000", asset: "sat" }, endpoint: [ENDPOINT.cashu, "cashuBtoken"] });
+    expect(host.storeMessage).toHaveBeenCalledWith(expect.objectContaining({
+      id: "peer_9_refused",
+      text: "Could not receive 1 test sats: This ecash was already spent somewhere else",
+      notice: { type: "paymentRefused", amount: 1, network: "testnet", reason: "This ecash was already spent somewhere else" },
+    }));
+    // A token of another unit: its amount is not sats, so none is said.
+    Object.assign(wallet, { inspect: vi.fn(async () => ({ kind: "token", amount: 500, unit: "usd", mint: "https://testnut.cashu.space" })) });
+    await desk.onPayment("l1", { id: "in5", timestamp: 10, amount: { value: "1000000", asset: "sat" }, endpoint: [ENDPOINT.cashu, "cashuBtoken2"] });
+    expect(host.storeMessage).toHaveBeenCalledWith(expect.objectContaining({ id: "peer_10_refused", text: "Could not receive a payment: This ecash was already spent somewhere else" }));
   });
 });
 

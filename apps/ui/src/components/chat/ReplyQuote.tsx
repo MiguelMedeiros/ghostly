@@ -14,10 +14,11 @@ function QuoteBody({ name, snippet, mine, member, note, italic }: { name?: strin
   // The name is someone's own words: laid out by its own letters, so a Latin one cut in Arabic keeps its start, and as
   // wide as it is, so a short one stays at the line's start.
   return (
-    <span className={`flex min-w-0 flex-col border-s-4 ps-2 pe-1 py-1 ${mine ? "border-accent" : colour ? `border-current ${colour}` : "border-link"}`}>
-      {name && <span data-testid="reply-quote-name" data-key={colour && member} dir="auto" className={`max-w-full self-start truncate text-[12.8px] font-medium leading-[18px] ${mine ? "text-accent-hover" : colour ?? "text-link"}`}>{name}</span>}
-      <span data-testid="reply-quote-snippet" dir="auto" className={`truncate text-[13px] leading-[18px] text-text-primary/70 ${italic ? "italic" : ""}`}>{snippet}</span>
-      {note && <span data-testid="reply-quote-note" className="truncate text-[11px] leading-[15px] text-text-muted">{note}</span>}
+    <span className={`quote-body flex min-w-0 flex-col border-s-4 ps-2 pe-1 py-1 ${mine ? "border-accent" : colour ? `border-current ${colour}` : "border-link"}`}>
+      {name && <span data-testid="reply-quote-name" data-key={colour && member} dir="auto" className={`max-w-full self-start truncate chat-text-quote-name font-medium ${mine ? "text-accent-hover" : colour ?? "text-link"}`}>{name}</span>}
+      <span data-testid="reply-quote-snippet" dir="auto" className={`truncate chat-text-quote text-text-primary/70 ${italic ? "italic" : ""}`}>{snippet}</span>
+      {/* Quiet as a bubble's edited mark: the muted ink is for the pages and read 2.6:1 on a dark sent bubble. */}
+      {note && <span data-testid="reply-quote-note" className="truncate chat-text-quote-note text-text-primary/65">{note}</span>}
     </span>
   );
 }
@@ -53,15 +54,20 @@ export function ReplyQuote({ quote }: { quote: QuoteView }) {
   );
 }
 
+// The bars' ✕: on a touch screen a thumb's 44 px wide, in px as the chat header's. `touch:`, not `max-md:`: a phone on its
+// side and a tablet are 768 px or wider, and got 36 px. Only its width: it takes the bar's height (`items-stretch`), so
+// the bar is as tall as before and leaves the message field above the keyboard.
+const cancel = "shrink-0 w-9 touch:w-[44px] flex items-center justify-center text-text-muted hover:text-text-primary cursor-pointer bg-transparent border-0 text-lg leading-none";
+
 /** The message being edited (WISP 400 § Edits), above the composer's field, with ✕ to leave it as it is (Escape does it too). */
 export function EditBar({ snippet, onCancel }: { snippet: string; onCancel: () => void }) {
   const { t } = useI18n();
   return (
     <div data-testid="composer-edit" role="status" aria-label={t("chat.edit.editing")}
-      className="mb-2 flex items-stretch gap-1 overflow-hidden rounded-lg bg-surface-alt animate-fade-in">
+      className="composer-quote mb-2 flex items-stretch gap-1 overflow-hidden rounded-lg bg-surface-alt animate-fade-in">
       <span className="min-w-0 flex-1"><QuoteBody name={t("chat.edit.editing")} snippet={snippet} mine /></span>
       <button type="button" data-testid="composer-edit-cancel" onClick={onCancel} aria-label={t("chat.edit.cancel")} title={t("chat.edit.cancel")}
-        className="shrink-0 w-9 flex items-center justify-center text-text-muted hover:text-text-primary cursor-pointer bg-transparent border-0 text-lg leading-none">
+        className={cancel}>
         &times;
       </button>
     </div>
@@ -73,10 +79,10 @@ export function ReplyBar({ name, snippet, mine, member, onCancel }: { name?: str
   const { t } = useI18n();
   return (
     <div data-testid="composer-reply" role="status" aria-label={t("chat.reply.replyingTo", { name: name ?? "" })}
-      className="mb-2 flex items-stretch gap-1 overflow-hidden rounded-lg bg-surface-alt animate-fade-in">
+      className="composer-quote mb-2 flex items-stretch gap-1 overflow-hidden rounded-lg bg-surface-alt animate-fade-in">
       <span className="min-w-0 flex-1"><QuoteBody name={name} snippet={snippet} mine={mine} member={member} /></span>
       <button type="button" data-testid="composer-reply-cancel" onClick={onCancel} aria-label={t("chat.reply.cancel")} title={t("chat.reply.cancel")}
-        className="shrink-0 w-9 flex items-center justify-center text-text-muted hover:text-text-primary cursor-pointer bg-transparent border-0 text-lg leading-none">
+        className={cancel}>
         &times;
       </button>
     </div>

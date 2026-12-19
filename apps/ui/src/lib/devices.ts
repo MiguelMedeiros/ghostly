@@ -3,13 +3,14 @@ import { engine } from "@ghostly/browser/platform/engine";
 import { getBrowserHost } from "@ghostly/browser/host";
 import type { EnrollFailure } from "@ghostly/browser/devices/enroll";
 import type { DeviceSetView } from "@ghostly/browser/devices/links";
-import type { WalletView } from "@ghostly/browser/shared/types";
+import type { WalletInstanceView, WalletView } from "@ghostly/browser/shared/types";
 import { useI18n, type Translate, type TranslationKey } from "../contexts/I18nContext";
 import { englishT } from "../locales/translate";
-import { DEVICE_INVITE_LIFETIME_S, TURN_NAME_BYTES, inviteLink, inviteQrSegments, readInviteCode, sanitizeDisplayText } from "@ghostly/core";
+import { DEVICE_INVITE_LIFETIME_S, TURN_NAME_BYTES, inviteLink, inviteQrSegments, readInviteCode, sanitizeDisplayText, trimEndOf } from "@ghostly/core";
 import { utf8Bytes } from "./fitText";
 import { reloadPage } from "./layerHistory";
 import { handOverUnlock } from "./lockHandover";
+import { pageProfileId } from "./profileData";
 import { activeProfileId, createProfile, currentProfile, settingsKeyFor, switchProfile } from "./profiles";
 import { protocolLinkCode } from "./url";
 import { useShownPoll } from "../hooks/useShownPoll";
@@ -84,6 +85,8 @@ const FAILURE_KEYS: Record<string, TranslationKey> = {
   elsewhere: "devices.fail.elsewhere", full: "devices.fail.full", replaced: "devices.fail.replaced", failed: "devices.fail.failed",
   "in-use": "devices.fail.inUse", loading: "devices.fail.loading", offline: "devices.fail.offline", set: "devices.fail.set", typo: "devices.fail.typo", update: "devices.fail.update",
   "not-ghostly": "devices.fail.notGhostly", damaged: "devices.fail.damaged", chat: "devices.fail.chat", "home-screen": "devices.join.homeScreen",
+  // Add a device while the profile moves or the set changes: as a Remove or a Rename then.
+  busy: "devices.remove.fail.busy",
 };
 
 export const failureKey = (reason: EnrollFailure | string): TranslationKey => FAILURE_KEYS[reason] ?? "devices.fail.failed";
@@ -118,11 +121,14 @@ const readDeviceSet = () => engine.call("deviceSet").then((next) => {
   return next;
 });
 
+/** How often a screen that lists the devices reads the set again. */
+export const DEVICE_SET_EVERY_MS = 3_000;
+
 /**
  * The profile's device set, read when the page opens and every `everyMs` while it shows (0: once). Null until read.
  * Not read behind a hidden window, and the same object while the set says the same (`useShownPoll`).
  */
-export function useDeviceSet(everyMs = 3_000): DeviceSetView | null {
+export function useDeviceSet(everyMs = DEVICE_SET_EVERY_MS): DeviceSetView | null {
   return useShownPoll(readDeviceSet, everyMs);
 }
 
@@ -176,11 +182,13 @@ const lockHashOf = (id: string): string | null => {
 /**
  * Starts the app again into the gate: where the engine outlives the page (the extension), it starts again too.
  * `keepUnlocked`: the lock this tab passed carries across this one reload (a device just added, one that took over or
- * read at start that it was replaced, `handOverUnlock`). Never from a page whose lock is closed (`useLockPassedNow`).
+ * read at start that it was replaced, `handOverUnlock`). Never from a page whose lock is closed (`useLockPassedNow`),
+ * and only for this page's own profile: when another tab made another profile the one in use, the reload opens on its lock.
  */
 export async function reloadIntoGate(options: { keepUnlocked?: boolean } = {}): Promise<void> {
   try { await getBrowserHost().restartEngine?.(); } catch { /* the reload says what is wrong now */ }
-  if (options.keepUnlocked) handOverUnlock(activeProfileId(), lockHashOf(activeProfileId()));
+  const own = pageProfileId();
+  if (options.keepUnlocked && own !== undefined && own === activeProfileId()) handOverUnlock(own, lockHashOf(own));
   reloadPage();
 }
 
@@ -202,7 +210,11 @@ export function removeErrorKey(error: unknown): TranslationKey | null {
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
   const reason = message.match(/^remove-([a-z-]+):/)?.[1];
   if (!reason) return null;
-  return reason === "busy" ? "devices.remove.fail.busy" : reason === "offline" ? "devices.fail.offline" : "devices.remove.fail.failed";
+  if (reason === "busy") return "devices.remove.fail.busy";
+  if (reason === "offline") return "devices.fail.offline";
+  if (reason === "unreachable") return "devices.fail.unreachable";
+  if (reason === "replaced") return "devices.fail.replaced";
+  return "devices.remove.fail.failed";
 }
 
 /** What a refused rename (`rename-<reason>:`) says; null for an error the engine did not word as one. */
@@ -305,6 +317,14 @@ export function openJoinAnother(): void {
   openJoinProfile({ start: "scan" });
 }
 
+/** What asks Add a device's host (`AddDeviceHost`) to open it. */
+export const ADD_DEVICE_OPEN_EVENT = "ghostly-open-add-device";
+
+/** Add a device, pressed on the Profile page's Devices: the dialog opens over whatever the app shows from then on. */
+export function openAddDevice(): void {
+  window.dispatchEvent(new Event(ADD_DEVICE_OPEN_EVENT));
+}
+
 /*
  * A device code opened as a link (WISP 06 § Adding a device). The active device's QR code is the code's link on the
  * web app, `https://app.ghostly.tools/#ghostly1z…`, so a phone's own camera opens the installed web app with the code
@@ -357,7 +377,9 @@ export function readDeviceLink(input: string): DeviceLink {
   const parts = text.replace(/%23/gi, "#").split("#");
   const code = parts[parts.length - 1].trim();
   if (parts.length < 3) return { code: parts.length === 2 ? code : text };
-  let profile = parts[parts.length - 2];
+  // A `web+ghostly:` link's name, as the router hands it over while the app is open: read without the scheme, as a
+  // fresh page reads it (`takeDeviceLinkFromAddress`): the scheme's escaping undone, then the name's own.
+  let profile = protocolLinkCode(parts[parts.length - 2]) ?? parts[parts.length - 2];
   try { profile = decodeURIComponent(profile); } catch { /* as it is */ }
   // From whatever made the link: shown and used as a name, so cleaned as a link is made.
   profile = cleanProfileName(profile.replace(/^\//, ""));
@@ -394,7 +416,9 @@ export function takeDeviceLink(): DeviceLink | null {
  * on a device on standby too, where no router runs. Anything else is left for the router.
  */
 export function takeDeviceLinkFromAddress(): void {
-  const rest = window.location.hash.replace(/^#/, "");
+  // A `/` the link ends with (typed, or added by a linkifier) is not the code's. Off in one pass (`trimEndOf`): any address
+  // opens the app, and a `/\/+$/` retried from every `/` of a long run that does not end it, before anything was drawn.
+  const rest = trimEndOf(window.location.hash.replace(/^#/, ""), "/");
   if (!rest) return;
   // As a link reads after its origin: `#ghostly1z…`, or `#<profile>#ghostly1z…`.
   const value = `#${protocolLinkCode(rest) ?? rest.replace(/^\//, "")}`;
@@ -406,10 +430,14 @@ export function takeDeviceLinkFromAddress(): void {
 
 /** Wallets the lost device could spend from, as the checklist names them (WISP 06 § Removing a device, "Lost or stolen?"). */
 export function lostWalletLines(wallet: WalletView | undefined): { cashu: boolean; phrase: string[]; remote: string[] } {
-  const types = new Set((wallet?.wallets ?? []).map((w) => w.type));
+  // On-chain through Bitcoin Core is a node of the person's own, reached with its RPC password: a new wallet on that node
+  // stays in the lost device's reach, so its line is the remote one. BDK (or a source not read yet) is a phrase wallet.
+  const core = (w: WalletInstanceView) => w.type === "bitcoin" && wallet?.networks?.[w.network]?.bitcoin?.providerId === "bitcoind";
+  const wallets = wallet?.wallets ?? [];
+  const types = new Set(wallets.filter((w) => !core(w)).map((w) => w.type));
   const names: Record<string, string> = { arkade: "Ark", bark: "Bark", spark: "Spark", bitcoin: "Bitcoin", fedimint: "Fedimint", usdt: "USDT" };
   const phrase = Object.entries(names).filter(([type]) => types.has(type as never)).map(([, name]) => name);
-  const remote: string[] = [];
+  const remote: string[] = wallets.some(core) ? [names.bitcoin] : [];
   for (const network of Object.values(wallet?.networks ?? {})) {
     for (const card of network?.lightnings ?? []) {
       // The Cashu mints' card is the ecash line; Breez and Fedimint are phrase wallets; a WebLN wallet lives in the lost
@@ -420,4 +448,12 @@ export function lostWalletLines(wallet: WalletView | undefined): { cashu: boolea
     }
   }
   return { cashu: types.has("cashu"), phrase, remote };
+}
+
+/**
+ * The wallets at home on the device whose signing key is `key` (WISP 06 § Wallets that stay home): Remove <device>
+ * names them, since removing that device clears their home and they open on this one instead.
+ */
+export function walletsAtHomeOn(wallet: WalletView | undefined, key: string): WalletInstanceView[] {
+  return (wallet?.wallets ?? []).filter((w) => !!key && w.home?.key === key);
 }

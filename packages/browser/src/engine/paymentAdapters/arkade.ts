@@ -2,7 +2,7 @@ import {
   Wallet, MnemonicIdentity, RestArkProvider, RestIndexerProvider, EsploraProvider,
   IndexedDBWalletRepository, IndexedDBContractRepository, ArkAddress, Transaction,
   assertSubmittedArkTxid, matchServerCheckpoints, assertAllowedSighashTypes, verifyTapscriptSignatures,
-  isRecoverable, canRecoverOnchain, type StorageConfig,
+  isVtxoSpent, canRecoverOnchain, type StorageConfig,
 } from "@arkade-os/sdk";
 import { tapLeafHash } from "@scure/btc-signer/payment.js";
 import { assertWholeSats, arkAddressPrefix, validatePaymentTarget, type PaymentAdapter, type PaymentReview, type PaymentTarget } from "@ghostly/core";
@@ -44,7 +44,7 @@ export class ArkadeAdapter implements PaymentAdapter<ArkPrepared> {
     const preview=new PreviewProvider(config.provider);
     const indexer=new RestIndexerProvider(config.provider);
     const repositories={...storage,walletRepository:storage?.walletRepository??new IndexedDBWalletRepository(`ghostly-ark-${config.walletId}`),contractRepository:storage?.contractRepository??new IndexedDBContractRepository(`ghostly-ark-${config.walletId}`)};
-    const wallet=await Wallet.create({identity,arkProvider:preview,indexerProvider:indexer,onchainProvider:new EsploraProvider(config.explorer),
+    const wallet=await Wallet.create({identity,operatorProvider:preview,indexerProvider:indexer,onchainProvider:new EsploraProvider(config.explorer),
       // Renews VTXOs before they expire and settles on-chain deposits into Ark, so a wallet left alone keeps its funds.
       // A local regtest server expires batches within minutes; there the test drives settlement itself.
       settlementConfig:config.network==="regtest"?false:{boardingUtxoSweep:true},walletMode:"hd",storage:repositories});
@@ -53,6 +53,12 @@ export class ArkadeAdapter implements PaymentAdapter<ArkPrepared> {
   async address() { return this.wallet.getAddress(); }
   requestAddress() { return this.serial(async()=>(await this.wallet.getNewAddresses({types:["default"],forceNew:true}))[0].address); }
   async balance() { return (await this.wallet.getBalance()).available; }
+  /**
+   * The coins `expired()` read, for the `expiresAt()` asked next: each `getVtxos` is a read of the indexer, and the
+   * wallet's refresh asks both every 10 s, for every profile (an empty default wallet too).
+   */
+  private lastCoins?:ReturnType<ArkadeAdapter["coins"]>;
+  private coins() { return this.wallet.getVtxos({withRecoverable:true,withUnrolled:false}); }
   /**
    * Sats whose batch expired before they were renewed, in three kinds, as a person can act on them:
    * - `sweeping`: past their expiry, but the server has not swept their batch yet (with any swept ones: none can be
@@ -66,10 +72,12 @@ export class ArkadeAdapter implements PaymentAdapter<ArkPrepared> {
    *   none that small, so `recoverVtxos` answers "No recoverable VTXOs found". They wait for more coins to expire.
    */
   async expired() {
+    const coins=this.coins();this.lastCoins=coins;
     const now={timestamp:new Date()};
     let swept=0,sweeping=0;
-    for(const vtxo of await this.wallet.getVtxos({withRecoverable:true,withUnrolled:false})) {
-      if(isRecoverable(vtxo))swept+=vtxo.value;
+    for(const vtxo of await coins) {
+      // Swept and still unspent: what 0.4's `isRecoverable` said, which 0.5 no longer exports.
+      if(vtxo.isSwept&&!isVtxoSpent(vtxo))swept+=vtxo.value;
       else if(!vtxo.isSwept&&canRecoverOnchain(vtxo,now))sweeping+=vtxo.value;
     }
     // What a recovery would hand back, over the same coins it would take (only asked when none is still sweeping),
@@ -81,12 +89,15 @@ export class ArkadeAdapter implements PaymentAdapter<ArkPrepared> {
   /**
    * When the first coin still spendable expires (ms), or undefined with none: a coin left alone past it is swept by the
    * server and comes back only through a recovery. An expiry in blocks is read against the explorer's tip, at about ten
-   * minutes a block.
+   * minutes a block. Right after `expired()` (the wallet's refresh asks both), it takes the coins that one read.
    */
   async expiresAt():Promise<number|undefined> {
+    const coins=this.lastCoins??this.coins();this.lastCoins=undefined;
     let at:number|undefined, height:number|undefined;
-    for(const vtxo of await this.wallet.getVtxos({withRecoverable:false,withUnrolled:false})) {
-      if(vtxo.isSwept||vtxo.isSpent)continue;
+    const now={timestamp:new Date()};
+    for(const vtxo of await coins) {
+      // Past its expiry counts as recoverable for the SDK (what `withRecoverable:false` leaves out): no longer to come.
+      if(vtxo.isSwept||vtxo.isSpent||canRecoverOnchain(vtxo,now))continue;
       if(vtxo.expiresAt instanceof Date){const ms=vtxo.expiresAt.getTime();if(Number.isFinite(ms))at=Math.min(at??ms,ms);}
       else if(typeof vtxo.expiresAtHeight==="number")height=Math.min(height??vtxo.expiresAtHeight,vtxo.expiresAtHeight);
     }
@@ -103,7 +114,7 @@ export class ArkadeAdapter implements PaymentAdapter<ArkPrepared> {
    * is too little for a batch.
    */
   recover() { return this.serial(async()=>{
-    const {recoverable,sweeping,small}=await this.expired();
+    const {recoverable,sweeping,small}=await this.expired();this.lastCoins=undefined;
     if(sweeping)throw new Error("Expired coins can be recovered once the Ark server has swept their batch. Try again later.");
     if(small)throw new Error("Too few expired sats to recover on their own. They are recovered with the next coins that expire.");
     if(!recoverable)throw new Error("Nothing to recover");
@@ -116,6 +127,11 @@ export class ArkadeAdapter implements PaymentAdapter<ArkPrepared> {
    * `getBalance` asks the explorer and the indexer.
    */
   async balances() { const {available,boarding}=await this.wallet.getBalance(); return {balance:available,incoming:boarding.total}; }
+  /**
+   * Calls `received` each time a coin arrives on this wallet, heard by the SDK's own watcher (the server's event
+   * stream it follows anyway, no request of its own). Returns what stops it.
+   */
+  async onReceived(received:()=>void):Promise<()=>void> { return (await this.wallet.getContractManager()).onContractEvent((event)=>{if(event.type==="vtxo_received")received();}); }
   async dispose() { await this.wallet.dispose(); }
   private async prepareOperation(target:PaymentTarget,amount:number,feeCap:number):Promise<{fee:number;prepared:ArkPrepared}> {
     validatePaymentTarget(target); assertWholeSats(amount); this.checkTarget(target);

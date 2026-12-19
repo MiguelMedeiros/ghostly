@@ -1,4 +1,4 @@
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VOICE_LIMITS, type VoiceMeta } from "@ghostly/core";
 import { MessageInput } from "../../components/MessageInput";
@@ -128,15 +128,15 @@ describe("hold to record", () => {
     expect(file.name).toMatch(/\.m4a$/);
   });
 
-  it("cancels when the finger slides away sideways", async () => {
+  it("cancels when the finger slides away sideways and lets go", async () => {
     composer();
     await press();
     await wait(1_000);
     fireEvent.pointerMove(mic(), { ...touch, clientX: 240 });
     expect(screen.getByTestId("voice-bar")).toBeInTheDocument();
     fireEvent.pointerMove(mic(), { ...touch, clientX: 150 });
-    expect(screen.queryByTestId("voice-bar")).not.toBeInTheDocument();
     fireEvent.pointerUp(mic(), { ...touch, clientX: 150 });
+    expect(screen.queryByTestId("voice-bar")).not.toBeInTheDocument();
     await wait(0);
     expect(onSendFile).not.toHaveBeenCalled();
     expect(media.released()).toBe(true);
@@ -176,6 +176,123 @@ describe("hold to record", () => {
     fireEvent.pointerCancel(mic(), touch);
     expect(screen.queryByTestId("voice-bar")).not.toBeInTheDocument();
     expect(media.released()).toBe(true);
+  });
+});
+
+// A slide that was meant to cancel went out as ~3 s of silence, and the slide itself showed a block sliding over the field.
+describe("slide to cancel", () => {
+  it("the mic follows the finger, the hint fades, and past the threshold it turns into the bin: letting go there cancels", async () => {
+    const vibrate = vi.fn();
+    Object.defineProperty(navigator, "vibrate", { configurable: true, value: vibrate });
+    composer();
+    await press();
+    await wait(1_000);
+    fireEvent.pointerMove(mic(), { ...touch, clientX: 250 });
+    expect(mic().style.getPropertyValue("--voice-drag")).toBe("-50px");
+    expect(screen.getByTestId("voice-slide")).toHaveTextContent("Slide to cancel");
+    expect(screen.getByTestId("voice-bar")).not.toHaveAttribute("data-cancel");
+    expect(vibrate).not.toHaveBeenCalled();
+
+    fireEvent.pointerMove(mic(), { ...touch, clientX: 150 });
+    // Still recording: nothing is thrown away until the finger lets go.
+    expect(screen.getByTestId("voice-bar")).toHaveAttribute("data-cancel", "armed");
+    expect(screen.getByTestId("voice-slide")).toHaveTextContent("Release to cancel");
+    expect(mic()).toHaveAttribute("data-cancel", "armed");
+    expect(vibrate).toHaveBeenCalledOnce();
+    expect(media.released()).toBe(false);
+
+    fireEvent.pointerUp(mic(), { ...touch, clientX: 150 });
+    await wait(0);
+    expect(onSendFile).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("voice-bar")).not.toBeInTheDocument();
+    expect(screen.getByTestId("voice-binned")).toBeInTheDocument();
+    expect(vibrate).toHaveBeenCalledTimes(2);
+    expect(media.released()).toBe(true);
+    Reflect.deleteProperty(navigator, "vibrate");
+  });
+
+  it("slid past the threshold and back, letting go sends", async () => {
+    composer();
+    await press();
+    await wait(1_000);
+    fireEvent.pointerMove(mic(), { ...touch, clientX: 150 });
+    fireEvent.pointerMove(mic(), { ...touch, clientX: 290 });
+    expect(screen.getByTestId("voice-bar")).not.toHaveAttribute("data-cancel");
+    expect(screen.getByTestId("voice-slide")).toHaveTextContent("Slide to cancel");
+    fireEvent.pointerUp(mic(), { ...touch, clientX: 290 });
+    await wait(0);
+    expect(onSendFile).toHaveBeenCalledOnce();
+  });
+
+  it("a quick flick whose last stretch only shows in the release still cancels, never sends", async () => {
+    composer();
+    await press();
+    await wait(1_000);
+    fireEvent.pointerMove(mic(), { ...touch, clientX: 260 });
+    fireEvent.pointerUp(mic(), { ...touch, clientX: 120 });
+    await wait(0);
+    expect(onSendFile).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("voice-bar")).not.toBeInTheDocument();
+    expect(media.released()).toBe(true);
+  });
+
+  it("in a right-to-left language the slide goes the other way", async () => {
+    composer();
+    await press();
+    const button = mic();
+    button.style.direction = "rtl";
+    await wait(1_000);
+    fireEvent.pointerMove(button, { ...touch, clientX: 150 });
+    expect(screen.getByTestId("voice-bar")).not.toHaveAttribute("data-cancel");
+    fireEvent.pointerMove(button, { ...touch, clientX: 450 });
+    expect(screen.getByTestId("voice-bar")).toHaveAttribute("data-cancel", "armed");
+    expect(button.style.getPropertyValue("--voice-drag")).toMatch(/^\d+px$/);
+  });
+});
+
+describe("what is not sent", () => {
+  it("a hold shorter than half a second is not sent, and says so", async () => {
+    composer();
+    await press();
+    await wait(450);
+    fireEvent.pointerUp(mic(), touch);
+    await wait(0);
+    expect(onSendFile).not.toHaveBeenCalled();
+    expect(screen.getByTestId("voice-hint")).toHaveTextContent("Too short. Hold to record, release to send");
+    expect(media.released()).toBe(true);
+  });
+
+  it("a recording in which the microphone heard nothing at all is not sent, and says so", async () => {
+    media.level = 0;
+    composer();
+    await press();
+    await wait(3_000);
+    fireEvent.pointerUp(mic(), touch);
+    await wait(0);
+    expect(onSendFile).not.toHaveBeenCalled();
+    expect(screen.getByTestId("voice-hint")).toHaveTextContent("No sound reached the microphone, so nothing was sent");
+    expect(media.released()).toBe(true);
+  });
+
+  it("a recording whose meter could not listen (an AudioContext left suspended) is still sent", async () => {
+    media.level = 0;
+    media.contextState = "suspended";
+    composer();
+    await press();
+    await wait(2_000);
+    fireEvent.pointerUp(mic(), touch);
+    await wait(0);
+    expect(onSendFile).toHaveBeenCalledOnce();
+  });
+
+  it("a quiet recording is still sent", async () => {
+    media.level = 0.001;
+    composer();
+    await press();
+    await wait(2_000);
+    fireEvent.pointerUp(mic(), touch);
+    await wait(0);
+    expect(onSendFile).toHaveBeenCalledOnce();
   });
 });
 
@@ -278,6 +395,29 @@ describe("hands-free (locked) recording", () => {
     expect(onSendFile).not.toHaveBeenCalled();
   });
 
+  it("leaves Enter and Esc to an input method composing in a field: a candidate picked or dropped sends and deletes nothing", async () => {
+    await locked();
+    await wait(2_000);
+    const search = document.createElement("input");
+    document.body.append(search);
+    search.focus();
+    fireEvent.keyDown(search, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(search, { key: "Escape", isComposing: true });
+    // WebKit: compositionend first, then the Enter that confirmed the candidate, no longer composing.
+    fireEvent.compositionEnd(search, { data: "日本" });
+    fireEvent.keyDown(search, { key: "Enter" });
+    await wait(0);
+    expect(onSendFile).not.toHaveBeenCalled();
+    expect(screen.getByTestId("voice-bar")).toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    // The next Enter is the person's.
+    await wait(500);
+    fireEvent.keyDown(search, { key: "Enter" });
+    await wait(0);
+    expect(onSendFile).toHaveBeenCalledOnce();
+    search.remove();
+  });
+
   it("deletes with Esc or the bin, and gives the microphone back", async () => {
     await locked();
     await wait(1_000);
@@ -329,6 +469,25 @@ describe("hands-free (locked) recording", () => {
     view.unmount();
     expect(media.released()).toBe(true);
     expect(onTyping).toHaveBeenLastCalledWith(false, "recording");
+  });
+
+  it("stops telling the contact \"recording\" while the recording is paused, and tells it again on Resume", async () => {
+    const onTyping = vi.fn();
+    composer({ onTyping });
+    await press(mouse);
+    fireEvent.pointerUp(mic(), mouse);
+    fireEvent.click(screen.getByTestId("voice-send"));
+    await wait(1_000);
+    expect(onTyping).toHaveBeenLastCalledWith(true, "recording");
+
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    await wait(0);
+    expect(onTyping).toHaveBeenLastCalledWith(false, "recording");
+    expect(screen.getByTestId("voice-bar")).toHaveAttribute("data-phase", "paused");
+
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    await wait(0);
+    expect(onTyping).toHaveBeenLastCalledWith(true, "recording");
   });
 
   it("pauses without counting the pause, plays what is recorded so far, and resumes", async () => {
@@ -419,6 +578,20 @@ describe("hands-free (locked) recording", () => {
     renderApp(<MessageInput onSend={onSend} onSendFile={onSendFile} />, { language: "pt" });
     await press();
     expect(document.querySelector(".sr-only[aria-live='polite']")).toHaveTextContent("Gravando");
+  });
+
+  // A name on a plain span is no name: screen readers read the bare "0:03", recording or paused.
+  it("reads its clock to a screen reader as how long is recorded, recording and paused", async () => {
+    await locked();
+    await wait(3_000);
+    const bar = screen.getByTestId("voice-bar");
+    expect(within(bar).getByText("Recorded 0:03")).toHaveClass("sr-only");
+    expect(screen.getByTestId("voice-timer")).toHaveAttribute("aria-hidden", "true");
+    expect(bar.querySelector("span[aria-label]:not([role])")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    expect(within(bar).getByText("Recorded 0:03")).toHaveClass("sr-only");
+    expect(screen.getByTestId("voice-timer")).toHaveAttribute("aria-hidden", "true");
   });
 
   it("starts from the keyboard, since there is nothing to hold", async () => {
@@ -604,9 +777,28 @@ describe("what each state shows", () => {
     await press();
     await wait(1_000);
     fireEvent.pointerMove(mic(), { ...touch, clientX: 150 });
+    fireEvent.pointerUp(mic(), { ...touch, clientX: 150 });
     expect(screen.getByTestId("voice-binned")).toBeInTheDocument();
     await wait(1_000);
     expect(screen.queryByTestId("voice-binned")).not.toBeInTheDocument();
+  });
+});
+
+// In a right-to-left language the composer is mirrored (Send at the left): an arrow still pointing right pointed back
+// into the screen's edge. Send points where the message goes, the way the app's Back arrows and chevrons mirror.
+describe("Send's arrow in a right-to-left language", () => {
+  const mirrored = (button: HTMLElement) => button.querySelector("svg")?.classList.contains("rtl:-scale-x-100");
+
+  it("the composer's Send and the voice bar's Send are mirrored; the mic is not", async () => {
+    composer();
+    expect(mirrored(mic())).toBe(false);
+    fireEvent.click(mic());
+    await wait(0);
+    expect(mirrored(screen.getByTestId("voice-send"))).toBe(true);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+
+    fireEvent.change(screen.getByPlaceholderText("Message…"), { target: { value: "hi" } });
+    expect(mirrored(screen.getByRole("button", { name: "Send message" }))).toBe(true);
   });
 });
 

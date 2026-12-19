@@ -1,4 +1,6 @@
-import { dialableIrohRelay, fromBase64Url, irohDescriptor, irohRelayUrl, type BoundChannel, type FrameChannel, type NativeBinding, type NativeEndpoint } from "@ghostly/core";
+import { MAX_IROH_RELAYS, dialableIrohRelay, fromBase64Url, irohDescriptor, irohRelayUrl, relayHostname, relayUrl, relayUrlTooLong, type BoundChannel, type FrameChannel, type NativeBinding, type NativeEndpoint } from "@ghostly/core";
+import { shownAddress } from "../shared/shownAddress";
+import { relayLoginProblem } from "../shared/relayLogin";
 
 /**
  * Iroh (WISP 102) in a browser: the same QUIC/TLS session and binding as the
@@ -27,7 +29,7 @@ export const DEFAULT_IROH_RELAYS = [
 ] as const;
 
 /** The most relays an endpoint homes on: the wasm refuses more (`native/transports/iroh-web`), as does the Desktop. */
-export const MAX_IROH_RELAYS = 5;
+export { MAX_IROH_RELAYS };
 
 /**
  * Whether one of these relays is n0's public ones (`*.iroh.link`, either spelling): those refused six of sixteen
@@ -47,13 +49,29 @@ const BROWSER_SPELLING = "plain";
 /**
  * Why a relay URL cannot be used, or null. TLS, except on this machine (a local `iroh-relay --dev`): a page
  * may not open plain WebSockets elsewhere, and the relay's operator would see traffic metadata in the clear.
+ * Nor a host no DNS name has (`relayHostname`, as a Pkarr relay's): a comma, `!$&'()*+;=`. The address is said
+ * without its credentials (`shownAddress`): `updateSettings` hands this back as it is. One right but for a user or a
+ * password in it says to leave them out (`relayLoginProblem`).
  */
 export function irohRelayProblem(value: string): string | null {
+  return relayLoginProblem(value, irohRelayProblem) ?? savedIrohRelayProblem(value) ?? (relayHostname(new URL(value).hostname) ? null : `Not a relay address: ${shownAddress(value)}`);
+}
+
+/**
+ * `irohRelayProblem` but for the host, for relays read back as they were saved (a device record's copy): one saved
+ * before the host was checked still loads, so the person's relays do not turn into fewer, or the defaults, unsaid.
+ */
+export function savedIrohRelayProblem(value: string): string | null {
   let url: URL;
-  try { url = new URL(value); } catch { return `Not a relay address: ${value}`; }
+  try { url = new URL(value); } catch { return `Not a relay address: ${shownAddress(value)}`; }
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) return `Use an https:// relay address: ${value}`;
-  if (url.username || url.password || url.search || url.hash || value.length > 256) return `Not a relay address: ${value}`;
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) return `Use an https:// relay address: ${shownAddress(value)}`;
+  if (url.username || url.password || url.search || url.hash) return `Not a relay address: ${shownAddress(value)}`;
+  // Nor one a contact would drop with the whole descriptor (`relayUrl`: past 120 characters, a loopback path past 100),
+  // leaving this profile unreached over Iroh without a word. Checked as Iroh names it: parsed, in its longer spelling.
+  // One refused for its length alone is a relay address all the same: what to do is said instead.
+  const named = new URL(irohRelayUrl(value)).href;
+  if (value.length > 256 || !relayUrl(named)) return relayUrlTooLong(named) ? `Use a shorter relay address: ${shownAddress(value)}` : `Not a relay address: ${shownAddress(value)}`;
   return null;
 }
 
@@ -63,7 +81,9 @@ export interface IrohWebDescriptor { id: string; relay: string | null; addresses
 interface WasmConn {
   binding(): NativeBinding;
   send(text: string): Promise<void>;
-  recv(): Promise<string | undefined>;
+  /** One binary message (WISP 102 § Frames), its length word marked. */
+  sendBinary(bytes: Uint8Array): Promise<void>;
+  recv(): Promise<string | Uint8Array | undefined>;
   rtt(): number;
   close(): void;
   free(): void;
@@ -101,6 +121,12 @@ export interface IrohWebOptions {
    * the relay its descriptor names, and a contact who runs that relay would see this profile's address there.
    */
   ownRelaysOnly?: boolean;
+  /**
+   * Whether a contact's relay is at a public address, or at a name whose every address is public now: asked before each
+   * dial through a relay that is not one of `relays`, where the host has a resolver (the CLI's `nodePublicRelay`). A page
+   * has none; a contact's relay is held there to what its URL says (`dialableIrohRelay`).
+   */
+  publicRelay?: (relay: string) => Promise<boolean>;
 }
 
 const SEND_BUDGET = 120 * 1024;
@@ -108,38 +134,42 @@ const MAX_FRAME = 60 * 1024;
 /** How often an endpoint reads which relay it is homed on (`createIrohWebEndpoint`). */
 const HOME_CHECK_MS = 5_000;
 
-/** One paired channel over one QUIC stream. Sends are queued in order. */
+/**
+ * One paired channel over one QUIC stream. Sends are queued in order. It carries binary messages (`files/4`'s chunks)
+ * as the Desktop's Iroh does; a contact on an older app offers no capability that needs one, so none is sent to it.
+ */
 class IrohWebChannel implements FrameChannel {
   private reader: FrameChannel["onMessage"] = null;
-  private buffered: string[] = [];
+  private buffered: (string | Uint8Array)[] = [];
   private queue = Promise.resolve();
   private closed = false;
   bufferedAmount = 0;
   readonly sendBudget = SEND_BUDGET;
+  readonly binary = true;
   onClose: FrameChannel["onClose"] = null;
   constructor(private conn: WasmConn, private forget: () => void) { void this.read(); }
   get onMessage() { return this.reader; }
   set onMessage(reader: FrameChannel["onMessage"]) {
     this.reader = reader;
-    if (reader) for (const text of this.buffered.splice(0)) reader(text);
+    if (reader) for (const data of this.buffered.splice(0)) reader(data);
   }
   private async read() {
     try {
       for (;;) {
-        const text = await this.conn.recv();
-        if (text === undefined || this.closed) break;
-        if (this.reader) this.reader(text);
-        else if (this.buffered.length < 64) this.buffered.push(text);
+        const data = await this.conn.recv();
+        if (data === undefined || this.closed) break;
+        if (this.reader) this.reader(data);
+        else if (this.buffered.length < 64) this.buffered.push(data);
         else break;
       }
     } catch { /* A broken stream ends the channel. */ }
     this.close();
   }
   send(data: string | Uint8Array) {
-    if (typeof data !== "string" || this.closed || !data.length || data.length > MAX_FRAME || this.bufferedAmount + data.length > SEND_BUDGET)
+    if (this.closed || !data.length || data.length > MAX_FRAME || this.bufferedAmount + data.length > SEND_BUDGET)
       throw new Error("Iroh channel is closed or its send budget is full");
     this.bufferedAmount += data.length;
-    this.queue = this.queue.then(() => this.closed ? undefined : this.conn.send(data))
+    this.queue = this.queue.then(() => this.closed ? undefined : typeof data === "string" ? this.conn.send(data) : this.conn.sendBinary(data))
       .catch(() => this.close()).finally(() => { this.bufferedAmount -= data.length; });
   }
   drained() { return this.queue; }
@@ -251,6 +281,10 @@ export async function createIrohWebEndpoint(seedB64: string, options: IrohWebOpt
       if (!dialableIrohRelay((descriptor as { relay?: unknown } | null)?.relay, relays)) throw new Error("The contact's Iroh relay is not one this device dials");
       const dialled = irohDescriptor(descriptor, BROWSER_SPELLING);
       if (options.ownRelaysOnly && !onOwnRelay(dialled, relays)) throw new Error("The contact is not on one of this profile's Iroh relays");
+      const relay = (dialled as { relay?: unknown } | null)?.relay;
+      if (options.publicRelay && typeof relay === "string" && !onOwnRelay(dialled, relays) && !await options.publicRelay(relay))
+        throw new Error("The contact's Iroh relay is not one this device dials");
+      if (stopped) throw new Error("Iroh endpoint is stopped");
       const conn = await node.connect(dialled, options.connectMs ?? 20_000);
       if (stopped) { conn.close(); throw new Error("Iroh endpoint is stopped"); }
       return bind(conn);

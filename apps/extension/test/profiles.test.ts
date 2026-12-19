@@ -206,9 +206,51 @@ describe("switching", () => {
     expect(log()).toEqual(["start ghostly", "stop ghostly", `start ghostly_${WORK}`, `stop ghostly_${WORK}`, `start ghostly_${HOME}`]);
   });
 
+  it("a second switch made while the first one's peer restores its chats, its links never done: the page gets the second profile's peer", async () => {
+    await ensure();
+    // The peers from here restore their chats once let go; their links are still starting after that, for good.
+    let restored!: () => void;
+    engineControl().restored = new Promise<void>((resolve) => (restored = resolve));
+    engineControl().ready = new Promise<void>(() => {});
+    useProfile(world, WORK);
+    const first = ensure();
+    while (engineControl().servers.length < 2) await settle(1);
+    // Meanwhile another tab switches again, and its page asks for the peer: the registry is read as the chats are restored.
+    useProfile(world, HOME, [WORK]);
+    const second = ensure();
+    await settle();
+    restored();
+    expect(await Promise.all([first, second])).toEqual([{ ok: true }, { ok: true }]);
+    expect(engineControl().servers.at(-1)!.database).toBe(`ghostly_${HOME}`);
+    expect(log()).toEqual(["start ghostly", "stop ghostly", `start ghostly_${WORK}`, `stop ghostly_${WORK}`, `start ghostly_${HOME}`]);
+  });
+
+  it("a switch made after a page connected while the links still start: that page goes, the next one gets the next profile's peer", async () => {
+    await ensure();
+    // Work's peer has its chats restored; its links are still starting, for good.
+    engineControl().ready = new Promise<void>(() => {});
+    engineControl().restored = Promise.resolve();
+    useProfile(world, WORK);
+    expect(await ensure()).toEqual({ ok: true });
+    const page = world.chrome.runtime.connect({ name: "ui" });
+    let dropped = 0;
+    page.onDisconnect.addListener(() => dropped++);
+    await settle();
+    const work = engineControl().servers.at(-1)!;
+    expect(work.database).toBe(`ghostly_${WORK}`);
+    expect(work.attached).toHaveLength(1);
+
+    useProfile(world, HOME, [WORK]);
+    expect(await ensure()).toEqual({ ok: true });
+    await settle();
+    expect(dropped).toBe(1);
+    expect(engineControl().servers.at(-1)!.database).toBe(`ghostly_${HOME}`);
+    expect(log()).toEqual(["start ghostly", "stop ghostly", `start ghostly_${WORK}`, `stop ghostly_${WORK}`, `start ghostly_${HOME}`]);
+  });
+
   it("switches made one after another while each next peer starts: the page of the last profile gets that profile's peer", async () => {
     const reload = vi.fn();
-    Object.assign(globalThis, { location: { reload }, history: { replaceState: vi.fn() } });
+    Object.assign(globalThis, { window: new EventTarget(), location: { reload }, history: { replaceState: vi.fn() } });
     try {
       await ensure();
       /** The next peer to start takes a moment to open its database, until let go. */
@@ -248,6 +290,7 @@ describe("switching", () => {
       expect(servers.filter((s) => s.attached.length).map((s) => s.database)).not.toContain(`ghostly_${WORK}`);
       expect(world.locks).toEqual(new Map([["ghostly-peer", "offscreen"]]));
     } finally {
+      delete (globalThis as { window?: unknown }).window;
       delete (globalThis as { location?: unknown }).location;
       delete (globalThis as { history?: unknown }).history;
     }
@@ -350,9 +393,16 @@ describe("pages follow a switch made in another tab", () => {
 
 describe("a page that follows a switch starts again where the profile in use was left", () => {
   // This page showed a group of the profile before the switch: that id means nothing to the profile after it.
+  /** What the page went through: where it reloaded to, and the switch overlay it was told of before that. */
+  const overlays: { name: string; reloadsBefore: number }[] = [];
+  const session = new Map<string, string>();
   async function startAgain(): Promise<{ hash: string; reloads: number }> {
     const page = { hash: "#/group/AAAAAAAAAAAAAAAAAAAAAA", reloads: 0 };
+    const window = new EventTarget();
+    window.addEventListener("profile-switching", (e) => overlays.push({ name: (e as CustomEvent<{ name: string }>).detail.name, reloadsBefore: page.reloads }));
     Object.assign(globalThis, {
+      window,
+      sessionStorage: { getItem: (key: string) => session.get(key) ?? null, setItem: (key: string, value: string) => void session.set(key, value) },
       location: { get hash() { return page.hash; }, reload: () => page.reloads++ },
       history: { replaceState: (_state: unknown, _title: string, url: string) => (page.hash = url) },
     });
@@ -362,8 +412,9 @@ describe("a page that follows a switch starts again where the profile in use was
   }
 
   afterEach(() => {
-    delete (globalThis as { location?: unknown }).location;
-    delete (globalThis as { history?: unknown }).history;
+    for (const key of ["window", "sessionStorage", "location", "history"]) delete (globalThis as Record<string, unknown>)[key];
+    overlays.length = 0;
+    session.clear();
   });
 
   it("on the chat list, for a profile never left on a page", async () => {
@@ -375,6 +426,22 @@ describe("a page that follows a switch starts again where the profile in use was
     useProfile(world, WORK);
     world.storage.set(`ghostly_${WORK}_last_route`, "/chat/BBBBBBBBBBBBBBBBBBBBBB");
     expect(await startAgain()).toEqual({ hash: "#/chat/BBBBBBBBBBBBBBBBBBBBBB", reloads: 1 });
+  });
+
+  // Until its reload lands this page re-reads the registry: it showed the old profile's page under the new one's name.
+  it("under that profile's overlay, as the tab that switched shows it, kept for the page that loads next", async () => {
+    useProfile(world, WORK);
+    await startAgain();
+    const name = JSON.parse(world.storage.get("ghostly_profiles")!).profiles.find((p: { id: string }) => p.id === WORK).name;
+    expect(overlays).toEqual([{ name, reloadsBefore: 0 }]);
+    expect(JSON.parse(session.get("ghostly_switching")!)).toMatchObject({ id: WORK, name });
+  });
+
+  // Its overlay says the switch was made in another tab: nothing else here tells the person why their profile changed.
+  it("as a switch another tab made, for its overlay's words", async () => {
+    useProfile(world, WORK);
+    await startAgain();
+    expect(JSON.parse(session.get("ghostly_switching")!)).toMatchObject({ id: WORK, elsewhere: true });
   });
 });
 
@@ -437,6 +504,27 @@ describe("a contact's app open as the profile before", () => {
     expect(world.tabs.has(other.id!)).toBe(true);
   });
 
+  it("closes when another profile is the one in use as the peer comes back, its notices going with it", async () => {
+    const tabId = await openViewer(world);
+    world.session.set("notice:n1", "chatOfPersonal");
+    world.session.set("notice:n2", `profile:${HOME}`);
+    // Its document went away (a crash, the task manager), and a switch came before anything made it again.
+    world.endOffscreen();
+    useProfile(world, WORK, [HOME]);
+    expect(await ensure()).toEqual({ ok: true });
+    expect(servers().at(-1)!.database).toBe(`ghostly_${WORK}`);
+    await expectClosed(tabId);
+    expect([...world.session.keys()].filter((key) => key.startsWith("notice:"))).toEqual(["notice:n2"]);
+  });
+
+  it("stays open when the peer comes back as the same profile", async () => {
+    const tabId = await openViewer(world);
+    world.endOffscreen();
+    expect(await ensure()).toEqual({ ok: true });
+    expect(world.tabs.has(tabId)).toBe(true);
+    expect(world.session.has(`viewer:${tabId}`)).toBe(true);
+  });
+
   it("closes when the peer starts again (Clear all data)", async () => {
     const tabId = await openViewer(world);
     expect(await world.chrome.runtime.sendMessage({ target: "background", type: "restart-engine" })).toEqual({ ok: true });
@@ -455,6 +543,69 @@ describe("a contact's app open as the profile before", () => {
     expect(world.callsTo("debugger.sendCommand").filter(([, method]) => method === "Fetch.fulfillRequest")).toEqual([]);
   });
 
+  describe("still opening when another tab switches", () => {
+    // A page of the first profile.
+    const open = () => world.chrome.runtime.sendMessage({ target: "background", type: "open-service", peerPubKeyZ32: PEER, serviceId: SERVICE, tag: TAG, profile: "" });
+
+    /** No tab is left for the app, none was ever sent to its address, and nothing would serve it. */
+    async function expectNoViewer() {
+      await settle(5);
+      expect([...world.tabs.values()]).toEqual([]);
+      expect(world.callsTo("tabs.update")).toEqual([]);
+      expect([...world.session.keys()].filter((key) => key.startsWith("viewer:"))).toEqual([]);
+    }
+
+    it("opens nothing when the switch comes while the open waits on a peer that is starting", async () => {
+      let ready!: () => void;
+      endBootPeer(world);
+      engineControl().ready = new Promise<void>((resolve) => (ready = resolve));
+      const opened = open();
+      await settle();
+      useProfile(world, WORK);
+      const switched = ensure();
+      ready();
+      expect(await switched).toEqual({ ok: true });
+      expect(await opened).toEqual({ ok: true });
+      expect(log()).toEqual(["start ghostly", "stop ghostly", `start ghostly_${WORK}`]);
+      await expectNoViewer();
+    });
+
+    it("opens nothing when the peer it waited on read the switch as it loaded, and started as the other profile", async () => {
+      endBootPeer(world);
+      const opened = open();
+      // Before the new document reads the registry, as Chrome makes one slower than a page writes it.
+      useProfile(world, WORK);
+      expect(await opened).toEqual({ ok: true });
+      expect(log()).toEqual([`start ghostly_${WORK}`]);
+      await expectNoViewer();
+    });
+
+    it("still opens once its own profile's peer came back", async () => {
+      endBootPeer(world);
+      expect(await open()).toEqual({ ok: true });
+      expect(log()).toEqual(["start ghostly"]);
+      expect([...world.tabs.values()].map((tab) => tab.url)).toEqual([`https://${SERVICE}.${PEER}.${TAG}.invalid/`]);
+    });
+
+    it("refuses an open that does not say its page's profile", async () => {
+      const reply = await world.chrome.runtime.sendMessage({ target: "background", type: "open-service", peerPubKeyZ32: PEER, serviceId: SERVICE, tag: TAG });
+      expect(reply).toEqual({ ok: false, error: "Invalid service" });
+      expect(world.callsTo("tabs.create")).toEqual([]);
+    });
+
+    it("opens nothing when the switch lands between the open's peer check and its tab", async () => {
+      const create = world.chrome.tabs.create.bind(world.chrome.tabs);
+      world.chrome.tabs.create = (async (props: { url: string }) => {
+        useProfile(world, WORK);
+        expect(await ensure()).toEqual({ ok: true });
+        return create(props);
+      }) as typeof world.chrome.tabs.create;
+      expect(await open()).toEqual({ ok: true });
+      expect(servers().at(-1)!.database).toBe(`ghostly_${WORK}`);
+      await expectNoViewer();
+    });
+  });
+
   it("closes when the profile locks (the lock screen's closeServiceWindows), as Desktop's windows do", async () => {
     const tabId = await openViewer(world);
     await world.load("page", () => import("../src/host.ts"));
@@ -464,9 +615,62 @@ describe("a contact's app open as the profile before", () => {
     await expectClosed(tabId);
   });
 
+  describe("a tab that locks alone (it started locked, or its own time away was up)", () => {
+    /** Another Ghostly tab, unlocked: it holds its lock until the returned function lets it go. */
+    async function otherTabUnlocked(): Promise<() => void> {
+      let letGo!: () => void;
+      world.within("page", () => void navigator.locks.request("ghostly-unlocked:other", () => new Promise<void>((resolve) => (letGo = resolve))));
+      await settle(5);
+      return letGo;
+    }
+    const lockAlone = async () => {
+      await world.load("page", () => import("../src/host.ts"));
+      const { closeServiceWindows } = await world.load("page", () => import("../../ui/src/lib/serviceWindows.ts"));
+      closeServiceWindows("page");
+      await settle(5);
+    };
+
+    it("leaves the contact's app open while another tab is unlocked: that one is in use", async () => {
+      const tabId = await openViewer(world);
+      await otherTabUnlocked();
+      await lockAlone();
+      expect(world.callsTo("tabs.remove")).toEqual([]);
+      expect(world.tabs.has(tabId)).toBe(true);
+    });
+
+    it("closes it when no other tab is unlocked", async () => {
+      const tabId = await openViewer(world);
+      const letGo = await otherTabUnlocked();
+      letGo();
+      await settle(5);
+      await lockAlone();
+      await expectClosed(tabId);
+    });
+
+    it("closes it when this tab was the one unlocked: its own lock does not count", async () => {
+      const tabId = await openViewer(world);
+      const { holdUnlocked } = await world.load("page", () => import("../../ui/src/lib/serviceWindows.ts"));
+      const letGo = await world.load("page", async () => holdUnlocked());
+      await settle(5);
+      letGo();
+      await lockAlone();
+      await expectClosed(tabId);
+    });
+
+    it("Lock Now closes it even while another tab is unlocked: it locks that one too", async () => {
+      const tabId = await openViewer(world);
+      await otherTabUnlocked();
+      await world.load("page", () => import("../src/host.ts"));
+      const { closeServiceWindows } = await world.load("page", () => import("../../ui/src/lib/serviceWindows.ts"));
+      closeServiceWindows("profile");
+      await settle(5);
+      await expectClosed(tabId);
+    });
+  });
+
   it("does not open from a page of the profile before a switch: that page starts again instead", async () => {
     const reload = vi.fn();
-    Object.assign(globalThis, { location: { reload }, history: { replaceState: vi.fn() } });
+    Object.assign(globalThis, { window: new EventTarget(), location: { reload }, history: { replaceState: vi.fn() } });
     try {
       await ensure();
       const { openPageProfile } = await world.load("page", () => import("../src/profile.ts"));
@@ -477,6 +681,7 @@ describe("a contact's app open as the profile before", () => {
       expect(reload).toHaveBeenCalledTimes(1);
       expect(world.callsTo("tabs.create")).toEqual([]);
     } finally {
+      delete (globalThis as { window?: unknown }).window;
       delete (globalThis as { location?: unknown }).location;
       delete (globalThis as { history?: unknown }).history;
     }
@@ -487,7 +692,7 @@ describe("a page of the profile before a switch", () => {
   it("does not reach the peer of the profile after it, and starts again instead", async () => {
     const reload = vi.fn();
     const replaceState = vi.fn();
-    Object.assign(globalThis, { location: { reload }, history: { replaceState } });
+    Object.assign(globalThis, { window: new EventTarget(), location: { reload }, history: { replaceState } });
     try {
       const { openPageProfile } = await world.load("page", () => import("../src/profile.ts"));
       const { extensionHost } = await world.load("page", () => import("../src/host.ts"));
@@ -502,6 +707,7 @@ describe("a page of the profile before a switch", () => {
       expect(world.callsTo("runtime.connect")).toHaveLength(1);
       expect(log()).toEqual(["start ghostly"]);
     } finally {
+      delete (globalThis as { window?: unknown }).window;
       delete (globalThis as { location?: unknown }).location;
       delete (globalThis as { history?: unknown }).history;
     }

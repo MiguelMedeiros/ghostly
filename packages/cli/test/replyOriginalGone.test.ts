@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { EngineState, GroupView, LinkView, StoredMessage } from "@ghostly/browser/shared/types";
 import { callApi, type ApiContext } from "../src/api";
 import { pageOf } from "./support/messagePage";
+import { chatViewOf, groupViewOf } from "./support/chatView";
 // covers: headless.replies
 
 /**
@@ -16,7 +17,7 @@ const reply = (to: string, snippet: string) => ({ replyTo: { id: "wire-" + to, s
 
 function fake(rows: StoredMessage[]) {
   const node = {
-    getState: () => ({ links: [link], groups: [group], settings: {}, transport: {} }) as unknown as EngineState,
+    chatView: chatViewOf, groupView: groupViewOf, getState: () => ({ links: [link], groups: [group], settings: {}, transport: {} }) as unknown as EngineState,
     getMessages: vi.fn(async (linkId: string) => rows.filter((m) => m.linkId === linkId)),
     getMessage: vi.fn(async (linkId: string, id: string) => rows.find((m) => m.linkId === linkId && m.id === id)),
     messagePage: vi.fn(async ({ linkId, limit, before }: { linkId: string; limit: number; before?: string | number }) => pageOf(rows.filter((m) => m.linkId === linkId), { limit, before })),
@@ -51,13 +52,14 @@ describe("a reply whose original is gone", () => {
     expect(quote(after, "me_a")).toMatchObject({ snippet: "", found: false, deleted: true });
     expect(quote(after, "me_b")).toMatchObject({ snippet: "older", found: true });
 
-    // Many originals outside the page: the history read once, not a row each.
+    // Many originals outside the page: still a row each, never the whole history. Past 32 it read the history whole,
+    // 346 ms of the daemon's one thread at 100,000 messages in rows.db, where 33 rows take under a millisecond.
     const many = [...Array.from({ length: 40 }, (_, i) => row("chat-one", `peer_${i}`, 10 + i)),
       ...Array.from({ length: 40 }, (_, i) => row("chat-one", `me_r${i}`, 100 + i, { sender: "me", ...reply(i % 2 ? `peer_${i}` : `peer_x${i}`, "q") }))];
     const busy = fake(many);
     const long = await callApi(busy.ctx, "chat.history", { chat: "Alice", limit: 40 }) as Page;
-    expect(busy.node.getMessage).not.toHaveBeenCalled();
-    expect(busy.node.getMessages).toHaveBeenCalledOnce();
+    expect(busy.node.getMessages).not.toHaveBeenCalled();
+    expect(busy.node.getMessage).toHaveBeenCalledTimes(40);
     expect(long.messages.filter((m) => m.replyTo?.deleted).length).toBe(20);
 
     const crew = await callApi(ctx, "group.history", { group: "Crew" }) as Page;
@@ -101,7 +103,7 @@ describe("a reply whose original was edited", () => {
     const crew = await callApi(ctx, "group.history", { group: "Crew" }) as Page;
     expect(quote(crew, "mine:1:1")).toMatchObject({ snippet: "on friday (edited)", found: true });
 
-    Object.assign(node, { savedMessages: vi.fn(async () => [{ savedAt: 20, message: rows[4]! }, { savedAt: 21, message: rows[9]! }]) });
+    Object.assign(node, { savedMessages: vi.fn(async () => [{ savedAt: 20, message: rows[4]! }, { savedAt: 21, message: rows[9]! }]), startDeferredChat: vi.fn(async () => {}) });
     const { saved } = await callApi(ctx, "saved.list", {}) as { saved: { message: { replyTo?: Record<string, unknown> } }[] };
     expect(saved.map((s) => s.message.replyTo?.snippet)).toEqual(["hello bob (edited)", "on friday (edited)"]);
   });

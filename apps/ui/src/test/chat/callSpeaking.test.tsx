@@ -11,6 +11,12 @@ import { setCallLevels } from "../../lib/voiceLevels";
 
 // covers: calls.speaking
 
+const lock = vi.hoisted(() => ({ on: false }));
+vi.mock("../../contexts/LockScreenContext", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../contexts/LockScreenContext")>()),
+  useIsLocked: () => lock.on,
+}));
+
 /**
  * Who is speaking in a call: each side's avatar (the contact's, and yours in a voice call) says `data-speaking` and
  * carries the level of its voice, which the stylesheet draws as a ring. `media.level` is what the analyser on their stream "hears".
@@ -123,6 +129,20 @@ describe("who is speaking in a call", () => {
     for (const body of avatarRules) expect(body).not.toMatch(/transition/);
   });
 
+  it("drops the mark and moves the ring as before when the device's clock is set back mid-call", () => {
+    call();
+    hear(0.1);
+    expect(avatar().style.getPropertyValue("--voice-level")).toBe("0.4");
+    // A phone or a VM fixing its time: an hour back. The contact goes quiet, then speaks louder.
+    vi.setSystemTime(Date.now() - 3_600_000);
+    hear(0, 480);
+    expect(avatar()).toHaveAttribute("data-speaking", "false");
+    hear(0.1);
+    hear(0.2, 320);
+    expect(avatar()).toHaveAttribute("data-speaking", "true");
+    expect(avatar().style.getPropertyValue("--voice-level")).toBe("0.8");
+  });
+
   it("takes a breath or a fan for silence", () => {
     call();
     hear(0.01);
@@ -213,6 +233,94 @@ describe("who is speaking in a call", () => {
     rerender({ isMuted: true });
     expect(stopped).toHaveBeenCalledWith("own");
     expect(you).not.toHaveAttribute("data-speaking");
+  });
+
+  it("listens to neither side while the page is hidden (the app out of sight in a call), and again once it shows", () => {
+    // Every analyser the rings open, and how often they are read.
+    interface Analyser { getFloatTimeDomainData(samples: Float32Array): void }
+    const Base = globalThis.AudioContext as unknown as new () => { closed: boolean; createAnalyser(): Analyser };
+    const made: { closed: boolean }[] = [];
+    let reads = 0;
+    vi.stubGlobal("AudioContext", class extends Base {
+      constructor() {
+        super();
+        made.push(this);
+      }
+      createAnalyser(): Analyser {
+        const analyser = super.createAnalyser();
+        return { ...analyser, getFloatTimeDomainData: (samples) => { reads += 1; analyser.getFloatTimeDomainData(samples); } };
+      }
+    });
+    const hide = (hidden: boolean) => act(() => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (hidden ? "hidden" : "visible") });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    try {
+      call({ localStream: voice() });
+      const you = screen.getByTestId("call-self-avatar");
+      hear(0.1);
+      expect(avatar()).toHaveAttribute("data-speaking", "true");
+      expect(made.filter((context) => !context.closed)).toHaveLength(2);
+
+      hide(true);
+      expect(made.filter((context) => !context.closed)).toHaveLength(0);
+      const before = reads;
+      hear(0.1, 60_000);
+      expect(reads).toBe(before);
+      expect(avatar()).not.toHaveAttribute("data-speaking");
+      expect(you).not.toHaveAttribute("data-speaking");
+
+      hide(false);
+      hear(0.1);
+      expect(avatar()).toHaveAttribute("data-speaking", "true");
+      expect(you).toHaveAttribute("data-speaking", "true");
+      expect(made.filter((context) => !context.closed)).toHaveLength(2);
+    } finally {
+      Reflect.deleteProperty(document, "visibilityState");
+    }
+  });
+
+  it("listens to neither side while the app is locked over the call, and again once it is unlocked", () => {
+    // The lock screen covers the call window: its rings were read 12 times a second and redrawn for nobody.
+    interface Analyser { getFloatTimeDomainData(samples: Float32Array): void }
+    const Base = globalThis.AudioContext as unknown as new () => { closed: boolean; createAnalyser(): Analyser };
+    const made: { closed: boolean }[] = [];
+    let reads = 0;
+    vi.stubGlobal("AudioContext", class extends Base {
+      constructor() {
+        super();
+        made.push(this);
+      }
+      createAnalyser(): Analyser {
+        const analyser = super.createAnalyser();
+        return { ...analyser, getFloatTimeDomainData: (samples) => { reads += 1; analyser.getFloatTimeDomainData(samples); } };
+      }
+    });
+    try {
+      const { rerender } = call({ localStream: voice() });
+      const you = screen.getByTestId("call-self-avatar");
+      hear(0.1);
+      expect(avatar()).toHaveAttribute("data-speaking", "true");
+      expect(made.filter((context) => !context.closed)).toHaveLength(2);
+
+      lock.on = true;
+      rerender({});
+      expect(made.filter((context) => !context.closed)).toHaveLength(0);
+      const before = reads;
+      hear(0.1, 60_000);
+      expect(reads).toBe(before);
+      expect(avatar()).not.toHaveAttribute("data-speaking");
+      expect(you).not.toHaveAttribute("data-speaking");
+
+      lock.on = false;
+      rerender({});
+      hear(0.1);
+      expect(avatar()).toHaveAttribute("data-speaking", "true");
+      expect(you).toHaveAttribute("data-speaking", "true");
+      expect(made.filter((context) => !context.closed)).toHaveLength(2);
+    } finally {
+      lock.on = false;
+    }
   });
 
   it("leaves your avatar out where your picture shows, and before the call connects", () => {

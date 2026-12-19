@@ -257,15 +257,62 @@ describe("reading and forgetting", () => {
 });
 
 describe("the sheet's words", () => {
+  /** The app's or the folder's own words, isolated in the sentence. */
+  const own = (text: string) => `\u2068${text}\u2069`;
   it("are the person's language", () => {
     const pt = pickSheetText(translatorFor("pt"));
-    expect(pt.ask("Cinema", true)).toBe("Cinema pede para ler uma pasta");
+    expect(pt.ask("Cinema", true)).toBe(`${own("Cinema")} pede para ler uma pasta`);
     expect(pt.choose(false)).toBe("Escolher arquivos");
     expect(pt.cancel).toBe("Cancelar");
-    expect(pickSheetText(translatorFor("en")).note("Cinema")).toBe("Nothing is copied: Cinema reads what you pick, on this device.");
-    expect(pt.askAgain("Cinema", "Filmes", 0)).toBe("Cinema pede para ler “Filmes” de novo");
-    expect(pt.askAgain("Cinema", "Filmes", 23)).toBe("Cinema pede para ler “Filmes” e mais 23 de novo");
-    expect(pickSheetText(translatorFor("en")).askAgain("Cinema", "Films", 1)).toBe("Cinema asks to read “Films” and 1 more again");
+    expect(pickSheetText(translatorFor("en")).note("Cinema")).toBe(`Nothing is copied: ${own("Cinema")} reads what you pick, on this device.`);
+    expect(pt.askAgain("Cinema", "Filmes", 0)).toBe(`${own("Cinema")} pede para ler “${own("Filmes")}” de novo`);
+    expect(pt.askAgain("Cinema", "Filmes", 23)).toBe(`${own("Cinema")} pede para ler “${own("Filmes")}” e mais 23 de novo`);
+    expect(pickSheetText(translatorFor("en")).askAgain("Cinema", "Films", 1)).toBe(`${own("Cinema")} asks to read “${own("Films")}” and 1 more again`);
+  });
+
+  it("keep the page's direction whatever the app is called: a Hebrew title starts an English sheet, an English one an Arabic sheet", async () => {
+    for (const [language, app, folder] of [["en", "שחמט", "סרטים"], ["ar", "Cinema", "Films"]] as const) {
+      document.documentElement.dir = language === "ar" ? "rtl" : "ltr";
+      const words = pickSheetText(translatorFor(language));
+      const host = webLinkedFiles({ text: () => words, picker: async () => null });
+      const pick = host.pick(REF, app, { folder: true, accept: [] });
+      const sheet = await shown("[data-testid=app-files-sheet]");
+      const [title, note] = [sheet.querySelector("h2")!, sheet.querySelector("p")!];
+      // Laid out by the page (its `dir`), never by the first letters, the app's: `dir="auto"` drew "asks to read a
+      // folder" right to left after a Hebrew title.
+      for (const line of [title, note]) expect(line.closest("[dir]")).toBe(document.documentElement);
+      expect(title.textContent).toBe(words.ask(app, true));
+      expect(title.textContent).toContain(own(app));
+      expect(note.textContent).toContain(own(app));
+      expect(words.askAgain(app, folder, 0)).toContain(own(folder));
+      (document.querySelector("[data-testid=app-files-cancel]") as HTMLButtonElement).click();
+      await expect(pick).rejects.toThrow(/^cancelled: /);
+    }
+    document.documentElement.removeAttribute("dir");
+  });
+
+  it("describe the sheet with its note, read as it takes the focus: the pick's sheet and the read-again one, in each language", async () => {
+    /** The text a screen reader reads as the sheet's description: the elements its aria-describedby names. */
+    const description = (box: HTMLElement) => (box.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean).map((id) => document.getElementById(id)?.textContent ?? "").join(" ");
+    for (const language of ["en", "pt"] as const) {
+      const words = pickSheetText(translatorFor(language));
+      const host = webLinkedFiles({ text: () => words, picker: async () => null });
+      const pick = host.pick(REF, "Cinema", { folder: true, accept: [] });
+      const box = (await shown("[data-testid=app-files-sheet] [role=dialog]"));
+      expect(document.activeElement).toBe(box);
+      expect(description(box)).toBe(words.note("Cinema"));
+      (box.querySelector("[data-testid=app-files-cancel]") as HTMLButtonElement).click();
+      await expect(pick).rejects.toThrow(/^cancelled: /);
+
+      const state = { permission: "prompt" as PermissionState, asked: 0 };
+      const store = memoryStore();
+      await store.put({ ref: REF, id: "folder", keep: { dir: fakeDir("Films", {}, state) }, entries: [{ id: "e", path: "Films/a.mp4", size: 1, modified: 9 }] });
+      const listed = webLinkedFiles({ text: () => words, store }).list(REF, "Cinema");
+      const again = await shown("[data-testid=app-files-again] [role=dialog]");
+      expect(description(again)).toBe(words.note("Cinema"));
+      (again.querySelector("[data-testid=app-files-cancel]") as HTMLButtonElement).click();
+      await listed;
+    }
   });
 });
 
@@ -363,7 +410,8 @@ describe("a folder kept past the page (File System Access)", () => {
     const listed = webLinkedFiles({ text: () => text, store }).list(REF, "Reader");
     const sheet = await shown("[data-testid=app-files-again]");
     const box = sheet.querySelector<HTMLElement>("[role=dialog]")!;
-    expect(box.className).toMatch(/(^| )max-h-\[\d+dvh\]( |$)/);
+    // No taller than the window, nor than its layer leaves past a phone's notch and home bar.
+    expect(box.className).toMatch(/(^| )max-h-\[min\(\d+dvh,100%\)\]( |$)/);
     expect(box.className).toMatch(/(^| )overflow-y-auto( |$)/);
     // A name with no space breaks anywhere rather than running past the box.
     expect(box.querySelector("h2")!.className).toContain("[overflow-wrap:anywhere]");
@@ -383,6 +431,35 @@ describe("a folder kept past the page (File System Access)", () => {
     expect((await listed).every((e) => !e.available)).toBe(true);
     void next.list(REF, "Cinema", new AbortController().signal);
     await vi.waitFor(() => expect(asked).toBe(2));
+  });
+
+  it("one sheet at a time per app with the read-again one too: a pick while it is up is too-fast, and a list while a pick's is up asks on a later list", async () => {
+    const { state, store } = await pickedOnce();
+    state.permission = "prompt";
+    const dialogs = () => document.querySelectorAll("[role=dialog]").length;
+    const next = webLinkedFiles({ text: () => text, store, picker: async () => null });
+    const listed = next.list(REF, "Cinema");
+    await shown("[data-testid=app-files-again]");
+    // Its Allow under the pick's Cancel would take the second click of a double click.
+    const second = next.pick(REF, "Cinema", { folder: true, accept: [] }).then(() => "picked", (error: Error) => error.message);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(dialogs()).toBe(1);
+    expect(await second).toMatch(/^too-fast: /);
+    (document.querySelector("[data-testid=app-files-cancel]") as HTMLButtonElement).click();
+    await listed;
+
+    // The other order: a pick's sheet up, then the app's first list.
+    const later = webLinkedFiles({ text: () => text, store, picker: async () => null });
+    const pick = later.pick(REF, "Cinema", { folder: true, accept: [] });
+    await shown("[data-testid=app-files-sheet]");
+    expect((await later.list(REF, "Cinema")).every((e) => !e.available)).toBe(true);
+    expect(dialogs()).toBe(1);
+    (document.querySelector("[data-testid=app-files-cancel]") as HTMLButtonElement).click();
+    await expect(pick).rejects.toThrow(/^cancelled: /);
+    // Not asked yet on this page: the next list asks.
+    void later.list(REF, "Cinema");
+    await shown("[data-testid=app-files-again]");
+    expect(dialogs()).toBe(1);
   });
 
   it("a file that changed since it was picked reads as changed, one that went as gone", async () => {

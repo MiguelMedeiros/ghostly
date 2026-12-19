@@ -59,10 +59,11 @@ const ark = vi.hoisted(() => {
     /** This wallet's coins as `getVtxos({ withRecoverable: true })` lists them, and the recoveries asked for. */
     coins: [] as Array<{ txid: string; vout: number; value: number; isSwept: boolean; expiresAt?: Date }>,
     recoveries: 0,
+    coinReads: 0,
     created: [] as Array<Record<string, unknown>>,
     identities: [] as Array<{ isMainnet: boolean }>,
     reset() {
-      Object.assign(server, { info: { network: "signet", signerPubkey: "02" + "a".repeat(64) }, balance: 100_000, fee: 3, submits: [], finalizes: [], vtxos: [], tamper: undefined, sendError: undefined, submitFails: false, finalizeFails: 0, recoveryTxid: undefined, coins: [], recoveries: 0, respond: server.defaultRespond, created: [], identities: [], walletState: { settings: { hasPendingTx: false } } });
+      Object.assign(server, { info: { network: "signet", signerPubkey: "02" + "a".repeat(64) }, balance: 100_000, fee: 3, submits: [], finalizes: [], vtxos: [], tamper: undefined, sendError: undefined, submitFails: false, finalizeFails: 0, recoveryTxid: undefined, coins: [], recoveries: 0, coinReads: 0, respond: server.defaultRespond, created: [], identities: [], walletState: { settings: { hasPendingTx: false } } });
       server.pending.clear();
       server.contracts = [{ script: server.own, type: "default", params: { pubKey: "11".repeat(32) } }];
     },
@@ -91,7 +92,7 @@ const ark = vi.hoisted(() => {
   }
   class RestIndexerProvider { constructor(readonly url: string) {} async getVtxos() { return { vtxos: server.vtxos.map((v) => ({ ...v })) }; } }
   class Wallet {
-    constructor(readonly options: { arkProvider: RestArkProvider; settlementConfig: unknown; storage: Record<string, unknown> }) {}
+    constructor(readonly options: { operatorProvider: RestArkProvider; settlementConfig: unknown; storage: Record<string, unknown> }) {}
     static async create(options: Wallet["options"]) { server.created.push(options as unknown as Record<string, unknown>); return new Wallet(options); }
     async getBalance() { return { available: server.balance, recoverable: undefined, boarding: { total: 7 } }; }
     async getAddress() { return `tark1${server.key}${server.own}`; }
@@ -104,14 +105,18 @@ const ark = vi.hoisted(() => {
       server.tamper?.(tx);
       const checkpoint: TxData = { id: "cp" + id.slice(2), inputs: [{ amount: String(input), script: server.own, leaf: "beef" + "c0" }], outputs: [] };
       await new Promise((resolve) => setTimeout(resolve, 0)); // lets a concurrent operation run if nothing serializes them
-      await this.options.arkProvider.submitTx(enc(tx), [enc(checkpoint)]);
+      await this.options.operatorProvider.submitTx(enc(tx), [enc(checkpoint)]);
     }
     async finalizePendingTxs() {
-      for (const [txid, pending] of server.pending) if (!server.recoveryTxid || server.recoveryTxid === txid) await this.options.arkProvider.finalizeTx(txid, pending.checkpoints);
+      for (const [txid, pending] of server.pending) if (!server.recoveryTxid || server.recoveryTxid === txid) await this.options.operatorProvider.finalizeTx(txid, pending.checkpoints);
     }
     async getContractManager() { return { getContracts: async () => server.contracts }; }
     readonly dustAmount = 330n;
-    async getVtxos() { return server.coins.map((c) => ({ ...c })); }
+    // Each call is one read of the indexer; `withRecoverable: false` leaves out what the SDK counts as recoverable.
+    async getVtxos(filter?: { withRecoverable?: boolean }) {
+      server.coinReads++;
+      return server.coins.filter((c) => filter?.withRecoverable !== false || !sdk.canRecoverOnchain(c, { timestamp: new Date() })).map((c) => ({ ...c }));
+    }
     async getVtxoManager() {
       // As the SDK's: swept coins (and past-expiry ones: it cannot tell) together under the dust limit make no batch.
       const taken = () => server.coins.filter((c) => c.isSwept || (!!c.expiresAt && c.expiresAt <= new Date())).reduce((sum, c) => sum + c.value, 0);
@@ -155,8 +160,8 @@ const ark = vi.hoisted(() => {
       });
     },
     assertAllowedSighashTypes: () => {},
-    // As the SDK has them: swept is recoverable; past its expiry (by the clock) counts too, swept or not.
-    isRecoverable: (v: { isSwept: boolean }) => v.isSwept,
+    // As the SDK has them: these coins are never spent; past its expiry (by the clock) counts too, swept or not.
+    isVtxoSpent: () => false,
     canRecoverOnchain: (v: { isSwept: boolean; expiresAt?: Date }, now: { timestamp: Date }) => v.isSwept || (!!v.expiresAt && v.expiresAt <= now.timestamp),
     verifyTapscriptSignatures: (tx: Transaction, _index: number, keys: string[]) => { if (tx.data.cosigned !== keys[0]) throw new Error("not signed by the pinned server key"); },
   };
@@ -240,6 +245,27 @@ describe("expired coins", () => {
     server.coins.push({ txid: "d".repeat(64), vout: 0, value: 400, isSwept: true, expiresAt: past });
     expect(await adapter.expired()).toEqual({ recoverable: 731, sweeping: 0, small: 0 });
     await expect(adapter.recover()).resolves.toBe("c".repeat(64));
+  });
+  it("a refresh's expired coins and first expiry come from one read of the coins, a later expiry reads them again", async () => {
+    const adapter = await connect();
+    const past = new Date(Date.now() - 60_000), later = new Date(Date.now() + 60_000), latest = new Date(Date.now() + 120_000);
+    server.coins = [
+      { txid: "a".repeat(64), vout: 0, value: 700, isSwept: false, expiresAt: latest },
+      { txid: "b".repeat(64), vout: 0, value: 300, isSwept: false, expiresAt: past },
+      { txid: "c".repeat(64), vout: 0, value: 50, isSwept: true, expiresAt: past },
+    ];
+    // The wallet's 10 s refresh asks both, one after the other.
+    expect(await adapter.expired()).toEqual({ recoverable: 0, sweeping: 350, small: 0 });
+    expect(await adapter.expiresAt(), "a coin past its expiry or swept is no longer the next to expire").toBe(latest.getTime());
+    expect(server.coinReads, "one indexer read for the two").toBe(1);
+    server.coins.push({ txid: "d".repeat(64), vout: 0, value: 400, isSwept: false, expiresAt: later });
+    expect(await adapter.expiresAt(), "asked alone, it reads the coins now").toBe(later.getTime());
+    expect(server.coinReads).toBe(2);
+    // A recovery's check leaves nothing behind for a later expiry to take.
+    await expect(adapter.recover()).rejects.toThrow("once the Ark server has swept");
+    server.coins = [server.coins[0]];
+    expect(await adapter.expiresAt()).toBe(latest.getTime());
+    expect(server.coinReads).toBe(4);
   });
 });
 
@@ -451,6 +477,7 @@ describe("the coordinator with the Ark adapter", () => {
     const records = new Map<string, SavedIntent>();
     const repo: IntentRepository = {
       get: async (id) => structuredClone(records.get(id)), list: async () => structuredClone([...records.values()]),
+      reviews: async () => structuredClone([...records.values()].map((v) => v.review)),
       put: async (v) => { records.set(v.review.id, structuredClone(v)); },
       cancel: async (id) => { const v = records.get(id)!; v.review.state = "cancelled"; return structuredClone(v); },
       claim: async (id) => { const v = records.get(id); if (!v || v.review.state !== "pending") throw new Error("already submitted"); v.review.state = "submitted"; return structuredClone(v); },

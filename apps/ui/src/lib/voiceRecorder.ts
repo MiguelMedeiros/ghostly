@@ -1,4 +1,5 @@
 import { VOICE_LIMITS, VOICE_METER, downsamplePeaks, recordingMime, voiceFileName, voiceLevel, type VoiceMeta } from "@ghostly/core";
+import { holdAudioFocus } from "./audioSession";
 import { preferredDevice } from "./mediaDevices";
 
 /**
@@ -28,7 +29,7 @@ export interface Recording {
 }
 
 /** Shorter than this is a slip of the finger, not a message. */
-export const MIN_RECORDING_MS = 400;
+export const MIN_RECORDING_MS = 500;
 
 function recorderType(): { recorder: string; file: string } | null {
   if (typeof MediaRecorder === "undefined") return null;
@@ -53,6 +54,8 @@ export class VoiceRecorder {
   onLimit?: () => void;
   /** The microphone went (unplugged, taken away) and the recorder stopped by itself: what was recorded is kept, to send or discard. */
   onEnded?: () => void;
+  /** Set by `stop` when it gave nothing back because the microphone heard nothing at all: every reading was silence. */
+  silent = false;
 
   private stream: MediaStream | null = null;
   private recorder: MediaRecorder | null = null;
@@ -61,6 +64,7 @@ export class VoiceRecorder {
   private chunks: Blob[] = [];
   private readonly levels: number[] = [];
   private type: { recorder: string; file: string } | null = null;
+  /** On the monotonic clock (`performance.now()`): the device's clock being set mid-recording changes nothing. */
   private startedAt = 0;
   private before = 0;
   private closed = false;
@@ -69,20 +73,31 @@ export class VoiceRecorder {
   /** Stop or cancel asked the recorder to stop: its `stop` is not the microphone going. */
   private stopping = false;
   private endedAlone = false;
+  /**
+   * Readings measured by a running analyser, and whether any of them heard a sound. A suspended AudioContext (one made
+   * outside a tap on iOS) reads silence whatever the microphone takes in: those readings tell nothing.
+   */
+  private measured = 0;
+  private heard = false;
+  /** The audio this recording holds, from the microphone's ask until it is let go of (lib/audioSession.ts). */
+  private focus: (() => void) | null = null;
 
   /** Asks for the microphone and starts recording. Rejects with a `MicrophoneError`. */
   async start(): Promise<void> {
     this.type = recorderType();
     if (!this.type || !navigator.mediaDevices?.getUserMedia) throw new MicrophoneError("unsupported", MICROPHONE_MESSAGES.unsupported);
+    this.focus ??= holdAudioFocus();
     let stream: MediaStream;
     try {
       // The microphone chosen in Settings → Audio & video, or the default when it is not connected.
       stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, deviceId: preferredDevice("audioinput") } });
     } catch (error) {
+      this.focus?.();
+      this.focus = null;
       throw micError(error);
     }
     // Cancelled while the permission prompt was up: give the microphone straight back.
-    if (this.closed) { for (const track of stream.getTracks()) track.stop(); return; }
+    if (this.closed) { for (const track of stream.getTracks()) track.stop(); this.focus?.(); this.focus = null; return; }
     this.stream = stream;
     try {
       const recorder = new MediaRecorder(stream, { mimeType: this.type.recorder, audioBitsPerSecond: VOICE_LIMITS.audioBitsPerSecond });
@@ -91,7 +106,7 @@ export class VoiceRecorder {
       // last data. The time recorded until then is kept, and the recording waits to be sent or discarded.
       recorder.addEventListener("stop", () => {
         if (this.stopping) return;
-        if (this.running) this.before += Date.now() - this.startedAt;
+        if (this.running) this.before += performance.now() - this.startedAt;
         this.running = false;
         this.endedAlone = true;
         this.release();
@@ -104,7 +119,7 @@ export class VoiceRecorder {
       this.release();
       throw new MicrophoneError("unsupported", error instanceof Error ? error.message : MICROPHONE_MESSAGES.unsupported);
     }
-    this.startedAt = Date.now();
+    this.startedAt = performance.now();
     this.running = true;
     this.startMeter(stream);
   }
@@ -124,7 +139,7 @@ export class VoiceRecorder {
 
   /** Milliseconds recorded, pauses left out. */
   elapsed(): number {
-    return this.before + (this.recording ? Date.now() - this.startedAt : 0);
+    return this.before + (this.recording ? performance.now() - this.startedAt : 0);
   }
 
   /** The waveform so far, for the preview of a paused recording. */
@@ -139,14 +154,14 @@ export class VoiceRecorder {
 
   pause(): void {
     if (!this.recording) return;
-    this.before += Date.now() - this.startedAt;
+    this.before += performance.now() - this.startedAt;
     this.running = false;
     this.recorder!.pause();
   }
 
   resume(): void {
     if (!this.paused || this.before >= VOICE_LIMITS.maxDurationMs) return;
-    this.startedAt = Date.now();
+    this.startedAt = performance.now();
     this.running = true;
     this.recorder!.resume();
   }
@@ -181,6 +196,8 @@ export class VoiceRecorder {
     this.release();
     const type = this.type?.file;
     if (!type || duration < MIN_RECORDING_MS || this.chunks.length === 0) return null;
+    // A microphone that handed over only silence (muted, or held by the system): nothing in it to listen to.
+    if (this.measured > 0 && this.measured === this.levels.length && !this.heard) { this.silent = true; return null; }
     const timestamp = Date.now();
     const file = new File(this.chunks, voiceFileName(type, timestamp), { type, lastModified: timestamp });
     this.chunks = [];
@@ -225,6 +242,10 @@ export class VoiceRecorder {
       if (analyser && samples) {
         analyser.getFloatTimeDomainData(samples);
         level = voiceLevel(samples);
+        if (this.context?.state === "running") {
+          this.measured += 1;
+          if (level > 0) this.heard = true;
+        }
       }
       this.levels.push(level);
       this.onLevel?.(level);
@@ -239,5 +260,7 @@ export class VoiceRecorder {
     this.stream = null;
     void this.context?.close().catch(() => {});
     this.context = null;
+    this.focus?.();
+    this.focus = null;
   }
 }

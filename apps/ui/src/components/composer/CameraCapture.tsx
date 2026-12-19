@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "../../contexts/I18nContext";
 import { useBackdropDismiss, useDialogFocus } from "../../hooks/useDismiss";
+import { useMediaRef } from "../../hooks/useMediaRef";
 import { cameraListed, captureCamera, preferredDevice } from "../../lib/mediaDevices";
 
 /**
@@ -24,12 +25,13 @@ export const cameraByFileInput = () => window.matchMedia("(pointer: coarse)").ma
 
 /**
  * A photo from the desktop's camera: the live picture, a shutter, then the photo with Retake and Send. The
- * camera stops as soon as the photo is taken or the dialog closes.
+ * camera stops as soon as the photo is taken or the dialog closes, and its <video> gives the stream back (`useMediaRef`).
  */
 export function CameraCapture({ onSend, onClose }: { onSend: (file: File) => void; onClose: () => void }) {
   const { t } = useI18n();
   const ref = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLVideoElement>(null);
+  const media = useMediaRef(video);
   const stream = useRef<MediaStream | null>(null);
   const [photo, setPhoto] = useState<{ blob: Blob; url: string } | null>(null);
   const [failed, setFailed] = useState(false);
@@ -72,7 +74,7 @@ export function CameraCapture({ onSend, onClose }: { onSend: (file: File) => voi
         <div className="relative aspect-video min-h-0 bg-black">
           {failed ? <p role="alert" className="absolute inset-0 flex items-center justify-center text-sm text-white/80 p-6 text-center">{t("composer.cameraFailed")}</p>
             : photo ? <img src={photo.url} alt="" className="w-full h-full object-contain" data-testid="camera-photo" />
-            : <video ref={video} muted playsInline className="w-full h-full object-contain -scale-x-100" data-testid="camera-video" />}
+            : <video ref={media} muted playsInline className="w-full h-full object-contain -scale-x-100" data-testid="camera-video" />}
           <button type="button" onClick={onClose} aria-label={t("composer.closeCamera")} title={t("composer.closeCamera")}
             className="absolute top-2 end-2 w-9 h-9 rounded-full bg-black/50 text-white flex items-center justify-center cursor-pointer">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
@@ -81,7 +83,7 @@ export function CameraCapture({ onSend, onClose }: { onSend: (file: File) => voi
         <div className="shrink-0 flex items-center justify-center gap-3 p-3">
           {photo ? <>
             <button type="button" data-testid="camera-retake" onClick={() => setPhoto(null)} className={`${button} bg-surface-alt text-text-primary border border-border`}>{t("composer.retake")}</button>
-            <button type="button" data-testid="camera-send" onClick={send} className={`${button} bg-accent text-on-accent hover:bg-accent-hover`}>{t("composer.sendPhoto")}</button>
+            <button type="button" data-testid="camera-send" onClick={send} className={`${button} bg-accent forced-colors:border forced-colors:border-[color:ButtonText] text-on-accent hover:bg-accent-hover`}>{t("composer.sendPhoto")}</button>
           </> : (
             <button type="button" data-testid="camera-shutter" onClick={shoot} disabled={failed} aria-label={t("composer.takePhoto")} title={t("composer.takePhoto")}
               className="w-14 h-14 rounded-full border-4 border-text-primary/80 bg-transparent cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed flex items-center justify-center">

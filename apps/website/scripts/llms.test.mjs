@@ -4,6 +4,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AGENTS_INTRO, KEY_DOCS, SITE, llmsFull, llmsIndex, wispsOf } from "./llms.mjs";
+import { publishedFiles, publishedLinks } from "./doc-links.mjs";
 
 // The reference index and the published copies come from `npm run sync:references` (CI runs it before `npm test`).
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -15,6 +16,17 @@ test("the sync writes llms.txt and llms-full.txt, as the generator makes them", 
   for (const name of ["llms.txt", "llms-full.txt"]) assert.ok(existsSync(resolve(root, "apps/website/public", name)), `apps/website/public/${name}: run npm run sync:references`);
   assert.equal(read("apps/website/public/llms.txt"), llmsIndex(entries, numbering));
   assert.equal(read("apps/website/public/llms-full.txt"), llmsFull(entries, numbering, read));
+});
+
+test("no published document or llms-full.txt keeps a relative link, which would open from /reference/ or the site's root", () => {
+  // Read from where it is served, `../../packages/core/src/frames.ts` or `wisps/400-chat.md` was a 404.
+  const relativeLinks = (text) => [...text.replace(/^```[\s\S]*?^```/gm, "").replace(/`[^`\n]*`/g, "").matchAll(/\]\(([^)\s]+)/g)]
+    .map((m) => m[1])
+    .filter((url) => !/^(?:[a-z][a-z\d+.-]*:|\/|#)/i.test(url));
+  const dir = resolve(root, "apps/website/public/reference");
+  const found = [...readdirSync(dir).filter((name) => name.endsWith(".md")), "../llms-full.txt"]
+    .flatMap((name) => relativeLinks(read(relative(root, join(dir, name)))).map((url) => `${name}: ${url}`));
+  assert.deepEqual(found, []);
 });
 
 test("llms.txt follows the convention: an H1, a summary, then sections of links", () => {
@@ -40,7 +52,8 @@ test("every WISP is in llms.txt with its title, page and line, and in llms-full.
     assert.ok(index.includes(`- [${wisp.title}](${SITE}/wisps/${wisp.slug}): ${wisp.benefit}`), `${wisp.file} in llms.txt`);
     assert.ok(full.includes(`<!-- Source: ${SITE}/reference/${wisp.file} -->\n\n# ${wisp.title}\n`), `${wisp.file} in llms-full.txt`);
   }
-  for (const path of KEY_DOCS) assert.ok(full.includes(read(path).trim()), `${path} in llms-full.txt`);
+  const published = publishedFiles(entries.map((e) => e.sourcePath), numbering);
+  for (const path of KEY_DOCS) assert.ok(full.includes(publishedLinks(read(path), path, published).trim()), `${path} in llms-full.txt`);
 });
 
 test("llms-full.txt is llms.txt, then the agent guides and the CLI reference before the WISPs", () => {
@@ -76,6 +89,25 @@ test("every ghostly command the agents' text names is a command of the CLI, with
   }
   assert.ok(AGENTS_INTRO.includes("npm install -g @ghostlytools/cli"));
   assert.equal(JSON.parse(read("packages/cli/package.json")).name, "@ghostlytools/cli");
+});
+
+test("every event the security model names is one `listen --turns` emits, with the fields its turn carries", () => {
+  const listen = read("packages/cli/src/listen.ts");
+  const types = new Set([...listen.slice(listen.indexOf("export const EVENT_TYPES"), listen.indexOf("];", listen.indexOf("export const EVENT_TYPES"))).matchAll(/"([a-z.]+)"/g)].map((m) => m[1]));
+  assert.ok(types.has("agent.turn") && types.has("button.pressed"), "EVENT_TYPES was read from listen.ts");
+  const model = AGENTS_INTRO.slice(AGENTS_INTRO.indexOf("**Security model.**"), AGENTS_INTRO.indexOf("**Quickstart**"));
+  assert.ok(model.includes("ghostly listen --turns"), "the security model's listener is --turns");
+  // With --turns only agent.turn reaches the agent: a rule that waits for any other event waits for good.
+  const named = [...model.matchAll(/`([a-z]+(?:\.[a-z]+)+)`/g)].map((m) => m[1]).filter((name) => types.has(name));
+  assert.ok(named.includes("agent.turn"));
+  for (const name of named) assert.equal(name, "agent.turn", `the security model names ${name}, which listen --turns never emits`);
+  // A press on the turn: the fields it quotes are AgentTurn's `press`.
+  const press = listen.match(/^\s*press\?: \{ ([^}]+) \};/m);
+  assert.ok(press, "AgentTurn's press in listen.ts");
+  const fields = new Set([...press[1].matchAll(/(\w+)\??:/g)].map((m) => m[1]));
+  const quoted = model.match(/`press` \(`\{([^}]+)\}`\)/);
+  assert.ok(quoted, "the security model says what a press carries");
+  for (const field of quoted[1].split(", ")) assert.ok(fields.has(field), `press.${field} is a field of AgentTurn's press`);
 });
 
 // Pages that llms.txt links before they are on dev, each written in its own pull request (none now).
@@ -119,7 +151,7 @@ test("every link of llms.txt to the site lands on a page, a file or a WISP, and 
     });
     assert.ok(found, `${url}: no page of apps/website/app serves it`);
   }
-  const repo = /^https:\/\/(?:github\.com\/MiguelMedeiros\/ghostly\/blob\/(?:dev|main)|raw\.githubusercontent\.com\/MiguelMedeiros\/ghostly\/dev)\/(.+)$/;
+  const repo = /^https:\/\/(?:github\.com\/MiguelMedeiros\/ghostly\/blob\/main|raw\.githubusercontent\.com\/MiguelMedeiros\/ghostly\/main)\/(.+)$/;
   const files = links.map((url) => url.match(repo)).filter(Boolean);
   assert.ok(files.length >= 8);
   for (const [url, path] of files) assert.ok(existsSync(resolve(root, path)), `${url}: no file ${path} in the repository`);

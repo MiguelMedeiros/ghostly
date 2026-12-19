@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Amount, type Proof } from "@cashu/cashu-ts";
+import { Amount, HttpResponseError, NetworkError, type Proof } from "@cashu/cashu-ts";
 import { CashuWallet } from "../src/engine/wallet";
 import { TEST_MINT } from "../src/shared/mints";
 import { faucetError } from "../src/engine/paymentAdapters/testCoins";
@@ -85,7 +85,11 @@ describe("Receive on a test mint", () => {
   });
 
   it("an expired held quote goes away, never minted", async () => {
-    seed("quotes", [{ quote: "old", mint: TEST_MINT, amount: 100, invoice: "lnbcold", createdAt: 0, expiresAt: Date.now() - 120_000, held: true } satisfies StoredQuote]);
+    // Its life is counted from when it was made here, not from its mint's expiry read on this device's clock (which may
+    // run ahead of the mint's). Made in an earlier run, its ten minutes ended two days ago by this clock: past the day a
+    // quote from an earlier run is given again for a step forward taken while the app was closed, so it goes now.
+    const createdAt = Date.now() - 48 * 3_600_000;
+    seed("quotes", [{ quote: "old", mint: TEST_MINT, amount: 100, invoice: "lnbcold", createdAt, expiresAt: createdAt + 600_000, held: true } satisfies StoredQuote]);
     const { wallet } = setup([TEST_MINT]);
     await wallet.checkQuotes();
     expect(rows("quotes")).toEqual([]);
@@ -137,6 +141,19 @@ describe("Get test coins", () => {
     mint.createMintQuoteBolt11.mockRejectedValue(Object.assign(new Error("Too Many Requests"), { status: 429 }));
     const { wallet } = setup([TEST_MINT]);
     await expect(wallet.testCoins(10_000, "testnet")).rejects.toThrow("Too Many Requests");
+  });
+
+  it("a test mint that fails (a 500, a closed socket) is named, with the next step; its own words kept last", async () => {
+    const socket = "fetch failed (other side closed, UND_ERR_SOCKET) at https://testnut.cashu.space";
+    for (const [failure, said] of [[new HttpResponseError("internal error", 500), "internal error"], [new NetworkError(socket), socket]] as const) {
+      mint.createMintQuoteBolt11.mockRejectedValueOnce(failure);
+      const { wallet } = setup([TEST_MINT]);
+      const failed = await wallet.testCoins(10_000, "testnet").then(() => null, (error: unknown) => error);
+      const message = `testnut.cashu.space could not give test coins right now: try again later. The mint said: ${said}`;
+      expect(failed).toMatchObject({ engineCode: "mintFailedFaucet", message });
+      // As the faucet's failure, the same words: not "The faucet did not pay: internal error".
+      expect(faucetError(failed).message).toBe(message);
+    }
   });
 });
 

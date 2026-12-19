@@ -1,4 +1,4 @@
-import { activeProfileId, lastRouteOf, namespaceOf, registryKey } from "../../ui/src/lib/profiles";
+import { activeProfileId, announceSwitch, lastRouteOf, namespaceOf, registryKey, switchUnderWay } from "../../ui/src/lib/profiles";
 
 /**
  * Local profiles in the extension (WISP 04). Every extension page and the offscreen document share one
@@ -20,6 +20,11 @@ export function openPageProfile(): string {
   pageProfile = activeNamespace();
   return pageProfile;
 }
+/**
+ * The profile this page runs as. After another tab switched, a page that finishes a restore or a clear first still
+ * runs as its own: what it reads or writes for its profile (its local addresses) is not the other profile's.
+ */
+export const pageNamespace = (): string => pageProfile ?? activeNamespace();
 /** False once another page switched: this one must not reach the peer, which runs the other profile now. */
 export const pageProfileIsCurrent = (): boolean => pageProfile === null || pageProfile === activeNamespace();
 
@@ -36,11 +41,13 @@ export function markEngineRestart(): void {
 
 /**
  * Calls `onRestart` when another page started the peer again. This page held what the old peer told it (a cleared
- * chat open, a device that is on standby now) and would go on showing it over the new one.
+ * chat open, a device that is on standby now) and would go on showing it over the new one. Once what it has to finish
+ * is over (`finishBeforeSwitching`), as for a switch: a restore cut by that reload was gone with nothing said. Not when
+ * the page starts again by itself by then (the restore opened its copy).
  */
 export function followEngineRestart(onRestart: () => void): () => void {
   const restarted = (event: StorageEvent) => {
-    if (event.key === ENGINE_RESTART_KEY && event.newValue !== null) onRestart();
+    if (event.key === ENGINE_RESTART_KEY && event.newValue !== null) afterUnfinished(() => { if (!switchUnderWay()) onRestart(); });
   };
   addEventListener("storage", restarted);
   return () => removeEventListener("storage", restarted);
@@ -48,26 +55,37 @@ export function followEngineRestart(onRestart: () => void): () => void {
 
 let unfinished: () => Promise<unknown> | null = () => null;
 /**
- * What this page finishes before it starts again for a switch (ui/main.tsx: a "Clear all data" in progress). Cut short,
- * most of the profile's data would stay after the page said it was cleared.
+ * What this page finishes before it starts again for a switch (ui/main.tsx: a "Clear all data" or a restore in progress).
+ * Cut short, most of the profile's data would stay after the page said it was cleared, and a restore would be gone.
  */
 export function finishBeforeSwitching(work: () => Promise<unknown> | null): void {
   unfinished = work;
+}
+
+/** Runs `then` once what this page has to finish is over: a task later, so what the page does once the work is over has run by then. */
+function afterUnfinished(then: () => void): void {
+  const work = unfinished();
+  if (!work) return then();
+  void work.catch(() => {}).then(() => setTimeout(() => afterUnfinished(then)));
 }
 
 /**
  * Starts this page again as the profile in use, on the page that profile was left on, as the tab that switched does
  * (`switchProfile`). The address this page showed belongs to the profile before the switch: a chat or group of its
  * own reads as gone from this device in the other one. Once what it has to finish is over.
+ * Under the profile's overlay, as on the tab that switched: until the reload lands, this page re-reads the registry and
+ * showed the old profile's page under the new one's name and picture.
+ * A restore that ends here opens its copy (`switchProfile`), which the other tabs then follow: this page goes with it.
  */
 export function startAsProfileInUse(): void {
-  const work = unfinished();
-  if (work) {
-    void work.catch(() => {}).then(startAsProfileInUse);
-    return;
-  }
-  history.replaceState(null, "", `#${lastRouteOf(activeProfileId())}`);
-  location.reload();
+  // After the work, a restore's switch to its copy has run.
+  afterUnfinished(() => {
+    if (switchUnderWay()) return;
+    // Made in another tab: the overlay says so, or the person here sees their profile change for no reason they know.
+    announceSwitch(activeProfileId(), { elsewhere: true });
+    history.replaceState(null, "", `#${lastRouteOf(activeProfileId())}`);
+    location.reload();
+  });
 }
 
 /**

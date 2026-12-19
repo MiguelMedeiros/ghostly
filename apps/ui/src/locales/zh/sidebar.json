@@ -41,6 +41,7 @@
   },
   "join": "加入",
   "joinChat": "加入聊天",
+  "loadingChats": "正在加载你的聊天…",
   "new": "新建",
   "newChat": "新建聊天",
   "newChatShort": "新建",
@@ -53,9 +54,7 @@
     "groupHint": "任何人都能打开的链接",
     "label": "创建群组或聊天"
   },
-  "noChats": "暂无聊天",
   "noResults": "没有找到结果",
-  "pinned": "已置顶",
   "quiet": "这里很安静...",
   "quietHint": "该去吓唬谁了！👻",
   "rail": {
@@ -83,6 +82,5 @@
   "settings": "设置",
   "sharedIdentity": "分享了一个身份",
   "skipToContent": "跳到内容",
-  "startChat": "新建聊天",
-  "unread": "未读消息"
+  "startChat": "新建聊天"
 }

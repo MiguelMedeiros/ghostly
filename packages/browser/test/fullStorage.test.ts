@@ -18,6 +18,7 @@ const fake = vi.hoisted(() => ({
     messageListeners: [] as ((linkId: string, messages: StoredMessage[]) => void)[],
     connect: async () => {},
     start() {},
+    keepMarks() {},
     subscribe(listener: () => void) { fake.engine.stateListeners.push(listener); return () => {}; },
     onMessages(listener: (linkId: string, messages: StoredMessage[]) => void) { fake.engine.messageListeners.push(listener); return () => {}; },
     // No change tick here: every list comes whole.
@@ -127,12 +128,13 @@ describe("the page's storage full", () => {
     expect(listed().messages.find((m) => m.id === "me_r1")?.delivery).toBe("delivered");
   });
 
-  it("writes the session again once there is room, and the page reads that", async () => {
+  it("never mirrors message arrays into localStorage even after room is freed, and reloads whole from the engine", async () => {
     comes([joined, text(1)]);
     space.quota = Infinity;
     comes([joined, text(1), text(2)]);
-    expect((JSON.parse(space.getItem(KEY)!) as ChatSession).messages.map((m) => m.id)).toEqual(["peer_join", "peer_t1", "peer_t2"]);
+    expect((JSON.parse(space.getItem(KEY)!) as ChatSession).messages).toEqual([]);
     await page();
+    await engineSpeaks();
     expect(shown()).toEqual(["peer_join", "peer_t1", "peer_t2"]);
   });
 });

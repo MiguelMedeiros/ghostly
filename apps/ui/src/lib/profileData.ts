@@ -1,4 +1,4 @@
-import { identityFromSeedB64 } from "@ghostly/core";
+import { WALLET_NETWORKS, identityFromSeedB64, messageHasReaders, type WalletNetwork } from "@ghostly/core";
 import { databaseExists } from "@ghostly/browser/backup/database";
 import { forgetServicesOf, releaseUnusedLocalAccessOf } from "@ghostly/browser/host";
 import { runsEngine } from "@ghostly/browser/devices/state";
@@ -6,18 +6,37 @@ import { deviceStateOf, forgetDevice, readDeviceRecord } from "@ghostly/browser/
 import { handoffProfileHost } from "@ghostly/browser/devices/handoffHost";
 import { dropFileSpace } from "@ghostly/browser/shared/fileBytes";
 import { dropBreezDatabasesOf } from "@ghostly/browser/engine/paymentAdapters/providers/breezDatabases";
-import { activeProfileId, chosenProfileId, listProfiles, namespaceOf, prefixOf, registryKey, settingsKeyFor, unregisterProfile } from "./profiles";
-import { retryUnsaved, unreadUnder } from "./storage";
+import { satsInOpenOnchainSwaps, swapRange } from "@ghostly/browser/engine/cashuOnchainRows";
+import { ESCROW_MASTER_SEED_KEY, GROUP_LIGHT_RANGE, GROUP_LIVE_RANGE, groupLightKey, groupLiveKey, isSpendableEscrowRecord } from "@ghostly/browser/shared/idb";
+import { isSealedField } from "@ghostly/browser/shared/profileKey";
+import type { GroupLight, GroupLive, StoredGroup, StoredLink } from "@ghostly/browser/shared/types";
+import { GroupRows } from "@ghostly/browser/engine/groupRows";
+import { activeProfileId, chosenProfileId, forgetProfileHere, homeDatabaseOf, listProfiles, namespaceOf, prefixOf, registryKey, settingsKeyFor, unregisterProfile } from "./profiles";
+import { LEGACY_JOIN_PREFIX, getStorageProfile, originalKeyOwner, retryUnsaved, unreadUnder } from "./storage";
 import { clearPeek, peekFresh, storeKey as peekStoreKey } from "./profilePeek";
 import { lockRetryAt, tryLockPassword, waitMessage } from "./lockAttempts";
 import { pushPlatform } from "./wakePush";
-import { linkedFilesDatabase } from "./apps/webFiles";
+import { linkedFilesDatabase } from "./apps/linkedFilesDb";
+import { resetIncomingShare } from "./incomingShare";
+import { forgetGifSearchesOf } from "./gifSearch";
+import { forgetStoredMinimizedEscrowBars } from "./minimizedEscrowBars";
 
 /**
  * What deleting a profile would take away, read from its own storage without starting it. `wallets`: the kinds of
  * wallet it keeps (Cashu aside, counted in sats), each named once however many networks it has one on.
  */
-export interface ProfileSummary { chats: number; cashuSats: number; wallets: WalletName[]; services: number }
+export interface ProfileSummary {
+  chats: number; cashuSats: number; wallets: WalletName[]; services: number;
+  /** Sats in Cashu -> Bitcoin Layer 1 withdrawals not yet claimed, refunded or failed (not in `cashuSats`). */
+  withdrawalSats: number;
+  /** Escrows that may still hold coins only this profile's escrow keys spend. */
+  escrows: number;
+  /**
+   * My messages deleted for everyone whose removal has not reached the others yet: a 1:1 chat's, and a group's no member
+   * took while I am in it (`removalsPending` of the engine). Deleting the profile drops them, and the others keep the message.
+   */
+  removalsPending: number;
+}
 export type WalletName = "Ark" | "USDT" | "Bark" | "Spark" | "Fedimint" | "Lightning" | "Bitcoin";
 
 /**
@@ -47,19 +66,69 @@ function chatsOf(prefix: string): number {
   return count;
 }
 
+/**
+ * My removals in the groups `stored`, as `Groups.removalsPending` counts them in each group I am in: the records read as
+ * the engine loads them (`GroupRows.load`: a private group's removals and frames sent are in its rows of `settings` while
+ * its record is behind), and in a private group only the ones a member still in it can take (`messageHasReaders`).
+ */
+async function groupRemovalsPending(stored: StoredGroup[], live: Map<string, GroupLive>, light: Map<string, GroupLight>): Promise<number> {
+  const groups = structuredClone(stored);
+  const nothing = async () => { throw new Error("read only"); };
+  await new GroupRows({ getGroups: async () => groups, putGroup: nothing, deleteGroup: nothing, getMessages: async () => [], getGroupLive: async () => live, getGroupLight: async () => light }).load(groups);
+  let count = 0;
+  for (const g of groups) {
+    const state = g.state;
+    if (g.left || (state ?? g.community)?.status !== "active") continue;
+    // An encrypted profile keeps the epoch secrets sealed, as one field: their epochs can't be told apart without the profile's key, so each counts as held.
+    const hasKey = (e: number) => isSealedField(state?.secrets) || !!state?.secrets?.[e];
+    count += (g.removals ?? []).filter((r) => (r.pending || r.reached === false) && (!state || messageHasReaders(state, r.id, hasKey))).length;
+  }
+  return count;
+}
+
+const settingsRows = async <T>(settings: IDBObjectStore, range: IDBKeyRange, prefix: string): Promise<Map<string, T>> => {
+  const [keys, rows] = await Promise.all([request(settings.getAllKeys(range)), request(settings.getAll(range))]);
+  return new Map(keys.map((key, i) => [String(key).slice(prefix.length), rows[i] as T]));
+};
+
 export async function profileSummary(id: string): Promise<ProfileSummary> {
   const ns = namespaceOf(id);
-  const summary: ProfileSummary = { chats: chatsOf(`ghostly_${ns}_`), cashuSats: 0, wallets: [], services: 0 };
+  const summary: ProfileSummary = { chats: chatsOf(`ghostly_${ns}_`), cashuSats: 0, wallets: [], services: 0, withdrawalSats: 0, escrows: 0, removalsPending: 0 };
   // A profile this device is on standby for (WISP 06 § The gate): its database is not opened, even to count.
   if (!(await deviceStateOf(`ghostly_${ns}`).then(runsEngine, () => false))) return summary;
   const db = await openExisting(`ghostly_${ns}`);
   if (!db) return summary;
   try {
     const has = (name: string) => db.objectStoreNames.contains(name);
-    const tx = db.transaction(["proofs", "settings", "services"].filter(has), "readonly");
+    const tx = db.transaction(["proofs", "settings", "services", "groups", "links"].filter(has), "readonly");
+    // Its groups are chats too, as the chat list shows them, and go with it.
+    let groupRows: Parameters<typeof groupRemovalsPending> | undefined;
+    if (has("groups")) {
+      const groups = await request(tx.objectStore("groups").getAll()) as StoredGroup[];
+      summary.chats += groups.length;
+      const settings = has("settings") ? tx.objectStore("settings") : undefined;
+      const live = settings ? await settingsRows<GroupLive>(settings, GROUP_LIVE_RANGE(), groupLiveKey("")) : new Map<string, GroupLive>();
+      const light = settings ? await settingsRows<GroupLight>(settings, GROUP_LIGHT_RANGE(), groupLightKey("")) : new Map<string, GroupLight>();
+      groupRows = [groups, live, light];
+    }
+    // A 1:1 chat keeps a removal until the contact confirms it.
+    if (has("links")) summary.removalsPending += (await request(tx.objectStore("links").getAll()) as StoredLink[]).reduce((sum, l) => sum + (l.removals?.length ?? 0), 0);
     if (has("proofs")) summary.cashuSats = (await request(tx.objectStore("proofs").getAll()) as { amount: number; reserved?: boolean }[]).reduce((sum, p) => sum + (p.reserved ? 0 : p.amount), 0);
-    if (has("settings")) summary.wallets = walletsIn(await request(tx.objectStore("settings").getAllKeys()));
+    if (has("settings")) {
+      const settings = tx.objectStore("settings");
+      const keys = await request(settings.getAllKeys());
+      summary.wallets = walletsIn(keys);
+      const range = swapRange();
+      if (range) summary.withdrawalSats = satsInOpenOnchainSwaps(await request(settings.getAll(range)));
+      // An escrow's keys come from this profile's escrow seed: without it, nothing of the escrow goes with the profile.
+      if (keys.includes(ESCROW_MASTER_SEED_KEY)) {
+        const records: unknown = await request(settings.get("escrowRecords"));
+        summary.escrows = Array.isArray(records) ? records.filter(isSpendableEscrowRecord).length : 0;
+      }
+    }
     if (has("services")) summary.services = (await request(tx.objectStore("services").count()));
+    // Read with nothing of the transaction left to ask.
+    if (groupRows) summary.removalsPending += await groupRemovalsPending(...groupRows);
   } finally { db.close(); }
   return summary;
 }
@@ -168,6 +237,63 @@ async function walletStorage(dbName: string): Promise<WalletStorage> {
   } finally { db.close(); }
 }
 
+/** A wallet at home on this device (WISP 06 § Wallets that stay home): its kind and its network. */
+export interface HomeWallet { type: "arkade" | "bark" | "spark" | "usdt" | "fedimint" | "bitcoin" | "lightning"; network: WalletNetwork }
+
+/** Where each wallet's record is (`walletHomes.ts` `homeRow`): the settings key of each kind, by network. */
+const HOME_ROWS: [RegExp, HomeWallet["type"]][] = [
+  [/^arkWallet-mode-(\w+)$/, "arkade"], [/^barkWallet-mode-(\w+)$/, "bark"], [/^sparkWallet-mode-(\w+)$/, "spark"], [/^usdtWallet-mode-(\w+)$/, "usdt"],
+  [/^fedimintWallet-(\w+)$/, "fedimint"], [/^onchainSource-(\w+)$/, "bitcoin"],
+];
+const homeKey = (value: unknown): string | undefined => {
+  const key = (value as { home?: { key?: unknown } } | null)?.home?.key;
+  return typeof key === "string" ? key : undefined;
+};
+
+/**
+ * The wallets whose home mark names the device `own` (its signing key), read from a profile's settings rows: each
+ * record's mark, and each Lightning card's in its network's list.
+ */
+export function walletsAtHome(own: string, rows: readonly (readonly [IDBValidKey, unknown])[]): HomeWallet[] {
+  const found: HomeWallet[] = [];
+  for (const [key, value] of rows) {
+    if (typeof key !== "string") continue;
+    const cards = /^lightningCards-(\w+)$/.exec(key);
+    if (cards && (WALLET_NETWORKS as readonly string[]).includes(cards[1])) {
+      const list = (value as { cards?: unknown } | null)?.cards;
+      for (const card of Array.isArray(list) ? list as unknown[] : []) {
+        if (homeKey(card) === own) found.push({ type: "lightning", network: cards[1] as WalletNetwork });
+      }
+      continue;
+    }
+    for (const [pattern, type] of HOME_ROWS) {
+      const network = pattern.exec(key)?.[1];
+      if (network && (WALLET_NETWORKS as readonly string[]).includes(network) && homeKey(value) === own) found.push({ type, network: network as WalletNetwork });
+    }
+  }
+  return found;
+}
+
+/**
+ * The wallets of profile `id` whose home is this device, as its frozen copy names them: their own storage (a Bark
+ * database, a Fedimint client file) is only here, and Remove this profile here deletes it. None when the profile's
+ * device record names no slot of this device's own, or the copy is not here.
+ */
+export async function walletsAtHomeHere(id: string): Promise<HomeWallet[]> {
+  const dbName = databaseOf(id);
+  const record = await readDeviceRecord(dbName).catch(() => null);
+  const own = record?.ownSlot !== undefined ? record.deviceSet[record.ownSlot]?.key : undefined;
+  if (!own) return [];
+  const db = await openExisting(dbName);
+  if (!db) return [];
+  try {
+    if (!db.objectStoreNames.contains("settings")) return [];
+    const store = db.transaction("settings", "readonly").objectStore("settings");
+    const [keys, values] = await Promise.all([request(store.getAllKeys()), request(store.getAll())]);
+    return walletsAtHome(own, keys.map((key, i) => [key, values[i]] as const));
+  } finally { db.close(); }
+}
+
 /**
  * Deletes the wallets' own storage that the profile database `dbName` names (`walletStorage`) and the Breez databases
  * noted for it, before that database itself goes: never a database or file that a profile on the list still names
@@ -222,9 +348,9 @@ export function changesGlance(key: string | null, id: string): "glance" | "unrea
   if (key === null || key === registryKey() || key === peekStoreKey() || key === settingsKeyFor(id)) return "glance";
   const prefix = prefixOf(id);
   if (!key.startsWith(prefix)) return undefined;
-  // As `unreadUnder` reads them: a chat is `<prefix><chat id>`, its read mark `<prefix>read_<chat id>`.
+  // As `unreadUnder` reads them: a chat is `<prefix><chat id>`, its read mark `<prefix>read_<chat id>` or `<prefix>unread_<chat id>`.
   const rest = key.slice(prefix.length);
-  return !rest.includes("_") || /^read_[^_]+$/.test(rest) ? "unread" : undefined;
+  return !rest.includes("_") || /^(?:read|unread)_[^_]+$/.test(rest) ? "unread" : undefined;
 }
 /** A glance with its unread count read again, without opening the profile's database: a locked or standby one shows none. */
 export const recounted = (id: string, glance: ProfileGlance): ProfileGlance => (glance.locked || glance.standby ? glance : { ...glance, unread: unreadUnder(prefixOf(id)) });
@@ -243,11 +369,22 @@ async function storedAvatar(dbName: string): Promise<string | undefined> {
 }
 
 /**
+ * The profile this page runs as: the one whose storage it runs on. Mostly the one in use; not on an extension page that
+ * finishes a restore or a clear before it follows another tab's switch. None when no listed profile is it any more.
+ */
+export function pageProfileId(): string | undefined {
+  const own = getStorageProfile(), active = activeProfileId();
+  return namespaceOf(active) === own ? active : listProfiles().find((p) => namespaceOf(p.id) === own)?.id;
+}
+
+/**
  * Another profile's data is only read or removed from here with its lock password, when it has a lock:
  * being able to open one profile must not open the others. Wrong passwords are paced as on that profile's lock screen.
+ * This page's own profile is the one whose storage it runs on: an extension page finishing a restore or a clear before
+ * it follows another tab's switch still runs as its own, while the profile in use is already the other tab's.
  */
 export async function assertUnlocked(id: string, password?: string): Promise<void> {
-  if (id === activeProfileId()) return;
+  if (id === activeProfileId() && namespaceOf(id) === getStorageProfile()) return;
   const hash = profileLock(id);
   if (!hash) return;
   const waiting = lockRetryAt(id);
@@ -272,25 +409,73 @@ async function lockHeld(ns: string): Promise<boolean> {
 
 /**
  * Deletes a profile of this space for good: its local keys, its peer database and its wallets' own storage
- * (Ark, Bark and Breez databases, Fedimint client files), the forks a handoff left of it on this device, then its place
- * on the list (WISP 04). Never the active one,
- * never the first, never one running in another tab, and never a wallet's storage another profile still uses.
+ * (Ark, Bark and Breez databases, Fedimint client files), the forks a handoff left of it on this device and what a move
+ * of it to this device staged and never installed, then its place on the list (WISP 04). Never the active one, never the
+ * first, never one running in another tab, and never a wallet's storage another profile still uses.
  */
 export async function deleteProfile(id: string, password?: string): Promise<void> {
   if (!id) throw new Error("The first profile cannot be deleted");
   if (id === activeProfileId()) throw new Error("Switch to another profile first");
-  const ns = namespaceOf(id), dbName = `ghostly_${ns}`;
+  const ns = namespaceOf(id);
   // Another tab runs it (and has likely made it the registry's choice): that is what to say, since switching here
   // would not close it.
   if (await lockHeld(ns)) throw new Error("This profile is open in another window. Close it, then try again.");
   // Nor the one the registry has chosen, which the next page starts as.
   if (id === chosenProfileId()) throw new Error("Switch to another profile first");
   await assertUnlocked(id, password);
+  await dropProfile(id, (key) => key.startsWith(`ghostly_${ns}_`));
+  unregisterProfile(id);
+  // The local hosts it shared apps at (the extension's host permissions), unless a profile still on the list shares one there.
+  await releaseUnusedLocalAccessOf();
+}
+
+/**
+ * "Remove this profile here" (WISP 06 § User experience), on a device out of the profile's device set for good: removed,
+ * or `moving` with nothing it can accept. The profile this page runs as, on its standby screen, holds a frozen copy that
+ * is not encrypted; it goes from this device as `deleteProfile` takes a profile, forks included. Another profile goes off
+ * the list; the first one stays on it, empty. Its other devices keep the profile. The caller then reloads.
+ */
+export async function removeProfileHere(): Promise<void> {
+  const id = activeProfileId(), ns = namespaceOf(id), dbName = databaseOf(id);
+  const record = await readDeviceRecord(dbName);
+  if (!record || !(record.state === "removed" || (record.state === "moving" && record.reenroll))) throw new Error("Only a device removed from this profile's devices removes it here");
+  // The shares this page holds go with it: the reload after this would carry them to the next page.
+  resetIncomingShare();
+  // The first profile running on a namespace a handoff installed: what a take left in its own namespace goes as well
+  // (an earlier build's take dropped its database and kept its keys), since the profile starts there again, empty.
+  const original = homeDatabaseOf(id) === "ghostly" ? "" : homeDatabaseOf(id).slice("ghostly_".length);
+  const own = keysOfSpace(ns), originals = id ? null : keysOfSpace(original);
+  await dropProfile(id, (key) => own(key) || !!originals?.(key));
+  forgetProfileHere(id);
+  await releaseUnusedLocalAccessOf();
+}
+
+/**
+ * Which local keys are a namespace's own: `ghostly_<ns>_`, or for the first profile's original one (`ns` empty) the
+ * keys without another profile's id or space after `ghostly_` (`originalKeyOwner`) and the legacy join marks. Never the
+ * registry, which the app needs to start at all. For one pass over the keys (`keyOwner`).
+ */
+export function keysOfSpace(ns: string): (key: string) => boolean {
+  const registry = registryKey(), original = ns ? null : originalKeyOwner();
+  return (key) => key !== registry && (original ? original(key) || key.startsWith(LEGACY_JOIN_PREFIX) : key.startsWith(`ghostly_${ns}_`));
+}
+
+/**
+ * What `deleteProfile` and `removeProfileHere` delete of a profile: its peer database, its wallets' own storage, its
+ * linked files and files, the local keys `owned` names, its push subscription, the forks its device record lists and
+ * the record itself, and what another profile's peek saw of it. Not its place on the list.
+ */
+async function dropProfile(id: string, owned: (key: string) => boolean): Promise<void> {
+  const dbName = databaseOf(id);
   const others = await Promise.all(listProfiles().filter((p) => p.id !== id).map((p) => walletStorage(databaseOf(p.id))));
   const usedElsewhere = new Set(others.flatMap((o) => [...o.databases, ...o.files]));
   const own = await walletStorage(dbName);
-  // The forks its device record lists (WISP 06 § Installing the staged state): read before the record goes.
-  const forks = (await readDeviceRecord(dbName).catch(() => null))?.forks ?? [];
+  // The forks its device record lists (WISP 06 § Installing the staged state), and the staging namespace a move of it
+  // to this device wrote and never installed (a pull that stopped keeps its files, their notes and, past pass 2, the
+  // staged database for a later try): read before the record goes, the only thing that names them.
+  const record = await readDeviceRecord(dbName).catch(() => null);
+  const forks = record?.forks ?? [];
+  const staged = record?.handoff?.role === "taking" ? record.handoff.staging : undefined;
   if (await databaseExists(dbName)) await dropUnheld(dbName);
   // The folders and files its apps were given (linked files: handles, never copies).
   if (await databaseExists(linkedFilesDatabase(dbName))) await drop(linkedFilesDatabase(dbName)).catch(() => {});
@@ -299,27 +484,24 @@ export async function deleteProfile(id: string, password?: string): Promise<void
   for (const name of new Set(own.files)) if (!usedElsewhere.has(name)) await dropFile(name).catch(() => {});
   // Its Breez databases, as the device's register lists them: each is one profile's only.
   await dropBreezDatabasesOf(dbName).catch(() => {});
-  const prefix = `ghostly_${ns}_`;
-  for (const key of Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)).filter((k): k is string => !!k?.startsWith(prefix))) localStorage.removeItem(key);
+  for (const key of Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)).filter((k): k is string => !!k && owned(k))) localStorage.removeItem(key);
   // The room its keys made may fit what the open profile's page held (the storage-full notice).
   retryUnsaved();
   // Its push subscription (WISP 401 § Wake-up push) ends with it: its worker goes, and contacts who kept it get 410.
   await pushPlatform()?.unsubscribe(id).catch(() => {});
-  // What the contacts' apps it opened kept on their own origins (the web app's).
+  // What the contacts' apps it opened kept on their own origins.
   await forgetServicesOf({ profile: id });
   // Each fork of it goes as "Discard this copy" takes it, with its linked files: no screen lists it once the record
   // is gone. Never a database a profile on the list runs on.
   const listed = new Set(listProfiles().map((p) => databaseOf(p.id)));
-  for (const fork of forks) {
-    if (listed.has(fork)) continue;
-    await handoffProfileHost()?.staging.drop(fork).catch(() => {});
-    if (await databaseExists(linkedFilesDatabase(fork))) await drop(linkedFilesDatabase(fork)).catch(() => {});
-  }
+  for (const fork of forks) if (!listed.has(fork)) await handoffProfileHost()?.staging.drop(fork).catch(() => {});
+  if (staged && staged !== dbName && !listed.has(staged)) await handoffProfileHost()?.staging.drop(staged).catch(() => {});
   // Its device state goes with it (WISP 06): a profile made later under the same name must not inherit it.
   await forgetDevice(dbName).catch(() => {});
   // What another profile's peek saw of it (its contacts' keys, link and message ids), and its notice.
   clearPeek(id);
-  unregisterProfile(id);
-  // The local hosts it shared apps at (the extension's host permissions), unless a profile still on the list shares one there.
-  await releaseUnusedLocalAccessOf();
+  // Its GIF searches, which the tab's session keeps across a profile switch.
+  forgetGifSearchesOf(prefixOf(id));
+  // And the escrow bars an older version kept there as minimized, which name its chats and escrows.
+  forgetStoredMinimizedEscrowBars();
 }

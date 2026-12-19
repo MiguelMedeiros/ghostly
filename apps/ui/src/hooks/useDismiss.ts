@@ -1,5 +1,6 @@
 import {useEffect, useRef, useState, type RefObject, type PointerEvent as ReactPointerEvent} from "react";
 import { openLayer } from "../lib/layerHistory";
+import { composingKey } from "./useComposition";
 
 const layers: RefObject<HTMLElement | null>[] = [];
 
@@ -73,7 +74,13 @@ export function useOutsideDismiss(ref: RefObject<HTMLElement | null>, open: bool
     // By the event's path, not by what holds its target now: a click that swaps what it landed on (a card turning
     // over, a step back to the deck) leaves that target detached before this runs, and it was still inside.
     const outside = (e: PointerEvent) => { const path = e.composedPath(); return !!ref.current && !path.includes(ref.current) && !(anchorRef?.current && path.includes(anchorRef.current)); };
-    const blocked = () => !topLayer() || !!document.querySelector("dialog[open]");
+    // A modal of plain elements opened over it (a call ringing over a chat's menu) has the keys and the taps, as a
+    // <dialog> does: an Escape there closed the menu under it, and the card's focus had nowhere to go back to. Not one
+    // it is in (a call made whole-window again with its menu open), nor its own (a menu drawn as a phone's sheet), nor
+    // a side pane beside the page (`modal()` false).
+    const under = modals.filter((m) => m.modal());
+    const modalOver = () => modals.some((m) => m.modal() && !under.includes(m) && !!m.ref.current && !m.ref.current.contains(ref.current));
+    const blocked = () => !topLayer() || !!document.querySelector("dialog[open]") || modalOver();
     const down = (e: PointerEvent) => { beganOutside = !blocked() && outside(e); };
     const up = (e: PointerEvent) => {
       if (beganOutside && !blocked() && outside(e)) {
@@ -82,18 +89,47 @@ export function useOutsideDismiss(ref: RefObject<HTMLElement | null>, open: bool
       }
       beganOutside = false;
     };
-    // The Escape that closes it is spent: a notice that also answers Escape stays.
-    const key = (e: KeyboardEvent) => { if (e.key === "Escape" && !blocked() && !e.defaultPrevented) { e.preventDefault(); callback.current(); } };
+    // The Escape that closes it is spent: a notice that also answers Escape stays. An input method's Escape (a candidate
+    // dropped in its search) is the input method's.
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape" && !composingKey(e, null) && !blocked() && !e.defaultPrevented) { e.preventDefault(); callback.current(); } };
     document.addEventListener("pointerdown", down); document.addEventListener("pointerup", up); document.addEventListener("keydown", key);
     return () => {const index=layers.indexOf(ref); if(index>=0) layers.splice(index,1);document.removeEventListener("pointerdown", down);document.removeEventListener("pointerup", up);document.removeEventListener("keydown", key);};
   }, [open, ref, anchorRef]);
 }
 
-/** The open modals made of plain elements, the newest last: only the newest answers Escape and keeps Tab inside it. */
-const modals: RefObject<HTMLElement | null>[] = [];
+type ModalLayer = { ref: RefObject<HTMLElement | null>; modal: () => boolean };
+
+/** The open modals made of plain elements, the newest last: only the newest modal answers Escape and keeps Tab inside it. */
+const modals: ModalLayer[] = [];
+
+const topModal = (): ModalLayer | undefined => {
+  for (let i = modals.length - 1; i >= 0; i--) {
+    if (modals[i]!.modal() && modals[i]!.ref.current) return modals[i];
+  }
+  return undefined;
+};
+
+/** The dialogs that were open as a dialog was raised over them (`raiseDialog`): those are under it, not over it. */
+const dialogsUnder = new WeakMap<Element, Element[]>();
+
+/**
+ * Opens `dialog` modal over every dialog open now (a ringing call's card over Add a device), which stay open, inert
+ * under it: what it holds keeps Tab, as a modal of its own over the page does.
+ */
+export function raiseDialog(dialog: HTMLDialogElement) {
+  dialogsUnder.set(dialog, [...document.querySelectorAll("dialog[open]")].filter((open) => open !== dialog));
+  dialog.showModal();
+}
+
+/** Whether a dialog open as `dialog` was raised over it (`raiseDialog`) is open still. */
+export const raisedOver = (dialog: Element) => (dialogsUnder.get(dialog) ?? []).some((under) => (under as HTMLDialogElement).open);
 
 /** Whether a <dialog> (the app shows them modal only) is open over `panel` rather than holding it. */
-const dialogOver = (panel: HTMLElement | null) => [...document.querySelectorAll("dialog[open]")].some((dialog) => !dialog.contains(panel));
+const dialogOver = (panel: HTMLElement | null) => {
+  const own = panel?.closest("dialog");
+  const under = (own && dialogsUnder.get(own)) || [];
+  return [...document.querySelectorAll("dialog[open]")].some((dialog) => !dialog.contains(panel) && !under.includes(dialog));
+};
 
 /** What Tab can reach inside `root`, in order: enabled, shown, not taken out with tabindex="-1". */
 export function tabbables(root: HTMLElement): HTMLElement[] {
@@ -127,22 +163,28 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, onClose: () =
     const rendered = opener.current as HTMLElement | null;
     const before = rendered?.isConnected ? rendered : document.activeElement as HTMLElement | null;
     const panel = ref.current;
-    if (panel && !panel.contains(document.activeElement)) panel.focus();
-    modals.push(ref);
+    const isBeside = () => !!aside.current?.();
+    const entry: ModalLayer = { ref, modal: () => !isBeside() };
+    if (panel && !panel.contains(document.activeElement) && !dialogOver(panel) && (!isBeside() || !topModal())) panel.focus();
+    modals.push(entry);
     // Beside the page, where F6 goes back to: the last place the focus was outside it.
     let away: HTMLElement | null = before;
     const focusIn = (e: FocusEvent) => { if (e.target instanceof HTMLElement && !panel?.contains(e.target)) away = e.target; };
     const key = (e: KeyboardEvent) => {
-      // Over another one, the newest answers: Escape closes it alone, Tab stays in it. A <dialog> over it (the lock
+      // Over another one, the newest modal answers: Escape closes it alone, Tab stays in it. A <dialog> over it (the lock
       // screen) has the keys: an Escape typed there left it closed, and what was in it lost, under the lock.
-      if (modals[modals.length - 1] !== ref || dialogOver(panel)) return;
-      if (aside.current?.()) {
+      if (dialogOver(panel)) return;
+      // An input method's keys in one of its fields (Escape drops a candidate) are the input method's: the modal stays.
+      if (composingKey(e, null)) return;
+      if (isBeside()) {
+        if (topModal()) return;
         const inside = !!panel?.contains(document.activeElement);
         if (e.defaultPrevented) return;
         if (e.key === "Escape" && inside) { e.preventDefault(); callback.current(); }
         else if (e.key === "F6") { e.preventDefault(); if (!inside) panel?.focus(); else if (away?.isConnected) away.focus(); }
         return;
       }
+      if (topModal() !== entry) return;
       if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); callback.current(); return; }
       keepTabInside(e, ref.current);
     };
@@ -151,7 +193,7 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, onClose: () =
     return () => {
       document.removeEventListener("keydown", key);
       document.removeEventListener("focusin", focusIn);
-      const at = modals.lastIndexOf(ref);
+      const at = modals.lastIndexOf(entry);
       if (at >= 0) modals.splice(at, 1);
       const active = document.activeElement;
       if (aside.current?.() && active && active !== document.body && !panel?.contains(active)) return;
@@ -189,12 +231,13 @@ export function useQuestionDialog(dialog: RefObject<HTMLDialogElement | null>, f
 export function useTabTrap(ref: RefObject<HTMLElement | null>, on = true) {
   useEffect(() => {
     if (!on) return;
-    modals.push(ref);
-    const key = (e: KeyboardEvent) => { if (modals[modals.length - 1] === ref) keepTabInside(e, ref.current); };
+    const entry: ModalLayer = { ref, modal: () => true };
+    modals.push(entry);
+    const key = (e: KeyboardEvent) => { if (topModal() === entry && !dialogOver(ref.current)) keepTabInside(e, ref.current); };
     document.addEventListener("keydown", key);
     return () => {
       document.removeEventListener("keydown", key);
-      const at = modals.lastIndexOf(ref);
+      const at = modals.lastIndexOf(entry);
       if (at >= 0) modals.splice(at, 1);
     };
   }, [ref, on]);
@@ -202,10 +245,11 @@ export function useTabTrap(ref: RefObject<HTMLElement | null>, on = true) {
 
 /**
  * Tab and Shift+Tab go round `root`'s own controls, and a Tab from the page's body goes into it. Focus in a layer of
- * its own (a select's list, a menu drawn over the page) keeps its Tab.
+ * its own (a select's list, a menu drawn over the page) keeps its Tab. By the key's place too: the Linux Desktop's
+ * WebKitGTK names a real Shift+Tab (GTK's ISO_Left_Tab) "Unidentified", with the code "Tab".
  */
 export function keepTabInside(e: KeyboardEvent, root: HTMLElement | null) {
-  if (e.key !== "Tab" || e.defaultPrevented || !root) return;
+  if ((e.key !== "Tab" && e.code !== "Tab") || e.defaultPrevented || !root) return;
   const active = document.activeElement;
   const inside = !!active && root.contains(active);
   if (!inside && active && active !== document.body) return;

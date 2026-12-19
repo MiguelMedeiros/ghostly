@@ -44,14 +44,20 @@ script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-sr
 media-src data: blob: https:; font-src data: https:; connect-src https: wss:; frame-src 'none'; \
 worker-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
 
-/// The largest request an app may send the broker (WISP 1200: 64 KiB), as JSON.
-const MAX_REQUEST_BYTES: usize = 64 * 1024;
+/// The largest request an app may send the broker (WISP 1200: 66 KiB, a 64 KiB stored value with its key), as JSON.
+const MAX_REQUEST_BYTES: usize = 66 * 1024;
 /// The largest IPC message an app window may post: its largest request with room for Tauri's envelope. Tauri
 /// drops a larger one unread (`message_limit`), as parsing it would hold the main thread, every window's; the
 /// runner refuses such a request first, so an app that calls `window.ghostly` still gets "too-large".
 const MAX_MESSAGE_BYTES: usize = 2 * MAX_REQUEST_BYTES;
+/// The largest IPC message any other window but the Ghostly one may post (a contact's app, a hidden cleaning
+/// page): it may call no command, so this is only room for a call to be refused, not parsed at any length.
+const MAX_OTHER_MESSAGE_BYTES: usize = 4 * 1024;
 /// The most requests an app may send the broker in a second (WISP 1200: 50), every call counted.
 const MAX_REQUESTS_PER_SECOND: usize = 50;
+/// How many requests in one second stop the app (WISP 1200: ten times the rate), as the web broker stops it: its
+/// window closes, as refusing it each time would leave it asking for as long as it is open.
+const STOP_REQUESTS_PER_SECOND: usize = 10 * MAX_REQUESTS_PER_SECOND;
 /// What a window keeps of what it was refused: the last few, each cut short, so an app that keeps asking to
 /// leave does not grow the Ghostly process.
 const MAX_REFUSED: usize = 64;
@@ -69,7 +75,7 @@ const PICK_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// To the Ghostly window: a request of an app window, `{"label", "request"}`.
 pub const REQUEST_EVENT: &str = "ghostly-app-request";
-/// To the Ghostly window: an app window closed, its label.
+/// To the Ghostly window: an app window closed, its label; or `{"label", "reason"}` when it was stopped here.
 pub const CLOSED_EVENT: &str = "ghostly-app-closed";
 
 /// The runner, shipped inside the app, never fetched. Before any app code it deletes the WebRTC constructors,
@@ -106,6 +112,17 @@ const RUNNER: &str = r#"<!doctype html>
     };
     Object.defineProperty(Document.prototype, "execCommand", { configurable: true, writable: true, value: commands });
   }
+  // Nor the async Clipboard API: WebKit and Firefox let `navigator.clipboard` write the system clipboard whatever the
+  // window's settings or the frame's `allow=""` say (only Chromium refuses it). The app finds no `navigator.clipboard`,
+  // no `ClipboardItem` and no method on `Clipboard.prototype`. Both runners, the same text.
+  const CLIPBOARD = ["read", "readText", "write", "writeText"];
+  try { delete Navigator.prototype.clipboard; } catch (e) { /* stays: refused below */ }
+  try { delete window.ClipboardItem; } catch (e) { /* stays: refused below */ }
+  if (typeof Clipboard === "function") {
+    for (const name of CLIPBOARD) { try { delete Clipboard.prototype[name]; } catch (e) { /* stays: refused below */ } }
+  }
+  const clipboardLeft = () => "clipboard" in navigator || "ClipboardItem" in window
+    || (typeof Clipboard === "function" && CLIPBOARD.some((name) => name in Clipboard.prototype));
   const stop = (why) => {
     document.documentElement.textContent = "This app cannot run here.";
     document.documentElement.setAttribute("data-ghostly-refused", why);
@@ -114,10 +131,13 @@ const RUNNER: &str = r#"<!doctype html>
   const label = internals && internals.metadata && internals.metadata.currentWindow && internals.metadata.currentWindow.label;
   if (self.origin !== "null" || !internals || typeof label !== "string" || !/^app-[A-Za-z0-9]+$/.test(label)) return stop("origin");
   if (Object.getOwnPropertyNames(window).some((name) => /^(webkit)?RTC/.test(name))) return stop("webrtc");
-  if (document.execCommand !== commands) return stop("clipboard");
+  if (document.execCommand !== commands || clipboardLeft()) return stop("clipboard");
 
   const invoke = internals.invoke.bind(internals);
   const clockNow = Date.now;
+  const reflectApply = Reflect.apply;
+  const listen = EventTarget.prototype.addEventListener;
+  const stopImmediately = Event.prototype.stopImmediatePropagation;
   // Every answer and event comes as its JSON text, parsed here (`json_response`, `event_script`): evaluated as a
   // JavaScript literal, a `__proto__` member would set the object's prototype instead of staying a key, as the web
   // broker keeps it (jsonValueOf).
@@ -140,15 +160,22 @@ const RUNNER: &str = r#"<!doctype html>
   } });
   // What a request may carry, as the broker reads it: plain JSON, no deeper than 64. An `undefined` member or item
   // goes, as JSON.stringify writes it (left out, or null in an array), the way the web broker reads it (jsonValueOf).
+  // A string or member name with a lone surrogate (half an emoji, cut by `slice`) does not: Tauri's JSON refuses it, and the web
+  // broker refuses it too, so the app gets `bad-request` on both (WISP 1200).
+  const loneSurrogate = /\p{Cs}/u;
+  const testPattern = RegExp.prototype.test;
+  const wellFormed = (text) => !reflectApply(testPattern, loneSurrogate, [text]);
   const isJson = (value, depth) => {
     if (depth > 64) return false;
-    if (value === null || typeof value === "boolean" || typeof value === "string") return true;
+    if (value === null || typeof value === "boolean") return true;
+    if (typeof value === "string") return wellFormed(value);
     if (typeof value === "number") return Number.isFinite(value);
     const inside = (item) => item === undefined || isJson(item, depth + 1);
     if (Array.isArray(value)) return value.every(inside);
     if (typeof value !== "object") return false;
     const proto = Object.getPrototypeOf(value);
-    return (proto === Object.prototype || proto === null) && Object.values(value).every(inside);
+    const member = (entry) => entry[1] === undefined || (wellFormed(entry[0]) && isJson(entry[1], depth + 1));
+    return (proto === Object.prototype || proto === null) && Object.entries(value).every(member);
   };
   // What a failed call rejects with: one of the broker's codes (MINI_APP_ERROR_CODES, packages/core/src/miniApp.ts),
   // or "failed" for anything else, this runner's own failures included. Read without the prototypes the app may change.
@@ -156,8 +183,13 @@ const RUNNER: &str = r#"<!doctype html>
   const known = Object.create(null);
   for (let i = 0; i < CODES.length; i++) known[CODES[i]] = true;
   const refusal = (code) => new Error(typeof code === "string" && known[code] === true ? code : "failed");
+  // A file's bytes come as base64 (`bytes_response`), up to 64 MiB: the engine's own decoder where it has one (WebKit
+  // decodes 64 MiB in about 40 ms with it, 250 ms a character at a time), taken before any app code can change it.
+  const fromBase64 = typeof Uint8Array.fromBase64 === "function" ? Uint8Array.fromBase64 : null;
+  const decode = atob;
   const bytesOf = (text) => {
-    const raw = atob(text);
+    if (fromBase64) return reflectApply(fromBase64, Uint8Array, [text]).buffer;
+    const raw = decode(text);
     const out = new Uint8Array(raw.length);
     for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
     return out.buffer;
@@ -167,8 +199,8 @@ const RUNNER: &str = r#"<!doctype html>
     if (!isJson(args, 0)) return Promise.reject(refusal("bad-request"));
     const id = nextId++;
     const request = { id, type, args };
-    // Over the broker's 64 KiB (MAX_REQUEST_BYTES) here: far over it, Tauri would drop the call unanswered.
-    if (utf8(stringify(request)).length > 65536) return Promise.reject(refusal("too-large"));
+    // Over the broker's 66 KiB (MAX_REQUEST_BYTES) here: far over it, Tauri would drop the call unanswered.
+    if (utf8(stringify(request)).length > 67584) return Promise.reject(refusal("too-large"));
     return broker(request).then((answer) => {
       if (!answer || typeof answer !== "object" || answer.id !== id) throw refusal("failed");
       if (answer.ok !== true) throw refusal(answer.error);
@@ -224,9 +256,47 @@ const RUNNER: &str = r#"<!doctype html>
       said = at;
       try { send("activity", []).catch(() => {}); } catch (error) {}
     };
-    addEventListener("pointerdown", heard, true);
-    addEventListener("keydown", heard, true);
+    // The runner's own listeners on the window, put on now and again whenever the document is opened again.
+    const keepRunnerListeners = () => {
+      reflectApply(listen, window, ["pointerdown", heard, true]);
+      reflectApply(listen, window, ["keydown", heard, true]);
+    };
+    // The person's copy or cut in the app puts on the clipboard what they selected, never what the app says in its
+    // place: an app has no clipboard permission (WISP 1200), so none of its listeners hears one (a listener could set
+    // the event's clipboardData and cancel it). This capture listener on the window runs before any of the app's and
+    // stops the event there, so nothing cancels it and the browser copies the selection. One the app makes writes nothing.
+    const selectionOnly = (event) => { if (event.isTrusted === true) reflectApply(stopImmediately, event, []); };
+    // A document opened again (`document.open` with no close, or a write once the page is parsed) erases the window's
+    // listeners, and the app runs on: every one of the runner's goes back on as it opens, before any the app adds after,
+    // through what the runner took before the app's code ran.
+    const keepListeners = () => {
+      keepRunnerListeners();
+      reflectApply(listen, window, ["copy", selectionOnly, true]);
+      reflectApply(listen, window, ["cut", selectionOnly, true]);
+    };
+    keepListeners();
+    for (const name of ["open", "write", "writeln"]) {
+      const opens = Document.prototype[name];
+      Object.defineProperty(Document.prototype, name, { configurable: true, writable: true, value: function () {
+        const result = reflectApply(opens, this, arguments);
+        keepListeners();
+        return result;
+      } });
+    }
+    // The app writes no markup once its entry is written, as on the web: after the parse a write opens the document
+    // again, and the scripts in it run before the guard above goes back on, so one of the app's copy listeners would
+    // come first. A write the app took while the entry was parsed is this one too, and refused the same.
+    let written = false;
+    const refuseWrite = DOMException;
+    for (const name of ["write", "writeln"]) {
+      const writes = Document.prototype[name];
+      Object.defineProperty(Document.prototype, name, { configurable: true, writable: true, value: function () {
+        if (written) throw new refuseWrite("document.write is not available to apps", "NotSupportedError");
+        return reflectApply(writes, this, arguments);
+      } });
+    }
     document.write(entry);
+    written = true;
     document.close();
   }, () => stop("broker")), (error) => {
     if (String(error).includes("Not ready") && tries < 400) setTimeout(() => begin(tries + 1), 25);
@@ -388,6 +458,9 @@ struct AppWindow {
     brokered: bool,
     /// When the window's last requests came, for the rate.
     recent: VecDeque<Instant>,
+    /// Stopped for asking past `STOP_REQUESTS_PER_SECOND`: every later request is refused unread, while its window
+    /// closes.
+    flooded: bool,
     /// Requests the Ghostly window's broker has not answered yet, by the app's id.
     pending: HashMap<u64, oneshot::Sender<Value>>,
     /// When the system last gave the window's webview a tap or key (`heard_input`), which no script can make.
@@ -410,6 +483,7 @@ impl AppWindow {
             internet,
             brokered,
             recent: VecDeque::new(),
+            flooded: false,
             pending: HashMap::new(),
             input: None,
             refused: VecDeque::new(),
@@ -467,10 +541,16 @@ pub fn is_app_label(label: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric())
 }
 
-/// The largest IPC message the webview `label` may post, for `tauri::ipc::set_post_message_limit`: an app
-/// window's is bounded, the Ghostly window's is not.
+/// The largest IPC message the webview `label` may post, for `ipc_limit::guard`: the Ghostly
+/// window's is not bounded, an app window's has room for the broker, and every other window's is tiny.
 pub fn message_limit(label: &str) -> Option<usize> {
-    is_app_label(label).then_some(MAX_MESSAGE_BYTES)
+    if label == "main" {
+        None
+    } else if is_app_label(label) {
+        Some(MAX_MESSAGE_BYTES)
+    } else {
+        Some(MAX_OTHER_MESSAGE_BYTES)
+    }
 }
 
 /// Whether `url` is the runner, in either spelling: `ghostly-app://localhost/` on macOS and Linux, and
@@ -593,16 +673,13 @@ fn window_title(title: &str) -> String {
 }
 
 /// The window, with every layer that does not depend on the platform.
-/// An app window's answer to a permission request: never the microphone, the camera, the screen or the location.
-fn capture_answer(kind: tauri::webview::PermissionKind) -> tauri::webview::PermissionResponse {
-    use tauri::webview::{PermissionKind, PermissionResponse};
-    match kind {
-        PermissionKind::Microphone
-        | PermissionKind::Camera
-        | PermissionKind::DisplayCapture
-        | PermissionKind::Geolocation => PermissionResponse::Deny,
-        _ => PermissionResponse::Default,
-    }
+/// An app window's answer to a permission request (a contact's service window's too, `viewer::open`): no, whatever
+/// it asks for. Never the microphone, the camera, the screen or the location, and no notifications, file pickers or
+/// any other kind either: `Default` would let WebView2 ask the user in its own prompt, inside a Ghostly window.
+pub(crate) fn capture_answer(
+    _kind: tauri::webview::PermissionKind,
+) -> tauri::webview::PermissionResponse {
+    tauri::webview::PermissionResponse::Deny
 }
 
 fn window_builder<'a, R: Runtime>(
@@ -692,6 +769,7 @@ fn build_window<R: Runtime>(
     let window = window_builder(app, label, title, guard)?
         .build()
         .map_err(|e| format!("Window: {e}"))?;
+    crate::downloads::trim(&window, crate::downloads::Window::App);
     let store = app
         .path()
         .app_cache_dir()
@@ -795,6 +873,32 @@ pub fn forget_window<R: Runtime>(app: &AppHandle<R>, label: &str) {
     }
 }
 
+/// An app window that asked past `STOP_REQUESTS_PER_SECOND` (WISP 1200): its state goes, and with it every request
+/// still waiting (each gets "No answer"), its window closes, and the Ghostly window's broker stops the app for
+/// `protocol`, as the web broker does.
+fn stop_flooded<R: Runtime>(app: &AppHandle<R>, label: &str) {
+    let brokered = forget(app, label);
+    if let Some(window) = app.get_webview_window(label) {
+        let _ = window.close();
+    }
+    if brokered == Some(true) {
+        let _ = app.emit_to(
+            "main",
+            CLOSED_EVENT,
+            json!({ "label": label, "reason": "protocol" }),
+        );
+    }
+}
+
+/// The webview `label` posted an IPC message past `message_limit` (`ipc_limit`). The runner never does (it refuses a
+/// request past `MAX_REQUEST_BYTES` with "too-large" first), so an app window that does went around it, and stops as
+/// one that asked too fast does (`stop_flooded`). Any other window is left open: its posts are dropped from then on.
+pub fn posted_too_large<R: Runtime>(app: &AppHandle<R>, label: &str) {
+    if is_app_label(label) {
+        stop_flooded(app, label);
+    }
+}
+
 /// The Ghostly window's page was replaced (a profile switch, a reload, the WebView back after its process died): the
 /// brokers of the app windows it opened went with it. Those windows close, and their state goes with every request
 /// still waiting, so none keeps showing the page before's app or asking a broker that is not there. The test
@@ -888,6 +992,8 @@ pub enum Admitted {
     Answer(Value),
     /// For the Ghostly window's broker: its id, and where the answer comes.
     Relay(u64, oneshot::Receiver<Value>),
+    /// The app asked past `STOP_REQUESTS_PER_SECOND`: it stops (`stop_flooded`).
+    Stop,
 }
 
 /// Whether a request of the app window `label` goes on, at `now`. The caller is known by its label alone; the
@@ -904,6 +1010,9 @@ pub fn admit(
     }
     state
         .with(label, |window| {
+            if window.flooded {
+                return Err("stopped".to_string());
+            }
             window.recent.push_back(now);
             while window
                 .recent
@@ -911,6 +1020,13 @@ pub fn admit(
                 .is_some_and(|at| now.duration_since(*at) >= Duration::from_secs(1))
             {
                 window.recent.pop_front();
+            }
+            // Ten times the rate stops the app (WISP 1200), before anything of the request is read; so `recent`
+            // never holds more than this.
+            if window.recent.len() > STOP_REQUESTS_PER_SECOND {
+                window.flooded = true;
+                window.recent.clear();
+                return Ok(Admitted::Stop);
             }
             if window.recent.len() > MAX_REQUESTS_PER_SECOND {
                 return Err("too-fast".to_string());
@@ -1027,7 +1143,7 @@ const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The one command an app window may call (`only_main` lets it through from `app-*` windows only). The
 /// request is `{"id", "type", "args"}`; the result is the broker's answer, `{"id", "ok", "value" | "error"}`, or
-/// for a file `{"id", "ok", "bytes"}`, the bytes in base64, read here (`file_bytes`) or carried by the broker.
+/// for bytes `{"id", "ok", "bytes"}`, in base64, read here (`file_bytes`) or sent raw by the broker (`app_post_bytes`).
 #[tauri::command]
 pub async fn app_broker<R: Runtime>(
     app: AppHandle<R>,
@@ -1039,6 +1155,10 @@ pub async fn app_broker<R: Runtime>(
     let (id, receiver) = match admit(&state, &label, &request, Instant::now())? {
         Admitted::Answer(answer) => return json_response(&answer),
         Admitted::Relay(id, receiver) => (id, receiver),
+        Admitted::Stop => {
+            stop_flooded(&app, &label);
+            return Err("stopped".into());
+        }
     };
     let sent = app.emit_to(
         "main",
@@ -1076,9 +1196,14 @@ async fn answer_to(request: &Value, receiver: oneshot::Receiver<Value>) -> Optio
 /// window's CSP and rule list block `ipc://`, so Tauri would eval a raw body into it as a JSON list of numbers,
 /// about 3.6 characters a byte, slow to build, parse and hold, and on the GTK main loop the windows share.
 fn bytes_response(id: u64, bytes: &[u8]) -> Result<tauri::ipc::Response, String> {
+    json_response(&bytes_answer(id, bytes))
+}
+
+/// An answer that carries bytes, as the runner reads it: `{"id", "ok": true, "bytes"}`, the bytes in base64.
+fn bytes_answer(id: u64, bytes: &[u8]) -> Value {
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD.encode(bytes);
-    json_response(&json!({ "id": id, "ok": true, "bytes": bytes }))
+    json!({ "id": id, "ok": true, "bytes": bytes })
 }
 
 /// An answer for the app window: its JSON text, sent as a JSON string, which the runner parses (`jsonOf`). Not the
@@ -1153,6 +1278,39 @@ pub fn app_post<R: Runtime>(
     post(&app, &label, message)
 }
 
+/// An answer whose value is bytes (`files.read`, `remote.read`, a `file` the broker carried) from the Ghostly window's
+/// broker (the Ghostly window only): the raw body is the bytes, `x-label` and `x-id` say which window's request it
+/// answers. Turned into base64 here, as a `file` read by reference is (`bytes_response`): on the Ghostly window's
+/// thread, a 1 MiB read cost ~2 ms of base64 and a 1.4 MB JSON string for `app_post`.
+#[tauri::command]
+pub async fn app_post_bytes<R: Runtime>(
+    app: AppHandle<R>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Expected raw bytes".into());
+    };
+    let header = |name: &str| {
+        request
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .ok_or_else(|| format!("Missing {name}"))
+    };
+    let id = header("x-id")?.parse().map_err(|_| "Invalid id")?;
+    post_bytes(&app, header("x-label")?, id, bytes)
+}
+
+/// The answer to `id` in window `label`: `bytes`, as the runner reads them (`bytes_answer`).
+pub fn post_bytes<R: Runtime>(
+    app: &AppHandle<R>,
+    label: &str,
+    id: u64,
+    bytes: &[u8],
+) -> Result<(), String> {
+    post(app, label, bytes_answer(id, bytes))
+}
+
 /// Names an app window anew (the Ghostly window only): "Chess · sharing a file with Ana" while the app serves the
 /// contact a file (WISP 1200 § A read lane to the contact), as the web's panel header says it.
 #[tauri::command]
@@ -1223,14 +1381,80 @@ const NET_RULES_ID: &str = "ghostly-app-sandbox-net-1";
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 const NET_RULES: &str = r#"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}},{"trigger":{"url-filter":"^ghostly-app:"},"action":{"type":"ignore-previous-rules"}},{"trigger":{"url-filter":"^https:"},"action":{"type":"ignore-previous-rules"}},{"trigger":{"url-filter":"^wss:"},"action":{"type":"ignore-previous-rules"}}]"#;
 
-/// The rule list a window gets: its id and its JSON.
+/// The rule list of a window that shows a contact's app while Hide my IP from contacts is on (`viewer::open`):
+/// every HTTP(S) and WS(S) load blocked, so the window reaches no server but through its own origin
+/// (`ghostly-svc:`, served by the contact over the chat). Its CSP (`SERVICE_CSP_RELAY_ONLY`) says the same, but
+/// WebKitGTK does not apply a CSP to `<link rel=preconnect>`, which opens a connection to the server it names.
+/// One rule per scheme: WebKit refuses a `url-filter` with a disjunction (`|`), which WebKitGTK 2.52 reports as
+/// "Disjunctions are not supported yet" and the list does not compile.
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
-fn rules_for(internet: bool) -> (&'static str, &'static str) {
-    if internet {
-        (NET_RULES_ID, NET_RULES)
-    } else {
-        (RULES_ID, RULES)
+const RELAY_ONLY_RULES_ID: &str = "ghostly-svc-relay-only-1";
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+const RELAY_ONLY_RULES: &str = r#"[{"trigger":{"url-filter":"^http:"},"action":{"type":"block"}},{"trigger":{"url-filter":"^https:"},"action":{"type":"block"}},{"trigger":{"url-filter":"^ws:"},"action":{"type":"block"}},{"trigger":{"url-filter":"^wss:"},"action":{"type":"block"}}]"#;
+
+/// Which rule list a window gets. Each is compiled once and kept in its own slot (`slot`).
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Rules {
+    /// An app window (`RULES`).
+    App,
+    /// An app window whose app the person granted `internet` (`NET_RULES`).
+    Net,
+    /// A contact's app opened while Hide my IP was on (`RELAY_ONLY_RULES`).
+    RelayOnly,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+impl Rules {
+    /// How many there are: the size of each platform's cache of compiled lists.
+    const COUNT: usize = 3;
+
+    fn app(internet: bool) -> Rules {
+        if internet {
+            Rules::Net
+        } else {
+            Rules::App
+        }
     }
+
+    fn slot(self) -> usize {
+        self as usize
+    }
+
+    /// Its id and its JSON.
+    fn source(self) -> (&'static str, &'static str) {
+        match self {
+            Rules::App => (RULES_ID, RULES),
+            Rules::Net => (NET_RULES_ID, NET_RULES),
+            Rules::RelayOnly => (RELAY_ONLY_RULES_ID, RELAY_ONLY_RULES),
+        }
+    }
+}
+
+/// Adds a rule list to a window that is already built, on the main thread, then `done` there: how a contact's
+/// app window opened under Hide my IP gets `Rules::RelayOnly` (`viewer::open`), whose requests wait for it
+/// (`viewer::handle`). Linux keeps the compiled filter in the same store as the app windows'.
+#[cfg(all(any(target_os = "macos", target_os = "linux"), not(test)))]
+pub(crate) fn add_rules<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    rules: Rules,
+    done: impl FnOnce(Result<(), String>) + Send + 'static,
+) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    let store = window
+        .app_handle()
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("Cache: {e}"))?
+        .join("app-filters");
+    window
+        .with_webview(move |platform| {
+            #[cfg(target_os = "linux")]
+            webkitgtk::add_rules(&platform.inner(), rules, &store, done);
+            #[cfg(target_os = "macos")]
+            webkit::add_rules(platform.inner(), rules, done);
+        })
+        .map_err(|e| format!("Window: {e}"))
 }
 
 /// The WebKit features an app window has off on macOS: `<link rel=preconnect>` (and in Early Hints), DNS
@@ -1253,7 +1477,7 @@ const OFF: &[&str] = &[
 ///   window opens anyway.
 #[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(dead_code))]
-mod webkit {
+pub(crate) mod webkit {
     use super::Guard;
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, Bool};
@@ -1264,56 +1488,94 @@ mod webkit {
     use std::sync::OnceLock;
     use tauri::{AppHandle, Runtime};
 
-    use super::{rules_for, OFF};
+    use super::{Rules, OFF};
 
     thread_local! {
-        /// Compiled once each, on the main thread, where WebKit wants them: [without, with] `internet`.
-        static RULE_LISTS: RefCell<[Option<Retained<WKContentRuleList>>; 2]> = const { RefCell::new([None, None]) };
+        /// Compiled once each, on the main thread, where WebKit wants them: one slot per `Rules`.
+        static RULE_LISTS: RefCell<[Option<Retained<WKContentRuleList>>; Rules::COUNT]> = const { RefCell::new([None, None, None]) };
+    }
+
+    type Compiled = Result<Retained<WKContentRuleList>, String>;
+
+    /// Compiles a rule list on the main thread and keeps it in its slot; then `done`, there, with it.
+    fn compile(rules: Rules, done: impl FnOnce(Compiled) + 'static) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return done(Err("not the main thread".into()));
+        };
+        let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(mtm) }) else {
+            return done(Err("no rule list store".into()));
+        };
+        let (id, source) = rules.source();
+        let done = std::cell::Cell::new(Some(done));
+        let block =
+            block2::RcBlock::new(move |list: *mut WKContentRuleList, error: *mut NSError| {
+                let answer = match unsafe { Retained::retain(list) } {
+                    Some(list) => {
+                        RULE_LISTS
+                            .with(|slots| slots.borrow_mut()[rules.slot()] = Some(list.clone()));
+                        Ok(list)
+                    }
+                    None => Err(unsafe { error.as_ref() }
+                        .map(|e| e.localizedDescription().to_string())
+                        .unwrap_or_else(|| "rule list not compiled".into())),
+                };
+                if let Some(done) = done.take() {
+                    done(answer);
+                }
+            });
+        unsafe {
+            store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
+                Some(&NSString::from_str(id)),
+                Some(&NSString::from_str(source)),
+                Some(&block),
+            );
+        }
     }
 
     /// Compiles a window's rule list, once, and waits for it. Not on the main thread, where WebKit answers.
     pub fn compile_rules<R: Runtime>(app: &AppHandle<R>, internet: bool) -> Result<(), String> {
-        static COMPILED: [OnceLock<Result<(), String>>; 2] = [OnceLock::new(), OnceLock::new()];
-        let (id, rules) = rules_for(internet);
-        COMPILED[usize::from(internet)]
+        static COMPILED: [OnceLock<Result<(), String>>; Rules::COUNT] =
+            [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+        let rules = Rules::app(internet);
+        COMPILED[rules.slot()]
             .get_or_init(|| {
                 let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
                 app.run_on_main_thread(move || {
-                    let Some(mtm) = MainThreadMarker::new() else {
-                        let _ = tx.send(Err("not the main thread".into()));
-                        return;
-                    };
-                    let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(mtm) }) else {
-                        let _ = tx.send(Err("no rule list store".into()));
-                        return;
-                    };
-                    let done = block2::RcBlock::new(move |list: *mut WKContentRuleList, error: *mut NSError| {
-                        let answer = match unsafe { Retained::retain(list) } {
-                            Some(list) => {
-                                RULE_LISTS.with(|slots| {
-                                    slots.borrow_mut()[usize::from(internet)] = Some(list)
-                                });
-                                Ok(())
-                            }
-                            None => Err(unsafe { error.as_ref() }
-                                .map(|e| e.localizedDescription().to_string())
-                                .unwrap_or_else(|| "rule list not compiled".into())),
-                        };
-                        let _ = tx.send(answer);
-                    });
-                    unsafe {
-                        store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
-                            Some(&NSString::from_str(id)),
-                            Some(&NSString::from_str(rules)),
-                            Some(&done),
-                        );
-                    }
+                    compile(rules, move |answer| {
+                        let _ = tx.send(answer.map(|_| ()));
+                    })
                 })
                 .map_err(|e| e.to_string())?;
                 rx.recv_timeout(std::time::Duration::from_secs(10))
                     .map_err(|_| "rule list not compiled in time".to_string())?
             })
             .clone()
+    }
+
+    /// Adds a rule list to a web view already built (main thread): the one compiled before, or now. Its
+    /// configuration is a copy, but the user content controller in it is the web view's own, so a list added
+    /// there applies to every load after it, as the filter WebKitGTK adds to a built web view (`webkitgtk`).
+    pub fn add_rules(
+        webview: *mut std::ffi::c_void,
+        rules: Rules,
+        done: impl FnOnce(Result<(), String>) + 'static,
+    ) {
+        let Some(webview) = (unsafe { Retained::retain(webview as *mut AnyObject) }) else {
+            return done(Err("no web view".into()));
+        };
+        let add = move |list: &WKContentRuleList| -> Result<(), String> {
+            let config: Option<Retained<WKWebViewConfiguration>> =
+                unsafe { msg_send![&*webview, configuration] };
+            let config = config.ok_or("no configuration")?;
+            unsafe { config.userContentController().addContentRuleList(list) };
+            Ok(())
+        };
+        if let Some(list) = RULE_LISTS.with(|slots| slots.borrow()[rules.slot()].clone()) {
+            return done(add(&list));
+        }
+        compile(rules, move |answer| {
+            done(answer.and_then(|list| add(&list)))
+        });
     }
 
     /// The pointer lock an app asks for (mouse look), which WKWebView gives only when its UI delegate answers
@@ -1505,7 +1767,7 @@ mod webkit {
         let config = unsafe { WKWebViewConfiguration::new(mtm) };
         if guard.rules {
             let list = RULE_LISTS
-                .with(|slots| slots.borrow()[usize::from(internet)].clone())
+                .with(|slots| slots.borrow()[Rules::app(internet).slot()].clone())
                 .ok_or("rule list not compiled")?;
             unsafe { config.userContentController().addContentRuleList(&list) };
         }
@@ -1543,12 +1805,92 @@ fn app_settings(settings: &webkit2gtk::Settings, guard: Guard) {
     }
 }
 
+/// An app window's web view on Linux, as it is made, before its page runs: its settings, and no print dialog.
+#[cfg(target_os = "linux")]
+fn app_webview(webview: &webkit2gtk::WebView, guard: Guard) {
+    use webkit2gtk::WebViewExt;
+    if let Some(settings) = WebViewExt::settings(webview) {
+        app_settings(&settings, guard);
+    }
+    no_print(webview);
+}
+
+/// No print dialog for the page of an app or contact window on Linux: the page's `print()` returns at once, with
+/// nothing shown. WebKitGTK's own dialog is modal to the whole app, and the page's `print()` waits on it: a page that
+/// calls it again at each Cancel would keep every Ghostly window from a click.
+#[cfg(target_os = "linux")]
+pub fn no_print(webview: &webkit2gtk::WebView) {
+    use webkit2gtk::WebViewExt;
+    webview.connect_print(|_, _| true);
+}
+
+/// Whether a page's `print()` returned and whether a print dialog was up, in a web view `prepare` was given. GTK and
+/// WebKit belong to the first thread that uses them, so a test that calls this needs a display and a process of its
+/// own: `xvfb-run -a cargo test --manifest-path apps/desktop/Cargo.toml --lib -- --ignored --exact <test>`.
+/// GTK runs on a thread that never ends: WebKit stops the process when the thread it started on does.
+#[cfg(all(test, target_os = "linux"))]
+pub fn print_in(prepare: fn(&webkit2gtk::WebView)) -> (bool, bool) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(print_once(prepare));
+        loop {
+            std::thread::park();
+        }
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the page never ran")
+}
+
+#[cfg(all(test, target_os = "linux"))]
+fn print_once(prepare: fn(&webkit2gtk::WebView)) -> (bool, bool) {
+    use gtk::glib;
+    use gtk::prelude::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use webkit2gtk::WebViewExt;
+    gtk::init().expect("GTK");
+    let window = gtk::OffscreenWindow::new();
+    let webview = webkit2gtk::WebView::new();
+    window.add(&webview);
+    window.show_all();
+    prepare(&webview);
+    webview.load_html(
+        "<script>window.print(); document.title = 'returned';</script>",
+        Some("https://example.test/"),
+    );
+    // A dialog that is up is cancelled, so its nested main loop gives the page's `print()` back.
+    let dialog = Rc::new(Cell::new(false));
+    let seen = dialog.clone();
+    let watch = glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+        for toplevel in gtk::Window::list_toplevels() {
+            if toplevel.type_().name() != "GtkPrintUnixDialog" {
+                continue;
+            }
+            seen.set(true);
+            if let Ok(shown) = toplevel.downcast::<gtk::Dialog>() {
+                shown.response(gtk::ResponseType::Cancel);
+            }
+        }
+        glib::ControlFlow::Continue
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let returned = || webview.title().is_some_and(|title| title == "returned");
+    while !returned() && std::time::Instant::now() < deadline {
+        glib::MainContext::default().iteration(false);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    watch.remove();
+    let result = (returned(), dialog.get());
+    unsafe { window.destroy() };
+    result
+}
+
 /// The WebKitGTK side of an app window on Linux, the counterpart of `webkit`: a user content filter made from
 /// the same rule list (public API, required), and `WebKitSettings` for DNS prefetch and WebRTC (public API,
 /// best effort). WebKitGTK has no switch for `<link rel=preconnect>`: the filter is what is measured for it.
 #[cfg(all(target_os = "linux", not(test)))]
-mod webkitgtk {
-    use super::{rules_for, Guard};
+pub(crate) mod webkitgtk {
+    use super::{Guard, Rules};
     use std::cell::RefCell;
     use std::path::Path;
     use webkit2gtk::glib::translate::{FromGlibPtrFull, ToGlibPtr};
@@ -1558,8 +1900,8 @@ mod webkitgtk {
     struct Filter(*mut ffi::WebKitUserContentFilter);
 
     thread_local! {
-        /// Made once each, on the GTK thread, where WebKitGTK answers: [without, with] `internet`.
-        static FILTERS: RefCell<[Option<Filter>; 2]> = const { RefCell::new([None, None]) };
+        /// Made once each, on the GTK thread, where WebKitGTK answers: one slot per `Rules`.
+        static FILTERS: RefCell<[Option<Filter>; Rules::COUNT]> = const { RefCell::new([None, None, None]) };
     }
 
     type Done = Box<dyn FnOnce(Result<(), String>)>;
@@ -1606,17 +1948,25 @@ mod webkitgtk {
         store: &Path,
         done: impl FnOnce(Result<(), String>) + 'static,
     ) {
-        if let Some(settings) = WebViewExt::settings(webview) {
-            super::app_settings(&settings, guard);
-        }
+        super::app_webview(webview, guard);
         if !guard.rules {
             return done(Ok(()));
         }
-        let slot = usize::from(internet);
+        add_rules(webview, Rules::app(internet), store, done);
+    }
+
+    /// A rule list's filter added to the web view, now or once it is made; then `done`. Made once per `Rules`.
+    pub fn add_rules(
+        webview: &webkit2gtk::WebView,
+        rules: Rules,
+        store: &Path,
+        done: impl FnOnce(Result<(), String>) + 'static,
+    ) {
+        let slot = rules.slot();
         if let Some(filter) = FILTERS.with(|slots| slots.borrow()[slot].as_ref().map(|f| f.0)) {
             return done(add(webview, filter));
         }
-        let (rules_id, rules) = rules_for(internet);
+        let (rules_id, rules) = rules.source();
         let _ = std::fs::create_dir_all(store);
         let path = std::ffi::CString::new(store.to_string_lossy().as_bytes()).unwrap_or_default();
         let id = std::ffi::CString::new(rules_id).unwrap_or_default();
@@ -1674,7 +2024,9 @@ pub fn webkit_candidates() -> Vec<String> {
 mod tests {
     // covers: apps.desktop-sandbox
     use super::*;
+    use std::sync::Arc;
     use tauri::test::{mock_builder, MockRuntime};
+    use tauri::Listener;
 
     fn app() -> tauri::App<MockRuntime> {
         mock_builder()
@@ -1930,7 +2282,7 @@ mod tests {
 
     /// No microphone, camera, screen or location for an app: no app permission covers them. Without a handler wry
     /// grants a capture on macOS with no question, so every app window carries one that refuses, and the runner is
-    /// served with a policy that turns the features off.
+    /// served with a policy that turns the features off. The handler refuses every other kind too.
     #[test]
     fn an_app_window_never_captures() {
         let source = include_str!("app_sandbox.rs");
@@ -1938,18 +2290,30 @@ mod tests {
         let body = &source[start..start + source[start..].find("\n}\n").unwrap()];
         assert!(body.contains(".on_permission_request("), "window_builder");
         use tauri::webview::{PermissionKind, PermissionResponse};
+        // Every kind, not only the capture ones: `Default` lets WebView2 ask in the window, as if Ghostly asked.
         for kind in [
             PermissionKind::Microphone,
             PermissionKind::Camera,
-            PermissionKind::DisplayCapture,
             PermissionKind::Geolocation,
+            PermissionKind::Notifications,
+            PermissionKind::ClipboardRead,
+            PermissionKind::DisplayCapture,
+            PermissionKind::Midi,
+            PermissionKind::Sensors,
+            PermissionKind::MediaKeySystemAccess,
+            PermissionKind::LocalFonts,
+            PermissionKind::WindowManagement,
+            PermissionKind::PointerLock,
+            PermissionKind::AutomaticDownloads,
+            PermissionKind::FileSystemAccess,
+            PermissionKind::Autoplay,
+            PermissionKind::Other,
         ] {
-            assert!(matches!(capture_answer(kind), PermissionResponse::Deny));
+            assert!(
+                matches!(capture_answer(kind), PermissionResponse::Deny),
+                "{kind}"
+            );
         }
-        assert!(matches!(
-            capture_answer(PermissionKind::PointerLock),
-            PermissionResponse::Default
-        ));
         let app = app();
         app.state::<AppSandboxState>()
             .windows
@@ -2080,7 +2444,7 @@ mod tests {
             ),
             Ok(Admitted::Relay(MAX_ID, _))
         ));
-        // The whole request, as JSON: 64 KiB passes, a byte more does not.
+        // The whole request, as JSON: 66 KiB passes, a byte more does not.
         let request = |length: usize, id: u64| json!({"id": id, "type": "storage.set", "args": ["k", "x".repeat(length)]});
         let fixed = serde_json::to_vec(&request(0, 2)).unwrap().len();
         assert!(matches!(
@@ -2091,10 +2455,17 @@ mod tests {
             admitted(&state, "app-1", request(MAX_REQUEST_BYTES - fixed + 1, 3)).unwrap_err(),
             "too-large"
         );
+        // A stored value's 64 KiB (WISP 1200) under the longest key, 256 control characters at six bytes each in JSON.
+        let longest = json!({"id": 4, "type": "storage.set", "args": ["\u{1}".repeat(256), "x".repeat(64 * 1024 - 2)]});
+        assert!(matches!(
+            admitted(&state, "app-1", longest),
+            Ok(Admitted::Relay(4, _))
+        ));
     }
 
     /// An app window's IPC message is bounded before Tauri parses it, with room for the broker's largest request
-    /// in Tauri's envelope; the Ghostly window's is not. `run()` sets the bound before any window opens.
+    /// in Tauri's envelope; every other window's but the Ghostly one's is bounded tighter (a contact's app's
+    /// `svc-*` window calls nothing), and the Ghostly window's is not. `run()` sets the bound before any window opens.
     #[test]
     fn an_app_windows_message_is_bounded_before_tauri_parses_it() {
         let request = json!({"id": MAX_ID, "type": "storage.set", "args": ["k", "x".repeat(MAX_REQUEST_BYTES)]});
@@ -2105,11 +2476,18 @@ mod tests {
         let limit = message_limit("app-0123456789abcdef").unwrap();
         assert!(serde_json::to_vec(&message).unwrap().len() <= limit);
         assert!(limit <= 256 * 1024, "parsed in a few milliseconds");
-        for label in ["main", "svc-1", "app-", "App-1", "xapp-1"] {
-            assert_eq!(message_limit(label), None, "{label}");
+        assert_eq!(message_limit("main"), None);
+        // A refused call fits; a body of any length does not reach the parser.
+        let refused = json!({
+            "cmd": "generate_enc_key", "callback": u32::MAX, "error": u32::MAX, "payload": {},
+            "options": {"headers": {}, "customProtocolIpcBlocked": true}, "__TAURI_INVOKE_KEY__": "k".repeat(64),
+        });
+        let refused = serde_json::to_vec(&refused).unwrap().len();
+        for label in ["svc-1", "forget-1", "app-", "xapp-1", "Main", "main-2"] {
+            let other = message_limit(label).expect(label);
+            assert!(refused <= other && other <= 4 * 1024, "{label}");
         }
-        assert!(include_str!("lib.rs")
-            .contains("tauri::ipc::set_post_message_limit(app_sandbox::message_limit);"));
+        assert!(include_str!("lib.rs").contains(".plugin(ipc_limit::guard())"));
     }
 
     /// WISP 1200: 50 requests a second per app, every call counted, refused ones too; the 51st inside the
@@ -2150,7 +2528,7 @@ mod tests {
             at(1_020)
         )
         .is_ok());
-        // Sustained flooding stays refused.
+        // Asking on past the rate, but under ten times it, stays refused: the app is not stopped.
         for ms in 0..60 {
             let _ = admit(&state, "app-1", &json!({"type": "x"}), at(1_100 + ms));
         }
@@ -2164,6 +2542,151 @@ mod tests {
             .unwrap_err(),
             "too-fast"
         );
+    }
+
+    /// WISP 1200: an app that asks ten times the rate (more than 500 in one second) is stopped, not refused on and
+    /// on; from then on every request is refused unread. Up to 500 is only `too-fast`, and 50 a second for long
+    /// never stops it. Another window is not stopped with it.
+    #[test]
+    fn an_app_past_500_requests_in_a_second_is_stopped() {
+        let state = state(&[("app-1", "ana/chess"), ("app-2", "bob/snake")]);
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        started(&state, "app-1");
+        started(&state, "app-2");
+        // 50 a second for 20 seconds: every one goes on.
+        for id in 0..1_000u64 {
+            let request = json!({"id": id, "type": "context", "args": []});
+            assert!(
+                matches!(
+                    admit(&state, "app-2", &request, at(id * 20)),
+                    Ok(Admitted::Relay(..))
+                ),
+                "{id}"
+            );
+        }
+        let request = |id: u64| json!({"id": 10_000 + id, "type": "context", "args": []});
+        for id in 0..STOP_REQUESTS_PER_SECOND as u64 {
+            let admitted = admit(&state, "app-1", &request(id), at(id));
+            if id < MAX_REQUESTS_PER_SECOND as u64 {
+                assert!(matches!(admitted, Ok(Admitted::Relay(..))), "{id}");
+            } else {
+                assert_eq!(admitted.unwrap_err(), "too-fast", "{id}");
+            }
+        }
+        assert!(matches!(
+            admit(&state, "app-1", &request(500), at(900)),
+            Ok(Admitted::Stop)
+        ));
+        // Stopped: refused at once, long after the flood too, and nothing counted.
+        for (id, ms) in [(501, 901), (502, 5_000), (503, 60_000)] {
+            assert_eq!(
+                admit(&state, "app-1", &request(id), at(ms)).unwrap_err(),
+                "stopped"
+            );
+        }
+        assert!(state
+            .with("app-1", |window| window.recent.is_empty())
+            .unwrap());
+        assert!(matches!(
+            admit(&state, "app-2", &request(504), at(60_000)),
+            Ok(Admitted::Relay(..))
+        ));
+    }
+
+    /// A stopped app's window closes and its state goes, each request still waiting told at once, and the Ghostly
+    /// window's broker hears why, as on the web (`protocol`).
+    #[test]
+    fn a_stopped_app_closes_and_the_ghostly_window_hears_why() {
+        let app = app();
+        let request = OpenRequest {
+            app: "ana/chess".into(),
+            title: "Chess".into(),
+            entry: "<p>chess</p>".into(),
+            internet: false,
+            view: AppView::Chat,
+        };
+        let label = open(app.handle(), request).unwrap();
+        let state = app.state::<AppSandboxState>();
+        state.with(&label, |window| window.ready = true);
+        started(&state, &label);
+        let Admitted::Relay(_, mut waiting) = admitted(
+            &state,
+            &label,
+            json!({"id": 1, "type": "context", "args": []}),
+        )
+        .unwrap() else {
+            panic!("relayed")
+        };
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let into = heard.clone();
+        app.listen_any(CLOSED_EVENT, move |event| {
+            into.lock().unwrap().push(event.payload().to_string());
+        });
+        stop_flooded(app.handle(), &label);
+        assert!(matches!(
+            waiting.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        assert_eq!(refused(app.handle(), &label), None);
+        assert_eq!(
+            admitted(
+                &state,
+                &label,
+                json!({"id": 2, "type": "context", "args": []})
+            )
+            .unwrap_err(),
+            "Not an app window"
+        );
+        let heard: Vec<Value> = heard
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|payload| serde_json::from_str(payload).unwrap())
+            .collect();
+        assert_eq!(heard, [json!({"label": label, "reason": "protocol"})]);
+    }
+
+    /// An app window that posts past its IPC limit went around the runner: it stops as a flooded one does. Another
+    /// window that does is left as it is (its posts are dropped, `ipc_limit`).
+    #[test]
+    fn an_app_that_posts_past_its_limit_is_stopped() {
+        let app = app();
+        let request = OpenRequest {
+            app: "ana/chess".into(),
+            title: "Chess".into(),
+            entry: "<p>chess</p>".into(),
+            internet: false,
+            view: AppView::Chat,
+        };
+        let label = open(app.handle(), request).unwrap();
+        let state = app.state::<AppSandboxState>();
+        state.with(&label, |window| window.ready = true);
+        started(&state, &label);
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let into = heard.clone();
+        app.listen_any(CLOSED_EVENT, move |event| {
+            into.lock().unwrap().push(event.payload().to_string());
+        });
+        posted_too_large(app.handle(), "svc-1");
+        assert!(heard.lock().unwrap().is_empty());
+        posted_too_large(app.handle(), &label);
+        assert_eq!(
+            admitted(
+                &state,
+                &label,
+                json!({"id": 1, "type": "context", "args": []})
+            )
+            .unwrap_err(),
+            "Not an app window"
+        );
+        let heard: Vec<Value> = heard
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|payload| serde_json::from_str(payload).unwrap())
+            .collect();
+        assert_eq!(heard, [json!({"label": label, "reason": "protocol"})]);
     }
 
     /// The app can call `app_broker` itself and say `activity` with no one there: the Ghostly window hears it only
@@ -2294,6 +2817,43 @@ mod tests {
             first.try_recv(),
             Err(oneshot::error::TryRecvError::Closed)
         ));
+    }
+
+    /// `files.read` and `remote.read`: the broker sends the bytes raw (`app_post_bytes`), and the request waiting gets
+    /// them as the runner reads a file's, base64 made here rather than on the Ghostly window's thread.
+    #[test]
+    fn bytes_reach_the_request_of_their_window_as_the_runner_reads_them() {
+        let app = app();
+        let state = app.state::<AppSandboxState>();
+        {
+            let mut windows = state.windows.lock().unwrap();
+            windows.insert("app-1".into(), window("ana/cinema", true, true));
+            windows.insert("app-2".into(), window("bob/snake", true, true));
+        }
+        started(&state, "app-1");
+        started(&state, "app-2");
+        let request =
+            json!({"id": 6, "type": "files.read", "args": ["f", {"offset": 0, "length": 5}]});
+        let Admitted::Relay(_, mut first) = admitted(&state, "app-1", request.clone()).unwrap()
+        else {
+            panic!("relayed")
+        };
+        let Admitted::Relay(_, mut second) = admitted(&state, "app-2", request).unwrap() else {
+            panic!("relayed")
+        };
+        post_bytes(app.handle(), "app-1", 6, &[0, 1, 2, 250, 255]).unwrap();
+        assert_eq!(
+            first.try_recv().unwrap(),
+            json!({"id": 6, "ok": true, "bytes": "AAEC+v8="})
+        );
+        assert!(second.try_recv().is_err(), "app-2's request still waits");
+        for label in ["main", "svc-1", "app-"] {
+            assert!(post_bytes(app.handle(), label, 6, &[1]).is_err(), "{label}");
+        }
+        assert_eq!(
+            post_bytes(app.handle(), "app-9", 6, &[1]).unwrap_err(),
+            "No app window"
+        );
     }
 
     /// A pick waits for the person as long as they take, within `PICK_TIMEOUT` (as on the web); it ends when the
@@ -2446,7 +3006,8 @@ mod tests {
     }
 
     /// Both runners answer false to an app's clipboard commands (`execCommand` copy, cut, paste) with the very same
-    /// wrapper, installed before the app's code is written, and refuse to run when it is not in place.
+    /// wrapper and delete the async Clipboard API with the very same code, before the app's code is written, and
+    /// refuse to run when either is not in place.
     #[test]
     fn the_runners_refuse_the_clipboard_commands_alike() {
         let web = include_str!("../../web/public/app-frame.html");
@@ -2462,15 +3023,168 @@ mod tests {
         let refused =
             r#"if (named === "copy" || named === "cut" || named === "paste") return false;"#;
         assert!(desktop.contains(refused));
-        let check = r#"if (document.execCommand !== commands) return stop("clipboard");"#;
+        let check = r#"if (document.execCommand !== commands || clipboardLeft()) return stop("clipboard");"#;
         let check = RUNNER.find(check).unwrap();
         assert!(at < check);
+        assert!(web.contains(
+            r#"if (document.execCommand !== commands || clipboardLeft()) return stop("clipboard");"#
+        ));
+        // The async Clipboard API is deleted with the very same text, before the check.
+        let api = |runner: &'static str| {
+            let start = runner.find("const CLIPBOARD = [").unwrap();
+            let end = start + runner[start..].find("const stop = ").unwrap();
+            (start, &runner[start..end])
+        };
+        let (deleted, desktop) = api(RUNNER);
+        assert_eq!(desktop, api(web).1);
+        for line in [
+            r#"const CLIPBOARD = ["read", "readText", "write", "writeText"];"#,
+            "delete Navigator.prototype.clipboard;",
+            "delete window.ClipboardItem;",
+            "delete Clipboard.prototype[name];",
+            r#""clipboard" in navigator || "ClipboardItem" in window"#,
+        ] {
+            assert!(desktop.contains(line), "{line}");
+        }
+        assert!(deleted < check);
         for later in [
             "const invoke = ",
             "document.open()",
             "document.write(entry)",
         ] {
             assert!(check < RUNNER.find(later).unwrap(), "{later}");
+        }
+    }
+
+    /// The person's copy or cut in an app puts what they selected on the clipboard: both runners stop it before any of
+    /// the app's listeners with the very same text, added after `document.open` (which drops a window's listeners) and
+    /// before the entry is written, through what each took before the app's code runs, and put back whenever the
+    /// document is opened again.
+    #[test]
+    fn the_runners_keep_the_persons_copy_alike() {
+        let web = include_str!("../../web/public/app-frame.html");
+        let begin = "    // The person's copy or cut in the app";
+        let finish = "        keepListeners();\n        return result;\n      } });\n    }\n";
+        let guard = |runner: &'static str| {
+            let start = runner.find(begin).unwrap();
+            let end = start + runner[start..].find(finish).unwrap() + finish.len();
+            (start, &runner[start..end])
+        };
+        let (at, desktop) = guard(RUNNER);
+        let (web_at, web_guard) = guard(web);
+        assert_eq!(desktop, web_guard);
+        for line in [
+            r#"if (event.isTrusted === true) reflectApply(stopImmediately, event, []);"#,
+            r#"reflectApply(listen, window, ["copy", selectionOnly, true]);"#,
+            r#"reflectApply(listen, window, ["cut", selectionOnly, true]);"#,
+            r#"for (const name of ["open", "write", "writeln"]) {"#,
+        ] {
+            assert!(desktop.contains(line), "{line}");
+        }
+        assert!(RUNNER.find("document.open()").unwrap() < at);
+        assert!(at < RUNNER.find("document.write(entry)").unwrap());
+        assert!(web.find("    document.open();").unwrap() < web_at);
+        assert!(
+            web_at
+                < web
+                    .find("reflectApply(documentWrite, document, [html]);")
+                    .unwrap()
+        );
+        for (runner, written) in [(RUNNER, at), (web, web_at)] {
+            for taken in [
+                "const reflectApply = Reflect.apply;",
+                "const listen = EventTarget.prototype.addEventListener;",
+                "const stopImmediately = Event.prototype.stopImmediatePropagation;",
+            ] {
+                assert!(runner.find(taken).unwrap() < written, "{taken}");
+            }
+        }
+    }
+
+    /// Once the entry is written the app writes no markup, as on the web: a write after the parse opens the document
+    /// again and runs its scripts before the copy guard goes back on. The gate wraps what the shared block left, so a
+    /// write the app took while the entry was parsed is refused too, and the entry's own writes still go in.
+    #[test]
+    fn the_runner_refuses_a_write_once_the_entry_is_written() {
+        let shared = RUNNER
+            .find("        keepListeners();\n        return result;\n      } });\n    }\n")
+            .unwrap();
+        let gate = RUNNER
+            .find(r#"for (const name of ["write", "writeln"]) {"#)
+            .unwrap();
+        let written = RUNNER.find("document.write(entry);").unwrap();
+        assert!(shared < gate && gate < written);
+        let section = &RUNNER[gate..written];
+        for line in [
+            "const writes = Document.prototype[name];",
+            r#"if (written) throw new refuseWrite("document.write is not available to apps", "NotSupportedError");"#,
+            "return reflectApply(writes, this, arguments);",
+        ] {
+            assert!(section.contains(line), "{line}");
+        }
+        let taken = "let written = false;\n    const refuseWrite = DOMException;\n";
+        assert!(RUNNER[..gate].contains(taken));
+        let closed = "document.write(entry);\n    written = true;\n    document.close();\n";
+        assert!(RUNNER.contains(closed));
+        assert_eq!(RUNNER.matches("written = true;").count(), 1);
+    }
+
+    /// An app that opens its document again (`document.open` with no close, or a write once the page is parsed) erases
+    /// the window's listeners and runs on: each runner puts every listener it adds after its own `document.open` back on
+    /// as the document opens, not only the copy guard. On the web: the one that keeps other frames' messages out and the
+    /// one that makes a "#" link a reload; on both: the one that says `activity` for the person's taps and keys.
+    #[test]
+    fn the_runners_put_every_listener_back_when_the_document_opens_again() {
+        let web = include_str!("../../web/public/app-frame.html");
+        let wrapper = "        const result = reflectApply(opens, this, arguments);\n        keepListeners();\n";
+        let keep = "    const keepListeners = () => {\n      keepRunnerListeners();\n";
+        for (name, runner, opened, written, listeners) in [
+            (
+                "desktop",
+                RUNNER,
+                "document.open();",
+                "document.write(entry);",
+                &[
+                    r#"["pointerdown", heard, true]"#,
+                    r#"["keydown", heard, true]"#,
+                ][..],
+            ),
+            (
+                "web",
+                web,
+                "    document.open();",
+                "reflectApply(documentWrite, document, [html]);",
+                &[
+                    r#"["message", deaf, true]"#,
+                    r#"["messageerror", deaf, true]"#,
+                    r#"["hashchange", fragment, true]"#,
+                    r#"["pointerdown", heard, true]"#,
+                    r#"["keydown", heard, true]"#,
+                ][..],
+            ),
+        ] {
+            let start = runner.find(opened).unwrap();
+            let end = runner.find(written).unwrap();
+            let section = &runner[start..end];
+            assert!(section.contains(wrapper), "{name}");
+            assert!(section.contains(keep), "{name}");
+            let begin = "    const keepRunnerListeners = () => {\n";
+            let own = section.find(begin).unwrap_or_else(|| panic!("{name}"));
+            let own = &section[own + begin.len()..];
+            let own = &own[..own.find("    };\n").unwrap()];
+            let added: Vec<&str> = own.lines().map(str::trim).collect();
+            let expected: Vec<String> = listeners
+                .iter()
+                .map(|args| format!("reflectApply(listen, window, {args});"))
+                .collect();
+            assert_eq!(added, expected, "{name}");
+            // Every listener the runner adds on the window from its `document.open` on is one of those it puts back.
+            assert_eq!(
+                section.matches("reflectApply(listen, window, [").count(),
+                listeners.len() + 2,
+                "{name}"
+            );
+            assert!(!section.contains("addEventListener("), "{name}");
         }
     }
 
@@ -2548,9 +3262,91 @@ mod tests {
                 {"trigger": {"url-filter": "^wss:"}, "action": {"type": "ignore-previous-rules"}},
             ])
         );
-        assert_eq!(rules_for(false), (RULES_ID, RULES));
-        assert_eq!(rules_for(true), (NET_RULES_ID, NET_RULES));
+        assert_eq!(Rules::app(false).source(), (RULES_ID, RULES));
+        assert_eq!(Rules::app(true).source(), (NET_RULES_ID, NET_RULES));
         assert_ne!(RULES_ID, NET_RULES_ID);
+    }
+
+    /// A contact's app opened under Hide my IP: every HTTP(S) and WS(S) load blocked, preconnect included, which
+    /// WebKitGTK's CSP lets through (measured); its own origin (`ghostly-svc:`), and the inline, data: and blob:
+    /// content its policy allows, never matched. Its own list, compiled and kept apart from the app windows'.
+    #[test]
+    fn the_relay_only_rule_list_blocks_every_http_and_ws_load_but_never_the_apps_own_origin() {
+        let rules: Value = serde_json::from_str(RELAY_ONLY_RULES).unwrap();
+        assert_eq!(
+            rules,
+            json!([
+                {"trigger": {"url-filter": "^http:"}, "action": {"type": "block"}},
+                {"trigger": {"url-filter": "^https:"}, "action": {"type": "block"}},
+                {"trigger": {"url-filter": "^ws:"}, "action": {"type": "block"}},
+                {"trigger": {"url-filter": "^wss:"}, "action": {"type": "block"}},
+            ])
+        );
+        // What each filter matches, as WebKit reads it: `^scheme:`, anchored at the start, case-insensitive.
+        let schemes: Vec<String> = rules
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|rule| {
+                let filter = rule["trigger"]["url-filter"].as_str().unwrap();
+                let scheme = filter.strip_prefix('^').unwrap().strip_suffix(':').unwrap();
+                assert!(scheme.chars().all(|c| c.is_ascii_lowercase()), "{filter}");
+                format!("{scheme}:")
+            })
+            .collect();
+        let blocked = |url: &str| {
+            let url = url.to_ascii_lowercase();
+            schemes
+                .iter()
+                .any(|scheme| url.starts_with(scheme.as_str()))
+        };
+        for out in [
+            "http://127.0.0.1:7862/",
+            "https://contact.example/p.png",
+            "HTTPS://contact.example/",
+            "ws://contact.example/live",
+            "wss://contact.example/live",
+        ] {
+            assert!(blocked(out), "{out}");
+        }
+        let own_origin = format!("{}://atlas.peer.ybndrfg8ejkmcpqx/", crate::viewer::SCHEME);
+        for own in [
+            own_origin.as_str(),
+            "data:image/png;base64,AAAA",
+            "blob:ghostly-svc://atlas.peer.ybndrfg8ejkmcpqx/1b4e28ba-2fa1-11d2-883f-0016d3cca427",
+            "about:blank",
+        ] {
+            assert!(!blocked(own), "{own}");
+        }
+        assert_eq!(
+            Rules::RelayOnly.source(),
+            (RELAY_ONLY_RULES_ID, RELAY_ONLY_RULES)
+        );
+        let all = [Rules::App, Rules::Net, Rules::RelayOnly];
+        let ids: std::collections::HashSet<_> = all.iter().map(|r| r.source().0).collect();
+        let slots: std::collections::HashSet<_> = all.iter().map(|r| r.slot()).collect();
+        assert_eq!((ids.len(), slots.len()), (Rules::COUNT, Rules::COUNT));
+        assert!(all.iter().all(|r| r.slot() < Rules::COUNT));
+    }
+
+    /// WebKit compiles no rule list whose `url-filter` has a disjunction (WebKitGTK 2.52.6: "Disjunctions are not
+    /// supported yet"), and a list that does not compile opens no window: every filter of every list names one
+    /// pattern, with no `|` and no group.
+    #[test]
+    fn no_rule_list_has_a_url_filter_with_a_disjunction() {
+        for rules in [Rules::App, Rules::Net, Rules::RelayOnly] {
+            let (id, source) = rules.source();
+            let list: Value = serde_json::from_str(source).unwrap();
+            let list = list.as_array().unwrap();
+            assert!(!list.is_empty(), "{id}");
+            for rule in list {
+                let filter = rule["trigger"]["url-filter"].as_str().unwrap();
+                assert!(
+                    !filter.contains('|') && !filter.contains('(') && !filter.contains(')'),
+                    "{id}: {filter}"
+                );
+            }
+        }
     }
 
     /// WebKit's switches are private, so a WebKit that renamed one would leave it on (`webkit::configuration`
@@ -2592,6 +3388,18 @@ mod tests {
             app_settings(&settings, Guard::parse(guard).unwrap());
             assert!(!settings.enables_fullscreen(), "{guard}");
         }
+    }
+
+    /// An app window's page that calls `print()` gets it back at once, and no print dialog is up: WebKitGTK's own is
+    /// modal to every window of the app. What `webkitgtk::harden` does to the web view, whatever the guard.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs a display and a process of its own (print_in)"]
+    fn an_app_window_on_linux_shows_no_print_dialog() {
+        let (returned, dialog) =
+            print_in(|webview| app_webview(webview, Guard::parse("full").unwrap()));
+        assert!(!dialog, "a print dialog was up");
+        assert!(returned, "print() did not return");
     }
 
     /// The same on macOS, where wry turns it on at build: what `webkit::no_element_fullscreen` does to a

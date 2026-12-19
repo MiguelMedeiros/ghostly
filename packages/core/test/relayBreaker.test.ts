@@ -175,6 +175,46 @@ describe("relay breaker", () => {
       { relay: "c", state: "ok" },
     ]);
   });
+
+  it("with every relay left alone for failing, each one's health says the next probe, 15 s on, not the end of its own wait", () => {
+    const { breaker, advance, now } = clocked();
+    const relays = ["a", "b"];
+    for (const relay of relays) for (let i = 0; i < BREAKER_THRESHOLD; i++) breaker.failure(relay, "error", "HTTP 500");
+    // Both out for a minute, but one of them is asked 15 s on: said "until" a minute on, a daemon's `status` and the
+    // connection panel named a time minutes after the relays were seen answering again (bug hunt 2026-11-15).
+    expect(breaker.health(relays).map((health) => health.until)).toEqual([now() + BREAKER_ALL_DOWN_PROBE_MS, now() + BREAKER_ALL_DOWN_PROBE_MS]);
+    advance(BREAKER_ALL_DOWN_PROBE_MS);
+    breaker.beginAllDown(breaker.allDownProbe(relays)!);
+    breaker.failure("a", "error", "HTTP 500");
+    // "a" failed its probe and is left alone two minutes; the next probe is still 15 s on.
+    expect(breaker.blockedFor("a")).toBe(2 * BREAKER_BASE_MS);
+    expect(breaker.health(relays).map((health) => health.until)).toEqual([now() + BREAKER_ALL_DOWN_PROBE_MS, now() + BREAKER_ALL_DOWN_PROBE_MS]);
+    // With a relay of the list still in use, no probe goes ahead of a wait: its own end.
+    expect(breaker.health(["a", "c"])).toEqual([{ relay: "a", state: "failing", until: now() + 2 * BREAKER_BASE_MS, reason: "HTTP 500" }, { relay: "c", state: "ok" }]);
+  });
+
+  it("a clock stepped back does not stretch a tripped relay's wait or silence all-down probes for the step", () => {
+    let now = 1_800_003_600_000;
+    const breaker = new RelayBreaker({ now: () => now });
+    for (let i = 0; i < BREAKER_THRESHOLD; i++) breaker.failure("a", "error", "HTTP 500");
+    now += 20_000;
+    for (let i = 0; i < BREAKER_THRESHOLD; i++) breaker.failure("b", "error", "HTTP 500");
+    expect(breaker.blockedFor("a")).toBe(BREAKER_BASE_MS - 20_000);
+    expect(breaker.blockedFor("b")).toBe(BREAKER_BASE_MS);
+
+    // An NTP correction steps the wall clock back by an hour without opening the breaker early or freezing it for an hour.
+    now -= 60 * 60_000;
+    expect(breaker.blockedFor("a")).toBe(BREAKER_BASE_MS - 20_000);
+    expect(breaker.blockedFor("b")).toBe(BREAKER_BASE_MS);
+    expect(breaker.allDownProbe(["a", "b"])).toBeNull();
+    expect(breaker.health(["a", "b"]).map((h) => h.until)).toEqual([now + BREAKER_ALL_DOWN_PROBE_MS, now + BREAKER_ALL_DOWN_PROBE_MS]);
+
+    now += BREAKER_ALL_DOWN_PROBE_MS;
+    expect(breaker.allDownProbe(["a", "b"])).toBe("a");
+    breaker.beginAllDown("a");
+    breaker.success("a", ["a", "b"]);
+    expect([breaker.blockedFor("a"), breaker.blockedFor("b")]).toEqual([0, 0]);
+  });
 });
 
 describe("relay transport with a breaker", () => {
@@ -308,6 +348,24 @@ describe("relay transport with a breaker", () => {
     const { relay } = transport({ "a.test": () => new Response("", { status: 404 }) });
     for (let i = 0; i < 5; i++) expect(await relay.resolve(id.pubKeyZ32)).toBeNull();
     expect(relay.discovery().relays).toEqual([{ relay: "https://a.test", state: "ok" }]);
+  });
+  it("a relay that refuses this app's origin (403 Origin not allowed) is said as such, read or write, until it answers otherwise; another 403 is not", async () => {
+    let answer = () => new Response(JSON.stringify({ error: "Origin not allowed" }), { status: 403, headers: { "content-type": "application/json" } });
+    const { relay } = transport({ "self.test": () => answer(), "a.test": () => new Response("", { status: 404 }), "b.test": () => new Response("Forbidden", { status: 403 }) });
+    const changes = vi.fn();
+    relay.subscribe(changes);
+    for (let i = 0; i < 3; i++) await relay.resolve(id.pubKeyZ32).catch(() => {});
+    expect(relay.discovery().relays.map((r) => r.refused)).toEqual(["origin", undefined, undefined]);
+    expect(changes).toHaveBeenCalled();
+    // Its write is refused the same way: still said, not taken for an answer.
+    answer = () => new Response(JSON.stringify({ error: "Origin not allowed" }), { status: 403 });
+    relay.setRelays(["https://self.test"]);
+    await relay.publish(id, [{ label: "_x", value: "1" }]).catch(() => {});
+    expect(relay.discovery().relays[0]).toMatchObject({ relay: "https://self.test", refused: "origin" });
+    // Its origins fixed: the next answer takes the note away.
+    answer = () => new Response(null, { status: 204 });
+    await relay.publish(id, [{ label: "_x", value: "2" }]);
+    expect(relay.discovery().relays[0].refused).toBeUndefined();
   });
   it("every relay answering 500: one probe every 15 s, and the links hear when one answers again", async () => {
     vi.useFakeTimers();

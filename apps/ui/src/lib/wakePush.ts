@@ -10,6 +10,7 @@ import { chatsByPeer, ownsKey } from "./storage";
 import { chatPath } from "./url";
 import { useEngineValue } from "./engineState";
 import { useWindowAway } from "./windowAway";
+import { isSettingsStorageEvent, loadSettings } from "./settings";
 
 /*
  * Wake-up push, the receiving side (WISP 401 § Wake-up push): this profile's browser push subscription, which the
@@ -67,6 +68,8 @@ export interface PushPlatform {
    * message and online notices (never a call's).
    */
   closeNotices?(profile: string, path?: string): Promise<void>;
+  /** Closes every online notice of this profile: each names a contact, which a profile with a lock screen never shows. */
+  closeOnlineNotices?(profile: string): Promise<void>;
 }
 
 /** The device words of the push worker, with `{device}` left in for the worker to fill (`t` interpolates `{{device}}`). */
@@ -259,6 +262,21 @@ export function rotateWake(): Promise<void> {
   return rotating;
 }
 
+/** Whether this profile has a lock screen, as stored (the lock's own test, `LockScreenContext`). */
+function lockScreenOn(): boolean {
+  const { enabled, passwordHash } = loadSettings().lockScreen;
+  return enabled && !!passwordHash;
+}
+const subscribeLockSetting = (listener: () => void) => {
+  const stored = (event: StorageEvent) => { if (isSettingsStorageEvent(event)) listener(); };
+  window.addEventListener("settings-updated", listener);
+  window.addEventListener("storage", stored);
+  return () => {
+    window.removeEventListener("settings-updated", listener);
+    window.removeEventListener("storage", stored);
+  };
+};
+
 /**
  * The table the push worker reads, kept in step with the chats: a token for each chat that shared one, its route
  * and its mute (#250: a muted chat is never shown). Also puts right a subscription the browser dropped while the
@@ -283,11 +301,19 @@ export function useWakeTableSync(text: WakeWords): void {
   // apps (each hears of it on its next session with this app open): the table says so, and is written again when it changes.
   const words = JSON.stringify({ ...text, ...(onlineOff && { onlineOff: true }), db: databaseName() });
   const on = !!wake;
+  // A profile with a lock screen names nobody outside it (WISP 04): the worker shows its notices over the system's lock
+  // too, so the table holds no contact's name, and is written again when the lock is turned on or off.
+  const locked = useSyncExternalStore(subscribeLockSetting, lockScreenOn);
   useEffect(() => {
     const push = pushPlatform();
     if (!push || !held) return;
     const profile = activeProfileId();
     let muteEnds: ReturnType<typeof setTimeout> | undefined;
+    // What this run of the effect last wrote, as one string: a message that came, a tick, a read cursor (each says
+    // `session-updated`) mostly change nothing the table holds, and each write was the profile's every row deleted and
+    // put back. Forgotten with the effect (a new subscription, the switch, the words, the lock, a reload): its first
+    // look always writes. A write that failed is forgotten too, so the next look tries again.
+    let written: string | undefined;
     const write = () => {
       clearTimeout(muteEnds);
       // The engine's chats as they are now.
@@ -308,7 +334,7 @@ export function useWakeTableSync(text: WakeWords): void {
           if (!!link.wakeMuted !== (until !== undefined)) void engine.call("setWakeMuted", { linkId: link.id, muted: until !== undefined }).catch(() => {});
           if (!link.wakeToken) continue;
           // The name this app shows for the chat: an online notice says it, since the push names nobody.
-          const name = contactName(found)?.trim();
+          const name = locked ? undefined : contactName(found)?.trim();
           entries.push({ token: link.wakeToken, path: chatPath(chat), ...(until !== undefined && { mutedUntil: until }), ...(name && { name }) });
         }
         // Private groups (WISP 902 · Group Mesh § Wake-up push): a token per member, all opening the group; muted, none.
@@ -320,7 +346,11 @@ export function useWakeTableSync(text: WakeWords): void {
           for (const token of group.wakeTokens ?? []) entries.push({ token, path: groupPath(group.id), ...(until !== undefined && { mutedUntil: until }) });
         }
       }
-      void push.syncTable(profile, entries, JSON.parse(words) as WakeWords).catch(() => {});
+      const table = JSON.stringify([profile, entries, words]);
+      if (table !== written) {
+        written = table;
+        void push.syncTable(profile, entries, JSON.parse(words) as WakeWords).catch(() => { if (written === table) written = undefined; });
+      }
       // A mute that ends by itself: the contact is told to wake this chat again when it does, with no state to wait for.
       if (soonest !== Infinity) muteEnds = setTimeout(write, Math.min(Math.max(soonest - Date.now(), 0) + 50, 2 ** 31 - 1));
     };
@@ -337,7 +367,12 @@ export function useWakeTableSync(text: WakeWords): void {
       window.removeEventListener("storage", stored);
       window.removeEventListener("session-updated", write);
     };
-  }, [on, held, words]);
+  }, [on, held, words, locked]);
+  // The online notices already up name a contact too: they go when the lock is turned on (or the app starts locked).
+  useEffect(() => {
+    const push = pushPlatform();
+    if (locked && push?.closeOnlineNotices) void push.closeOnlineNotices(activeProfileId()).catch(() => {});
+  }, [locked]);
 
   // A contact that held the subscription was deleted or muted: a new one (new endpoint, new key pair, new tokens for
   // the others), and the old one ends at the push service, so that contact can no longer wake this app. Not for

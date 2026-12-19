@@ -17,7 +17,7 @@ async function labelsUntil(peer: Peer, until: RegExp, timeout: number): Promise<
   const seen = new Set<string>();
   await expect.poll(async () => {
     const label = (await peer.page.getByTestId("connection-options").getAttribute("aria-label")) ?? "";
-    seen.add(label.replace("Connection options: ", ""));
+    seen.add(label.replace(/^(Connection options|Reconnect): /, ""));
     return label;
   }, { timeout, intervals: [250] }).toMatch(until);
   return [...seen];
@@ -111,6 +111,7 @@ test("a transport chosen while the chat is not live reaches the contact, both sa
 
   // Alice chooses Iroh, Fallback on: nothing to raise a switch intent on, so her capability record carries it.
   await alice.page.getByTestId("connection-options").click();
+  if ((await alice.page.getByTestId("connection-menu").getAttribute("open")) === null) await alice.page.getByTestId("connection-options").click();
   const iroh = alice.page.getByTestId("connection-option-iroh");
   await expect(iroh).toBeEnabled({ timeout: 90_000 });
   await iroh.click();
@@ -124,6 +125,7 @@ test("a transport chosen while the chat is not live reaches the contact, both sa
   await expect(alice.page.getByTestId("connection-options")).toHaveAccessibleName(/On DHT · waiting for Iroh/, { timeout: 60_000 });
   await expect(bob.page.getByTestId("connection-options")).toHaveAccessibleName(/On DHT · waiting for Iroh/, { timeout: 60_000 });
   await bob.page.getByTestId("connection-options").click();
+  if ((await bob.page.getByTestId("connection-menu").getAttribute("open")) === null) await bob.page.getByTestId("connection-options").click();
   await expect(bob.page.getByTestId("connection-waiting")).toHaveAttribute("data-reason", "app-lacks");
   await expect(bob.page.getByTestId("connection-waiting-why")).toHaveText(/chose Iroh\. This app isn't running Iroh\./);
   await bob.page.keyboard.press("Escape");

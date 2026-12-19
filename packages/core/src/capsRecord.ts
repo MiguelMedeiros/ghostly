@@ -2,6 +2,7 @@ import { ed25519, x25519 } from "@noble/curves/ed25519.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { fromBase64Url, isZ32Key, toBase64Url, utf8Encode } from "./bytes";
+import { sinceRepeat, waitLeft } from "./clockStep";
 import { encrypt, tryDecrypt } from "./crypto";
 import { identityFromSeed, identityFromSeedB64, publicKeyFromZ32, sign, verify, type Identity } from "./identity";
 import type { LinkParams } from "./invite";
@@ -9,7 +10,7 @@ import type { PairingCredentials } from "./pairedSession";
 import { RELAY_URL, RELAY_WITH_SECRETS, relayUrl, type TransportDescriptors } from "./pairedTransports";
 import { measureRecords, MAX_DNS_PACKET_BYTES, type GhostRecord, type SignedPacket } from "./pkarr";
 import { sanitizeNick } from "./text";
-import { budgetRetryMs, isDiscoveryBudgetError, type PkarrTransport } from "./transport";
+import { budgetRetryMs, isDiscoveryBudgetError, type PkarrRequestOptions, type PkarrTransport } from "./transport";
 
 /**
  * The layer-0 capability record of a chat (WISP 03, revision 0.2): what each side accepts on the DHT
@@ -341,12 +342,17 @@ export class CapsExchange {
   private running = false;
   private lastRead = 0;
   private readTimer: ReturnType<typeof setTimeout> | null = null;
+  private readBackground = false;
   /** The newest revision of the contact's record an envelope named, and the reads made again since for it. */
   private named = -1;
   private retries = 0;
+  /** A revision named since the last new record read started the read-again chain: the next ones named are only background reads. */
+  private chased = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   /** What the last publication of this run carried. */
   private lastOut?: CapsContent;
+  /** When (monotonic clock) this run made the publication `publishedAt` stamps. */
+  private publishedMono?: number;
   private dropped: ("name" | "extensions")[] = [];
 
   constructor(private readonly options: {
@@ -409,18 +415,19 @@ export class CapsExchange {
   update(): Promise<void> {
     return this.serialize(async () => {
       if (!this.running) return;
-      const content = this.options.local(), digest = digestOf(content), now = Date.now();
+      const content = this.options.local(), digest = digestOf(content), now = Date.now(), mono = performance.now();
       const peerKey = this.options.credentials.peerKey;
       const changed = digest !== this.state.digest;
       // A revision saved but not known to be out (its publication failed): it goes now, as it is.
       const unpublished = this.state.digest !== undefined && !this.state.publishedAt;
-      const due = changed || peerKey !== this.state.sealedFor || !this.state.publishedAt || now - this.state.publishedAt >= CAPS_REFRESH_MS;
+      const since = this.sincePublished(now, mono);
+      const due = changed || peerKey !== this.state.sealedFor || since >= CAPS_REFRESH_MS;
       // A change right after a publication waits for the spacing; a new pin does not (the contact reads it next).
       // Nor does a native transport that can be dialled now and could not at the last one (its endpoint came up after the
       // record went out): the contact waits for it to go live. Once per transport and run, so the budget barely notices.
       const dialable = !!this.lastOut && described(content).some(t => !described(this.lastOut!).includes(t));
-      const soon = changed && !dialable && peerKey === this.state.sealedFor && !!this.state.publishedAt && now - this.state.publishedAt < CAPS_PUBLISH_SPACING_MS;
-      if (due && soon) { this.schedule(this.state.publishedAt! + CAPS_PUBLISH_SPACING_MS - now); return; }
+      const soon = changed && !dialable && peerKey === this.state.sealedFor && since < CAPS_PUBLISH_SPACING_MS;
+      if (due && soon) { this.schedule(CAPS_PUBLISH_SPACING_MS - since); return; }
       if (due) {
         const options = changed || unpublished ? undefined : { background: true };
         // No relay takes it now: refused before it is sealed and saved (`LinkSession.publishOnce`). With 500 contacts
@@ -442,6 +449,7 @@ export class CapsExchange {
           throw error;
         }
         await this.persist({ publishedAt: now });
+        this.publishedMono = mono;
         this.lastOut = content;
         if (changed || unpublished) this.options.published?.(rev);
         // This side can dial it now: a contact's record that listed it with no descriptor is worth a few reads again.
@@ -450,36 +458,60 @@ export class CapsExchange {
       this.schedule();
     });
   }
+  /**
+   * How long ago the last publication went out (Infinity for none known out). `publishedAt` is saved on the wall clock:
+   * one dated after now was taken before the device clock went back and counts as long ago, or a change and the hourly
+   * republish would wait out the whole step (a day for a day), across restarts too. Within a run the monotonic clock's
+   * word counts when it says longer, so a clock set back by less than the hour does not stretch the hour either.
+   */
+  private sincePublished(now: number, mono: number): number {
+    if (!this.state.publishedAt) return Infinity;
+    return Math.max(sinceRepeat(this.state.publishedAt, now), this.publishedMono === undefined ? 0 : mono - this.publishedMono);
+  }
   private schedule(inMs?: number): void {
     if (this.timer) clearTimeout(this.timer);
     if (!this.running) return;
-    const age = Date.now() - (this.state.publishedAt ?? 0);
+    const age = this.sincePublished(Date.now(), performance.now());
     // A failed publication already scheduled its retry.
     this.timer = setTimeout(() => void this.update().catch(() => {}), inMs ?? Math.max(60_000, CAPS_REFRESH_MS - age));
   }
 
-  /** An envelope named this revision of the contact's record: read it when it is newer than the one known. */
+  /**
+   * An envelope named this revision of the contact's record: read it when it is newer than the one known. The number is
+   * the contact's word, not a record: read at the spacing. The first one named since the last new record read is read as
+   * the chat's own (not background) and starts the read-again chain over: a chat waits on it (a transport chosen, a
+   * descriptor), and while a link signals the relays hand a held background read the old copy. Any other is background
+   * upkeep until a new record is read. An envelope every 4 s naming a higher one each time made 45 reads a minute.
+   */
   peerRev(rev: number): void {
     if (!Number.isSafeInteger(rev) || rev <= (this.state.peer?.rev ?? -1)) return;
-    if (rev > this.named) { this.named = rev; this.retries = 0; }
-    this.refresh(true);
+    const chase = rev > this.named && !this.chased;
+    if (rev > this.named) this.named = rev;
+    if (chase) { this.chased = true; this.retries = 0; }
+    this.refresh(false, !chase);
   }
 
-  /** Reads the contact's record now (or right after the last read, when that was a moment ago). */
-  refresh(force = false): void {
-    if (!this.running || this.readTimer) return;
-    const wait = force ? 0 : Math.max(0, this.lastRead + CAPS_READ_SPACING_MS - Date.now());
-    const run = () => { this.readTimer = null; void this.read().catch(() => {}); };
+  /**
+   * Reads the contact's record now (or right after the last read, when that was a moment ago). `background`: upkeep,
+   * on the background share of the relays' budget; a read asked for meanwhile that is not makes it one that is not.
+   */
+  refresh(force = false, background = false): void {
+    if (!this.running) return;
+    if (this.readTimer) { this.readBackground &&= background; return; }
+    this.readBackground = background;
+    // A last read dated after now (the clock went back since) is no reason to wait out the step.
+    const wait = force ? 0 : waitLeft(this.lastRead, CAPS_READ_SPACING_MS, Date.now());
+    const run = () => { this.readTimer = null; void this.read(this.readBackground ? { background: true } : undefined).catch(() => {}); };
     if (!wait) { this.readTimer = setTimeout(run, 0); return; }
     this.readTimer = setTimeout(run, wait);
   }
 
   /** Reads and checks the contact's record; the last good one stays when this one is refused. */
-  read(): Promise<CapsRecord | undefined> {
+  read(options?: PkarrRequestOptions): Promise<CapsRecord | undefined> {
     const read = this.serialize(async () => {
       if (!this.running) return this.state.peer;
       this.lastRead = Date.now();
-      const packet = await this.options.transport.resolve(this.keys.peerAddress);
+      const packet = await this.options.transport.resolve(this.keys.peerAddress, options);
       if (!packet || !this.running) return this.state.peer;
       let record: CapsRecord;
       try {
@@ -491,7 +523,7 @@ export class CapsExchange {
       if (this.state.peer && record.rev === this.state.peer.rev && record.author === this.state.peer.author) return this.state.peer;
       await this.persist({ peer: record });
       // A new revision: what it still lacks (a transport without its descriptor) is worth a few reads again.
-      this.retries = 0;
+      this.retries = 0; this.chased = false;
       this.options.changed?.(record);
       return record;
     }, "readChain");
@@ -502,7 +534,8 @@ export class CapsExchange {
    * Read again in a moment, a few times at most, while the record known is short of what the contact has: of the
    * revision an envelope named, or of a descriptor for a native transport it lists (its endpoint was still starting)
    * that this side runs too. Its next revision, with the descriptor, is named only once, by an envelope that may
-   * come before the record is out; without it neither side could dial the other.
+   * come before the record is out; without it neither side could dial the other. Started over only by a new record read,
+   * the first revision named after one, or this side's own endpoint coming up: the chat's reads, not background ones.
    */
   private readAgainIfBehind(): void {
     if (this.retryTimer) clearTimeout(this.retryTimer);

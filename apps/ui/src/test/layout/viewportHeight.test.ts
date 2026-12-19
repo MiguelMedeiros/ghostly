@@ -15,6 +15,8 @@ class Viewport extends EventTarget {
 }
 let viewport: Viewport;
 let inner = 874;
+/** A phone's touch screen, unless a test says the device has none (a laptop, a desktop). */
+let touchPoints = 5;
 
 function resize(height: number, innerHeight = inner, width = viewport.width) {
   viewport.height = height;
@@ -31,12 +33,15 @@ beforeEach(() => {
   shell.className = "app-shell";
   viewport = new Viewport();
   inner = 874;
+  touchPoints = 5;
   Object.defineProperty(window, "visualViewport", { configurable: true, value: viewport });
   Object.defineProperty(window, "innerHeight", { configurable: true, get: () => inner });
+  Object.defineProperty(navigator, "maxTouchPoints", { configurable: true, get: () => touchPoints });
 });
 afterEach(() => {
   Reflect.deleteProperty(window, "visualViewport");
   Reflect.deleteProperty(window, "innerHeight");
+  Reflect.deleteProperty(navigator, "maxTouchPoints");
   delete document.documentElement.dataset.keyboard;
   shell.remove();
 });
@@ -111,15 +116,250 @@ describe("the app's height and the keyboard", () => {
 
   it("in an installed web app or on Android, where the page shrinks with the keyboard", () => {
     renderHook(() => useViewportHeight());
-    resize(471, 471);
-    expect(appHeight()).toBe("471px");
-    expect(keyboard()).toBe("true");
-    // iOS puts `innerHeight` back a moment later, with no event: the answer stays the same.
-    inner = 874;
-    act(() => { viewport.dispatchEvent(new Event("scroll")); });
-    expect(keyboard()).toBe("true");
-    resize(874, 874);
-    expect(keyboard()).toBe("false");
+    const field = document.body.appendChild(document.createElement("textarea"));
+    try {
+      act(() => field.focus());
+      resize(471, 471);
+      expect(appHeight()).toBe("471px");
+      expect(keyboard()).toBe("true");
+      // iOS puts `innerHeight` back a moment later, with no event: the answer stays the same.
+      inner = 874;
+      act(() => { viewport.dispatchEvent(new Event("scroll")); });
+      expect(keyboard()).toBe("true");
+      resize(874, 874);
+      expect(keyboard()).toBe("false");
+    } finally {
+      field.remove();
+    }
+  });
+
+  it("turned with the keyboard up where the page shrinks with it, the keyboard stays up both ways", () => {
+    renderHook(() => useViewportHeight());
+    const field = document.body.appendChild(document.createElement("textarea"));
+    try {
+      act(() => field.focus());
+      resize(471, 471);
+      expect(keyboard()).toBe("true");
+      // On its side, the keyboard still up: no height seen there says how tall the screen is without it.
+      resize(180, 180, 874);
+      expect(appHeight()).toBe("180px");
+      expect(keyboard()).toBe("true");
+      // Upright again: the whole height seen upright still counts.
+      resize(471, 471, 402);
+      expect(keyboard()).toBe("true");
+      // On its side again, and the keyboard goes down there.
+      resize(180, 180, 874);
+      expect(keyboard()).toBe("true");
+      resize(402, 402, 874);
+      expect(keyboard()).toBe("false");
+      // The keyboard up again on its side is measured against the height now seen there.
+      resize(180, 180, 874);
+      expect(keyboard()).toBe("true");
+      // Turned to a width never seen, and the field loses the focus there: the keyboard goes with it.
+      resize(300, 300, 600);
+      expect(keyboard()).toBe("true");
+      act(() => field.blur());
+      expect(keyboard()).toBe("false");
+    } finally {
+      field.remove();
+    }
+  });
+
+  it("keeps the keyboard up when focus moves to another field or an app frame after turning where the page shrinks with it", () => {
+    renderHook(() => useViewportHeight());
+    const first = document.body.appendChild(document.createElement("input"));
+    const label = document.body.appendChild(document.createElement("label"));
+    label.textContent = "Confirm ";
+    const second = label.appendChild(document.createElement("input"));
+    const frame = document.createElement("iframe");
+    try {
+      act(() => first.focus());
+      resize(471, 471);
+      expect(keyboard()).toBe("true");
+      resize(180, 180, 874);
+      expect(keyboard()).toBe("true");
+
+      // Moving directly to a second field keeps the carried keyboard state.
+      act(() => second.focus());
+      expect(appHeight()).toBe("180px");
+      expect(keyboard()).toBe("true");
+
+      // Pressing a <label> blurs the current field before click focuses the label's control.
+      act(() => first.focus());
+      act(() => {
+        label.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        first.blur();
+      });
+      expect(keyboard()).toBe("true");
+      act(() => {
+        label.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+        second.focus();
+        label.click();
+      });
+      expect(keyboard()).toBe("true");
+
+      // Moving focus to an app's iframe also keeps mayType active until focus leaves typing controls.
+      act(() => {
+        second.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: frame }));
+      });
+      expect(keyboard()).toBe("true");
+
+      act(() => second.blur());
+      expect(keyboard()).toBe("false");
+    } finally {
+      first.remove();
+      label.remove();
+    }
+  });
+
+  it("keeps the carried keyboard up across suggestion-bar height changes and button taps that focus another field", () => {
+    vi.useFakeTimers();
+    renderHook(() => useViewportHeight());
+    const first = document.body.appendChild(document.createElement("textarea"));
+    const opener = document.body.appendChild(document.createElement("button"));
+    const second = document.body.appendChild(document.createElement("input"));
+    const plain = document.body.appendChild(document.createElement("button"));
+    try {
+      act(() => first.focus());
+      resize(471, 471);
+      expect(keyboard()).toBe("true");
+      // Turned on its side with the suggestion strip open (160 px left), then the strip hides (+36 px, keyboard still up).
+      resize(160, 160, 874);
+      expect(keyboard()).toBe("true");
+      resize(196, 196, 874);
+      expect(appHeight()).toBe("196px");
+      expect(keyboard()).toBe("true");
+      // The strip comes back (-36 px) and hides again (+36 px): still up.
+      resize(160, 160, 874);
+      resize(196, 196, 874);
+      expect(keyboard()).toBe("true");
+
+      // Tapping a button (Search, Reply, Forward) blurs the active field on pointerdown before click focuses the next field.
+      act(() => {
+        opener.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        first.blur();
+      });
+      expect(keyboard()).toBe("true");
+      act(() => {
+        opener.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+        opener.click();
+        second.focus();
+        vi.runAllTimers();
+      });
+      expect(keyboard()).toBe("true");
+
+      // Tapping a button that focuses no field clears the carried keyboard once the click settles.
+      act(() => {
+        plain.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        second.blur();
+        plain.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+        plain.click();
+        vi.runAllTimers();
+      });
+      expect(keyboard()).toBe("false");
+    } finally {
+      vi.useRealTimers();
+      first.remove();
+      opener.remove();
+      second.remove();
+      plain.remove();
+    }
+  });
+
+  it("turned with the keyboard up on Android, which gives the whole height first: the keyboard goes down there", () => {
+    // As the API 35 emulator reports it: upright 412×842, on its side 866×364, the keyboard laid out after the turn.
+    viewport.width = 412;
+    viewport.height = 842;
+    inner = 842;
+    renderHook(() => useViewportHeight());
+    const field = document.body.appendChild(document.createElement("textarea"));
+    try {
+      act(() => field.focus());
+      resize(530, 530);
+      expect(keyboard()).toBe("true");
+      resize(364, 364, 866);
+      resize(127, 127, 866);
+      expect(keyboard()).toBe("true");
+      // Back takes the keyboard down, the field keeps the focus.
+      resize(364, 364, 866);
+      expect(keyboard()).toBe("false");
+      resize(842, 842, 412);
+      expect(keyboard()).toBe("false");
+      // On its side once more, a height seen there now.
+      resize(530, 530);
+      resize(364, 364, 866);
+      resize(127, 127, 866);
+      expect(keyboard()).toBe("true");
+      resize(364, 364, 866);
+      expect(keyboard()).toBe("false");
+    } finally {
+      field.remove();
+    }
+  });
+
+  it("a window made shorter with nothing focused is not a keyboard (split screen, a quarter of the screen)", () => {
+    renderHook(() => useViewportHeight());
+    const field = document.body.appendChild(document.createElement("textarea"));
+    try {
+      resize(674, 674);
+      expect(appHeight()).toBe("674px");
+      expect(keyboard()).toBe("false");
+      // A field in the shorter window has the focus, and no keyboard comes up (a laptop).
+      act(() => field.focus());
+      expect(keyboard()).toBe("false");
+      act(() => field.blur());
+      resize(437, 437);
+      expect(keyboard()).toBe("false");
+      resize(874, 874);
+      expect(keyboard()).toBe("false");
+    } finally {
+      field.remove();
+    }
+  });
+
+  it("with no touch screen, a window made shorter while a field has the focus is not a keyboard (a narrow desktop window, 200 % zoom)", () => {
+    touchPoints = 0;
+    renderHook(() => useViewportHeight());
+    const field = document.body.appendChild(document.createElement("input"));
+    try {
+      act(() => field.focus());
+      // Another window stacked under it, devtools docked, full screen left.
+      resize(574, 574);
+      expect(appHeight()).toBe("574px");
+      expect(keyboard()).toBe("false");
+      // The field loses the focus, nothing resizes: the tab bar was left hidden until the next resize.
+      act(() => field.blur());
+      expect(keyboard()).toBe("false");
+      act(() => field.focus());
+      expect(keyboard()).toBe("false");
+    } finally {
+      field.remove();
+    }
+  });
+
+  it("on a touch laptop, a window made shorter while a field has the focus is not a keyboard once the field loses it", () => {
+    // A 2-in-1 or a Chromebook with its keyboard: a touch screen, the touchpad the primary pointer.
+    touchPoints = 10;
+    vi.spyOn(window, "matchMedia").mockImplementation((query: string) =>
+      ({ matches: query === "(pointer: fine)", media: query, addEventListener: () => {}, removeEventListener: () => {} }) as unknown as MediaQueryList);
+    viewport.width = 700;
+    viewport.height = 900;
+    inner = 900;
+    renderHook(() => useViewportHeight());
+    const field = document.body.appendChild(document.createElement("input"));
+    try {
+      act(() => field.focus());
+      resize(600, 600);
+      expect(appHeight()).toBe("600px");
+      expect(keyboard()).toBe("false");
+      // The field loses the focus, nothing resizes: the tab bar was left hidden until the next resize.
+      act(() => field.blur());
+      expect(appHeight()).toBe("600px");
+      expect(keyboard()).toBe("false");
+    } finally {
+      field.remove();
+      vi.restoreAllMocks();
+    }
   });
 
   it("a browser toolbar that slides away is not a keyboard", () => {
@@ -180,13 +420,127 @@ describe("the app's height and the keyboard", () => {
     }
   });
 
+  it("keeps the shortcut bar when focus moves between fields after the phone turns", () => {
+    renderHook(() => useViewportHeight());
+    const first = document.body.appendChild(document.createElement("input"));
+    const label = document.body.appendChild(document.createElement("label"));
+    label.textContent = "Confirm ";
+    const second = label.appendChild(document.createElement("input"));
+    try {
+      act(() => first.focus());
+      resize(806);
+      expect(appHeight()).toBe("806px");
+      // Turned on its side: iOS reports the whole height while the 68px shortcut bar stays up.
+      resize(402, 402, 874);
+      expect(appHeight()).toBe("334px");
+      expect(keyboard()).toBe("true");
+
+      // Direct field-to-field focus switch keeps the shortcut bar's 68px deduction.
+      act(() => second.focus());
+      expect(appHeight()).toBe("334px");
+      expect(keyboard()).toBe("true");
+
+      // A tap on a <label> blurs the active field on pointerdown before focusing the label's input.
+      act(() => first.focus());
+      act(() => {
+        label.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        first.blur();
+      });
+      expect(appHeight()).toBe("334px");
+      expect(keyboard()).toBe("true");
+      act(() => {
+        label.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+        second.focus();
+        label.click();
+      });
+      expect(appHeight()).toBe("334px");
+      expect(keyboard()).toBe("true");
+
+      // Tapping a plain button (Reply, Clear, Search) also blurs on pointerdown before click focuses the next field.
+      vi.useFakeTimers();
+      const button = document.body.appendChild(document.createElement("button"));
+      try {
+        act(() => {
+          button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+          second.blur();
+        });
+        expect(appHeight()).toBe("334px");
+        expect(keyboard()).toBe("true");
+        act(() => {
+          button.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+          button.click();
+          first.focus();
+          vi.runAllTimers();
+        });
+        expect(appHeight()).toBe("334px");
+        expect(keyboard()).toBe("true");
+      } finally {
+        button.remove();
+        vi.useRealTimers();
+      }
+
+      // Leaving typing fields clears the bar synchronously, and focusing again starts clean.
+      act(() => first.blur());
+      expect(appHeight()).toBe("402px");
+      expect(keyboard()).toBe("false");
+      act(() => first.focus());
+      expect(appHeight()).toBe("402px");
+      expect(keyboard()).toBe("false");
+    } finally {
+      first.remove();
+      label.remove();
+    }
+  });
+
+  describe("back from the background, the keyboard gone with no resize heard", () => {
+    /** The page in the background, or shown again: its visibility, and the window's focus as it comes back. */
+    function visibility(state: "hidden" | "visible") {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        if (state === "visible") window.dispatchEvent(new FocusEvent("focus"));
+      });
+    }
+    afterEach(() => { Reflect.deleteProperty(document, "visibilityState"); vi.useRealTimers(); });
+
+    it("is measured again as the page shows", () => {
+      renderHook(() => useViewportHeight());
+      resize(538);
+      expect(keyboard()).toBe("true");
+      visibility("hidden");
+      viewport.height = 874;
+      visibility("visible");
+      expect(appHeight()).toBe("874px");
+      expect(keyboard()).toBe("false");
+    });
+
+    it("and again while iOS settles: the keyboard's height a moment longer, then the whole one unheard", () => {
+      vi.useFakeTimers();
+      renderHook(() => useViewportHeight());
+      resize(538);
+      visibility("hidden");
+      visibility("visible");
+      expect(keyboard()).toBe("true");
+      viewport.height = 874;
+      act(() => { vi.advanceTimersByTime(1000); });
+      expect(appHeight()).toBe("874px");
+      expect(keyboard()).toBe("false");
+    });
+  });
+
   it("starts over when the phone turns", () => {
     renderHook(() => useViewportHeight());
-    // Landscape: a much shorter screen, with no keyboard.
-    resize(402, 402, 874);
-    expect(keyboard()).toBe("false");
-    resize(180, 180, 874);
-    expect(keyboard()).toBe("true");
+    const field = document.body.appendChild(document.createElement("textarea"));
+    try {
+      act(() => field.focus());
+      // Landscape: a much shorter screen, with no keyboard.
+      resize(402, 402, 874);
+      expect(keyboard()).toBe("false");
+      resize(180, 180, 874);
+      expect(keyboard()).toBe("true");
+    } finally {
+      field.remove();
+    }
   });
 });
 

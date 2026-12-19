@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import { lightningJournalWritten } from "../src/engine/paymentAdapters/providers/lightningService";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ONCHAIN_PROVIDER, type PaymentTarget } from "@ghostly/core";
+import { ONCHAIN_PROVIDER, engineError, type PaymentTarget } from "@ghostly/core";
 import { STORES, store, transact, wrap } from "../src/shared/idb";
 import type { CashuWallet } from "../src/engine/wallet";
 import type { LightningProviderDescriptor } from "../src/engine/paymentAdapters/providers/lightning";
@@ -15,6 +15,9 @@ import { offeredIn } from "../src/engine/paymentAdapters/providers/registry";
 import { PaymentCoordinator } from "../src/engine/paymentAdapters/coordinator";
 import { intentRepository } from "../src/engine/paymentAdapters/persistence";
 import { GhostlyNode } from "../src/engine/node";
+import { TEST_MINT } from "../src/shared/mints";
+import type { WalletEvents } from "../src/engine/wallet";
+import type { PendingMelt } from "../src/shared/types";
 // covers: wallet.lightning.sources, wallet.lightning.provider-contract, wallet.lightning.cashu-mint.receive, wallet.lightning.cashu-mint.pay, wallet.onchain.sources, payments.chat.reconcile
 
 const settings = async () => wrap<unknown[]>((await store(STORES.settings, "readonly")).getAll());
@@ -274,6 +277,28 @@ describe("the Cashu mints as a Lightning source", () => {
     cashu.payQuote.mockRejectedValue(new Error("The Lightning payment did not go through. The sats are back in your wallet."));
     await expect(provider.payInvoice(invoice, 10)).rejects.toBeInstanceOf(NothingSpentError);
   });
+
+  // Found in a bug hunt: the refusal was thrown again with its words only, so a host could no longer tell a melt the mint
+  // refused (the CLI's `refused`) or a mint that did not answer the quote (`unavailable`) from the engine failing.
+  it("a refusal keeps the wallet's engineCode and values, with its words", async () => {
+    const cashu = wallet(), provider = new CashuMintLightning(cashu as unknown as CashuWallet, "testnet");
+    cashu.quoteInvoice.mockResolvedValue({ quote: "m1", mint: MINT, amount: 40, feeReserve: 1 });
+    cashu.payQuote.mockRejectedValue(engineError("lightningRefused", { reason: "Lightning payment failed" }));
+    const refused = await provider.payInvoice(invoice, 10).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(NothingSpentError);
+    expect(refused).toMatchObject({ engineCode: "lightningRefused", values: { reason: "Lightning payment failed" }, message: "The mint refused this Lightning payment, and no sats left your wallet: it is safe to try again. The mint said: Lightning payment failed" });
+    cashu.quoteInvoice.mockRejectedValue(engineError("mintFailedQuote", { host: "mint.example", reason: "Internal Server Error" }));
+    expect(await provider.payInvoice(invoice, 10).catch((error: unknown) => error)).toMatchObject({ name: "NothingSpentError", engineCode: "mintFailedQuote", values: { host: "mint.example" } });
+    // A fee above the cap is the engine's own refusal: its code too.
+    cashu.quoteInvoice.mockResolvedValue({ quote: "m1", mint: MINT, amount: 40, feeReserve: 50 });
+    expect(await provider.payInvoice(invoice, 10).catch((error: unknown) => error)).toMatchObject({ name: "NothingSpentError", engineCode: "lightningFeeTooHigh" });
+    // A plain error has none to keep.
+    cashu.quoteInvoice.mockResolvedValue({ quote: "m1", mint: MINT, amount: 40, feeReserve: 1 });
+    cashu.payQuote.mockRejectedValue(new Error("no route"));
+    const plain = await provider.payInvoice(invoice, 10).catch((error: unknown) => error);
+    expect(plain).toBeInstanceOf(NothingSpentError);
+    expect(plain).not.toHaveProperty("engineCode");
+  });
 });
 
 describe("on-chain Bitcoin through the payment coordinator", () => {
@@ -364,6 +389,26 @@ describe("the engine", () => {
     // The flat fields are Mainnet's, for a caller naming no network.
     expect(node.getState().wallet).toMatchObject({ lightning: { mode: "mainnet", providerId: CASHU_MINT_SOURCE }, bitcoin: { status: "none" } });
     expect(node.getState().wallet.networks?.testnet.bitcoin).toMatchObject({ status: "none" });
+    await node.shutdown();
+  });
+
+  it("a Lightning card through the mints: a pending payment that fails with a fee the mint kept has that fee on its entry", async () => {
+    const node = new GhostlyNode({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn() }, { automaticWallets: false, providers: { lightning: [cashuMint], onchain: [] } });
+    vi.spyOn(node["wallet"], "view").mockImplementation(async () => ({ mints: [], balance: 0, history: [], feesPaid: 0 }));
+    vi.spyOn(node["wallet"], "quoteInvoice").mockResolvedValue({ quote: "melt-q", mint: TEST_MINT, amount: 5, feeReserve: 1 });
+    // The mint leaves the melt pending.
+    vi.spyOn(node["wallet"], "payQuote").mockResolvedValue(false);
+    await node["lightnings"].testnet.start();
+    const invoice = fakeInvoice(5, crypto.getRandomValues(new Uint8Array(32)));
+    const quote = await node.walletQuoteInvoice({ invoice, network: "testnet" });
+    expect(await node.walletPayQuote({ quote: quote.quote, mint: quote.mint })).toEqual({ paid: false });
+    const entry = () => node.getState().wallet.networks?.testnet.lightning?.recent.find((o) => o.direction === "out");
+    await vi.waitFor(() => expect(entry()).toMatchObject({ state: "pending", providerId: CASHU_MINT_SOURCE }));
+
+    // The mint fails it and keeps 1 sat: the Cashu wallet booked its fee row and tells the engine, with the fee.
+    const melt: PendingMelt = { quote: "melt-q", mint: TEST_MINT, request: invoice, amount: 5, secrets: [], outlay: 6, outputs: [], createdAt: 0 };
+    (node["wallet"] as unknown as { events: WalletEvents }).events.onMeltResolved(melt, false, 1);
+    await vi.waitFor(() => expect(entry()).toMatchObject({ state: "failed", fee: 1 }));
     await node.shutdown();
   });
 });

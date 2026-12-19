@@ -1,6 +1,6 @@
 import {
-  COMMUNITY_TOPOLOGY, MESH_HUBS, beaconKeys, isDiscoveryBudgetError, beaconRecords, hubRank, lobbyKeys, lobbyRecords, mayBeHub, meshHubs, mergeBeacon, mergeLobby, pickMeshHubs, readBeacon, readLobby, rosterHas,
-  type GhostRecord, type GroupCommit, type GroupEdgeFrame, type GroupReactedFrame, type GroupSession, type Hub,
+  COMMUNITY_TOPOLOGY, MESH_HUBS, REACTION_LIMITS, ReactionWindow, beaconKeys, isDiscoveryBudgetError, beaconRecords, hubRank, lobbyKeys, lobbyRecords, mayBeHub, meshHubs, mergeBeacon, mergeLobby, pickMeshHubs, readBeacon, readLobby, rosterHas, sinceRepeat,
+  type GhostRecord, type GroupCommit, type GroupEdgeFrame, type GroupReactedFrame, type GroupSession, type Hub, type WireReaction,
 } from "@ghostly/core";
 import type { StoredGroup } from "../shared/types";
 import type { GroupsHost } from "./groups";
@@ -55,6 +55,8 @@ const REACH_AGAIN_MS = 60_000;
 const REACH_HEARD_MS = 1_000;
 /** Signed reactions a hub keeps to say again to a member whose edge opens. */
 const REACTIONS_KEPT = 64;
+/** Members' reactions whose number I keep, per group, so another hub's copy of one I took costs no signature check. */
+const REACTIONS_TAKEN = 256;
 /** How long the edge to a member a commit took out stays, for that commit to reach it. */
 const GONE_LINGER_MS = 15_000;
 /**
@@ -107,7 +109,7 @@ export function standInDuty(lost: readonly string[], standing: readonly string[]
 }
 
 /** What a hub says to its edges: the members it has an edge up with, the members whose apps take no hubs, and those nobody reaches. */
-export interface GroupReachFrame { t: "group-reach"; g: string; k: string[]; l?: string[]; u?: string[] }
+export interface GroupReachFrame { t: "group-reach"; g: string; k: string[]; v?: string[]; l?: string[]; u?: string[] }
 
 /** Per private group, in memory: its hubs as this device sees and plays them. */
 interface HubLive {
@@ -127,6 +129,8 @@ interface HubLive {
   lastTry: number;
   /** As a hub: no write of my entry before then (the relays' budget held the last one, or the read it needs, back). */
   publishAfter: number;
+  /** When that hold began: one dated after now began before the device clock went back, and is over. */
+  publishHeldAt: number;
   /** When a relay last answered my read of the beacon (or took my write of it): a held read answers an old packet. */
   readAt: number;
   /** Too few hubs: I step up no sooner than this, and on a reading made since (0 while there are enough). */
@@ -153,6 +157,8 @@ interface HubLive {
   claimed: Map<string, number>;
   /** What each hub said it reaches. */
   reach: Map<string, Set<string>>;
+  /** What each hub in the beacon said the hubs it hears from reach (`v`): whom I reach through it, a hub further. */
+  reachVia: Map<string, Set<string>>;
   /** What each hub in the beacon said of its own edges' apps taking no hubs (`l`): in memory, while that hub counts. */
   reachLegacy: Map<string, Set<string>>;
   /** When each member's last `group-reach` was taken. */
@@ -173,6 +179,18 @@ interface HubLive {
   gone: Map<string, number>;
   /** As a hub: the signed reactions I passed on, the latest per member and message, said again to a member back. */
   reactions: Map<string, GroupReactedFrame>;
+  /**
+   * The newest number of each member's reaction I took, per message (the latest `REACTIONS_TAKEN`): over that member's
+   * edge, or a hub's copy whose signature held. Nothing else goes in, so a copy no newer is one I have.
+   */
+  taken: Map<string, number>;
+  /** As a hub: the reactions passed on per window from each member, as a member takes them (`REACTION_LIMITS.receive`). */
+  reactionPace: Map<string, ReactionWindow>;
+  /**
+   * As a hub: each member's reactions past its window (`reactionPace`), the highest numbers (`REACTION_LIMITS.receive`
+   * of them), passed on highest first as it has room, each with the edge it came on.
+   */
+  reactionsWaiting: Map<string, Map<string, { from: string; frame: GroupReactedFrame }>>;
   /** As a hub: the edges it keeps (every other member), held for it in the budget of connections while they open. */
   need: number;
   /** Members that said on their own edge that they leave (`group-bye`): no hub of mine, whatever the beacon says, until the commit takes them out. */
@@ -213,9 +231,9 @@ export class MeshHubs {
     let live = this.live.get(groupId);
     if (!live) {
       const clocks = new HubClocks(() => live!.me, HUB_CLOCK_READ_GAP_MS);
-      this.live.set(groupId, (live = { started: now, epoch: -1, beacon: [], clocks, me: "", firstRead: false, epochRead: false, lastRead: 0, lastWrite: 0, lastTry: 0, publishAfter: 0, readAt: 0, stepUpAt: 0, hub: false, hubSince: 0,
+      this.live.set(groupId, (live = { started: now, epoch: -1, beacon: [], clocks, me: "", firstRead: false, epochRead: false, lastRead: 0, lastWrite: 0, lastTry: 0, publishAfter: 0, publishHeldAt: 0, readAt: 0, stepUpAt: 0, hub: false, hubSince: 0,
       members: new Map(), lastLobbyPoll: 0, lobbyBusyUntil: 0, myHubs: [], lobbyWrites: new Map(), hubWaits: new Map(), avoided: new Map(), hubsUp: new Set(),
-      seenHubs: new Map(), claimed: new Map(), reach: new Map(), reachLegacy: new Map(), reachHeard: new Map(), takesHubs: new Set(), sentReach: "", lastReach: 0, met: new Map(), expect: new Set(), wantedSize: 0, primed: false, gone: new Map(), reactions: new Map(), need: 0, departed: new Set(), unreached: new Map(), reachNone: new Map(), standFor: { at: "", mine: [] } }));
+      seenHubs: new Map(), claimed: new Map(), reach: new Map(), reachVia: new Map(), reachLegacy: new Map(), reachHeard: new Map(), takesHubs: new Set(), sentReach: "", lastReach: 0, met: new Map(), expect: new Set(), wantedSize: 0, primed: false, gone: new Map(), reactions: new Map(), taken: new Map(), reactionPace: new Map(), reactionsWaiting: new Map(), need: 0, departed: new Set(), unreached: new Map(), reachNone: new Map(), standFor: { at: "", mine: [] } }));
     }
     return live;
   }
@@ -291,6 +309,7 @@ export class MeshHubs {
     live.departed.add(key);
     const was = live.seenHubs.delete(key) || live.myHubs.includes(key) || live.beacon.some(h => h.key === key);
     live.reach.delete(key);
+    live.reachVia.delete(key);
     live.reachLegacy.delete(key);
     live.reachNone.delete(key);
     live.claimed.delete(key);
@@ -370,9 +389,23 @@ export class MeshHubs {
     }
     out.delete(me);
     for (const key of [...out]) if (!rosterHas(session.roster, key)) out.delete(key);
-    live.wantedSize = out.size;
     const edges = this.host.edges(groupId);
     for (const [key, until] of live.gone) if (until <= now) live.gone.delete(key); else if (edges.has(key)) out.add(key);
+    // Make before break, as a member on my hubs: an edge that is up stays until a hub whose edge to me is up says it
+    // reaches that member, itself (its `k`) or through the hubs it hears (its `v`). Closed at once, texts sent while the
+    // hubs' edges opened came 13-35 s late.
+    if (!live.hub && live.myHubs.length) {
+      const reached = new Set<string>();
+      for (const hub of this.hubs(groupId, session, now)) {
+        const id = edges.get(hub), keys = live.reach.get(hub);
+        if (!keys || !id || !this.host.linkReady(id)) continue;
+        for (const key of keys) reached.add(key);
+        for (const key of live.reachVia.get(hub) ?? []) reached.add(key);
+      }
+      for (const [key, id] of edges) if (!out.has(key) && !reached.has(key) && rosterHas(session.roster, key) && this.host.linkReady(id)) out.add(key);
+    }
+    // Every edge kept, those lingering and those waiting for a hub too: what paces them (`edgeLoad`).
+    live.wantedSize = out.size;
     return out;
   }
 
@@ -450,6 +483,10 @@ export class MeshHubs {
    */
   async tick(groupId: string, session: GroupSession, group: StoredGroup, now: number): Promise<boolean> {
     const live = this.get(groupId, now);
+    for (const member of [...live.reactionsWaiting.keys()]) {
+      if (live.hub && session.status === "active" && rosterHas(session.roster, member)) this.passWaiting(groupId, session, live, member);
+      else live.reactionsWaiting.delete(member);
+    }
     if (session.status !== "active" || !this.large(session)) {
       const was = live.hub || live.myHubs.length > 0;
       if (live.hub) { live.hub = false; await this.publish(groupId, session, live, now, false).catch(() => {}); }
@@ -470,7 +507,9 @@ export class MeshHubs {
     const policy = session.hubPolicy, me = session.myKey, inRoster = (key: string) => rosterHas(session.roster, key);
     const may = mayBeHub(me, policy, inRoster, this.staysOnline);
     const readEvery = live.hub || may ? this.timings.beaconEveryMs : this.timings.beaconReadMs;
-    if (!live.lastRead || now - live.lastRead >= readEvery) await this.read(groupId, session, live, now);
+    // Repeat stamps dated after now were taken before the device clock went back: long ago, or the hub stops reading
+    // and writing the beacon, reading its lobby and saying whom it reaches for the whole step.
+    if (!live.lastRead || sinceRepeat(live.lastRead, now) >= readEvery) await this.read(groupId, session, live, now);
     const others = this.listed(live, session, now);
     // A hub keeps an edge with every member: on an app with a budget of connections (a Mac's WKWebView opens about 46
     // in all), only while that fits beside its other groups. Pinned or not: past the budget, a call would not connect.
@@ -492,7 +531,7 @@ export class MeshHubs {
       live.hub = false; live.members.clear(); live.unreached.clear();
       // One hub too many is not in the beacon: nothing to take out of it.
       if (!may || !fits) await this.publish(groupId, session, live, now, false).catch(() => {});
-    } else if (live.hub && now - live.lastTry >= 5_000 && now >= live.publishAfter && (now - live.lastWrite >= this.timings.beaconEveryMs || !live.beacon.some(h => h.key === me))) {
+    } else if (live.hub && sinceRepeat(live.lastTry, now) >= 5_000 && (now >= live.publishAfter || live.publishHeldAt > now) && (sinceRepeat(live.lastWrite, now) >= this.timings.beaconEveryMs || !live.beacon.some(h => h.key === me))) {
       await this.publish(groupId, session, live, now, true).catch(() => {});
     }
     if (live.hub) {
@@ -576,7 +615,7 @@ export class MeshHubs {
       try { records = await this.host.resolve(keys.identity.pubKeyZ32, true); } catch (error) { this.holdPublish(live, now, error); return; }
       // A beacon merged from a held reading would write over the hubs written since: no write until a real one.
       const wait = this.held(keys.identity.pubKeyZ32);
-      if (wait !== undefined) { live.publishAfter = now + wait; return; }
+      if (wait !== undefined) { live.publishAfter = now + wait; live.publishHeldAt = now; return; }
       existing = live.clocks.inMyTime(readBeacon(keys, records ?? []), now);
       live.readAt = now;
       if (listed) {
@@ -600,7 +639,7 @@ export class MeshHubs {
    * read, held 290 times of 339 on 20 apps: agents#1691), but once the budget says it frees a request.
    */
   private holdPublish(live: HubLive, now: number, error: unknown): void {
-    if (isDiscoveryBudgetError(error)) live.publishAfter = now + Math.min(Math.max(error.retryInMs, 5_000), PUBLISH_WAIT_MAX_MS);
+    if (isDiscoveryBudgetError(error)) { live.publishAfter = now + Math.min(Math.max(error.retryInMs, 5_000), PUBLISH_WAIT_MAX_MS); live.publishHeldAt = now; }
   }
 
   /** As a hub: who asked in my lobby, and which of my members are still around. */
@@ -616,7 +655,7 @@ export class MeshHubs {
       else if (now - since > this.timings.memberGoneMs) live.members.delete(key);
     }
     const every = now < live.lobbyBusyUntil ? this.timings.lobbyPollMs : this.timings.lobbyIdlePollMs;
-    if (now - live.lastLobbyPoll >= every) {
+    if (sinceRepeat(live.lastLobbyPoll, now) >= every) {
       live.lastLobbyPoll = now;
       const keys = lobbyKeys(rv, groupId, session.myKey);
       const entries = readLobby(keys, (await this.host.resolve(keys.identity.pubKeyZ32, true).catch(() => null)) ?? []);
@@ -664,7 +703,7 @@ export class MeshHubs {
     for (const hub of kept) {
       const id = edges.get(hub);
       if (id && this.host.linkReady(id)) continue;
-      if (now - (live.lobbyWrites.get(hub) ?? 0) < this.timings.lobbyWriteMs) continue;
+      if (sinceRepeat(live.lobbyWrites.get(hub) ?? 0, now) < this.timings.lobbyWriteMs) continue;
       live.lobbyWrites.set(hub, now);
       if (!id) live.expect.add(hub); else this.host.expectPeer?.(id);
       const keys = lobbyKeys(rv, groupId, hub);
@@ -682,20 +721,35 @@ export class MeshHubs {
     const edges = this.host.edges(groupId);
     const up = [...edges].filter(([key, id]) => rosterHas(session.roster, key) && this.host.linkReady(id)).map(([key]) => key).sort();
     const none = this.nobodyReaches(groupId, session, live, up, now);
-    const said = `${up.join(",")}|${none.join(",")}`;
+    const via = this.viaMyHubs(groupId, session, live, up, now);
+    const said = `${up.join(",")}|${via.join(",")}|${none.join(",")}`;
     // Said when it changed (at most every `reachEveryMs`), and once a minute anyway: it is also how members that could
     // not read the beacon know I am a hub.
-    if (!only && ((said === live.sentReach && now - live.lastReach < REACH_AGAIN_MS) || now - live.lastReach < this.timings.reachEveryMs)) return;
+    const since = sinceRepeat(live.lastReach, now);
+    if (!only && ((said === live.sentReach && since < REACH_AGAIN_MS) || since < this.timings.reachEveryMs)) return;
     if (!only) { live.sentReach = said; live.lastReach = now; }
     // Only of my own edges: that is all a hub can know of members' apps (and all a member takes from it).
     const legacy = this.legacyOf(groupId).filter(key => up.includes(key));
-    const frame: GroupReachFrame = { t: "group-reach", g: groupId, k: up, ...(legacy.length ? { l: legacy } : {}), ...(none.length ? { u: none } : {}) };
+    const frame: GroupReachFrame = { t: "group-reach", g: groupId, k: up, ...(via.length ? { v: via } : {}), ...(legacy.length ? { l: legacy } : {}), ...(none.length ? { u: none } : {}) };
     for (const [key, id] of edges) {
       if ((only && key !== only) || !rosterHas(session.roster, key) || !this.host.linkReady(id)) continue;
       try { this.host.sendOnLink(id, frame); } catch { /* closing */ }
     }
   }
   private legacyOf(groupId: string): string[] { return this.groups.stored(groupId)?.legacy ?? []; }
+
+  /**
+   * As a hub: the members the hubs I hear from reach on their own edges (their `k`, on an edge with me that is up), but
+   * those on mine and me: what I say in `v`. A member on another hub's edges is reached through me, a hub further.
+   */
+  private viaMyHubs(groupId: string, session: GroupSession, live: HubLive, up: string[], now: number): string[] {
+    const edges = this.host.edges(groupId), mine = new Set([...up, session.myKey]), out = new Set<string>();
+    for (const hub of this.hubs(groupId, session, now)) {
+      const id = edges.get(hub), keys = live.reach.get(hub);
+      if (keys && id && this.host.linkReady(id)) for (const key of keys) if (!mine.has(key) && rosterHas(session.roster, key)) out.add(key);
+    }
+    return [...out].sort();
+  }
 
   /**
    * An edge came up: as a hub, the member counts as mine and hears whom I reach. `hubs`: its app takes part in hubs
@@ -723,14 +777,81 @@ export class MeshHubs {
   }
 
   /**
+   * Whether `passReaction` would do anything with a member's reaction: as a hub, or holding a copy kept from when I was
+   * one, a number newer than the copy I hold. Asked before its signature is checked: in a group without hubs, or for a
+   * reaction I hold already, the check would be thrown away.
+   */
+  wantsReaction(groupId: string, member: string, reaction: WireReaction): boolean {
+    const live = this.live.get(groupId);
+    if (!live) return false;
+    const held = live.reactions.get(`${member} ${reaction.id}`);
+    return held ? held.n < reaction.n : live.hub;
+  }
+
+  /**
+   * Whether a hub's copy of a member's reaction is newer than any I took of that member and message. One that is not
+   * changes nothing (each hub I keep an edge with passes the same reaction on), and is dropped before its signature
+   * costs a check; one that is, is checked before anything counts it.
+   */
+  newerReaction(groupId: string, member: string, reaction: WireReaction): boolean {
+    const n = this.live.get(groupId)?.taken.get(`${member} ${reaction.id}`);
+    return n === undefined || reaction.n > n;
+  }
+
+  /** A member's reaction I took: over its own edge (pinned to its key), or a hub's copy whose signature held. */
+  tookReaction(groupId: string, member: string, reaction: WireReaction): void {
+    const live = this.live.get(groupId);
+    if (!live) return;
+    const at = `${member} ${reaction.id}`, n = live.taken.get(at);
+    if (n !== undefined && n >= reaction.n) return;
+    live.taken.delete(at);
+    live.taken.set(at, reaction.n);
+    while (live.taken.size > REACTIONS_TAKEN) live.taken.delete(live.taken.keys().next().value!);
+  }
+
+  /**
    * As a hub, a member's signed reaction goes on to my other edges, the first time I see that number from that member
-   * for that message; and it is kept (the latest `REACTIONS_KEPT`) for members whose edge opens later.
+   * for that message; and it is kept (the latest `REACTIONS_KEPT`) for members whose edge opens later. Stepped down,
+   * one I kept still follows what I take: a hub again, I would say a reaction taken back meanwhile to a member back.
    */
   passReaction(groupId: string, session: GroupSession, from: string, frame: GroupReactedFrame): void {
     const live = this.live.get(groupId);
-    if (!live?.hub) return;
+    if (!live) return;
     const at = `${frame.k} ${frame.id}`, held = live.reactions.get(at);
     if (held && held.n >= frame.n) return;
+    if (!live.hub) { if (held) live.reactions.set(at, frame); return; }
+    // Paced per member before it goes on, as each member would take them. Past the window, the highest numbers wait for
+    // room and go first: a member's numbers only go up, so old copies said again (any member holds them) never keep a
+    // newer one of that member from going on. Dropped, the window went to whoever filled it first.
+    let waiting = live.reactionsWaiting.get(frame.k);
+    if (!waiting) live.reactionsWaiting.set(frame.k, waiting = new Map());
+    const known = waiting.get(at);
+    if (!known || known.frame.n < frame.n) waiting.set(at, { from, frame });
+    while (waiting.size > REACTION_LIMITS.receive) {
+      let lowest = at;
+      for (const [key, entry] of waiting) if (entry.frame.n < waiting.get(lowest)!.frame.n) lowest = key;
+      waiting.delete(lowest);
+    }
+    this.passWaiting(groupId, session, live, frame.k);
+  }
+
+  /** As a hub, a member's reactions that wait (`reactionsWaiting`) go on, highest number first, as its window has room. */
+  private passWaiting(groupId: string, session: GroupSession, live: HubLive, member: string): void {
+    const waiting = live.reactionsWaiting.get(member);
+    if (!waiting) return;
+    let pace = live.reactionPace.get(member);
+    if (!pace) live.reactionPace.set(member, pace = new ReactionWindow(REACTION_LIMITS.receive, REACTION_LIMITS.windowMs));
+    for (const [at, { from, frame }] of [...waiting].sort((a, b) => b[1].frame.n - a[1].frame.n)) {
+      const held = live.reactions.get(at);
+      if (held && held.n >= frame.n) { waiting.delete(at); continue; }
+      if (!pace.take()) break;
+      waiting.delete(at);
+      this.sendReaction(groupId, session, live, from, at, frame);
+    }
+    if (!waiting.size) live.reactionsWaiting.delete(member);
+  }
+
+  private sendReaction(groupId: string, session: GroupSession, live: HubLive, from: string, at: string, frame: GroupReactedFrame): void {
     live.reactions.delete(at);
     live.reactions.set(at, frame);
     while (live.reactions.size > REACTIONS_KEPT) live.reactions.delete(live.reactions.keys().next().value!);
@@ -745,12 +866,13 @@ export class MeshHubs {
    * beacon as I read it (or seen there within `graceMs`); from another member, only that it says it is a hub (`claimed`),
    * and nothing it says of other members' apps. At most one
    * every `REACH_HEARD_MS` from a member. Nothing of it is saved: what a member's app takes, its own edge says (`edgeReady`).
+   * Whether it was taken: one left aside changes nothing the group shows.
    */
-  reached(groupId: string, session: GroupSession, from: string, frame: Record<string, unknown>, now: number): void {
-    if (!rosterHas(session.roster, from) || from === session.myKey || !Array.isArray(frame.k) || frame.k.length > session.roster.length) return;
+  reached(groupId: string, session: GroupSession, from: string, frame: Record<string, unknown>, now: number): boolean {
+    if (!rosterHas(session.roster, from) || from === session.myKey || !Array.isArray(frame.k) || frame.k.length > session.roster.length) return false;
     const live = this.get(groupId, now);
-    if (now - (live.reachHeard.get(from) ?? -Infinity) < REACH_HEARD_MS) return;
-    if (session.hubPolicy.no.includes(from) || live.departed.has(from)) return;
+    if (sinceRepeat(live.reachHeard.get(from) ?? -Infinity, now) < REACH_HEARD_MS) return false;
+    if (session.hubPolicy.no.includes(from) || live.departed.has(from)) return false;
     const seen = live.seenHubs.get(from);
     const inBeacon = live.beacon.some(h => h.key === from) || (seen !== undefined && now - seen <= this.timings.graceMs);
     live.reachHeard.set(from, now);
@@ -761,22 +883,31 @@ export class MeshHubs {
       // a hub to me only until my first reading of this epoch's beacon, and nothing it says of members' apps is taken.
       live.claimed.set(from, now);
       if (!live.epochRead) live.reach.set(from, reach);
-      return;
+      return true;
     }
     live.reach.set(from, reach);
     live.seenHubs.set(from, now);
+    // Whom the hubs it hears from reach, by this hub's word: shown reachable through it, nothing else. A longer list
+    // than the roster is not taken.
+    const via = Array.isArray(frame.v) && frame.v.length <= session.roster.length
+      ? frame.v.filter((key): key is string => typeof key === "string" && key !== session.myKey && !reach.has(key) && rosterHas(session.roster, key)) : [];
+    if (via.length) live.reachVia.set(from, new Set(via)); else live.reachVia.delete(from);
     // Whom nobody reaches, by this hub's word (a hub of the beacon only, as above): members of the roster it does not reach
     // itself, not me (my edge with it is up). A longer list than a hub says is not taken.
     const none = Array.isArray(frame.u) && frame.u.length <= Math.min(UNREACHED_SAID, session.roster.length)
       ? frame.u.filter((key): key is string => typeof key === "string" && key !== session.myKey && !reach.has(key) && rosterHas(session.roster, key)) : [];
     if (none.length) live.reachNone.set(from, new Set(none)); else live.reachNone.delete(from);
-    if (!Array.isArray(frame.l) || frame.l.length > session.roster.length) { live.reachLegacy.delete(from); return; }
+    if (!Array.isArray(frame.l) || frame.l.length > session.roster.length) { live.reachLegacy.delete(from); return true; }
     // A hub knows only of the members whose edges it holds.
     const legacy = frame.l.filter((key): key is string => typeof key === "string" && key !== session.myKey && reach.has(key) && !live.takesHubs.has(key));
     if (legacy.length) live.reachLegacy.set(from, new Set(legacy)); else live.reachLegacy.delete(from);
+    return true;
   }
 
-  /** A member I have no edge with is reachable through a hub whose edge to me is up and that says it reaches them. */
+  /**
+   * A member I have no edge with is reachable through a hub whose edge to me is up and that says it reaches them: on its
+   * own edges (`k`), or through a hub it hears from (`v`).
+   */
   viaHub(groupId: string, session: GroupSession, key: string, now: number): boolean {
     const live = this.live.get(groupId);
     if (!live) return false;
@@ -784,7 +915,7 @@ export class MeshHubs {
     for (const [hub, keys] of live.reach) {
       if (!hubs.has(hub)) continue;
       const id = edges.get(hub);
-      if (keys.has(key) && id && this.host.linkReady(id)) return true;
+      if ((keys.has(key) || !!live.reachVia.get(hub)?.has(key)) && id && this.host.linkReady(id)) return true;
     }
     return false;
   }

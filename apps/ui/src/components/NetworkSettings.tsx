@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { irohRelayUrl, normalizeRelayUrl, relayUrlProblem } from "@ghostly/core";
+import { MAX_NETWORK_ADDRESS_LENGTH, MAX_PKARR_RELAYS, irohRelayUrl, normalizeRelayUrl, relayUrlProblem } from "@ghostly/core";
+import { shownAddress } from "@ghostly/browser/shared/shownAddress";
 import { iceServerProblem } from "@ghostly/browser/shared/ice";
 import { hyperdhtRelayProblem } from "@ghostly/browser/shared/hyperdhtRelay";
+import { RELAY_LOGIN_REFUSED } from "@ghostly/browser/shared/relayLogin";
 import { pushRelayProblem } from "@ghostly/browser/shared/pushRelay";
 import { usePlatformValue } from "../hooks/useServicesPlatform";
 import { servicesPlatform } from "../lib/platform";
+import { offersHyperdhtRelay } from "../lib/settingsSections";
+import { TURN_FIELD } from "../lib/networkTurnField";
 import { useI18n } from "../contexts/I18nContext";
 import { Block, Field, FieldGrid, Row, Section } from "./layout";
 import { Switch } from "./wallet/ui";
@@ -13,7 +17,9 @@ import { errorText, rawError } from "../lib/errorText";
 import { clockOffTexts } from "../lib/clockOff";
 import { exactText } from "../lib/exactText";
 import { fillNames } from "../lib/fillNodes";
+import { ownDirection } from "../lib/ownDirection";
 import { FieldError } from "./ui/FieldError";
+import type { TranslationKey } from "../locales/translate";
 
 /** Protocol names the transport line keeps as they are, each its own `<bdi>` (Latin inside an Arabic sentence). */
 const PROTOCOL_NAMES = { dht: "Mainline DHT (BEP44)", pkarr: "Pkarr" };
@@ -24,8 +30,6 @@ const FIELDS = {
   turnUrl: "network-turn-url", turnUsername: "network-turn-username", turnCredential: "network-turn-credential",
 } as const;
 type FieldName = keyof typeof FIELDS;
-/** The TURN server's block, which a link to Settings can name to open Network at it (the call note's). */
-export const TURN_FIELD = "network-turn";
 /** What is wrong with each field, said in the page's language. */
 type Problems = Partial<Record<FieldName, string>>;
 
@@ -39,11 +43,48 @@ function turnField(problem: string, server: { username?: string; credential?: st
  * The field a refusal of the engine on Save is about (packages/browser/src/engine/node.ts `updateSettings`), or none:
  * an empty Pkarr list, an Iroh relay (named in the message as typed), or the TURN server Hide my IP still needs.
  */
+/**
+ * What the push relay's last refusal says (`network-push-relay-refused`), by the side the problem is on:
+ * - an answer without CORS (`http` 0, fetch's status for an answer the page may not read): the address is not a push relay (another kind of server, a proxy's error page);
+ * - 429: a relay at its limit for now (its per-address or per-subscription count, or a proxy's), not one that forwards nothing;
+ * - 502-504 with the relay's own words (`The push service did not answer`): the relay works, its host cannot reach the push service;
+ * - 403 (`Origin not allowed`): the relay does not let this app's origin in, which only whoever runs it can change;
+ * - anything else: it did not answer as a push relay.
+ */
+function pushRelayRefusedKey(refused: { http: number; text?: string }): TranslationKey {
+  if (refused.http === 0) return "network.pushRelayNoCors";
+  if (refused.http === 429) return "network.pushRelayBusy";
+  if (refused.http >= 502 && refused.http <= 504 && refused.text) return "network.pushRelayUpstream";
+  if (refused.http === 403) return "network.pushRelayOrigin";
+  return "network.pushRelayRefused";
+}
+
+/** A relay by its host, as people know it (`DiscoveryHealth`'s). */
+function hostOf(relay: string): string {
+  try { return new URL(relay).host; } catch { return relay; }
+}
+
+/** A relay with a user or password in it: the engine keeps it as `normalizeRelayUrl` spells it, without them, unsaid. */
+function withLogin(relay: string): boolean {
+  try { const url = new URL(relay); return !!(url.username || url.password); } catch { return false; }
+}
+
+/** A relay with a query or a fragment in it: kept without them too, unsaid (an Iroh relay's are refused). */
+function withQuery(relay: string): boolean {
+  try { const url = new URL(relay); return !!(url.search || url.hash); } catch { return false; }
+}
+
+/** A Pkarr relay as the engine keeps it, login, query and all. */
+const keptRelay = (relay: string) => !!normalizeRelayUrl(relay) && !withLogin(relay) && !withQuery(relay);
+
 function refusedField(message: string, irohRelays: readonly string[]): FieldName | undefined {
-  if (/^Enter at least one relay address/.test(message)) return "relays";
+  if (/^Enter at least one relay address|Pkarr relays$/.test(message)) return "relays";
   if (/Iroh relays$/.test(message)) return "iroh";
+  // Said without the address, which holds the password: the HyperDHT and push relays are checked before saving.
+  if (message === RELAY_LOGIN_REFUSED && irohRelays.some(withLogin)) return "iroh";
+  // The refusal quotes the address as `shownAddress` says it (no login, cut at 32 characters).
   const address = /: (\S+)$/.exec(message)?.[1];
-  if (address && irohRelays.includes(address)) return "iroh";
+  if (address && irohRelays.some((url) => shownAddress(url) === address)) return "iroh";
   if (/needs a TURN server/.test(message)) return "turnUrl";
   return undefined;
 }
@@ -106,13 +147,11 @@ export function NetworkSettings() {
   const reaches = relayOnly ? "relays" : network.kind;
 
   const refuse = (refused: Problems) => { focusFirst.current = true; setProblems(refused); };
-  // An edit of a refused field takes its error away; the others stay until the next Save.
+  // An edit of a refused field (its Reset too) takes its error away; the others stay until the next Save.
   const edited = (...names: FieldName[]) => {
     if (names.some((name) => problems[name])) setProblems((now) => Object.fromEntries(Object.entries(now).filter(([name]) => !names.includes(name as FieldName))));
   };
-  // The Desktop runs HyperDHT itself and ignores the relay, except while "Hide my IP from contacts" is on: its
-  // HyperDHT then goes through the relay, as a browser's does.
-  const relaysHyperdht = !direct || network.relayOnly === true;
+  const relaysHyperdht = offersHyperdhtRelay(network);
 
   const save = async () => {
     setError("");
@@ -125,15 +164,30 @@ export function NetworkSettings() {
     // The engine keeps only the Pkarr relays it can read and drops the rest unsaid: a typo next to working relays is
     // named instead (with nothing usable at all, the engine's own "Enter at least one relay address" says it).
     const relayList = relays.split(/\s+/).filter(Boolean);
-    const badRelayLine = relayList.some(normalizeRelayUrl) ? relays.split("\n").find((line) => !line.trim().split(/\s+/).filter(Boolean).every(normalizeRelayUrl)) : undefined;
+    // A relay with a login is named too, as the push relay's is: the engine would keep it without its user and password.
+    // So is one with a query or a fragment, as an Iroh relay's is: kept without them.
+    const badRelayLine = relayList.some(normalizeRelayUrl) ? relays.split("\n").find((line) => !line.trim().split(/\s+/).filter(Boolean).every(keptRelay)) : undefined;
     const refused: Problems = {};
-    const relaysProblem = badRelayLine !== undefined ? relayUrlProblem(badRelayLine) : null;
+    // No more than the device record's copy of the settings holds, counted as the engine keeps them (each once). The
+    // relays saved now (over it before), in any order, are not new: another field's Save sends them again.
+    const keptRelays = new Set(relayList.map(normalizeRelayUrl).filter((url) => url !== null));
+    const savedRelays = new Set(network.relays.map(normalizeRelayUrl).filter((url) => url !== null));
+    const tooManyRelays = keptRelays.size > MAX_PKARR_RELAYS && (keptRelays.size !== savedRelays.size || [...keptRelays].some((url) => !savedRelays.has(url)));
+    // Nor one longer than the copy holds (one saved now is not new).
+    const longRelay = [...keptRelays].find((url) => url.length > MAX_NETWORK_ADDRESS_LENGTH && !savedRelays.has(url));
+    const badLine = badRelayLine?.trim().split(/\s+/) ?? [];
+    const queried = badLine.every(normalizeRelayUrl) && !badLine.some(withLogin) ? badLine.find(withQuery) : undefined;
+    const relaysProblem = badRelayLine === undefined ? (tooManyRelays ? `Use at most ${MAX_PKARR_RELAYS} Pkarr relays` : longRelay ? `Use a shorter relay address: ${shownAddress(longRelay)}` : null)
+      : queried ? `Not a relay address: ${queried}`
+      : badLine.every(normalizeRelayUrl) ? "Leave the user and password out of the address" : relayUrlProblem(badRelayLine);
     if (relaysProblem) refused.relays = errorText(relaysProblem, t);
     const relayProblem = relay ? hyperdhtRelayProblem(relay) : null;
     if (relayProblem) refused.hyperdht = errorText(relayProblem, t);
-    const pushProblem = push ? pushRelayProblem(push) : null;
+    const pushProblem = push ? pushRelayProblem(push, network.pushRelay) : null;
     if (pushProblem) refused.push = errorText(pushProblem, t);
-    const serverProblem = server ? iceServerProblem(server) : null;
+    // Nor addresses longer than the device record's copy holds (the one saved now is not new): adding a device failed.
+    const serverProblem = !server ? null : iceServerProblem(server)
+      ?? (server.urls.length > MAX_NETWORK_ADDRESS_LENGTH && server.urls !== network.turn?.urls ? "Use a shorter TURN server address" : null);
     if (server && serverProblem) refused[turnField(serverProblem, server)] = errorText(serverProblem, t);
     if (Object.keys(refused).length) { refuse(refused); return; }
     const irohRelays = iroh.split(/\s+/).filter(Boolean);
@@ -173,24 +227,30 @@ export function NetworkSettings() {
   // A refused field: its border says so, and it names its error to assistive technology.
   const invalid = (name: FieldName) => problems[name] ? { "aria-invalid": true, "aria-describedby": `${FIELDS[name]}-error` } : {};
   const problemUnder = (name: FieldName) => <FieldError id={`${FIELDS[name]}-error`} testId="network-error">{problems[name]}</FieldError>;
-  const reset = "min-h-8 text-xs text-text-muted hover:text-accent transition-colors cursor-pointer";
+  const reset = "tap-target min-h-8 text-xs text-text-muted hover:text-accent transition-colors cursor-pointer";
 
   return (
     <Section title={t("network.title")}>
       {network.clockOffMs !== undefined && <Row label={t("connection.clockOff.title")} {...clockOffTexts(t, network.clockOffMs, language)} testId="network-clock-off" />}
       {network.directBlocked && <Row label={t("connection.directBlocked.title")} hint={t("connection.directBlocked.hint")} info={t("connection.directBlocked.info")} testId="network-direct-blocked" />}
       {direct && <Row label={t("network.readRelays")} hint={t(relayOnly ? "network.readRelaysRelayOnly" : "network.readRelaysHint")} info={t("network.readRelaysInfo")} testId="network-read-relays-row">
-        <Switch label={t("network.readRelays")} checked={network.readRelays === true || relayOnly} disabled={switching || relayOnly} onChange={(on) => void readRelays(on)} testId="network-read-relays" />
+        <Switch label={t("network.readRelays")} checked={network.readRelays === true || relayOnly} disabled={relayOnly} busy={switching} onChange={(on) => void readRelays(on)} testId="network-read-relays" />
       </Row>}
       <Field testId="network-relays-field" label={t("network.relays")} htmlFor="network-relays" hint={t("network.relaysHint")} info={t(direct ? "network.relaysInfoDirect" : "network.relaysInfoWeb")}
-        trailing={<button onClick={() => setRelays(network.defaultRelays.join("\n"))} aria-label={t("network.resetRelays")} className={reset}>{t("network.reset")}</button>}>
+        trailing={<button onClick={() => { setRelays(network.defaultRelays.join("\n")); edited("relays"); }} aria-label={t("network.resetRelays")} className={reset}>{t("network.reset")}</button>}>
         <textarea id={FIELDS.relays} value={relays} onChange={(e) => { setRelays(e.target.value); edited("relays"); }} rows={2} {...exactText} dir="ltr" data-testid="network-relays"
           {...invalid("relays")} className={`${field} font-mono text-sm resize-y`} />
         {problemUnder("relays")}
+        {/* A listed relay whose last answer refused this app's origin (a self-hosted one's GHOSTLY_RELAY_ORIGINS without it):
+            the breaker takes it for a relay down, and only whoever runs it can let this app in. Said while it is in the field. */}
+        {network.relaysRefusingOrigin?.filter((relay) => relays.split(/\s+/).some((line) => normalizeRelayUrl(line) === relay)).map((relay) =>
+          <p key={relay} data-testid="network-relay-origin" data-relay={relay} className="mt-1 text-xs text-warn-ink">
+            {fillNames(t("network.relaysOrigin"), { host: hostOf(relay), origin: window.location.origin })}
+          </p>)}
       </Field>
 
       {network.iroh && <Field testId="network-iroh-field" label={t("network.iroh")} htmlFor="network-iroh-relays" hint={t("network.irohHint")} info={t(direct ? "network.irohInfoDirect" : "network.irohInfo")}
-        trailing={<button onClick={() => setIroh(network.iroh!.defaultRelays.join("\n"))} aria-label={t("network.resetIroh")} className={reset}>{t("network.reset")}</button>}>
+        trailing={<button onClick={() => { setIroh(network.iroh!.defaultRelays.join("\n")); edited("iroh"); }} aria-label={t("network.resetIroh")} className={reset}>{t("network.reset")}</button>}>
         <textarea id={FIELDS.iroh} value={iroh} onChange={(e) => { setIroh(e.target.value); edited("iroh"); }} rows={2} {...exactText} dir="ltr" data-testid="network-iroh-relays"
           {...invalid("iroh")} className={`${field} font-mono text-sm resize-y`} />
         {problemUnder("iroh")}
@@ -208,14 +268,17 @@ export function NetworkSettings() {
         <input id={FIELDS.push} value={pushRelay} onChange={(e) => { setPushRelay(e.target.value); edited("push"); }} placeholder="https://push-relay.example.org"
           {...exactText} dir="ltr" data-testid="network-push-relay" {...invalid("push")} className={`${field} font-mono text-sm`} />
         {problemUnder("push")}
-        {/* The saved relay answered the last wake-up, but not as a push relay (a web page, its own refusal): said until it forwards one. */}
+        {/* The saved relay answered the last wake-up, but not as a push relay (a web page, its own refusal, an answer without
+            CORS): said until it forwards one, with the side the problem is on (`pushRelayRefusedKey`). */}
         {network.pushRelayRefused && pushRelay.trim() === network.pushRelay && <div data-testid="network-push-relay-refused" className="mt-1 text-xs text-warn-ink">
-          <p>{t("network.pushRelayRefused", { http: String(network.pushRelayRefused.http) })}</p>
+          <p>{fillNames(t(pushRelayRefusedKey(network.pushRelayRefused), { http: String(network.pushRelayRefused.http) }), { origin: window.location.origin })}</p>
           {network.pushRelayRefused.text && <p data-testid="network-push-relay-said">{fillNames(t("network.pushRelayRefusedSaid"), { text: network.pushRelayRefused.text })}</p>}
         </div>}
       </Field>
 
-      <Field id={TURN_FIELD} testId="network-turn-field" label={t("network.turn")} htmlFor="network-turn-url" hint={t(credentialGone ? "network.turnCredentialAgain" : "network.turnHint")} info={t("network.turnInfo")}>
+      {/* With Hide my IP from contacts on (every client), every connection to a contact goes through it: not optional. */}
+      <Field id={TURN_FIELD} testId="network-turn-field" label={t("network.turn")} htmlFor="network-turn-url"
+        hint={t(credentialGone ? "network.turnCredentialAgain" : network.relayOnly === true ? "network.turnHintRelayOnly" : "network.turnHint")} info={t("network.turnInfo")}>
         <input id={FIELDS.turnUrl} aria-label={t("network.turnUrl")} value={turn.urls} onChange={(e) => { setTurn({ ...turn, urls: e.target.value }); edited("turnUrl"); }}
           placeholder="turn:turn.example.org:3478" {...exactText} dir="ltr" {...invalid("turnUrl")} className={`${field} font-mono text-sm`} />
         {problemUnder("turnUrl")}
@@ -230,7 +293,7 @@ export function NetworkSettings() {
       </Field>
 
       <Row label={t("network.relayOnly")} hint={t("network.relayOnlyHint")} info={t("network.relayOnlyInfo")} testId="network-relay-only-row">
-        <Switch label={t("network.relayOnly")} checked={network.relayOnly === true} disabled={switching} onChange={(on) => void hideMyIp(on)} testId="network-relay-only" />
+        <Switch label={t("network.relayOnly")} checked={network.relayOnly === true} busy={switching} onChange={(on) => void hideMyIp(on)} testId="network-relay-only" />
       </Row>
 
       <Block>
@@ -238,12 +301,12 @@ export function NetworkSettings() {
           <button
             onClick={() => void save()}
             data-testid="network-save"
-            className="px-4 py-2 min-h-10 bg-accent text-on-accent rounded-lg text-sm font-bold hover:bg-accent-hover transition-colors cursor-pointer"
+            className="tap-target px-4 py-2 min-h-10 bg-accent forced-colors:border forced-colors:border-[color:ButtonText] text-on-accent rounded-lg text-sm font-bold hover:bg-accent-hover transition-colors cursor-pointer"
           >
             {t("common.save")}
           </button>
           {saved && <span role="status" data-testid="network-saved" className="text-accent text-sm">{t("network.saved")}</span>}
-          {error && <span role="alert" data-testid="network-error" className="text-danger text-sm min-w-0 break-words">{error}</span>}
+          {error && <span role="alert" dir={ownDirection(error)} data-testid="network-error" className="text-danger-ink text-sm min-w-0 break-words">{error}</span>}
           <span data-testid="network-protocol" data-kind={reaches} className="text-text-muted text-xs ms-auto min-w-0">{fillNames(t(reaches === "direct" ? "network.protocolDirect" : "network.protocolRelays"), PROTOCOL_NAMES)}</span>
         </div>
       </Block>

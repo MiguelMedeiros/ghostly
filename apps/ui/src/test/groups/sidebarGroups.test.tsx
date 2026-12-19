@@ -32,7 +32,7 @@ describe("Sidebar: groups in the chat list", () => {
   it("shows an invitation with who sent it and how big the group is, to accept", async () => {
     const { user, engine } = sidebar([invitation()]);
     engine.on("acceptGroupInvitation", () => undefined);
-    expect(row()).toHaveTextContent("Invited by Alice · 3 members");
+    expect(row()).toHaveTextContent("Invited by \u2068Alice\u2069 · 3 members");
     await user.click(within(row()).getByTestId("group-accept"));
     expect(engine.callsTo("acceptGroupInvitation")).toEqual([{ groupId: "group-1" }]);
     // Answering does not open the group.
@@ -59,13 +59,17 @@ describe("Sidebar: groups in the chat list", () => {
     expect(engine.callsTo("declineGroupInvitation")).toEqual([{ groupId: "group-1" }]);
   });
 
-  // They were 24 px tall and 8 px apart on a phone's chat list, where a Decline that went says so to the inviter.
-  it("Accept, Decline, Try again and Delete on an invitation's row are a thumb's height on a phone", () => {
+  // They were 24 px tall and 8 px apart on a phone's chat list, where a Decline that went says so to the inviter; with
+  // `max-md:` alone they stayed so on a tablet or a phone on its side. `touch:` is `(width < 768px), (pointer: coarse)`.
+  it("Accept, Decline, Try again and Delete on an invitation's row are a thumb's height on any touch screen", () => {
     sidebar([invitation(), { ...invitation({ accepted: true, viaLink: true, admin: "", stage: "knocked", unanswered: true }), id: "group-2" }, { ...invitation({ takenBack: true }), id: "group-3" }]);
     for (const [id, testId] of [["group-1", "group-accept"], ["group-1", "group-decline"], ["group-2", "group-link-retry"], ["group-3", "group-taken-back-delete"]]) {
-      expect(within(row(id)).getByTestId(testId)).toHaveClass("max-md:min-h-11", "max-md:px-4");
+      const button = within(row(id)).getByTestId(testId);
+      expect(button).toHaveClass("touch:min-h-11", "touch:px-4");
+      expect(button.className).not.toContain("max-md:");
+      expect(button.parentElement).toHaveClass("touch:gap-3");
+      expect(button.parentElement!.className).not.toContain("max-md:");
     }
-    expect(within(row()).getByTestId("group-accept").parentElement).toHaveClass("max-md:gap-3");
   });
 
   it("keeps the invitation's buttons after an answer the engine refused", async () => {
@@ -82,7 +86,7 @@ describe("Sidebar: groups in the chat list", () => {
       const { user, engine } = sidebar([invitation(), { ...invitation({ contact: "" }), id: "group-2" }]);
       engine.on("acceptGroupInvitation", () => { throw new Error("The contact who invited you is not connected. Try again when they are."); });
       await user.click(within(row()).getByTestId("group-accept"));
-      expect(within(row()).getByTestId("group-answer-refused")).toHaveTextContent("Alice is not connected yet. Try again in a moment.");
+      expect(within(row()).getByTestId("group-answer-refused")).toHaveTextContent("\u2068Alice\u2069 is not connected yet. Try again in a moment.");
       await user.click(within(row("group-2")).getByTestId("group-accept"));
       expect(within(row("group-2")).getByTestId("group-answer-refused")).toHaveTextContent("The contact who invited you is not connected yet. Try again in a moment.");
       act(() => { vi.advanceTimersByTime(REFUSAL_SHOWN_MS); });
@@ -271,6 +275,32 @@ describe("Sidebar: groups in the chat list", () => {
       else act(() => { dialog.dispatchEvent(new Event("cancel", { cancelable: true })); });
       expect(screen.queryByTestId("new-group-dialog")).not.toBeInTheDocument();
       expect(document.activeElement).toBe(more);
+    }
+  });
+
+  // On a phone, and at 200 % zoom, the menu is a sheet over the page, hung at the body's end: opened from the keys, the
+  // focus stayed on New ▾ behind its backdrop, the arrow keys did nothing and Tab went on to Join behind it.
+  it("New ▾ opened from the keys puts the focus on its first row, wide and on a phone, and the arrows go down to Group", async () => {
+    const viewport = (width: number) => (window as unknown as { happyDOM: { setViewport(v: { width: number; height: number }): void } }).happyDOM.setViewport({ width, height: 640 });
+    try {
+      for (const width of [1024, 375]) {
+        viewport(width);
+        const { user, unmount } = sidebar([]);
+        const more = screen.getByTestId("sidebar-new-more");
+        more.focus();
+        await user.keyboard("{Enter}");
+        const menu = screen.getByTestId("sidebar-new-menu");
+        expect(menu.dataset.menu).toBe(width < 768 ? "sheet" : "popover");
+        expect(menu).toContainElement(document.activeElement as HTMLElement);
+        await user.keyboard("{ArrowDown}");
+        expect(document.activeElement).toBe(screen.getByTestId("new-group"));
+        await user.keyboard("{Escape}");
+        expect(screen.queryByTestId("sidebar-new-menu")).not.toBeInTheDocument();
+        expect(document.activeElement).toBe(more);
+        unmount();
+      }
+    } finally {
+      viewport(1024);
     }
   });
 });

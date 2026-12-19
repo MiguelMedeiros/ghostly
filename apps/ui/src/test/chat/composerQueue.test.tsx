@@ -63,6 +63,76 @@ describe("one Enter, one message", () => {
     await waitFor(() => expect(sent()).toEqual(["a", "b"]));
     await finish("Not connected");
     expect(getSessionDraft("queue")).toBe("b");
+    // Its card waits for the chat to be opened again.
+    composer();
+    expect(await screen.findByText("Not connected")).toBeInTheDocument();
+    expect(field()).toHaveValue("b");
+  });
+
+  it("a failure after the chat is left and opened again comes back to the field open now, with its card", async () => {
+    const { user, rerender } = composer();
+    await user.click(field());
+    await user.keyboard("look{Enter}draft");
+    window.dispatchEvent(new Event("pagehide"));
+    // The chat opened again: a new composer of the same draft, holding the draft in its field.
+    rerender(<LockScreenProvider><MessageInput key="again" draftId="queue" onSend={onSend} /></LockScreenProvider>);
+    expect(field()).toHaveValue("draft");
+    await finish("Too many messages");
+    expect(await screen.findByText("Too many messages")).toBeInTheDocument();
+    expect(field()).toHaveValue("look\ndraft");
+    // Its next write keeps them.
+    await user.type(field(), "!");
+    window.dispatchEvent(new Event("pagehide"));
+    expect(getSessionDraft("queue")).toBe("look\ndraft!");
+  });
+
+  it("with two composers of the chat open, the last opened takes the failure back, and only it", async () => {
+    const { user, rerender } = composer();
+    await user.click(field());
+    await user.keyboard("look{Enter}");
+    rerender(
+      <LockScreenProvider>
+        <MessageInput key="first" draftId="queue" onSend={onSend} />
+        <MessageInput key="last" draftId="queue" onSend={onSend} />
+      </LockScreenProvider>,
+    );
+    await finish("Too many messages");
+    const [first, last] = screen.getAllByPlaceholderText<HTMLTextAreaElement>("Message…");
+    await waitFor(() => expect(last).toHaveValue("look"));
+    expect(first).toHaveValue("");
+  });
+
+  it("in a group, the members it named and those picked in the field open now come back in their places", async () => {
+    const mentions = { candidates: [{ key: "bobkey", name: "Bob", tag: "bobk" }] };
+    const { user, rerender } = composer({ mentions });
+    await user.type(field(), "@Bo");
+    await user.click(await screen.findByTestId("mention-option"));
+    await user.type(field(), "look{Enter}");
+    expect(sent()).toEqual(["@Bob look"]);
+    window.dispatchEvent(new Event("pagehide"));
+    rerender(<LockScreenProvider><MessageInput key="again" draftId="queue" onSend={onSend} mentions={mentions} /></LockScreenProvider>);
+    await user.type(field(), "@Bo");
+    await user.click(await screen.findByTestId("mention-option"));
+    await user.type(field(), "hi");
+    await finish("Too many messages");
+    expect(field()).toHaveValue("@Bob look\n@Bob hi");
+    await user.type(field(), "{Enter}");
+    expect(onSend).toHaveBeenLastCalledWith("@Bob look\n@Bob hi", [{ k: "bobkey", o: 0, l: 4 }, { k: "bobkey", o: 10, l: 4 }]);
+    await finish();
+  });
+
+  it("a seed sent anyway that fails after the chat is left is not written to its draft, as no draft holding one is", async () => {
+    const SEED = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+    const { user, unmount } = composer();
+    await user.click(field());
+    await user.paste(`hi ${SEED}`);
+    await user.keyboard("{Enter}");
+    await user.click(screen.getByTestId("secret-guard-send"));
+    expect(sent()).toEqual([`hi ${SEED}`]);
+    unmount();
+    await finish("Too many messages");
+    expect(getSessionDraft("queue")).toBe("");
+    expect(Object.values({ ...localStorage }).some((value) => String(value).includes("legal winner"))).toBe(false);
   });
 });
 

@@ -1,11 +1,12 @@
 import { getBrowserHost, type EngineConnection } from "../host";
-import type { AppFrameEvent } from "@ghostly/core";
-import type { AppRangeAsk, AttentionEvent, EngineApi, EngineMethod, KeptPictures, PostedEvent, PostedState } from "../shared/rpc";
-import type { EngineState, LinkView, StoredMessage } from "../shared/types";
+import { STATUS_IDLE_AFTER_MS, type AppFrameEvent } from "@ghostly/core";
+import type { AppRangeAsk, AttachMark, AttentionEvent, EngineApi, EngineMethod, KeptPayments, KeptPictures, KeptViews, PostedEvent, PostedState } from "../shared/rpc";
+import type { EngineState, GroupP2PCallSignalIn, GroupView, LinkView, StoredMessage } from "../shared/types";
 import { applyMessageChanges, type MessageChanges } from "../shared/messageChanges";
 import { identityPicture, nostrPicture, picturesBack } from "../shared/keptPictures";
 import type { ProfileOpenFailure } from "../shared/idb";
 import type { DeviceGateView } from "../devices/gate";
+import { bootMark } from "../shared/bootMarks";
 
 type Result<M extends EngineMethod> = Awaited<ReturnType<EngineApi[M]>>;
 
@@ -30,8 +31,74 @@ export interface ListChanges extends MessageChanges {
   from: StoredMessage[];
 }
 
-/** A listener of a chat's messages: the whole list as it is now, and what changed since the last one it heard, if known. */
+/**
+ * A listener of a chat's messages: the whole list as it is now, and what changed since the last one it heard, if known.
+ * A group this page holds no list of (`engine.messages` has none) is told only what changed, with an empty list.
+ */
 export type MessagesListener = (linkId: string, messages: StoredMessage[], changes?: ListChanges) => void;
+
+/**
+ * The page's lists, by chat: what changes in one (`change`) is held and made on its list once, when the list is next
+ * read, so a burst of K one-row changes (a delivery mark per text) costs one pass over a history of N, not K. Every
+ * read (`get`, iterating) sees each list as it is now.
+ */
+class Histories extends Map<string, StoredMessage[]> {
+  private readonly owed = new Map<string, { rows: Map<string, StoredMessage>; deleted: Set<string> }>();
+
+  /** Holds these changes for this chat's list, which is here: as `applyMessageChanges` has it, a row both given and deleted goes. */
+  change(linkId: string, changes: MessageChanges): void {
+    let owed = this.owed.get(linkId);
+    if (!owed) this.owed.set(linkId, owed = { rows: new Map(), deleted: new Set() });
+    for (const id of changes.deleted) { owed.rows.delete(id); owed.deleted.add(id); }
+    for (const row of changes.messages) {
+      if (changes.deleted.includes(row.id)) continue;
+      owed.rows.set(row.id, row);
+      owed.deleted.delete(row.id);
+    }
+  }
+
+  override get(linkId: string): StoredMessage[] | undefined {
+    const owed = this.owed.get(linkId);
+    if (!owed) return super.get(linkId);
+    this.owed.delete(linkId);
+    const made = applyMessageChanges(super.get(linkId)!, { messages: [...owed.rows.values()], deleted: [...owed.deleted] });
+    super.set(linkId, made);
+    return made;
+  }
+
+  override set(linkId: string, messages: StoredMessage[]): this {
+    this.owed.delete(linkId);
+    return super.set(linkId, messages);
+  }
+
+  override delete(linkId: string): boolean {
+    this.owed.delete(linkId);
+    return super.delete(linkId);
+  }
+
+  override clear(): void {
+    this.owed.clear();
+    super.clear();
+  }
+
+  override forEach(each: (messages: StoredMessage[], linkId: string, map: Map<string, StoredMessage[]>) => void, self?: unknown): void {
+    for (const [linkId, messages] of this.entries()) each.call(self, messages, linkId, this);
+  }
+
+  override entries(): MapIterator<[string, StoredMessage[]]> {
+    for (const linkId of [...this.owed.keys()]) this.get(linkId);
+    return super.entries();
+  }
+
+  override values(): MapIterator<StoredMessage[]> {
+    for (const linkId of [...this.owed.keys()]) this.get(linkId);
+    return super.values();
+  }
+
+  override [Symbol.iterator](): MapIterator<[string, StoredMessage[]]> {
+    return this.entries();
+  }
+}
 
 /**
  * This page's connection to the Ghostly peer, wherever the host keeps it. The
@@ -39,7 +106,8 @@ export type MessagesListener = (linkId: string, messages: StoredMessage[], chang
  */
 class EngineClient {
   state: EngineState | null = null;
-  readonly messages = new Map<string, StoredMessage[]>();
+  private readonly histories = new Histories();
+  readonly messages: Map<string, StoredMessage[]> = this.histories;
   /** Per chat, the ids the engine deleted in it, as its last whole history said (the `messages` event's `deleted`). */
   readonly deletedIds = new Map<string, readonly string[]>();
   /** The chats whose list here is only their newest page (a `messages` event with `more`): the peer has older rows. */
@@ -50,6 +118,19 @@ class EngineClient {
   private readonly held = new Set<string>();
   /** Per chat, how many readers hold its whole history here (`keepWhole`). */
   private readonly kept = new Map<string, number>();
+  /** The group asked for last (`history`): the one the page shows, or showed last. */
+  private lastGroup: string | null = null;
+  /** That group, held or asked for when the peer went away: the next connection asks its whole history again. */
+  private readonly reread = new Set<string>();
+  /**
+   * What this page last told the peer about itself that the peer keeps only in memory (`sessionWord`): the chat on
+   * screen, whether the person is here, a call on. A peer that starts again (the extension's offscreen document,
+   * replaced) knows none of it, and the page says it only when it changes: each connection is told it again. `at` is
+   * the monotonic time it was said (`performance.now()`), so a device clock set back or forward moves no word's age.
+   */
+  private readonly said = new Map<string, { method: EngineMethod; params: unknown; at: number }>();
+  /** Per `said` key, the calls waiting for a connection to send it: the newest word goes with them, not before. */
+  private readonly due = new Map<string, number>();
   /**
    * Why the peer did not start, when it did not (the profile's database did not open): the app shows this and nothing
    * of the profile. Null while it runs or is still starting. State listeners hear of it.
@@ -65,19 +146,32 @@ class EngineClient {
    * shows is current until one succeeds. Cleared once connected again. State listeners hear of it.
    */
   reconnecting = false;
+  /**
+   * How many times this page lost its peer. The extension's peer starts again under a page that stays (its offscreen
+   * document replaced): what the peer before said is not what this one knows (a long chat's first page, read at its start).
+   */
+  lost = 0;
+  /**
+   * `lost` when the state this page holds came: until the next peer posts its own, `state` is still the one before's,
+   * and what is read from it (a chat renamed meanwhile, a try to connect that failed) is that peer's word, not the new one's.
+   */
+  stateLost = 0;
 
   private connection: EngineConnection | null = null;
   private connecting: Promise<void> | null = null;
   private nextId = 1;
-  private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; text?: SentText }>();
+  /** Per chat, the rows this page's last texts were answered with: a text lost later is never taken for one of them. */
+  private readonly answeredRows = new Map<string, string[]>();
   private readonly stateListeners = new Set<() => void>();
   private readonly messageListeners = new Set<MessagesListener>();
   private readonly attentionListeners = new Set<(event: AttentionEvent) => void>();
   private readonly callListeners = new Set<(linkId: string, signal: string) => void>();
   private readonly callHandledListeners = new Set<(linkId: string) => void>();
   private readonly appListeners = new Set<(linkId: string, event: AppFrameEvent) => void>();
+  private readonly groupCallP2PListeners = new Set<(groupId: string, signal: GroupP2PCallSignalIn) => void>();
   private readonly appRangeListeners = new Set<(linkId: string, range: AppRangeAsk) => void>();
-  private readonly appsCheckedListeners = new Set<() => void>();
+  private readonly appsCheckedListeners = new Set<(stores: boolean) => void>();
   /** The chats whose messages changed since their listeners last heard, and what changed, told together when the tick ends. */
   private readonly changed = new Map<string, { from: StoredMessage[]; rows: Map<string, StoredMessage>; deleted: Set<string> }>();
   private changesTimer: ReturnType<typeof setTimeout> | null = null;
@@ -87,6 +181,15 @@ class EngineClient {
    * Offers expire by themselves (`parseCallSignal` refuses old ones).
    */
   private readonly offers = new Map<string, string>();
+  /**
+   * Where the page keeps the peer's marks (`mark` events): each connection attaches with the one read, so the peer sends
+   * no chat the stored chats have as it is now, and each one heard is kept once what came before it was told.
+   */
+  private marks: { read(): AttachMark | undefined; keep(mark: AttachMark): void } | null = null;
+
+  keepMarks(marks: { read(): AttachMark | undefined; keep(mark: AttachMark): void }): void {
+    this.marks = marks;
+  }
 
   subscribe(listener: () => void): () => void {
     this.stateListeners.add(listener);
@@ -119,6 +222,7 @@ class EngineClient {
    * group that opens reads it here, not from the store on each open.
    */
   history(linkId: string): StoredMessage[] | undefined {
+    if (linkId.startsWith("group:")) this.lastGroup = linkId;
     if (this.held.has(linkId)) return this.messages.get(linkId);
     if (!this.connection) {
       void this.connect().then(() => void this.history(linkId)).catch(() => {});
@@ -130,12 +234,18 @@ class EngineClient {
     return undefined;
   }
 
-  /** Forgets every history held here, as a page that just loaded holds none: each test of the UI is a page of its own. */
+  /**
+   * Forgets every history held here, and what the page told the peer about itself, as a page that just loaded holds
+   * none: each test of the UI is a page of its own.
+   */
   forgetHistories(): void {
+    this.said.clear();
     this.messages.clear();
     this.partial.clear();
     this.asked.clear();
     this.held.clear();
+    this.reread.clear();
+    this.lastGroup = null;
     this.changed.clear();
   }
 
@@ -162,6 +272,16 @@ class EngineClient {
     return this.changed.has(linkId);
   }
 
+  /**
+   * Ends the tick now: its listeners hear what changed at once. A call whose change the engine told before answering (a
+   * message of mine deleted for everyone) is then mirrored before its caller goes on, from what changed only.
+   */
+  tellChangesNow(): void {
+    if (!this.changesTimer) return;
+    clearTimeout(this.changesTimer);
+    this.tellChanges();
+  }
+
   onAttention(listener: (event: AttentionEvent) => void): () => void {
     this.attentionListeners.add(listener);
     return () => this.attentionListeners.delete(listener);
@@ -182,6 +302,12 @@ class EngineClient {
     this.offers.set(linkId, signal);
   }
 
+  /** A member's WebRTC signal for this side's session in a group's call without a call node (WISP 603), its SDP checked. */
+  onGroupP2PCallSignal(listener: (groupId: string, signal: GroupP2PCallSignalIn) => void): () => void {
+    this.groupCallP2PListeners.add(listener);
+    return () => this.groupCallP2PListeners.delete(listener);
+  }
+
   /** A contact's mini-app frame in a 1:1 chat (`apps/1`, WISP 1200 § In a chat). */
   onAppFrame(listener: (linkId: string, event: AppFrameEvent) => void): () => void {
     this.appListeners.add(listener);
@@ -194,8 +320,12 @@ class EngineClient {
     return () => this.appRangeListeners.delete(listener);
   }
 
-  /** An update check of the installed mini-apps ran (the scheduled one too): what is installed, and may run, can have changed. */
-  onAppsChecked(listener: () => void): () => void {
+  /**
+   * An update check of the installed mini-apps ran (the scheduled one too), or one changed: what is installed, and may
+   * run, can have changed. `stores`: the stores may have changed too (read every one again, added, removed); true when
+   * an engine from before it says nothing of them.
+   */
+  onAppsChecked(listener: (stores: boolean) => void): () => void {
     this.appsCheckedListeners.add(listener);
     return () => this.appsCheckedListeners.delete(listener);
   }
@@ -213,16 +343,34 @@ class EngineClient {
 
   /** A chat by its peer's key, or the edge of a group toward a member (payments with that member use it). */
   linkByPeer(peerPubKeyZ32: string): LinkView | undefined {
-    return this.state?.links.find((l) => l.peerPubKeyZ32 === peerPubKeyZ32) ?? this.state?.edges?.find((l) => l.peerPubKeyZ32 === peerPubKeyZ32);
+    return linkOfPeer(this.state?.links, peerPubKeyZ32) ?? linkOfPeer(this.state?.edges, peerPubKeyZ32);
   }
 
   async call<M extends EngineMethod>(method: M, ...params: Parameters<EngineApi[M]>): Promise<Result<M>> {
-    await this.connect();
+    const word = sessionWord(method, params[0]);
+    if (word) {
+      // The newest word is the one a later connection is told, even when this call never reaches a peer.
+      if (word.kept) this.said.set(word.key, { method, params: params[0], at: performance.now() });
+      else this.said.delete(word.key);
+      this.due.set(word.key, (this.due.get(word.key) ?? 0) + 1);
+    }
+    try {
+      await this.connect();
+    } finally {
+      if (word) {
+        const left = (this.due.get(word.key) ?? 1) - 1;
+        if (left) this.due.set(word.key, left);
+        else this.due.delete(word.key);
+      }
+    }
     const connection = this.connection;
     if (!connection) throw new Error("Ghostly is starting…");
     const id = this.nextId++;
+    const text = method === "sendMessage" ? sentText(params[0] as Parameters<EngineApi["sendMessage"]>[0])
+      : method === "sendGroupMessage" ? sentGroupText(params[0] as Parameters<EngineApi["sendGroupMessage"]>[0]) : undefined;
     return new Promise<Result<M>>((resolve, reject) => {
-      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+      const answered = text ? (result: unknown) => { this.noteAnswered(text.linkId, result); resolve(result as Result<M>); } : resolve as (v: unknown) => void;
+      this.pending.set(id, { resolve: answered, reject, ...(text && { text }) });
       connection.send({ kind: "request", id, method, params: params[0] } as Parameters<EngineConnection["send"]>[0]);
     });
   }
@@ -235,18 +383,41 @@ class EngineClient {
         (message) => this.handle(message),
         () => {
           this.connection = null;
+          this.lost++;
           // The next connection is sent each chat again: what it asked for, it asks again. A group's list here is no
-          // longer kept current: read again when it is asked for.
+          // longer kept current: read again once connected for the group open now (it asks nothing again), and for any
+          // other when it is opened. Not every group opened since the page loaded: each was read whole, in every tab.
+          const open = this.lastGroup;
+          if (open && (this.held.has(open) || this.asked.has(open))) this.reread.add(open);
           this.asked.clear();
           this.held.clear();
-          for (const pending of this.pending.values()) pending.reject(new Error("Lost the Ghostly peer"));
+          const lostAt: LostAt = { wall: Date.now(), mono: performance.now() };
+          const texts: { resolve: (v: unknown) => void; reject: (e: Error) => void; text: SentText }[] = [];
+          for (const { resolve, reject, text } of this.pending.values()) {
+            if (text) texts.push({ resolve, reject, text });
+            else reject(new Error("Lost the Ghostly peer"));
+          }
+          // The peer stores a text before its send answers, and the next peer sends what it stored: one kept is sent,
+          // not handed back to be sent twice. Only a text not in the chat failed. One at a time, in the order they were
+          // sent, and no row taken twice: of two "ok" in flight, the one that did not go comes back to the field.
+          void texts.reduce(async (before, { resolve, reject, text }) => {
+            await before;
+            const lost = new Error("Lost the Ghostly peer");
+            const messageId = await this.keptRow(text, lostAt).catch(() => undefined);
+            if (messageId) resolve({ error: null, messageId }); else reject(lost);
+          }, Promise.resolve());
           this.pending.clear();
           this.reconnect(500);
         },
+        this.marks?.read(),
       )
       .then((connection) => {
         this.connection = connection;
         this.setReconnecting(false);
+        this.sayAgain(connection);
+        const reread = [...this.reread];
+        this.reread.clear();
+        for (const id of reread) this.history(id);
       })
       .finally(() => (this.connecting = null));
     return this.connecting;
@@ -261,6 +432,44 @@ class EngineClient {
       this.setReconnecting(true);
       this.reconnect(500);
     });
+  }
+
+  /**
+   * The id of the row a text cut off by the peer going away was kept under, read from the next peer; none when not kept.
+   * `lostAt`: when the peer went, the latest a group text's row can be dated (`rowSpans`).
+   */
+  private async keptRow(sent: SentText, lostAt: LostAt): Promise<string | undefined> {
+    const { linkId, text } = sent;
+    for (const [first, last] of rowSpans(sent, lostAt)) {
+      const { messages } = await this.call("messagePage", { linkId, after: first - 1, before: last + 1, limit: 100 });
+      const taken = this.answeredRows.get(linkId) ?? [];
+      const kept = messages.find((m) => m.sender === "me" && m.timestamp >= first && m.timestamp <= last && m.text === text && !taken.includes(m.id));
+      if (kept) return kept.id;
+    }
+    return undefined;
+  }
+
+  /** A text's send answered with its row (or a lost one found kept): that row is this send's, and no later one's. */
+  private noteAnswered(linkId: string, result: unknown): void {
+    const messageId = (result as { messageId?: unknown } | null)?.messageId;
+    if (typeof messageId !== "string") return;
+    this.answeredRows.set(linkId, [...(this.answeredRows.get(linkId) ?? []), messageId].slice(-ANSWERED_KEPT));
+  }
+
+  /**
+   * Tells a new connection what the page said of itself to the one before (`said`): a peer that started again heard
+   * none of it. A word a call is about to send itself is left to that call, so nothing goes twice on a first connection
+   * and an older word never follows a newer one. Nobody waits for the answers.
+   */
+  private sayAgain(connection: EngineConnection): void {
+    for (const [key, { method, params, at }] of this.said) {
+      if (this.due.has(key)) continue;
+      // The peer before went idle by itself 10 minutes after the last "active" (`STATUS_IDLE_AFTER_MS`): so does this one.
+      // Counted on the monotonic clock, as that peer's own idle timer ran: a clock step is not time away.
+      const said = method === "setPresence" && (params as { presence?: unknown }).presence === "active" && performance.now() - at >= STATUS_IDLE_AFTER_MS
+        ? { presence: "idle" } : params;
+      connection.send({ kind: "request", id: this.nextId++, method, params: said } as Parameters<EngineConnection["send"]>[0]);
+    }
   }
 
   /** Connects again after `delay`, and again after twice as long while the tries fail. */
@@ -291,10 +500,13 @@ class EngineClient {
         for (const listener of this.stateListeners) listener();
         break;
       case "state":
+        if (message.state.groupsLoaded) bootMark("engine-state");
+        if (message.state.transfersRestored) bootMark("engine-state-chats");
         // A peer that runs (the extension's, started again) takes the notice away.
         this.startFailure = null;
         this.deviceGate = null;
         this.state = keptState(message.state, this.state);
+        this.stateLost = this.lost;
         for (const listener of this.stateListeners) listener();
         break;
       case "messages":
@@ -316,12 +528,20 @@ class EngineClient {
         break;
       case "message-changes": {
         // Only what changed, in a history the peer sent whole first: listeners still get the whole list, as it is now.
-        // The list here is current at once; its listeners hear once per tick, of every change in it together.
-        const history = this.messages.get(message.linkId);
-        if (!history) break;
-        this.messages.set(message.linkId, applyMessageChanges(history, message));
+        // The list here reads current at once; its listeners hear once per tick, of every change in it together.
+        if (!this.messages.has(message.linkId)) {
+          // A group this page has no list of (the peer sends a tab only its changes until it shows it): no list is made
+          // of them; its listeners hear what changed, with nothing as its list (`engine.messages` has none).
+          if (message.linkId.startsWith("group:")) {
+            const changes: ListChanges = { from: [], messages: message.messages, deleted: message.deleted };
+            for (const listener of this.messageListeners) listener(message.linkId, [], changes);
+          }
+          break;
+        }
+        // The first change in the tick reads the list its listeners last heard; the list is made once the changes are read.
         let since = this.changed.get(message.linkId);
-        if (!since) this.changed.set(message.linkId, since = { from: history, rows: new Map(), deleted: new Set() });
+        if (!since) this.changed.set(message.linkId, since = { from: this.messages.get(message.linkId)!, rows: new Map(), deleted: new Set() });
+        this.histories.change(message.linkId, message);
         // As `applyMessageChanges` has it: a row both given and deleted goes.
         for (const id of message.deleted) { since.rows.delete(id); since.deleted.add(id); }
         for (const row of message.messages) {
@@ -345,6 +565,9 @@ class EngineClient {
         this.offers.delete(message.linkId);
         for (const listener of this.callHandledListeners) listener(message.linkId);
         break;
+      case "group-call-p2p-signal":
+        for (const listener of this.groupCallP2PListeners) listener(message.groupId, message.signal);
+        break;
       case "app-frame":
         for (const listener of this.appListeners) listener(message.linkId, message.event);
         break;
@@ -352,13 +575,32 @@ class EngineClient {
         for (const listener of this.appRangeListeners) listener(message.linkId, message.range);
         break;
       case "apps-checked":
-        for (const listener of this.appsCheckedListeners) listener();
+        for (const listener of this.appsCheckedListeners) listener(message.stores !== false);
         break;
+      case "mark": {
+        // A chat the peer did not send (the stored chats have it): its list here is not its whole history, which is asked
+        // for as a newest page's is. Its newest page comes with its first change.
+        for (const id of message.skipped ?? []) {
+          if (this.messages.has(id)) continue;
+          this.partial.add(id);
+          if (this.kept.has(id)) this.askWhole(id);
+        }
+        // What changed before the mark is told first: the mark is kept once the stored chats have it.
+        if (this.changesTimer) {
+          clearTimeout(this.changesTimer);
+          this.tellChanges();
+        }
+        this.marks?.keep({ epoch: message.epoch, mark: message.mark });
+        break;
+      }
       case "response": {
         const pending = this.pending.get(message.id);
         this.pending.delete(message.id);
-        if (message.error !== undefined) pending?.reject(new Error(message.error));
-        else pending?.resolve(message.result);
+        if (message.error !== undefined) {
+          pending?.reject(
+            Object.assign(new Error(message.error), message.code ? { code: message.code } : {}),
+          );
+        } else pending?.resolve(message.result);
         break;
       }
     }
@@ -377,16 +619,131 @@ class EngineClient {
   }
 }
 
+/**
+ * What a page says of itself that the peer keeps only in memory, and only hears when it changes: the chat or group on
+ * screen (`setActiveLink`), whether the person is here (`setPresence`), whether a call is on in the page (`setCallOn`;
+ * the engine server counts it per page), and a chat polled fast while a call connects over the DHT (`setFastPoll`).
+ * `key` names the word (the newest per key counts); `kept` is false for what a new peer already starts with (nothing
+ * on screen, no presence said, no call, no fast poll), which needs no saying again. Anything else (a send, a setting
+ * the peer stores) is no such word: undefined.
+ */
+function sessionWord(method: string, params: unknown): { key: string; kept: boolean } | undefined {
+  const p = (params ?? {}) as Record<string, unknown>;
+  switch (method) {
+    case "setActiveLink":
+      return { key: method, kept: typeof p.linkId === "string" };
+    case "setPresence":
+      return { key: method, kept: p.presence === "active" || p.presence === "idle" };
+    case "setCallOn":
+      return { key: method, kept: p.on === true };
+    case "setFastPoll":
+      return typeof p.linkId === "string" ? { key: `${method} ${p.linkId}`, kept: p.fast === true } : undefined;
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * A text sent, and the times its row can carry: what finds that row in the chat. A chat's is dated at the page's own time
+ * (`sendMessage`'s `timestamp`); a group's at the peer's, after the page asked and before the peer went (no `until`;
+ * `sentAt`, the monotonic time of the page's call, measures that span whatever the device clock did: `rowSpans`).
+ */
+interface SentText {
+  linkId: string;
+  text: string;
+  from: number;
+  until?: number;
+  sentAt?: number;
+}
+
+/** When the peer went: the wall clock (what rows are dated by) and the monotonic one (`performance.now()`). */
+interface LostAt {
+  wall: number;
+  mono: number;
+}
+
+function sentText(params: Parameters<EngineApi["sendMessage"]>[0]): SentText | undefined {
+  const { linkId, text, timestamp } = params ?? {};
+  return typeof linkId === "string" && typeof text === "string" && text.trim() && Number.isSafeInteger(timestamp)
+    ? { linkId, text: text.trim(), from: timestamp!, until: timestamp! } : undefined;
+}
+
+/** The rows of a chat's last texts kept per chat (`answeredRows`). */
+const ANSWERED_KEPT = 20;
+
+/**
+ * How long before the page's call a group text's row may be dated: a community dates its rows by the clock its last
+ * tick read, moved on since (`CommunityGroups.sendTime`), which runs behind this one by what that tick awaited.
+ */
+const GROUP_ROW_SLACK_MS = 2_000;
+
+/** A group text is saved before its send answers too (`GroupSession.sendText`), and the next peer says it (`resume`). */
+function sentGroupText(params: Parameters<EngineApi["sendGroupMessage"]>[0]): SentText | undefined {
+  const { groupId, text } = params ?? {};
+  return typeof groupId === "string" && typeof text === "string" && text.trim()
+    ? { linkId: `group:${groupId}`, text: text.trim(), from: Date.now() - GROUP_ROW_SLACK_MS, sentAt: performance.now() } : undefined;
+}
+
+/**
+ * The spans of wall-clock time a cut-off text's row can be dated in, oldest first. A chat's: its own time. A group's: the
+ * peer's clock between the page's call and the peer going away. The device clock may be stepped in that while (set back
+ * or forward), and the row then carries a time on either side of the step: so each end is counted from the other by
+ * the monotonic time between them. With no step the two spans are the same one; with a step they are read apart, never
+ * the hours between them (an older row in the same words there is not this send's).
+ */
+function rowSpans({ from, until, sentAt }: SentText, lostAt: LostAt): [number, number][] {
+  if (until !== undefined) return [[from, until]];
+  const elapsed = sentAt === undefined ? 0 : Math.max(0, lostAt.mono - sentAt);
+  const before: [number, number] = [from, from + GROUP_ROW_SLACK_MS + elapsed];
+  const after: [number, number] = [lostAt.wall - elapsed - GROUP_ROW_SLACK_MS, lostAt.wall];
+  if (before[1] < after[0] || after[1] < before[0]) return before[0] < after[0] ? [before, after] : [after, before];
+  return [[Math.min(before[0], after[0]), Math.max(before[1], after[1])]];
+}
+
 /** A state the peer sent, whole: what it left out (`PostedState`) is what this page has from the state before. */
 function keptState(posted: PostedState, before: EngineState | null): EngineState {
-  const kept = posted.keptPictures;
-  const payments = "payments" in posted ? undefined : before?.payments, wallet = "wallet" in posted ? undefined : before?.wallet;
-  if (!payments && !wallet && !kept) return posted as EngineState;
-  const { keptPictures: _, ...state } = posted;
+  const kept = posted.keptPictures, views = posted.keptViews, keptPay = posted.keptPayments;
+  const payments = keptPay ? keptPayments(posted.payments ?? {}, before?.payments, keptPay) : "payments" in posted ? undefined : before?.payments;
+  const wallet = "wallet" in posted ? undefined : before?.wallet;
+  const escrows = posted.keptEscrows ? before?.escrows : undefined;
+  if (!payments && !wallet && !kept && !views && !posted.keptEscrows) return posted as EngineState;
+  const { keptPictures: _, keptViews: __, keptPayments: ___, keptEscrows: ____, ...sent } = posted;
+  const state = views ? keptViews(sent, before, views) : sent;
   return {
-    ...state, ...(payments ? { payments } : {}), ...(wallet ? { wallet } : {}),
+    ...state, ...(payments ? { payments } : {}), ...(wallet ? { wallet } : {}), ...(escrows ? { escrows } : {}),
     ...(kept && keptPictures(state, before, kept)),
   } as EngineState;
+}
+
+/**
+ * The payments a state left out (`KeptPayments`), from the state before: the ones the page has, in their order, each the
+ * one sent now if it changed and none of those gone, then the new ones sent, in the order sent.
+ */
+function keptPayments(sent: EngineState["payments"], had: EngineState["payments"] | undefined, kept: KeptPayments): EngineState["payments"] {
+  const changed = new Map(Object.entries(sent)), gone = new Set(kept.gone);
+  const entries = Object.entries(had ?? {}).flatMap(([id, view]) => (gone.has(id) ? [] : [[id, changed.get(id) ?? view] as const]));
+  const known = new Set(entries.map(([id]) => id));
+  for (const [id, view] of changed) if (!known.has(id)) entries.push([id, view]);
+  return Object.fromEntries(entries);
+}
+
+/** The chats, group edges and groups a state left out (`KeptViews`), from the state before: each list whole again, in the order the ids give. */
+function keptViews<S extends Pick<EngineState, "links" | "edges" | "groups">>(state: S, before: EngineState | null, views: KeptViews): S {
+  const back = <T extends { id: string }>(list: T[], ids: string[] | undefined, had: T[] | undefined): T[] => {
+    if (!ids) return list;
+    const sent = new Map(list.map((view) => [view.id, view])), kept = new Map(had?.map((view) => [view.id, view]));
+    return ids.flatMap((id) => sent.get(id) ?? kept.get(id) ?? []);
+  };
+  // The groups sent without their member list (`members`): each keeps the one it had.
+  const withMembers = (list: GroupView[]): GroupView[] => {
+    if (!views.members?.length) return list;
+    const ids = new Set(views.members), had = new Map(before?.groups.map((group) => [group.id, group.members]));
+    return list.map((group) => (ids.has(group.id) && !group.members ? { ...group, members: had.get(group.id) ?? [] } : group));
+  };
+  return {
+    ...state, links: back(state.links, views.links, before?.links), groups: withMembers(back(state.groups, views.groups, before?.groups)),
+    ...(state.edges && { edges: back(state.edges, views.edges, before?.edges) }),
+  };
 }
 
 /** The pictures a state left out (`KeptPictures`), from the state before: each the one it was sent last. */
@@ -415,6 +772,24 @@ function keptPictures(state: Omit<PostedState, "keptPictures">, before: EngineSt
     ...(kept.identityProofs && { identityProofs: picturesBack(state.identityProofs, kept.identityProofs, before?.identityProofs, identityPicture) }),
     ...(kept.nostrOwn && { nostr: { ...state.nostr, own: picturesBack(state.nostr.own, kept.nostrOwn, before?.nostr.own, nostrPicture) } }),
   };
+}
+
+/** Per list of a state (its chats, its group edges), each view by its contact's key: made once per state, not per lookup. */
+const byPeer = new WeakMap<readonly LinkView[], Map<string, LinkView>>();
+
+/**
+ * The view in `list` with this contact's key (the first, as `find` would): each row of the chat list looks its contact
+ * up on every engine state, and a pass over the whole list for each made N rows cost N x N.
+ */
+export function linkOfPeer(list: readonly LinkView[] | undefined, peerPubKeyZ32: string | undefined): LinkView | undefined {
+  if (!list || peerPubKeyZ32 === undefined) return undefined;
+  let index = byPeer.get(list);
+  if (!index) {
+    index = new Map();
+    for (const view of list) if (!index.has(view.peerPubKeyZ32)) index.set(view.peerPubKeyZ32, view);
+    byPeer.set(list, index);
+  }
+  return index.get(peerPubKeyZ32);
 }
 
 export const engine = new EngineClient();

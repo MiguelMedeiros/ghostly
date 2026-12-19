@@ -74,6 +74,33 @@ describe("a video chosen to send", () => {
     await waitFor(() => expect(onSendFile).toHaveBeenCalledTimes(1));
   });
 
+  it("the device clock set back while it converts does not hold the line for the length of the step", async () => {
+    let finish!: () => void;
+    let report!: (progress: number) => void;
+    converter.convert = (_file, { onProgress }) => new Promise((resolve) => {
+      report = (progress) => onProgress?.(progress);
+      finish = () => resolve({ file: new File(["mp4"], "IMG_0001.mp4", { type: "video/mp4" }) });
+    });
+    const { user } = composer();
+    await user.upload(screen.getByTestId("media-input"), mov());
+    await waitFor(() => expect(report).toBeDefined());
+    const progress = () => screen.getByTestId("video-convert-progress");
+    act(() => report(0.1));
+    expect(progress()).toHaveTextContent("10%");
+
+    // An NTP correction: the wall clock is 10 minutes earlier from here on.
+    const back = Date.now() - 10 * 60_000;
+    const now = vi.spyOn(Date, "now").mockImplementation(() => back);
+    try {
+      act(() => report(0.2));
+      await waitFor(() => expect(progress()).toHaveTextContent("20%"), { timeout: 1000 });
+    } finally {
+      now.mockRestore();
+    }
+    finish();
+    await waitFor(() => expect(onSendFile).toHaveBeenCalledTimes(1));
+  });
+
   it("Cancel while it converts sends nothing", async () => {
     converter.convert = (_file, { onProgress, signal }) => new Promise((_resolve, reject) => {
       onProgress?.(0.1);
@@ -153,7 +180,7 @@ describe("a video chosen to send", () => {
       await user.upload(screen.getByTestId("media-input"), mov());
       const cancel = await screen.findByTestId("video-convert-cancel");
 
-      expect(cancel).toHaveClass("min-h-6", "max-md:min-h-11", "px-1");
+      expect(cancel).toHaveClass("min-h-6", "touch:min-h-[44px]", "px-1");
       await user.click(cancel);
       await waitFor(() => expect(screen.queryByTestId("file-preparing")).toBeNull());
     });
@@ -257,7 +284,7 @@ describe("a video chosen to send", () => {
     await user.upload(screen.getByTestId("media-input"), chosen);
 
     await waitFor(() => expect(onSendFile).toHaveBeenCalledWith(chosen));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Sent IMG_0001.MOV as it is: this device can't convert it.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sent \u2068IMG_0001.MOV\u2069 as it is: this device can't convert it.");
   });
 
   it("other files go straight away, the converter never loaded", async () => {
@@ -322,6 +349,6 @@ describe("a video still converting when the chat is left", () => {
     await waitFor(() => expect(onSendFile).toHaveBeenCalledTimes(1));
 
     renderApp(inChat());
-    expect(await screen.findByRole("alert")).toHaveTextContent("Sent IMG_0001.MOV as it is: this device can't convert it.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sent \u2068IMG_0001.MOV\u2069 as it is: this device can't convert it.");
   });
 });

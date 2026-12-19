@@ -41,7 +41,7 @@ const RECORD = `
   const note = (kind, value) => { if (value && last[kind] !== value) { last[kind] = value; states.push(kind + ":" + value); } };
   const look = () => {
     note("stage", document.querySelector('[data-testid="connection-options"]')?.getAttribute("data-pairing"));
-    note("label", document.querySelector('[data-testid="connection-options"]')?.getAttribute("aria-label")?.replace(/^Connection options: /, ""));
+    note("label", document.querySelector('[data-testid="connection-options"]')?.getAttribute("aria-label")?.replace(/^(Connection options|Reconnect): /, ""));
     note("status", document.querySelector('[data-testid="connection-options"]')?.getAttribute("data-status"));
   };
   new MutationObserver(look).observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-pairing", "aria-label", "data-status"] });
@@ -144,7 +144,8 @@ test("two Desktop apps without WebRTC go live on Iroh or HyperDHT from the DHT, 
     }
     for (const p of [a, b]) {
       expect(await count(p, "first, over the DHT"), `${p.name} keeps the DHT text once`).toBe(1);
-      expect(await p.awaitingReceipt(), `${p.name} has nothing awaiting a receipt`).toBe(false);
+      // The last text shows on both sides before its receipt is back with its sender.
+      await expect.poll(() => p.awaitingReceipt(), { timeout: 60_000, message: `${p.name} has nothing awaiting a receipt` }).toBe(false);
       // Still live on the same transport after the traffic.
       expect(await transport(p)).toBe(onA);
     }

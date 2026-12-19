@@ -2,6 +2,7 @@ import type { Locator, Page } from "@playwright/test";
 import { chat, connect, expect, link, say, test, walletCard } from "../support/fixtures";
 import { mockEthereum } from "../support/ethereum";
 import { mockMainnetMints } from "../support/mint";
+import { defaultMainnetArks } from "../support/ark-mainnet";
 import { strangerInvoice } from "../support/bolt11";
 
 /**
@@ -82,6 +83,7 @@ test("in Arabic the words on a wallet card keep the app's font, so their letters
   const { page } = await peer("ar-cards", { mobile: true, beforeOpen: async (context) => {
     await mockMainnetMints(context);
     await mockEthereum(context);
+    await defaultMainnetArks(context);
     await context.addInitScript(() => { try { localStorage.setItem("ghostly-test-wallet-setup", "on"); } catch { /* opaque origin */ } });
   } });
   await useLanguage(page, "ar");
@@ -140,4 +142,14 @@ test("in Arabic an invoice card's amount reads ⚡, the number, then its unit, f
   // Apart from the number, by the unit's start margin.
   expect(words.number.left - words.sats.right).toBeGreaterThanOrEqual(2);
   expect(words.test.right).toBeLessThanOrEqual(words.sats.left);
+});
+
+test("in Arabic the Ghostly ID card's One key per chat keeps the app's font, so its letters stay joined", { tag: ["@feature:app.i18n", "@feature:proofs.ghostly-card"] }, async ({ peer }) => {
+  const { page } = await peer("ar-id-card", { mobile: true });
+  await useLanguage(page, "ar");
+  await page.getByTestId("mobile-tab-identities").click();
+  // A monospace font draws Arabic letters apart in fixed cells ("م ح ا د ث ة"); the words take the app's font.
+  const subject = page.locator(".id-card-subject:visible").filter({ hasText: "مفتاح لكل محادثة" }).first();
+  await expect(subject).toBeVisible();
+  expect(await subject.evaluate((element) => getComputedStyle(element).fontFamily)).not.toMatch(/mono/i);
 });

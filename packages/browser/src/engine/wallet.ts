@@ -3,9 +3,12 @@ import type {
   MeltPreview,
   MeltProofsResponse,
   MeltQuoteBolt11Response,
+  NetworkError as CashuNetworkError,
   OutputData,
   Proof,
   ProofLike,
+  RequestFn,
+  RequestOptions,
   SerializedOutputData,
   SerializedSwapPreview,
   SwapPreview,
@@ -14,11 +17,24 @@ import type {
 import { STORES, newestWalletTx, openDb, store, transact, wrap, committed } from "../shared/idb";
 import { openRow, openRows, proofKey, RowSeals, sealRow, sealedStore } from "./sealedRows";
 import { hasDataKey } from "./dataKey";
-import { LIMITS, PaymentPreflightError, decodeBolt11, engineError, engineText, type PaymentReview, type WalletNetwork } from "@ghostly/core";
-import { CASHU_REQUEST_TIMEOUT_MS, SWAP_SETTLED_MS, keysetRefused, mintRefused } from "./paymentAdapters/cashu";
+import { LIMITS, PaymentPreflightError, decodeBolt11, ecashUnitError, engineError, engineText, stripHidden, type PaymentReview, type WalletNetwork } from "@ghostly/core";
+import { CASHU_REQUEST_TIMEOUT_MS, MELT_REQUEST_TIMEOUT_MS, SWAP_SETTLED_MS, keysetRefused, mintFailed, mintRefused, mintRefusedPlainly, outputsRefused } from "./paymentAdapters/cashu";
+// Types only: the swap engine and core's codecs load with the first withdrawal or a stored one (./cashuOnchainLazy).
+import type {
+  CashuOnchainOptions,
+  CashuOnchainQuoteRequest,
+  CashuOnchainQuoteView,
+  CashuOnchainSwapView,
+  CashuOnchainWithdrawRequest,
+  CashuWalletOnchainHost,
+  PendingOnchainSwapView,
+  StoredOnchainSwap,
+} from "./cashuOnchain";
+import { CashuOnchainSwapError, isTerminalOnchainSwapState } from "./cashuOnchainRows";
+import { LazyCashuOnchain, loadCashuOnchain } from "./cashuOnchainLazy";
 import { AskBackoff } from "./askBackoff";
-import { INVOICE_PACE, nextInvoiceAsk } from "./invoicePace";
-import { BITCOIN_INVOICE_ON_TESTNET, fakesLightning, isTestMint, mintNetwork, mintUrlSpelling, paysItsOwnInvoices } from "../shared/mints";
+import { INVOICE_PACE, invoiceLifetime, nextInvoiceAsk } from "./invoicePace";
+import { BITCOIN_INVOICE_ON_TESTNET, checkInvoiceNetwork, fakesLightning, isTestMint, mintNetwork, mintUrlSpelling, paysItsOwnInvoices } from "../shared/mints";
 import type {
   CashuInspection,
   MintInfoView,
@@ -80,6 +96,8 @@ const SWAP_POLL_MS = 30_000;
 const SWAP_SLOW_POLL_MS = 600_000;
 /** How long a swap whose inputs were given back is still asked about, in case the mint made it after all. */
 const SWAP_WATCH_MS = 3_600_000;
+/** How long a swap asked about now and then waits for its next ask (`askAt`): longer the more times its mint could not say. */
+const swapAskWait = (stuck = 0) => stuck <= 6 ? SWAP_SLOW_POLL_MS : stuck <= 30 ? 3_600_000 : 86_400_000;
 /** How many proofs of tokens refused as spent are remembered. */
 const SPENT_KEPT = 1_000;
 /** The most coins `sendCoins` makes for one token. */
@@ -147,10 +165,10 @@ type SwapOutcome =
   | { state: "never"; gone: Set<string>; final: boolean }
   | { state: "open"; slow?: boolean; idle?: boolean; pending?: boolean };
 
-/** When a swap with no answer can no longer reach the mint: a request's longest life, and a margin after its last try. */
-const swapOverdueAt = (swap: PendingSwap) => Math.max(swap.createdAt + CASHU_REQUEST_TIMEOUT_MS + SWAP_SETTLED_MS, (swap.attemptEndedAt ?? Number.POSITIVE_INFINITY) + SWAP_SETTLED_MS);
-/** When a melt with no answer can no longer reach the mint: its one request is sent right after it is written down. */
-const meltOverdueAt = (melt: PendingMelt) => melt.createdAt + CASHU_REQUEST_TIMEOUT_MS + SWAP_SETTLED_MS;
+/** How many of the times melts and swaps wrote down a wallet keeps on the monotonic clock (`CashuWallet.passed`). */
+const WRITTEN_KEPT = 1_000;
+/** How far past its lapse by the wall clock a quote from an earlier run still gets a fresh window (`quoteLapsed`). */
+const QUOTE_RESTART_BOUND_MS = 24 * 3_600_000;
 
 const swapOf = (swap: PendingSwap) => swap.swap as SerializedSwapPreview;
 
@@ -168,7 +186,8 @@ export function normalizeMintUrl(input: string): string {
 
 export function assertAmount(amount: number): void {
   if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error("Enter an amount in sats");
-  if (amount > MAX_AMOUNT) throw new Error(`Amounts above ${MAX_AMOUNT.toLocaleString()} sats are not supported`);
+  // Written the English way whatever the browser's own (errorText.ts reads the amount back to say it in the app's language).
+  if (amount > MAX_AMOUNT) throw new Error(`Amounts above ${MAX_AMOUNT.toLocaleString("en-US")} sats are not supported`);
 }
 
 /** Stored proofs are plain objects (amounts as numbers), which is what the library calls ProofLike. */
@@ -258,6 +277,20 @@ function roomAt(wallet: Wallet, proofs: StoredProof[], extra = 0): number {
 }
 
 const MINT_QUOTE_MISMATCH = "The mint quoted another amount than this invoice's. Nothing was paid.";
+
+/**
+ * When a mint's invoice expires: the mint's word (seconds), else the invoice's own. A mint may give none (NUT-04), and
+ * an unpaid quote with none was asked about every minute for good, long after its invoice could be paid.
+ */
+function invoiceExpiry(expiry: number | null | undefined, invoice: string): number | null {
+  if (expiry) return expiry * 1000;
+  const decoded = decodeBolt11(invoice);
+  return decoded ? decoded.expiresAt * 1000 : null;
+}
+
+/** A stored quote's expiry; one kept with none before `invoiceExpiry` takes its invoice's. */
+const expiryOf = (quote: StoredQuote): number | null => quote.expiresAt ?? invoiceExpiry(null, quote.invoice);
+
 /** A melt quote that is not for this invoice (`invoice` lower case, as `decodeBolt11` gives it) and its amount. */
 const quoteMismatch = (quote: MeltQuoteBolt11Response, invoice: string, amount: number) =>
   quote.request.trim().toLowerCase().replace(/^lightning:/, "") !== invoice || quote.amount.toNumber() !== amount;
@@ -295,7 +328,7 @@ const backInWallet = (lost: number) => lost > 0
 
 /** A mint's own words for a refusal, as one short line: the reason at the end of `lightningRefused`. */
 const mintReason = (error: unknown) =>
-  (error instanceof Error ? error.message : String(error)).replace(/\s+/g, " ").trim().slice(0, 160) || "no reason given";
+  stripHidden((error instanceof Error ? error.message : String(error)).replace(/\s+/g, " ")).replace(/\s+/g, " ").trim().slice(0, 160) || "no reason given";
 
 /** Every proof and swap stored, as `CashuWallet.readStored` read them. */
 export interface StoredCashu { proofs: StoredProof[]; swaps: PendingSwap[] }
@@ -306,8 +339,11 @@ export interface WalletEvents {
   onTestMintNeeded(mint: string): Promise<void>;
   /** An invoice of ours was paid and its ecash is in the wallet. */
   onQuotePaid(quote: StoredQuote): void;
-  /** A Lightning payment the mint had left pending settled, one way or the other. */
-  onMeltResolved(melt: PendingMelt, paid: boolean): void;
+  /**
+   * A Lightning payment the mint had left pending settled, one way or the other. `fee`: what a failed one cost, kept by
+   * the mint (booked as a `fee` row under the melt quote); absent when it cost nothing.
+   */
+  onMeltResolved(melt: PendingMelt, paid: boolean, fee?: number): void;
   /**
    * A swap the mint had not answered is settled, after the call that made it was over: `done`, what it brought is in
    * the wallet with its records; otherwise the mint never made it, and what it held is free again.
@@ -332,8 +368,77 @@ function within<T>(ms: number, work: Promise<T>, mint: string): Promise<T> {
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
 
+/** A swap's request, and those that ask a mint where a swap stands (NUT-09 restore, NUT-07 states). */
+const SWAP_REQUESTS = ["/v1/swap", "/v1/restore", "/v1/checkstate"];
+/** A Lightning payment's request (`completeMelt`): `meltOverdue` holds its coins until it can no longer land. */
+const MELT_REQUEST = "/v1/melt/bolt11";
+const MELT_ONCHAIN_REQUEST = "/v1/melt/onchain";
+/**
+ * What `settleQuote` asks under the mint's lock once an invoice is paid: where the quote stands, and its ecash. Its
+ * outputs are written down first, so a request cut short is asked again next round (NUT-09 once issued).
+ */
+const MINT_REQUEST = "/v1/mint/bolt11";
+const MINT_QUOTE_STATE = /\/v1\/mint\/quote\/bolt11\/[^/]+$/;
+/**
+ * What `melt` and `settleMelt` ask under the mint's lock: where a Lightning payment's quote stands, and the keysets its
+ * change may be on. Nothing is paid on a read: one cut short is asked again (`melt` before it pays, `pollMelts` after).
+ */
+const MELT_QUOTE_STATE = /\/v1\/melt\/quote\/(bolt11|onchain)\/[^/]+$/;
+const KEYSET_REQUESTS = /\/v1\/(keysets|keys(\/[^/]+)?)$/;
+
+/** How long a request to this path may last, its retries included; undefined: cashu-ts' defaults. */
+function requestLimit(pathname: string): number | undefined {
+  if (SWAP_REQUESTS.some((path) => pathname.endsWith(path))) return CASHU_REQUEST_TIMEOUT_MS;
+  if (pathname.endsWith(MINT_REQUEST) || MINT_QUOTE_STATE.test(pathname)) return CASHU_REQUEST_TIMEOUT_MS;
+  if (MELT_QUOTE_STATE.test(pathname) || KEYSET_REQUESTS.test(pathname)) return CASHU_REQUEST_TIMEOUT_MS;
+  if (pathname.endsWith(MELT_REQUEST) || pathname.endsWith(MELT_ONCHAIN_REQUEST)) return MELT_REQUEST_TIMEOUT_MS;
+  return undefined;
+}
+
+/**
+ * Each of `SWAP_REQUESTS`, a paid invoice's (`MINT_REQUEST`, `MINT_QUOTE_STATE`) and a melt's reads (`MELT_QUOTE_STATE`,
+ * `KEYSET_REQUESTS`) ends within
+ * `CASHU_REQUEST_TIMEOUT_MS`, and a melt's within `MELT_REQUEST_TIMEOUT_MS`, retries
+ * included. cashu-ts' `requestTimeout` is per try, and NUT-19 tries a cached endpoint again after a timeout, each try
+ * with a timeout of its own, for as long as the mint's `ttl` (endless when it gives none): one deadline for the whole
+ * request ends them all, and a caller's abort is never retried. Past it the request failed with no answer
+ * (`NetworkError`), as a try that timed out does. Every other request keeps cashu-ts' defaults. cashu-ts takes no
+ * options per call of a swap or a melt: its mint client's request function is wrapped.
+ */
+function boundMintRequests(wallet: Wallet, NetworkError: typeof CashuNetworkError): void {
+  const client = wallet.mint as unknown as { _request: RequestFn };
+  const request = client._request;
+  client._request = async <T,>(options: RequestOptions): Promise<T> => {
+    const url = new URL(options.endpoint);
+    const limit = requestLimit(url.pathname);
+    if (limit === undefined) return request<T>(options);
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), limit);
+    options.signal?.addEventListener("abort", () => deadline.abort(), { once: true });
+    try {
+      return await request<T>({ ...options, requestTimeout: limit, signal: deadline.signal });
+    } catch (error) {
+      if (deadline.signal.aborted && !options.signal?.aborted) throw new NetworkError(`${url.host} did not answer within ${limit / 1_000} s`, { cause: error });
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}
+
+/**
+ * How long a mint that could not be loaded stays so for the payment poll's reads, then twice as long after each failed
+ * load up to `MINT_FAILED_CAP_MS`: the payments of one round at a gone mint share its failure, instead of each loading
+ * it again (three requests each), and so do payments made at different times, whose own backoffs are out of step.
+ */
+export const MINT_FAILED_MS = 5_000;
+export const MINT_FAILED_CAP_MS = 600_000;
+
 export class CashuWallet {
   private readonly wallets = new Map<string, Promise<Wallet>>();
+  /** The mints whose load in `wallets` failed: the payment poll's reads try them again at `mintAsk`'s pace. */
+  private readonly failedLoads = new Set<string>();
+  private readonly mintAsk = new AskBackoff(MINT_FAILED_MS, MINT_FAILED_CAP_MS);
   private readonly names = new Map<string, string>();
   private readonly infos = new Map<string, MintInfoView>();
   private readonly locks = new Map<string, Promise<unknown>>();
@@ -368,6 +473,14 @@ export class CashuWallet {
   /** Per melt quote shown to the person: the invoice, its amount and the most it was said to cost in fees
    * (the mint's reserve and the coins' own fees). Only these are paid, for no more. */
   private readonly shownQuotes = new Map<string, { request: string; amount: number; feeReserve: number }>();
+  /**
+   * Per time a melt or swap wrote down (`createdAt`, `attemptEndedAt`): where it stands on the monotonic clock. Whether a
+   * request of it can still reach the mint is measured from there (`passed`): read by the wall clock, a clock stepped an
+   * hour forward booked a melt whose answer was lost unpaid within seconds, its sats back, and then the mint paid it.
+   */
+  private readonly writtenAt = new Map<number, number>();
+
+  readonly onchain: LazyCashuOnchain;
 
   /**
    * `getMints`: the mints of one network (the engine's default when none is named), primary first: balances,
@@ -378,7 +491,10 @@ export class CashuWallet {
     private readonly getMints: (network?: WalletNetwork) => string[],
     private readonly events: WalletEvents,
     private readonly getKnownMints: () => string[] = getMints,
-  ) {}
+    onchainOptions?: CashuOnchainOptions,
+  ) {
+    this.onchain = new LazyCashuOnchain(this.createOnchainHost(), onchainOptions);
+  }
 
   /** Stopped with the engine: no poll runs or is scheduled again (WISP 06: the check after a handoff's stop is final). */
   private stopped = false;
@@ -389,6 +505,7 @@ export class CashuWallet {
     void this.pollMelts();
     void this.checkRestored();
     void this.pollSwaps();
+    this.onchain.start();
     // Names, fees and limits for the UI; a mint that is down simply stays without them.
     for (const mint of this.getKnownMints()) void this.checkMint(mint).then(() => this.events.onChange(), () => {});
   }
@@ -401,6 +518,7 @@ export class CashuWallet {
     this.stopped = true;
     for (const timer of [this.quoteTimer, this.meltTimer, this.restoredTimer, this.swapTimer]) if (timer) clearTimeout(timer);
     this.quoteTimer = this.meltTimer = this.restoredTimer = this.swapTimer = null;
+    await this.onchain.stop();
     // Bounded: a mint that never answers does not hold a closing app forever (the handoff's check after the stop then
     // sees a swap still going through and refuses).
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -409,6 +527,45 @@ export class CashuWallet {
   }
   /** How long `stop` waits for a swap in a per-mint lock. */
   static STOP_WAIT_MS = 30_000;
+
+  /** The wall-clock time a melt or swap writes down, its place on the monotonic clock kept for `passed`. */
+  private stamp(): number {
+    const now = Date.now();
+    this.keepWritten(now, performance.now());
+    return now;
+  }
+
+  private keepWritten(at: number, monotonic: number): void {
+    this.writtenAt.set(at, monotonic);
+    if (this.writtenAt.size > WRITTEN_KEPT) this.writtenAt.delete(this.writtenAt.keys().next().value!);
+  }
+
+  /**
+   * How long really passed since `at`, a time a melt or swap wrote down, while this wallet ran. One written by an earlier
+   * run counts by the wall clock up to the first time this run asks, never below nothing: written by a clock ahead of
+   * this one, its window starts again rather than waiting for the clock to get there.
+   */
+  private passed(at: number): number {
+    let since = this.writtenAt.get(at);
+    if (since === undefined) this.keepWritten(at, since = performance.now() - Math.max(0, Date.now() - at));
+    return performance.now() - since;
+  }
+
+  /** Whether no request of this melt can reach the mint any more: its one request is sent right after it is written down. */
+  private meltOverdue(melt: PendingMelt): boolean {
+    return this.passed(melt.createdAt) >= MELT_REQUEST_TIMEOUT_MS + SWAP_SETTLED_MS;
+  }
+
+  /** Whether no request of this swap can reach the mint any more: a request's longest life, and a margin after its last try. */
+  private swapOverdue(swap: PendingSwap): boolean {
+    return swap.attemptEndedAt !== undefined && this.passed(swap.createdAt) >= CASHU_REQUEST_TIMEOUT_MS + SWAP_SETTLED_MS
+      && this.passed(swap.attemptEndedAt) >= SWAP_SETTLED_MS;
+  }
+
+  /** Whether a swap is past the hour it is watched for (`SWAP_WATCH_MS`). */
+  private pastWatch(swap: PendingSwap): boolean {
+    return this.passed(swap.createdAt) >= SWAP_WATCH_MS;
+  }
 
   /**
    * The Cashu wallet of one network: its mints, their balance, and the network's newest movements (every network's when
@@ -423,13 +580,16 @@ export class CashuWallet {
       balance: total(proofs.filter((p) => p.mint === url && !p.reserved)),
       info: this.infos.get(url) ?? null,
     }));
-    const history = await newestWalletTx<WalletTx>((mint) => !network || mintNetwork(mint) === network, HISTORY_SHOWN);
+    const history = await this.history(network, HISTORY_SHOWN);
     const here = new Set(mints.map((m) => m.url));
     const swaps = allSwaps.filter((s) => here.has(s.mint) && !s.released && !s.finished);
     // What a swap is about: the proofs it spends, or what a redeem would bring.
     const about = (s: PendingSwap) => s.kind === "send" ? swapOf(s).inputs.reduce((sum, p) => sum + Number(p.amount), 0) : s.tx?.amount ?? 0;
     // Inputs that read spent at a mint that cannot say what it gave for them are not "set aside": they may not return.
-    const spentAway = new Set(swaps.filter((s) => s.stuck && s.kind === "send").flatMap((s) => swapOf(s).inputs.map((p) => p.secret)));
+    // The proofs are as stored (`readStored`): a sealed one is under the hash of its secret.
+    const sealed = hasDataKey();
+    const spentAway = new Set(swaps.filter((s) => s.stuck && s.kind === "send").flatMap((s) => swapOf(s).inputs.flatMap((p) => sealed ? [p.secret, proofKey(p.secret)] : [p.secret])));
+    const pendingOnchainSwaps = await this.onchain.listPendingOnchainSwaps({ network });
     return {
       mints,
       balance: total(mints.map((m) => ({ amount: m.balance }))),
@@ -438,14 +598,23 @@ export class CashuWallet {
       openSwaps: swaps.length,
       swapsAmount: total(swaps.map((s) => ({ amount: about(s) }))),
       unconfirmed: total(swaps.filter((s) => s.stuck).map((s) => ({ amount: about(s) }))),
+      ...(pendingOnchainSwaps.length > 0 ? { pendingOnchainSwaps } : {}),
       history,
       feesPaid: history.reduce((sum, tx) => sum + tx.fee, 0),
     };
   }
 
-  /** Every proof and swap stored, read once for the views of every network: each read is the whole store. */
+  /** A network's `count` newest movements, newest first (every network's when none is named): only those are read. */
+  history(network: WalletNetwork | undefined, count: number): Promise<WalletTx[]> {
+    return newestWalletTx<WalletTx>((mint) => !network || mintNetwork(mint) === network, count);
+  }
+
+  /**
+   * Every proof and swap stored, read once for the views of every network: each read is the whole store. The proofs as
+   * stored: a view needs their mint, amount and whether they are reserved, never kept sealed, so none is opened.
+   */
   async readStored(): Promise<StoredCashu> {
-    const proofs = await this.allProofs();
+    const proofs = await this.proofRows();
     return { proofs, swaps: await this.readSwaps() };
   }
 
@@ -464,14 +633,15 @@ export class CashuWallet {
     if (this.stopped) return;
     const waiting = (p: StoredProof) => !!p.unchecked && !p.reserved;
     let changed = false, next = Infinity;
-    const mints = new Set((await this.allProofs()).filter(waiting).map((p) => p.mint));
+    // Whether a proof waits is never sealed: only the waiting ones are opened, those of the mint being asked.
+    const mints = new Set((await this.proofRows()).filter(waiting).map((p) => p.mint));
     this.restoredAsk.keepOnly(mints);
     for (const mint of mints) {
       if (paced && !this.restoredAsk.due(mint, Date.now())) { next = Math.min(next, this.restoredAsk.at(mint, Date.now())); continue; }
       let again = false;
       try {
         await this.locked(mint, async () => {
-          const proofs = (await this.allProofs()).filter((p) => p.mint === mint && waiting(p));
+          const proofs = await openRows(STORES.proofs, (await this.proofRows()).filter((p) => p.mint === mint && waiting(p)));
           if (!proofs.length) return;
           const states = await (await this.wallet(mint)).checkProofsStates(proofs);
           if (states.length !== proofs.length) throw new Error("The mint answered for another number of proofs");
@@ -505,7 +675,8 @@ export class CashuWallet {
       throw Object.assign(engineError("mintUnreachable", { host: new URL(normalized).host }), { cause: error });
     }
     const info = wallet.getMintInfo();
-    const name = info.name || new URL(normalized).hostname;
+    // The mint's own words, without the characters that hide text or reorder it, so its name reads as what it is.
+    const name = (typeof info.name === "string" ? stripHidden(info.name).replace(/\s+/g, " ").trim().slice(0, 80) : "") || new URL(normalized).hostname;
     this.names.set(normalized, name);
 
     const bounds = (nut: 4 | 5) => {
@@ -516,7 +687,7 @@ export class CashuWallet {
     const active = wallet.keyChain.getKeysets().filter((k) => k.isActive);
     this.infos.set(normalized, {
       version: info.version || undefined,
-      motd: info.motd?.trim().slice(0, 200) || undefined,
+      motd: typeof info.motd === "string" ? stripHidden(info.motd).trim().slice(0, 200) || undefined : undefined,
       inputFeePpk: active.length > 0 ? Math.min(...active.map((k) => k.fee)) : 0,
       receive: bounds(4),
       send: bounds(5),
@@ -524,14 +695,14 @@ export class CashuWallet {
     return { url: normalized, name };
   }
 
-  /** What `view(network).balance` says, from the proofs alone: no swaps, no history. */
+  /** What `view(network).balance` says, from the proofs alone: no swaps, no history. No proof is opened. */
   async balance(network?: WalletNetwork): Promise<number> {
     const here = new Set(this.getMints(network));
-    return total((await this.allProofs()).filter((p) => here.has(p.mint) && !p.reserved));
+    return total((await this.proofRows()).filter((p) => here.has(p.mint) && !p.reserved));
   }
 
   async balanceAt(mint: string): Promise<number> {
-    return total((await this.allProofs()).filter((p) => p.mint === mint && !p.reserved));
+    return total((await this.proofRows()).filter((p) => p.mint === mint && !p.reserved));
   }
 
   // -- Lightning in ----------------------------------------------------------
@@ -546,18 +717,22 @@ export class CashuWallet {
         created = { mint: candidate, response: await within(MINT_TIMEOUT_MS, mintInvoice(await this.wallet(candidate), amount, "Ghostly"), candidate) };
         break;
       } catch (error) {
-        lastError = error;
+        // A mint that failed ("internal error", a closed connection) is named, with what to do; its words kept last.
+        lastError = mintFailed(error) ? Object.assign(engineError("mintFailedInvoice", { host: new URL(candidate).host, reason: mintReason(error) }), { cause: error }) : error;
       }
     }
-    if (!created) throw new Error(`No mint could create an invoice: ${lastError instanceof Error ? lastError.message : lastError}`);
+    if (!created) {
+      if ((lastError as { engineCode?: unknown } | null)?.engineCode === "mintFailedInvoice") throw lastError;
+      throw new Error(`No mint could create an invoice: ${lastError instanceof Error ? lastError.message : lastError}`);
+    }
     const { mint, response } = created;
     const quote: StoredQuote = {
       quote: response.quote,
       mint,
       amount,
       invoice: response.request,
-      createdAt: Date.now(),
-      expiresAt: response.expiry ? response.expiry * 1000 : null,
+      createdAt: this.stamp(),
+      expiresAt: invoiceExpiry(response.expiry, response.request),
       paymentId,
       // A test mint says "paid" to every invoice: that is not someone paying this one.
       ...(paysItsOwnInvoices(mint) ? { held: true } : {}),
@@ -618,14 +793,20 @@ export class CashuWallet {
     assertAmount(amount);
     const mint = this.getMints(network).find(paysItsOwnInvoices);
     if (!mint) throw new Error("This wallet has no test mint to ask for test coins");
-    const response = await within(MINT_TIMEOUT_MS, mintInvoice(await this.wallet(mint), amount, "Ghostly test coins"), mint);
+    let response: Awaited<ReturnType<typeof mintInvoice>>;
+    try {
+      response = await within(MINT_TIMEOUT_MS, mintInvoice(await this.wallet(mint), amount, "Ghostly test coins"), mint);
+    } catch (error) {
+      // A test mint that failed ("internal error", a closed connection) is named, with what to do; its words kept last.
+      throw mintFailed(error) ? Object.assign(engineError("mintFailedFaucet", { host: new URL(mint).host, reason: mintReason(error) }), { cause: error }) : error;
+    }
     const quote: StoredQuote = {
       quote: response.quote,
       mint,
       amount,
       invoice: response.request,
-      createdAt: Date.now(),
-      expiresAt: response.expiry ? response.expiry * 1000 : null,
+      createdAt: this.stamp(),
+      expiresAt: invoiceExpiry(response.expiry, response.request),
       testCoins: true,
     };
     await this.putQuote(quote);
@@ -679,7 +860,7 @@ export class CashuWallet {
     const gone = new Set<string>();
 
     // A held quote is not asked about: its mint's "paid" means nothing. It only goes once it has expired.
-    for (const held of quotes.filter((q) => q.held && q.expiresAt && q.expiresAt + INVOICE_PACE.expiryGraceMs < Date.now())) {
+    for (const held of quotes.filter((q) => q.held && this.quoteLapsed(q))) {
       await committed((await store(STORES.quotes, "readwrite")).delete(held.quote));
       gone.add(held.quote);
     }
@@ -696,15 +877,39 @@ export class CashuWallet {
     if (next.length) this.scheduleQuotes(Math.min(...next));
   }
 
-  /** When the mint is next asked about this quote: at its pace, and not before the wait its mint's silence earned. */
+  /**
+   * When the mint is next asked about this quote: at its pace, and not before the wait its mint's silence earned (read
+   * through `due`, so a wait the device clock was set back across is over).
+   */
   private nextAsk(quote: StoredQuote, now: number): number {
-    return Math.max(this.quoteAsk.at(quote.quote, 0), nextInvoiceAsk({
+    return Math.max(this.quoteAsk.due(quote.quote, now) ? 0 : this.quoteAsk.at(quote.quote, 0), nextInvoiceAsk({
       createdAt: quote.createdAt,
-      expiresAt: quote.expiresAt,
+      expiresAt: this.quoteExpiry(quote),
       watchedUntil: this.quoteWatched.get(quote.quote),
       closed: !!quote.paymentId && !!this.events.requestClosed?.(quote.paymentId),
       paid: !!quote.paid,
     }, this.quoteAsked.get(quote.quote), now));
+  }
+
+  /**
+   * Whether this quote's invoice can no longer be paid: its lifetime and the grace passed since it was made here (`passed`),
+   * not the mint's expiry read on this device's clock, which may run ahead of the mint's. One made in an earlier run may
+   * hold in its wall-clock age a step forward taken while the app was closed: its window starts again at its first check
+   * in this run, up to a day past its lapse by the wall clock (`QUOTE_RESTART_BOUND_MS`); past that it goes as before.
+   */
+  private quoteLapsed(quote: StoredQuote): boolean {
+    const lifetime = invoiceLifetime(quote.invoice, expiryOf(quote), quote.createdAt);
+    if (lifetime === null) return false;
+    const lapse = lifetime + INVOICE_PACE.expiryGraceMs;
+    const age = Date.now() - quote.createdAt;
+    if (!this.writtenAt.has(quote.createdAt) && age > 0 && age <= lapse + QUOTE_RESTART_BOUND_MS) this.keepWritten(quote.createdAt, performance.now());
+    return this.passed(quote.createdAt) > lapse;
+  }
+
+  /** When this quote's invoice expires on this device's clock (`quoteLapsed`), for its pace. */
+  private quoteExpiry(quote: StoredQuote): number | null {
+    const lifetime = invoiceLifetime(quote.invoice, expiryOf(quote), quote.createdAt);
+    return lifetime === null ? null : quote.createdAt + lifetime;
   }
 
   /** The next round at `at`, unless one is due sooner. */
@@ -758,9 +963,7 @@ export class CashuWallet {
     const { state } = answer;
 
     if (state === "UNPAID") {
-      if (quote.expiresAt && quote.expiresAt + 60_000 < Date.now()) {
-        await committed((await store(STORES.quotes, "readwrite")).delete(quote.quote));
-      }
+      if (this.quoteLapsed(quote)) await committed((await store(STORES.quotes, "readwrite")).delete(quote.quote));
       return null;
     }
     const saved = (quote.outputs as SerializedOutputData[] | undefined)?.map((o) => OutputData.deserialize(o));
@@ -790,8 +993,10 @@ export class CashuWallet {
       proofs = await wallet.completeMint(preview);
     } catch (error) {
       // Outputs the mint refuses while the quote is still only paid (on a keyset it retired since) would be refused
-      // every round: the next one makes new ones. Nothing was issued for these.
-      if (mintRefused(error) &&(await wallet.checkMintQuoteBolt11(quote.quote).catch(() => null))?.state === "PAID") {
+      // every round: the next one makes new ones. Nothing was issued for these. Any other refusal ("quote is pending"
+      // while a request with no answer is still worked on, a page from what stands in front of the mint) keeps them:
+      // that request may still be signed, and its ecash is then asked for with these.
+      if (outputsRefused(error) &&(await wallet.checkMintQuoteBolt11(quote.quote).catch(() => null))?.state === "PAID") {
         const { outputs: _refused, ...fresh } = written;
         await this.putQuote(fresh satisfies StoredQuote);
       }
@@ -849,9 +1054,12 @@ export class CashuWallet {
       .filter((m) => !network || mintNetwork(m) === network);
     /** The most a mint that holds the amount could send with its fees on top. */
     let room = 0;
-    /** The coins held at `mint` when they send the amount. */
-    const fitting = async (mint: string): Promise<StoredProof[] | undefined> => {
-      const proofs = await this.proofsAt(mint);
+    /** The proofs as stored, read once for every mint asked before its turn; and the rows opened, by what was read. */
+    let stored: StoredProof[] | undefined;
+    const opened = new Map<string, StoredProof>();
+    /** The coins held at `mint`, among `rows`, when they send the amount. */
+    const fitting = async (mint: string, rows: StoredProof[]): Promise<StoredProof[] | undefined> => {
+      const proofs = await this.freeAt(mint, rows, opened);
       if (total(proofs) < amount) return undefined;
       // At a mint that charges for each coin it takes in, the amount held may not cover its fees: the next mint may.
       const wallet = await this.wallet(mint);
@@ -860,10 +1068,11 @@ export class CashuWallet {
       return undefined;
     };
     for (const mint of candidates) {
-      if (!(await fitting(mint))) continue;
+      stored ??= await this.proofRows();
+      if (!(await fitting(mint, stored))) continue;
       const sent = await this.locked(mint, async () => {
-        // Asked again in the mint's turn: another payment may have taken these coins since.
-        const proofs = await fitting(mint);
+        // Asked again in the mint's turn, of the store as it is now: another payment may have taken these coins since.
+        const proofs = await fitting(mint, await this.proofRows());
         if (!proofs) return undefined;
         const { inputs, keep, send, swap } = await this.split(mint, amount, proofs);
         const token = (await loadCashu()).getEncodedToken({ mint, proofs: send, unit: UNIT });
@@ -881,9 +1090,26 @@ export class CashuWallet {
         return { token, mint };
       });
       if (sent) return sent;
+      // Its coins were taken before its turn: the next mint is asked of the store as it is now.
+      stored = undefined;
     }
     if (room > 0) throw engineError("notEnoughForFee", { amount: room });
+    // The sats are there, only set aside by a split the mint has not answered: said as the first attempt said it.
+    const held = await this.heldBySilentSplit(candidates, amount);
+    if (held) throw new SwapUnsettledError(held);
     throw engineError(candidates.length === 0 && preferred ? "noSharedMint" : "notEnoughSats");
+  }
+
+  /** An open send swap at one of `mints` whose reserved inputs, with the coins free there, would cover `amount`. */
+  private async heldBySilentSplit(mints: string[], amount: number): Promise<PendingSwap | undefined> {
+    for (const mint of mints) {
+      const open = (await this.swapsAt(mint)).filter((s) => s.kind === "send" && !s.released && !s.finished);
+      if (open.length === 0) continue;
+      const held = await Promise.all(open.map((s) => this.storedInputs(s)));
+      const swap = open.find((_, i) => held[i].length > 0);
+      if (swap && total(await this.proofsAt(mint)) + total(held.flat()) >= amount) return swap;
+    }
+    return undefined;
   }
 
   async prepareReviewedCashu(mint:string,amount:number):Promise<{fee:number;prepared:CashuPrepared}> {
@@ -891,7 +1117,22 @@ export class CashuWallet {
     if(!this.getKnownMints().includes(mint))throw new Error("Select a configured mint");
     return this.locked(mint,async()=>{
       const wallet=await this.wallet(mint);
-      const preview=await wallet.ops.send(amount,asProofLike(await this.proofsAt(mint))).includeFees(true).prepare();
+      const proofs=await this.proofsAt(mint);
+      const prepare=(sats:number)=>wallet.ops.send(sats,asProofLike(proofs)).includeFees(true).prepare();
+      const preview=await prepare(amount).catch(async(error:unknown)=>{
+        // Coins that cannot cover the amount and its fees are refused in cashu-ts' own English words: said as a send
+        // says it instead, with how much fits. Its coins are not split's, so `roomAt` would claim more than fits here.
+        if(!/^Not enough funds available/.test(error instanceof Error?error.message:""))throw error;
+        const fits=(sats:number)=>prepare(sats).then(()=>true,()=>false);
+        // Below the amount asked, and at most what every coin brings in past its fee (all of it, at a mint that charges none).
+        let low=0,high=Math.min(amount-1,total(proofs)-wallet.getFeesForProofs(asProofLike(proofs)).toNumber());
+        while(low<high){
+          const middle=Math.ceil((low+high)/2);
+          if(await fits(middle))low=middle;
+          else high=middle-1;
+        }
+        throw low>0?engineError("notEnoughForFee",{amount:low}):engineError("notEnoughSats");
+      });
       return {fee:await reviewedCashuFee(preview),prepared:{mint,swap:(await loadCashu()).serializeSwapPreview(preview)}};
     });
   }
@@ -927,7 +1168,7 @@ export class CashuWallet {
   async recoverReviewedCashu(review:PaymentReview,prepared:CashuPrepared):Promise<string|undefined> {
     const stored=await openRow(STORES.payments,await wrap<StoredPayment|undefined>((await store(STORES.payments,"readonly")).get(review.id)));
     if(stored?.token)return stored.token;
-    const wallet=await this.wallet(prepared.mint);
+    const wallet=await this.wallet(prepared.mint,true);
     const {OutputData}=await loadCashu();
     const keep=(prepared.swap.keepOutputs??[]).map(OutputData.deserialize);
     const send=(prepared.swap.sendOutputs??[]).map(OutputData.deserialize);
@@ -993,7 +1234,7 @@ export class CashuWallet {
     const {OutputData,deserializeSwapPreview}=await loadCashu();
     const preview=deserializeSwapPreview(prepared.swap);
     if(!preview.inputs.length)return false;
-    const wallet=await this.wallet(prepared.mint);
+    const wallet=await this.wallet(prepared.mint,true);
     const states=await wallet.checkProofsStates(preview.inputs.map(p=>({secret:p.secret,id:p.id})));
     if(states.length!==preview.inputs.length || !states.every(s=>s.state==="UNSPENT"))return false;
     const outputs=[...(prepared.swap.keepOutputs??[]),...(prepared.swap.sendOutputs??[])].map(OutputData.deserialize);
@@ -1010,7 +1251,7 @@ export class CashuWallet {
     const {OutputData,deserializeSwapPreview}=await loadCashu();
     const preview=deserializeSwapPreview(prepared.swap);
     if(!preview.inputs.length)return false;
-    const wallet=await this.wallet(prepared.mint);
+    const wallet=await this.wallet(prepared.mint,true);
     const outputs=[...(prepared.swap.keepOutputs??[]),...(prepared.swap.sendOutputs??[])].map(OutputData.deserialize);
     if(await this.signedOutputs(wallet,outputs)!=="none")return false;
     const states=await wallet.checkProofsStates(preview.inputs.map(p=>({secret:p.secret,id:p.id})));
@@ -1052,7 +1293,7 @@ export class CashuWallet {
    * instead of one payment after another finding out.
    */
   private async recheck(mint:string):Promise<void> {
-    const free=(await this.allProofs()).filter(p=>p.mint===mint && !p.reserved && !p.unchecked);
+    const free=await this.freeAt(mint, (await this.proofRows()).filter(p=>!p.unchecked));
     if(free.length>0)await this.sealedTransact([STORES.proofs], {[STORES.proofs]:free}, stores=>{ for(const p of free)stores[STORES.proofs].put({...p,unchecked:true} satisfies StoredProof); });
     await this.checkRestored();
   }
@@ -1085,9 +1326,17 @@ export class CashuWallet {
     return (await wrap<StoredPayment|undefined>((await store(STORES.payments,"readonly")).get(id)))?.state==="reclaimed";
   }
 
+  /**
+   * Whether a Take it back of this payment of ours is still written down: its redeem reached the mint, whose answer was
+   * lost (`SwapUnsettledError`), and `pollSwaps` settles it. Its ecash reads SPENT meanwhile, by this wallet.
+   */
+  async cashuTakingBack(id:string):Promise<boolean> {
+    return (await this.readSwaps()).some((s)=>s.kind==="receive" && !s.released && s.payment?.id===id && s.payment.direction==="out");
+  }
+
   async reviewedCashuSpent(prepared:CashuPrepared):Promise<boolean> {
     const outputs=(prepared.swap.sendOutputs??[]).map((await loadCashu()).OutputData.deserialize);
-    const states=await (await this.wallet(prepared.mint)).checkProofsStates(outputs.map(o=>({secret:new TextDecoder().decode(o.secret),id:o.blindedMessage.id})));
+    const states=await (await this.wallet(prepared.mint,true)).checkProofsStates(outputs.map(o=>({secret:new TextDecoder().decode(o.secret),id:o.blindedMessage.id})));
     return states.length>0 && states.length===outputs.length && states.every(s=>s.state==="SPENT");
   }
 
@@ -1102,7 +1351,7 @@ export class CashuWallet {
         const mint = mintUrlSpelling(metadata.mint);
         return {
           kind: "token",
-          amount: Number(metadata.amount),
+          amount: metadata.amount.toNumber(),
           unit: metadata.unit,
           mint,
           memo: metadata.memo || undefined,
@@ -1114,7 +1363,7 @@ export class CashuWallet {
         const request = decodePaymentRequest(value);
         return {
           kind: "request",
-          amount: request.amount === undefined ? null : Number(request.amount),
+          amount: request.amount === undefined ? null : request.amount.toNumber(),
           unit: request.unit ?? UNIT,
           mints: (request.mints ?? []).map(mintUrlSpelling),
           description: request.description || undefined,
@@ -1145,15 +1394,19 @@ export class CashuWallet {
       unit = metadata.unit;
       // In this wallet's spelling of its mints. The library redeems the token at the same mint in any spelling.
       mint = mintUrlSpelling(metadata.mint);
-      faceValue = Number(metadata.amount);
+      // A mint is an http(s) server: a token that names anything else (`file:`, `data:`, no URL at all) names no mint.
+      if (!/^https?:$/.test(new URL(mint).protocol)) throw new Error("no http(s) mint");
+      faceValue = metadata.amount.toNumber();
     } catch {
       throw new Error("That is not a valid ecash token");
     }
-    // A token of another unit is still a token: said as such.
-    if (unit !== UNIT) throw engineError("ecashOtherUnit", { unit });
+    // A token of another unit is still a token: said as such (its unit named only when it looks like one).
+    if (unit !== UNIT) throw ecashUnitError(unit);
     // A mint is a custodian and only the user picks those. The test mint holds nothing of value.
     if (addTestMint && !this.getKnownMints().includes(mint) && isTestMint(mint)) await this.events.onTestMintNeeded(mint);
-    if (!this.getKnownMints().includes(mint)) throw new Error(`Ecash from ${new URL(mint).hostname} is not accepted`);
+    // The words name the host only (a contact reads them in a payment's result); `mint` is the whole URL, which a host
+    // can offer to add (the CLI's `wallet add-mint`).
+    if (!this.getKnownMints().includes(mint)) throw Object.assign(new Error(`Ecash from ${new URL(mint).hostname} is not accepted`), { mint });
 
     return this.locked(mint, async () => {
       // A sender that prepaid the redeem fee put it on top of the amount; what the mint kept is the fee either way.
@@ -1177,10 +1430,18 @@ export class CashuWallet {
         // mint is asked, so the token stays unspent and its sender can still take it back.
         if (preview.amount.toNumber() <= 0) throw engineError("ecashFeeTakesAll", { amount: String(faceValue) });
         // The outputs are for what is left after the mint's fee, so the records are known before the mint is asked.
-        swap = { id: swapId(), mint, kind: "receive", swap: serializeSwapPreview(preview), createdAt: Date.now(), token, ...records(preview.amount.toNumber()) };
+        swap = { id: swapId(), mint, kind: "receive", swap: serializeSwapPreview(preview), createdAt: this.stamp(), token, ...records(preview.amount.toNumber()) };
         await this.putSwap(swap);
+      } else if (payment && !this.swapAsk.due(swap.id, Date.now())) {
+        // A contact's payment sent already, and the mint did not take it: asked again at the wallet's own pace
+        // (`pollSwaps`), not each time its payer sends the same token again.
+        throw new SwapUnsettledError(swap);
       }
-      const { keep } = await this.completeSwap(swap);
+      const sent = swap;
+      const { keep } = await this.completeSwap(sent).catch((error: unknown) => {
+        if (error instanceof SwapUnsettledError) this.swapAsk.missed(sent.id, Date.now());
+        throw error;
+      });
       const credited = sats(keep);
       // What the mint signed is what is credited.
       if (swap.tx && credited !== swap.tx.amount) swap = { ...swap, ...records(credited), tx: { ...records(credited).tx, id: swap.tx.id, timestamp: swap.tx.timestamp } };
@@ -1214,7 +1475,7 @@ export class CashuWallet {
     const preview = coins
       ? await wallet.prepareSwapToSend(coins.reduce((sum, coin) => sum + coin, 0), asProofLike(proofs), {}, { send: { type: "random", denominations: coins } })
       : await wallet.prepareSwapToSend(amount, asProofLike(proofs), { includeFees: true });
-    const swap: PendingSwap = { id: swapId(), mint, kind: "send", swap: serializeSwapPreview(preview), createdAt: Date.now() };
+    const swap: PendingSwap = { id: swapId(), mint, kind: "send", swap: serializeSwapPreview(preview), createdAt: this.stamp() };
     const inputs = among(preview.inputs);
     // Written down before the mint sees the proofs: from here on they may be spent, and only these outputs replace them.
     await this.sealedTransact([STORES.proofs, STORES.swaps], { [STORES.proofs]: inputs, [STORES.swaps]: [swap] }, (stores) => {
@@ -1243,16 +1504,16 @@ export class CashuWallet {
       if (renewed) return this.completeSwap(renewed, false);
       // A refusal of the first request ever made for this swap: no other request of it can be on its way.
       const refused = mintRefused(error) && swap.attemptEndedAt === undefined;
-      const ended: PendingSwap = { ...swap, attemptEndedAt: Date.now() };
+      const ended: PendingSwap = { ...swap, attemptEndedAt: this.stamp() };
       await this.putSwap(ended).catch(() => {});
       const outcome = await this.swapOutcome(ended, refused).catch((): SwapOutcome => ({ state: "open" }));
       if (outcome.state === "done") return outcome;
       if (outcome.state === "never" && outcome.final) {
         await this.dropSwap(ended, outcome.gone);
         if (swap.kind === "receive") this.rememberSpent(swap.mint, outcome.gone);
-        // Said as what it is: the mint's own words for it vary from mint to mint, and cashu-ts' for a keyset are its own.
+        // Said as what it is: the mint's own words for it vary from mint to mint, and cashu-ts' for a keyset, or a refusal in plain text ("bad response"), are its own.
         if (outcome.gone.size > 0) throw Object.assign(engineError("ecashAlreadySpent"), { cause: error });
-        throw swap.kind === "receive" && keysetRefused(error) ? Object.assign(new Error(MINT_DID_NOT_CONFIRM), { cause: error }) : error;
+        throw swap.kind === "receive" && (keysetRefused(error) || mintRefusedPlainly(error)) ? Object.assign(new Error(MINT_DID_NOT_CONFIRM), { cause: error }) : error;
       }
       this.swapsAgainIn(SWAP_POLL_MS);
       // What it holds and that it is open show at once.
@@ -1343,7 +1604,7 @@ export class CashuWallet {
     }
     // Unspent and unsigned: it never happened. For good after a refusal; otherwise once no request can still arrive.
     if (refused) return { state: "never", gone, final: true };
-    if (Date.now() >= swapOverdueAt(swap)) return { state: "never", gone, final: false };
+    if (this.swapOverdue(swap)) return { state: "never", gone, final: false };
     return { state: "open", idle: !!first };
   }
 
@@ -1454,7 +1715,7 @@ export class CashuWallet {
   async redeemingFor(requestId: string): Promise<boolean> {
     const open = await this.readSwaps();
     return open.some((s) => s.kind === "receive" && !s.released && s.payment?.requestId === requestId
-      && !(s.stuck && Date.now() >= s.createdAt + SWAP_WATCH_MS));
+      && !(s.stuck && this.pastWatch(s)));
   }
 
   private async pollSwaps(mints?: readonly string[]): Promise<void> {
@@ -1482,11 +1743,12 @@ export class CashuWallet {
             else later(SWAP_POLL_MS);
             return;
           }
-          // Asked many times already with no way of knowing: asked again only when its time comes.
-          if (swap.askAt && Date.now() < swap.askAt && !mints) { later(swap.askAt - Date.now()); return; }
+          // Asked many times already with no way of knowing: asked again only when its time comes. A time further off
+          // than its wait was written by a clock since set back (a time sync, a manual change): it has come.
+          if (swap.askAt && Date.now() < swap.askAt && swap.askAt - Date.now() <= swapAskWait(swap.stuck) && !mints) { later(swap.askAt - Date.now()); return; }
           // Found written down with no answer on record: whatever sent it is gone. The mint gets time to finish.
           if (swap.attemptEndedAt === undefined) {
-            swap = { ...swap, attemptEndedAt: Date.now() };
+            swap = { ...swap, attemptEndedAt: this.stamp() };
             await this.putSwap(swap);
           }
           let outcome = await this.swapOutcome(swap);
@@ -1498,11 +1760,11 @@ export class CashuWallet {
           if (!(outcome.state === "open" && outcome.idle && swap.kind === "receive" && !swap.released)) this.swapAsk.forget(id);
           if (outcome.state === "open") {
             // Its inputs went back, and an hour on the mint still cannot say more: nothing of it is held here.
-            if (swap.released && Date.now() >= swap.createdAt + SWAP_WATCH_MS) { await this.dropSwap(swap, new Set()); return; }
+            if (swap.released && this.pastWatch(swap)) { await this.dropSwap(swap, new Set()); return; }
             if (outcome.slow) {
               // No way of knowing what the mint signed: kept, and asked about less and less often.
               const stuck = (swap.stuck ?? 0) + 1;
-              const wait = stuck <= 6 ? SWAP_SLOW_POLL_MS : stuck <= 30 ? 3_600_000 : 86_400_000;
+              const wait = swapAskWait(stuck);
               await this.putSwap({ ...swap, stuck, askAt: Date.now() + wait } satisfies PendingSwap);
               if (stuck === 1) this.events.onChange();
               later(wait);
@@ -1523,10 +1785,11 @@ export class CashuWallet {
                 // Refused for the keyset of its outputs, the token unspent: made again on the mint's keyset now.
                 const renewed = await this.renewedReceive(swap, error).catch(() => undefined);
                 if (renewed) { await this.sendRenewed(renewed, later); return; }
-                swap = { ...swap, attemptEndedAt: Date.now() };
+                swap = { ...swap, attemptEndedAt: this.stamp() };
                 await this.putSwap(swap);
-                // Refused: the mint's word on it, asked once more, ends it. Anything else is tried again.
-                const refusal = mintRefused(error) ?await this.swapOutcome(swap, true).catch(() => undefined) : undefined;
+                // Refused: the mint's word on it, asked once more, ends it. Anything else is tried again. A page in plain
+                // text from what stands in front of the mint says nothing of the first request, which may still be signed.
+                const refusal = mintRefused(error) && !mintRefusedPlainly(error) ?await this.swapOutcome(swap, true).catch(() => undefined) : undefined;
                 if (refusal?.state === "done") {
                   if (await this.finishSwap(swap, refusal.keep, refusal.send, true)) {
                     const told = await this.tellSwap(swap, true);
@@ -1542,10 +1805,10 @@ export class CashuWallet {
                 // it is overdue, so that cannot pace it).
                 else later(this.swapAsk.missed(id, Date.now()));
               }
-            } else if (outcome.pending && swap.kind === "receive" && !swap.released && Date.now() >= swapOverdueAt(swap)) {
+            } else if (outcome.pending && swap.kind === "receive" && !swap.released && this.swapOverdue(swap)) {
               // No request of it can reach the mint any more, and its sender's ecash is still held by a payment of
               // theirs: asked now and then, and let go after its hour.
-              if (Date.now() < swap.createdAt + SWAP_WATCH_MS) {
+              if (!this.pastWatch(swap)) {
                 await this.putSwap({ ...swap, askAt: Date.now() + SWAP_SLOW_POLL_MS } satisfies PendingSwap);
                 later(SWAP_SLOW_POLL_MS);
               } else {
@@ -1565,7 +1828,7 @@ export class CashuWallet {
             }
           } else if (swap.released) {
             // Its inputs went back long ago. Watched until they are spent by something else, or for an hour.
-            if (outcome.final || Date.now() >= swap.createdAt + SWAP_WATCH_MS) await this.dropSwap(swap, outcome.gone);
+            if (outcome.final || this.pastWatch(swap)) await this.dropSwap(swap, outcome.gone);
             else later(SWAP_SLOW_POLL_MS);
             return;
           } else {
@@ -1577,11 +1840,11 @@ export class CashuWallet {
         } catch {
           // Mint unreachable, or its answer was an error: asked again on the next round. One that holds nothing
           // any more is not asked about past its hour.
-          if (swap.released && Date.now() >= swap.createdAt + SWAP_WATCH_MS) await this.dropSwap(swap, new Set()).catch(() => {});
+          if (swap.released && this.pastWatch(swap)) await this.dropSwap(swap, new Set()).catch(() => {});
           else if (swap.released) later(SWAP_SLOW_POLL_MS);
           else {
             // Every 30 s while a request may still reach the mint, then less and less often, as melts are.
-            later(this.swapAsk.missed(id, Date.now(), Date.now() < swapOverdueAt(swap)));
+            later(this.swapAsk.missed(id, Date.now(), !this.swapOverdue(swap)));
           }
         }
       }).catch(() => { later(SWAP_POLL_MS); });
@@ -1602,17 +1865,23 @@ export class CashuWallet {
     let room = 0;
     const decoded = decodeBolt11(invoice);
     if (!decoded) throw new Error("That is not an invoice this wallet can pay");
+    // As a Lightning card's quote: an expired invoice is never quoted, its melt would set coins aside for nothing.
+    if (decoded.expiresAt * 1000 < Date.now()) throw engineError("invoiceExpired");
     if (decoded.amountSat === null && chosen === undefined) throw new Error("Invoices without an amount are not supported");
     // An invoice that names its amount is paid for that amount, whatever is asked.
     if (decoded.amountSat !== null && chosen !== undefined) throw new Error(MINT_QUOTE_MISMATCH);
     if (chosen !== undefined) assertAmount(chosen);
     const expected = decoded.amountSat ?? chosen!;
+    // A test-chain invoice is never quoted at the real mints, as no other Lightning source on Mainnet pays one.
+    if (network) checkInvoiceNetwork(network, decoded.network);
     // A Bitcoin invoice may be real money: test sats pay one only through a mint whose Lightning is known to be fake.
     if (decoded.network === "bitcoin" && mints.some((mint) => mintNetwork(mint) === "testnet")) {
       mints = mints.filter((mint) => mintNetwork(mint) === "mainnet" || fakesLightning(mint));
       if (!mints.length) throw new Error(BITCOIN_INVOICE_ON_TESTNET);
     }
     if (chosen !== undefined && mints.length) lastError = engineError("mintsNoAnyAmount");
+    /** The failure of a mint that holds enough for the invoice: said over a later mint's "Not enough sats". */
+    let failedHolding: unknown;
     for (const mint of mints) {
       try {
         const wallet = await this.wallet(mint);
@@ -1636,10 +1905,13 @@ export class CashuWallet {
         this.shownQuotes.set(quote.quote, { request: decoded.invoice, amount, feeReserve: fee });
         return { quote: quote.quote, mint, amount, feeReserve: fee };
       } catch (error) {
-        lastError = error;
+        // A mint that failed ("internal error", a closed connection) is named, with what to do; its words kept last.
+        lastError = mintFailed(error) ? Object.assign(engineError("mintFailedQuote", { host: new URL(mint).host, reason: mintReason(error) }), { cause: error }) : error;
+        if (failedHolding === undefined && total(await this.proofsAt(mint)) >= expected) failedHolding = lastError;
       }
     }
-    throw lastError instanceof Error ? lastError : new Error(String(lastError));
+    const said = failedHolding ?? lastError;
+    throw said instanceof Error ? said : new Error(String(said));
   }
 
   /**
@@ -1674,6 +1946,8 @@ export class CashuWallet {
     if (!shown || quote.quote !== quoteId || quoteMismatch(quote, shown.request, shown.amount) || (outlay ?? needed) > shown.amount + shown.feeReserve) {
       throw new Error(MINT_QUOTE_MISMATCH);
     }
+    // The invoice expired since its quote was shown: refused as the quote would refuse it, before any coin moves.
+    if ((decodeBolt11(shown.request)?.expiresAt ?? Infinity) * 1000 < Date.now()) throw engineError("invoiceExpired");
     // Coins another payment took since the quote was shown: said as the quote would have said it.
     if (outlay === undefined) {
       const room = roomAt(wallet, proofs, quote.fee_reserve.toNumber());
@@ -1702,7 +1976,7 @@ export class CashuWallet {
       outputs: preview.outputData.map((o) => OutputData.serialize(o)),
       note: note?.slice(0, 140),
       paymentId,
-      createdAt: Date.now(),
+      createdAt: this.stamp(),
     };
     // Written down before the mint sees the proofs: from here on they may be spent, or come back.
     await this.sealedTransact([STORES.proofs, STORES.melts, STORES.swaps], { [STORES.proofs]: [...keep, ...send], [STORES.melts]: [melt] }, (stores) => {
@@ -1712,6 +1986,9 @@ export class CashuWallet {
       if (swap) stores[STORES.swaps].delete(swap.id);
     });
     this.shownQuotes.delete(quoteId);
+    // Not paid: the review that showed it is still the invoice and amount shown, and Pay on it again pays (the refusal
+    // says it is safe to try again), checked against the mint's quote as the first time.
+    const unpaid = () => { this.shownQuotes.set(quoteId, shown); };
 
     let result: MeltProofsResponse<MeltQuoteBolt11Response>;
     try {
@@ -1720,8 +1997,9 @@ export class CashuWallet {
       // A dropped connection or a gateway timeout says nothing: the payment may still be going through.
       if (!mintRefused(error) && !(error instanceof MeltChangeError)) return "pending";
       // The mint answered (a refusal), or took the proofs and only the change failed: its word decides.
-      const outcome = await this.settleMelt(melt, true).catch((): MeltOutcome => "pending");
+      const outcome = await this.settleMelt(await this.meltAnswered(melt), true).catch((): MeltOutcome => "pending");
       if (outcome === "unpaid") {
+        unpaid();
         const lost = this.takeFailedFee(melt.quote);
         // Its ecash was spent somewhere else: said in plain words, whatever the mint's own were.
         if (this.spentAway.delete(melt.quote)) throw Object.assign(engineError("ecashAlreadySpent"), { cause: error });
@@ -1737,7 +2015,20 @@ export class CashuWallet {
       await this.finishMelt(melt, result.change);
       return "paid";
     }
-    return this.settleMelt(melt, true).catch((): MeltOutcome => "pending");
+    const outcome = await this.settleMelt(await this.meltAnswered(melt), true).catch((): MeltOutcome => "pending");
+    if (outcome === "unpaid") unpaid();
+    return outcome;
+  }
+
+  /**
+   * Writes down that the mint answered this melt's one request: the poll's later UNPAID is then final (`settleMelt`),
+   * with no hold for a request still on its way. Not written, it is held as one whose answer was lost.
+   */
+  private async meltAnswered(melt: PendingMelt): Promise<PendingMelt> {
+    const answered: PendingMelt = { ...melt, answeredAt: Date.now() };
+    try { await committed((await store(STORES.melts, "readwrite")).put(await sealRow(STORES.melts, answered))); }
+    catch { return melt; }
+    return answered;
   }
 
   /**
@@ -1758,26 +2049,19 @@ export class CashuWallet {
     this.meltTimer = null;
     if (this.stopped) return;
     const melts = await this.readMelts();
-
+    // Mints that could not be loaded, or did not answer a melt's read, in this round: their other melts wait for the next.
+    const down = new Set<string>();
+    // Each mint's melts in turn (its lock serializes them anyway), the mints side by side: one that does not answer
+    // holds only its own melts, not those of the mints after it.
+    const byMint = new Map<string, PendingMelt[]>();
     for (const melt of melts) {
-      if (!this.meltAsk.due(melt.quote, Date.now())) continue;
-      try {
-        const outcome = await this.locked(melt.mint, async () => {
-          // It may have been settled while this waited for the lock.
-          const current = await openRow(STORES.melts, await wrap<PendingMelt | undefined>((await store(STORES.melts, "readonly")).get(melt.quote)));
-          return current ? this.settleMelt(current) : null;
-        });
-        if (outcome === "paid" || outcome === "unpaid") {
-          this.takeFailedFee(melt.quote);
-          this.spentAway.delete(melt.quote);
-          this.events.onMeltResolved(melt, outcome === "paid");
-          this.events.onChange();
-        }
-      } catch {
-        // mint unreachable: try again on the next round
-      }
-      this.meltAsk.missed(melt.quote, Date.now(), Date.now() < meltOverdueAt(melt));
+      const atMint = byMint.get(melt.mint);
+      if (atMint) atMint.push(melt);
+      else byMint.set(melt.mint, [melt]);
     }
+    await Promise.allSettled([...byMint.values()].map(async (atMint) => {
+      for (const melt of atMint) await this.pollMelt(melt, down);
+    }));
 
     const remaining = new Set((await this.readMelts()).map((m) => m.quote));
     this.meltAsk.keepOnly(remaining);
@@ -1788,6 +2072,39 @@ export class CashuWallet {
     this.meltTimer = setTimeout(() => void this.pollMelts(), Math.max(0, next - Date.now()));
   }
 
+  /** One pending melt of a `pollMelts` round, if it is due: asked under its mint's lock, unless its mint is `down`. */
+  private async pollMelt(melt: PendingMelt, down: Set<string>): Promise<void> {
+    if (!this.meltAsk.due(melt.quote, Date.now())) return;
+    try {
+      // Its mint could not be loaded, or did not answer, for another melt just now: this one waits as that one does.
+      if (down.has(melt.mint)) throw new Error("mint down");
+      try { await this.wallet(melt.mint); }
+      catch (error) { down.add(melt.mint); throw error; }
+      const outcome = await this.locked(melt.mint, async () => {
+        // It may have been settled while this waited for the lock.
+        const current = await openRow(STORES.melts, await wrap<PendingMelt | undefined>((await store(STORES.melts, "readonly")).get(melt.quote)));
+        return current ? this.settleMelt(current) : null;
+      });
+      if (outcome === "paid" || outcome === "unpaid") {
+        const fee = this.takeFailedFee(melt.quote);
+        this.spentAway.delete(melt.quote);
+        if (melt.onchainSwapId) {
+          if (outcome === "unpaid") void this.onchain.onBoltzMeltSettledInBackground(melt.onchainSwapId, false).catch(() => {});
+        } else {
+          // The fee goes with it: a Lightning card through the mints says it, as the Cashu card does from its fee row.
+          if (fee > 0) this.events.onMeltResolved(melt, false, fee);
+          else this.events.onMeltResolved(melt, outcome === "paid");
+        }
+        this.events.onChange();
+      }
+    } catch (error) {
+      // No answer at all (its read timed out, or the connection failed): each of the mint's other melts would wait as
+      // long again, so they are asked next round. An answer, even a refusal or a server error, says the mint is there.
+      if (error instanceof Error && error.name === "NetworkError") down.add(melt.mint);
+    }
+    this.meltAsk.missed(melt.quote, Date.now(), !this.meltOverdue(melt));
+  }
+
   /**
    * Asks the mint where a recorded melt stands and books the answer. Paid: the reserved proofs are gone and
    * the change is ours. Unpaid: what the mint says is unspent is spendable again. Pending: nothing moves.
@@ -1795,6 +2112,13 @@ export class CashuWallet {
    * itself, so it has acted on it; without that, an unpaid quote may only mean the request has not landed yet.
    */
   private async settleMelt(melt: PendingMelt, answered = false): Promise<MeltOutcome> {
+    return (await this.settleMeltDetailed(melt, answered)).outcome;
+  }
+
+  private async settleMeltDetailed(
+    melt: PendingMelt,
+    answered = false,
+  ): Promise<{ outcome: MeltOutcome; actualSpentSats?: number }> {
     const wallet = await this.wallet(melt.mint);
     const { Amount, OutputData } = await loadCashu();
     const quote = await wallet.checkMeltQuoteBolt11(melt.quote);
@@ -1815,17 +2139,17 @@ export class CashuWallet {
         }
       }
       await this.finishMelt(melt, change);
-      return "paid";
+      return { outcome: "paid", actualSpentSats: melt.outlay - sats(change) };
     }
-    if (quote.state === "PENDING") return "pending";
+    if (quote.state === "PENDING") return { outcome: "pending" };
     // UNPAID with no answer to the request: it may still reach the mint and be paid with these very proofs. Held
-    // until no request of this melt can land any more.
-    if (!answered && Date.now() < meltOverdueAt(melt)) return "pending";
+    // until no request of this melt can land any more. One the mint answered (`answeredAt`) has none left on its way.
+    if (!answered && melt.answeredAt === undefined && !this.meltOverdue(melt)) return { outcome: "pending" };
 
     // UNPAID: the payment failed, or never started. The mint says which proofs are still unspent.
     const inputs = await this.reservedProofs(melt);
     const states = inputs.length > 0 ? await wallet.checkProofsStates(inputs) : [];
-    if (states.some((s) => s.state === "PENDING")) return "pending";
+    if (states.some((s) => s.state === "PENDING")) return { outcome: "pending" };
     const spent = new Set(inputs.filter((_, i) => states[i]?.state === "SPENT").map((p) => p.secret));
     if (spent.size > 0) console.warn(`[wallet] melt ${melt.quote} is unpaid, yet ${spent.size} of its proofs are spent`);
     // What left the balance for this payment and does not come back: the fee of the split that made its exact proofs
@@ -1838,11 +2162,11 @@ export class CashuWallet {
         else stores[STORES.proofs].put({ ...p, reserved: false } satisfies StoredProof);
       }
       stores[STORES.melts].delete(melt.quote);
-      if (lost > 0) stores[STORES.walletTx].put(walletTx(melt.mint, "fee", 0, lost, melt.note ? `Payment failed: ${melt.note}` : "A Lightning payment failed"));
+      if (lost > 0) stores[STORES.walletTx].put({ ...walletTx(melt.mint, "fee", 0, lost, melt.note ? `Payment failed: ${melt.note}` : "A Lightning payment failed"), quote: melt.quote });
     });
     if (lost > 0) this.failedFees.set(melt.quote, lost);
     if (spent.size > 0) { this.spentAway.add(melt.quote); void this.recheck(melt.mint).catch(() => {}); }
-    return "unpaid";
+    return { outcome: "unpaid" };
   }
 
   /** The fee a failed melt cost, once: for the words that say it failed. */
@@ -1854,8 +2178,19 @@ export class CashuWallet {
 
   /** The invoice is paid: the reserved proofs are spent, the change is ours, and the payment goes in the history. */
   private async finishMelt(melt: PendingMelt, change: Proof[]): Promise<void> {
+    if (melt.onchainSwapId) {
+      await this.sealedTransact([STORES.proofs, STORES.melts], { [STORES.proofs]: change }, (stores) => {
+        for (const secret of melt.secrets) stores[STORES.proofs].delete(secret);
+        for (const p of change) stores[STORES.proofs].put({ ...toStored(melt.mint, p), ...(melt.restored ? { unchecked: true } : {}) } satisfies StoredProof);
+        stores[STORES.melts].delete(melt.quote);
+      });
+      if (melt.restored && change.length > 0) void this.checkRestored();
+      void this.onchain.onBoltzMeltSettledInBackground(melt.onchainSwapId, true, melt.outlay - sats(change)).catch(() => {});
+      return;
+    }
     // The reserve is an upper bound; the mint returns what the route did not cost as change.
-    const tx = walletTx(melt.mint, "lightning-out", melt.amount, melt.outlay - sats(change) - melt.amount, melt.note);
+    // Its melt quote: a Pay left pending at the mint ends on the screen that waits for it once this row is there.
+    const tx: WalletTx = { ...walletTx(melt.mint, "lightning-out", melt.amount, melt.outlay - sats(change) - melt.amount, melt.note), quote: melt.quote };
     await this.sealedTransact([STORES.proofs, STORES.melts, STORES.walletTx], { [STORES.proofs]: change }, (stores) => {
       for (const secret of melt.secrets) stores[STORES.proofs].delete(secret);
       // From a restored copy, the profile it came from may have settled this payment and spent its change since.
@@ -1877,11 +2212,18 @@ export class CashuWallet {
     const inFlight = async () => {
       const melts = await this.readMelts();
       if (melts.some((m) => at.has(m.mint))) throw new Error("A Lightning payment from this wallet is still in flight: wait for it to settle, then remove the wallet.");
+      if (this.onchain.running && await this.onchain.hasActiveSwapsAtMints(mints)) {
+        throw new Error("An on-chain Bitcoin withdrawal from this wallet is still in flight: wait for it to settle, then remove the wallet.");
+      }
     };
     await inFlight();
     // A swap still written down may hold ecash of these mints. They are asked once more, and a swap they cannot
     // settle now is not cut off: the removal is refused until it is. One that holds nothing any more goes with the rest.
     await this.pollSwaps(mints).catch(() => {});
+    if (await this.onchain.hasActiveSwapsAtMints(mints)) {
+      // Only these mints' withdrawals: another mint that hangs does not hold up this removal.
+      await this.onchain.recoverPendingOnchainSwaps({ mints }).catch(() => {});
+    }
     // Checked again and deleted under every one of these mints' locks: a payment or a send that was splitting its ecash
     // meanwhile (no payment written down yet) ends its turn first, and one that went on to the mint refuses the removal
     // instead of losing its reserved ecash.
@@ -1891,6 +2233,13 @@ export class CashuWallet {
       // One that may never settle (its mint is gone, or cannot say what it signed) goes only when the person, shown
       // what it is about, agreed to let it go.
       if (open.length > 0 && !acceptLoss) throw new Error("An exchange of ecash with this wallet's mint is not finished yet: wait for the mint to answer, or confirm that what it would bring is lost to remove the wallet.");
+      const hasOpenOnchain = await this.onchain.hasActiveSwapsAtMints(mints);
+      if (hasOpenOnchain && !acceptLoss) {
+        throw new Error("An on-chain Bitcoin withdrawal from this wallet is still in flight: wait for it to settle, or confirm that what it would bring is lost to remove the wallet.");
+      }
+      if (hasOpenOnchain && acceptLoss) {
+        await this.onchain.deleteSwapsAtMints(mints);
+      }
       const proofs = (await this.allProofs()).filter((p) => at.has(p.mint));
       const quotes = (await wrap<StoredQuote[]>((await store(STORES.quotes, "readonly")).getAll())).filter((q) => at.has(q.mint));
       const swaps = (await this.readSwaps()).filter((s) => at.has(s.mint));
@@ -1923,20 +2272,38 @@ export class CashuWallet {
     return out;
   }
 
+  /** Whether the payment poll's reads at this mint may ask it now: its last load did not fail, or its next try came. */
+  mintDue(mint: string, now: number): boolean {
+    return !this.failedLoads.has(mint) || this.mintAsk.due(mint, now);
+  }
+
   // -- storage -----------------------------------------------------------------
 
-  private wallet(mint: string): Promise<Wallet> {
+  /**
+   * A mint's loaded wallet. A failed load is tried again by the next caller, unless that one takes `recentFailure`
+   * (a payment's reads in the poll): a failed load is its answer too until the mint's next try (`mintAsk`).
+   */
+  private wallet(mint: string, recentFailure = false): Promise<Wallet> {
     let wallet = this.wallets.get(mint);
+    if (this.failedLoads.has(mint) && !(recentFailure && !this.mintAsk.due(mint, Date.now()))) wallet = undefined;
     if (!wallet) {
-      wallet = (async () => {
-        const instance = new (await loadCashu()).Wallet(mint, { unit: UNIT });
+      const loading = (async () => {
+        const cashu = await loadCashu();
+        const instance = new cashu.Wallet(mint, { unit: UNIT });
+        boundMintRequests(instance, cashu.NetworkError);
         await within(MINT_TIMEOUT_MS, instance.loadMint(), mint);
         const info = instance.getMintInfo();
         if (info.isSupported(5).params.some(saysAmountlessBeside)) instance.loadMintFromCache(amountlessUnderOptions(info.cache), instance.keyChain.cache);
         return instance;
       })();
-      this.wallets.set(mint, wallet);
-      wallet.catch(() => this.wallets.delete(mint));
+      wallet = loading;
+      this.failedLoads.delete(mint);
+      this.wallets.set(mint, loading);
+      loading.then(() => this.mintAsk.forget(mint), () => {
+        if (this.wallets.get(mint) !== loading) return;
+        this.failedLoads.add(mint);
+        this.mintAsk.missed(mint, Date.now());
+      });
     }
     return wallet;
   }
@@ -1944,7 +2311,7 @@ export class CashuWallet {
   /** One operation per mint at a time: two swaps must never pick the same proofs. */
   /** Tasks inside a per-mint lock, running or waiting their turn: a swap there must end, not be cut (WISP 06 § Wallets). */
   private lockedTasks = 0;
-  get swapping(): boolean { return this.lockedTasks > 0; }
+  get swapping(): boolean { return this.lockedTasks > 0 || this.onchain.running; }
 
   private locked<T>(mint: string, task: () => Promise<T>): Promise<T> {
     const previous = this.locks.get(mint) ?? Promise.resolve();
@@ -1963,8 +2330,29 @@ export class CashuWallet {
     return [...new Set(mints)].sort().reduceRight<() => Promise<T>>((inner, mint) => () => this.locked(mint, inner), task)();
   }
 
+  /** Every proof as it is stored: with the data key, its secret still sealed. */
+  private async proofRows(): Promise<StoredProof[]> {
+    return wrap<StoredProof[]>((await store(STORES.proofs, "readonly")).getAll());
+  }
+
   private async allProofs(): Promise<StoredProof[]> {
-    return openRows(STORES.proofs, await wrap<StoredProof[]>((await store(STORES.proofs, "readonly")).getAll()));
+    return openRows(STORES.proofs, await this.proofRows());
+  }
+
+  /**
+   * The free proofs at `mint` among `rows` as they were read, opened. A proof's mint and whether it is reserved are never
+   * sealed, so the proofs of other mints are not opened. `opened` keeps the rows opened before by the row as it was
+   * read: a row read again unchanged is not opened again, one changed in any way is.
+   */
+  private async freeAt(mint: string, rows: StoredProof[], opened?: Map<string, StoredProof>): Promise<StoredProof[]> {
+    const free = rows.filter((p) => p.mint === mint && !p.reserved);
+    if (!opened || !hasDataKey()) return openRows(STORES.proofs, free);
+    return Promise.all(free.map(async (row) => {
+      const read = JSON.stringify(row);
+      const proof = opened.get(read) ?? await openRow(STORES.proofs, row);
+      opened.set(read, proof);
+      return proof;
+    }));
   }
 
   /**
@@ -2009,7 +2397,7 @@ export class CashuWallet {
   }
 
   private async proofsAt(mint: string): Promise<StoredProof[]> {
-    return (await this.allProofs()).filter((p) => p.mint === mint && !p.reserved);
+    return this.freeAt(mint, await this.proofRows());
   }
 
   /** After a swap: the inputs are spent, `keep` is what came back to us. Queued in the caller's transaction: all or nothing. */
@@ -2017,5 +2405,406 @@ export class CashuWallet {
     const kept = new Set(keep.map((p) => p.secret));
     for (const p of inputs) if (!kept.has(p.secret)) proofStore.delete(p.secret);
     for (const p of keep) proofStore.put(toStored(mint, p));
+  }
+
+  // -- Cashu -> Bitcoin Layer 1 swaps (NUT-05 onchain + Boltz v2 Reverse Swap) --
+
+  quoteCashuToOnchain(request: CashuOnchainQuoteRequest): Promise<CashuOnchainQuoteView> {
+    return this.onchain.quoteCashuToOnchain(request);
+  }
+
+  withdrawCashuToOnchain(request: CashuOnchainWithdrawRequest): Promise<CashuOnchainSwapView> {
+    return this.onchain.withdrawCashuToOnchain(request);
+  }
+
+  listPendingOnchainSwaps(params?: { network?: WalletNetwork; includeTerminal?: boolean }): Promise<PendingOnchainSwapView[]> {
+    return this.onchain.listPendingOnchainSwaps(params);
+  }
+
+  recoverPendingOnchainSwaps(params?: { network?: WalletNetwork }): Promise<PendingOnchainSwapView[]> {
+    return this.onchain.recoverPendingOnchainSwaps(params);
+  }
+
+  private createOnchainHost(): CashuWalletOnchainHost {
+    return {
+      getMints: (network) => this.getMints(network),
+      getKnownMints: () => this.getKnownMints(),
+      loadMintWallet: (mint) => this.wallet(mint),
+      freeProofsAt: (mint) => this.proofsAt(mint),
+      estimateOutlay: async (mint, wallet, proofs, neededSats) => {
+        const { getEncodedToken } = await loadCashu();
+        return outlayAt(wallet, proofs, neededSats, inOneFrame(getEncodedToken, mint));
+      },
+      prepareAndPersistNut05Melt: ({ mint, storageKey, parsedQuote, feeIndex, maxOutlaySats, buildSwap }) =>
+        this.locked(mint, async () => {
+          const existing = await wrap<unknown>((await store(STORES.settings, "readonly")).get(storageKey));
+          if (existing !== undefined) {
+            throw new CashuOnchainSwapError("swap_failed", "An on-chain swap with this quote identifier is already stored");
+          }
+          const wallet = await this.wallet(mint);
+          const { Amount, OutputData, getEncodedToken } = await loadCashu();
+          // Asked by the swap engine, so its module is already loaded.
+          const { buildCashuMeltOnchainRequest } = await loadCashuOnchain();
+          const needed = parsedQuote.amountSats + parsedQuote.feeReserveSats;
+          const proofs = await this.proofsAt(mint);
+          const outlay = outlayAt(wallet, proofs, needed, inOneFrame(getEncodedToken, mint));
+          if (outlay === undefined) {
+            throw new CashuOnchainSwapError(
+              "insufficient_funds",
+              `Not enough spendable Cashu sats at ${new URL(mint).host} for ${needed} sats`,
+            );
+          }
+          if (maxOutlaySats !== undefined && outlay > maxOutlaySats) {
+            throw new CashuOnchainSwapError(
+              "fee_above_cap",
+              `Required Cashu spend (${outlay} sats) exceeds requested send budget (${maxOutlaySats} sats)`,
+            );
+          }
+          const { inputs, keep, send, swap: splitSwap } = await this.split(mint, needed, proofs);
+          const rollbackSplit = async () => {
+            await this.sealedTransact(
+              [STORES.proofs, STORES.swaps],
+              { [STORES.proofs]: [...keep, ...send] },
+              (stores) => {
+                this.queueReplace(stores[STORES.proofs], mint, inputs, [...keep, ...send]);
+                if (splitSwap) stores[STORES.swaps].delete(splitSwap.id);
+              },
+            );
+          };
+          let preview: Awaited<ReturnType<Wallet["prepareMelt"]>>;
+          try {
+            preview = await wallet.prepareMelt(
+              "onchain",
+              { quote: parsedQuote.quote, amount: Amount.from(parsedQuote.amountSats) },
+              send,
+            );
+          } catch (error) {
+            await rollbackSplit();
+            throw error;
+          }
+
+          const keysetInputFeeSats = wallet.getFeesForProofs(send).toNumber();
+          const wireInputs = send.map((p) => ({
+            id: p.id,
+            amount: p.amount.toNumber(),
+            secret: p.secret,
+            C: p.C,
+            ...(p.dleq ? { dleq: p.dleq as { e: string; s: string; r?: string } } : {}),
+          }));
+          const wireOutputs = preview.outputData.map((o) => ({
+            amount: Amount.from(o.blindedMessage.amount).toNumber(),
+            id: o.blindedMessage.id,
+            B_: o.blindedMessage.B_,
+          }));
+          const reqRes = buildCashuMeltOnchainRequest({
+            quote: parsedQuote,
+            feeIndex,
+            inputs: wireInputs,
+            outputs: wireOutputs,
+            keysetInputFeeSats,
+          });
+          if (!reqRes.ok) {
+            await rollbackSplit();
+            throw new CashuOnchainSwapError(reqRes.code, reqRes.reason);
+          }
+
+          const outlaySats = total(inputs) - sats(keep);
+          const serializedOutputs = preview.outputData.map((o) => OutputData.serialize(o as OutputData));
+          let built: Awaited<ReturnType<typeof buildSwap>>;
+          try {
+            built = await buildSwap({
+              outlaySats,
+              inputSumSats: sats(send),
+              keysetInputFeeSats,
+              secrets: send.map((p) => p.secret),
+              serializedOutputs,
+            });
+          } catch (error) {
+            await rollbackSplit();
+            throw error;
+          }
+          // Its request goes right after this: whether one can still reach the mint is counted from here on the
+          // monotonic clock (`passed`), not by the wall clock up to the first recovery pass.
+          this.keepWritten(built.swap.createdAt, performance.now());
+
+          try {
+            await this.sealedTransact(
+              [STORES.proofs, STORES.swaps, STORES.settings],
+              { [STORES.proofs]: [...keep, ...send] },
+              (stores) => {
+                this.queueReplace(stores[STORES.proofs], mint, inputs, keep);
+                for (const p of send) stores[STORES.proofs].put(toStored(mint, p, true));
+                if (splitSwap) stores[STORES.swaps].delete(splitSwap.id);
+                stores[STORES.settings].add(built.swap, storageKey);
+              },
+            );
+          } catch (error) {
+            await rollbackSplit();
+            throw new CashuOnchainSwapError("swap_failed", "Failed to store new on-chain swap record", { cause: error });
+          }
+          this.events.onChange();
+          return { swap: built.swap, requestBody: reqRes.body };
+        }),
+      settleNut05MeltPaid: ({ mint, swap, storageKey, secrets, serializedOutputs, changeSignatures, txid }) =>
+        this.locked(mint, async () => {
+          const existing = await wrap<StoredOnchainSwap | undefined>(
+            (await store(STORES.settings, "readonly")).get(storageKey),
+          );
+          if (existing?.state === "claimed") return existing;
+
+          const wallet = await this.wallet(mint);
+          const { Amount, OutputData } = await loadCashu();
+          const sigs = changeSignatures.filter((sig) => !Amount.from(sig.amount).isZero());
+          let change: Proof[] = [];
+          if (sigs.length > 0 && serializedOutputs.length > 0) {
+            await wallet.ensureOperableKeysets(sigs.map((sig) => sig.id));
+            try {
+              change = wallet.createMeltChangeProofs(
+                (serializedOutputs as SerializedOutputData[]).map((o) => OutputData.deserialize(o)),
+                sigs,
+              );
+            } catch (error) {
+              console.warn(`[wallet] the fee change of on-chain melt ${swap.meltQuoteId} could not be unblinded`, error);
+            }
+          }
+
+          const spent = swap.outlaySats - sats(change);
+          const fee = Math.max(0, spent - swap.expectedOnchainAmountSats);
+          const now = Date.now();
+          const { sealedSecrets: _wiped, ...cleanSwap } = swap;
+          const claimedSwap: StoredOnchainSwap = {
+            ...cleanSwap,
+            state: "claimed",
+            payoutSats: swap.expectedOnchainAmountSats,
+            totalCashuSats: spent,
+            totalFeeSats: fee,
+            cashuSettledSpentSats: spent,
+            ...(txid ? { txid } : {}),
+            updatedAt: now,
+            settledAt: swap.settledAt ?? now,
+          };
+          const tx: WalletTx = {
+            id: `onchain-${swap.id}`,
+            timestamp: claimedSwap.settledAt!,
+            mint,
+            kind: "onchain-out",
+            amount: swap.expectedOnchainAmountSats,
+            fee,
+            quote: swap.meltQuoteId,
+            ...(txid ? { txid } : {}),
+            ...(swap.note ? { note: swap.note } : {}),
+          };
+
+          await this.sealedTransact(
+            [STORES.proofs, STORES.walletTx, STORES.settings],
+            { [STORES.proofs]: change },
+            (stores) => {
+              for (const secret of secrets) stores[STORES.proofs].delete(secret);
+              for (const p of change) stores[STORES.proofs].put(toStored(mint, p));
+              stores[STORES.walletTx].put(tx);
+              stores[STORES.settings].put(claimedSwap, storageKey);
+            },
+          );
+          this.events.onChange();
+          return claimedSwap;
+        }),
+      settleNut05MeltUnpaid: ({ mint, swap, storageKey, secrets, error, forceUnpaid }) =>
+        this.locked(mint, async () => {
+          if (!forceUnpaid && this.passed(swap.createdAt) < MELT_REQUEST_TIMEOUT_MS + SWAP_SETTLED_MS) return null;
+          const wallet = await this.wallet(mint);
+          const inputs = await this.proofsOf(secrets);
+          const states = inputs.length > 0 ? await wallet.checkProofsStates(inputs) : [];
+          if (states.some((s) => s.state === "PENDING")) return null;
+          const spent = new Set(inputs.filter((_, i) => states[i]?.state === "SPENT").map((p) => p.secret));
+          const lost = swap.outlaySats - inputs.reduce((sum, p) => sum + p.amount, 0);
+          const now = Date.now();
+          const { sealedSecrets: _wiped, ...cleanSwap } = swap;
+          const failedSwap: StoredOnchainSwap = {
+            ...cleanSwap,
+            state: "failed",
+            error,
+            updatedAt: now,
+            settledAt: now,
+          };
+          await this.sealedTransact(
+            [STORES.proofs, STORES.settings, ...(lost > 0 ? [STORES.walletTx] : [])],
+            { [STORES.proofs]: inputs },
+            (stores) => {
+              for (const p of inputs) {
+                if (spent.has(p.secret)) stores[STORES.proofs].delete(p.secret);
+                else stores[STORES.proofs].put({ ...p, reserved: false } satisfies StoredProof);
+              }
+              stores[STORES.settings].put(failedSwap, storageKey);
+              if (lost > 0) {
+                stores[STORES.walletTx].put({
+                  ...walletTx(mint, "fee", 0, lost, swap.note ? `On-chain withdrawal failed: ${swap.note}` : "An on-chain withdrawal failed"),
+                  quote: swap.meltQuoteId,
+                });
+              }
+            },
+          );
+          this.events.onChange();
+          return failedSwap;
+        }),
+      prepareAndPersistBoltzMelt: ({ mint, storageKey, meltQuote, maxOutlaySats, note, buildSwap }) =>
+        this.locked(mint, async () => {
+          const existing = await wrap<unknown>((await store(STORES.settings, "readonly")).get(storageKey));
+          if (existing !== undefined) {
+            throw new CashuOnchainSwapError("swap_failed", "An on-chain swap with this identifier is already stored");
+          }
+          const wallet = await this.wallet(mint);
+          const { OutputData, getEncodedToken } = await loadCashu();
+          const inFlight = await this.readMelts();
+          if (inFlight.some((m) => m.quote === meltQuote.quote || m.request === meltQuote.request)) {
+            throw new CashuOnchainSwapError("swap_failed", "This swap invoice is already being paid");
+          }
+          const needed = meltQuote.amount.toNumber() + meltQuote.fee_reserve.toNumber();
+          const proofs = await this.proofsAt(mint);
+          const outlay = outlayAt(wallet, proofs, needed, inOneFrame(getEncodedToken, mint));
+          if (outlay === undefined) {
+            throw new CashuOnchainSwapError(
+              "insufficient_funds",
+              `Not enough spendable Cashu sats at ${new URL(mint).host} for ${needed} sats`,
+            );
+          }
+          if (maxOutlaySats !== undefined && outlay > maxOutlaySats) {
+            throw new CashuOnchainSwapError(
+              "fee_above_cap",
+              `Required Cashu spend (${outlay} sats) exceeds requested send budget (${maxOutlaySats} sats)`,
+            );
+          }
+          const { inputs, keep, send, swap: splitSwap } = await this.split(mint, needed, proofs);
+          const rollbackSplit = async () => {
+            await this.sealedTransact(
+              [STORES.proofs, STORES.swaps],
+              { [STORES.proofs]: [...keep, ...send] },
+              (stores) => {
+                this.queueReplace(stores[STORES.proofs], mint, inputs, [...keep, ...send]);
+                if (splitSwap) stores[STORES.swaps].delete(splitSwap.id);
+              },
+            );
+          };
+          let preview: MeltPreview<MeltQuoteBolt11Response>;
+          try {
+            preview = await wallet.prepareMelt("bolt11", meltQuote, send);
+          } catch (error) {
+            await rollbackSplit();
+            throw error;
+          }
+
+          const outlaySats = total(inputs) - sats(keep);
+          const secrets = send.map((p) => p.secret);
+          let built: Awaited<ReturnType<typeof buildSwap>>;
+          try {
+            built = await buildSwap({ outlaySats, secrets });
+          } catch (error) {
+            await rollbackSplit();
+            throw error;
+          }
+          const melt: PendingMelt = {
+            quote: meltQuote.quote,
+            mint,
+            request: meltQuote.request,
+            amount: meltQuote.amount.toNumber(),
+            secrets,
+            outlay: outlaySats,
+            outputs: preview.outputData.map((o) => OutputData.serialize(o as OutputData)),
+            note: note?.slice(0, 140),
+            onchainSwapId: built.swap.id,
+            createdAt: this.stamp(),
+          };
+          try {
+            await this.sealedTransact(
+              [STORES.proofs, STORES.melts, STORES.swaps, STORES.settings],
+              { [STORES.proofs]: [...keep, ...send], [STORES.melts]: [melt] },
+              (stores) => {
+                this.queueReplace(stores[STORES.proofs], mint, inputs, keep);
+                for (const p of send) stores[STORES.proofs].put(toStored(mint, p, true));
+                stores[STORES.melts].put(melt);
+                if (splitSwap) stores[STORES.swaps].delete(splitSwap.id);
+                stores[STORES.settings].add(built.swap, storageKey);
+              },
+            );
+          } catch (error) {
+            await rollbackSplit();
+            throw new CashuOnchainSwapError("swap_failed", "Failed to store new on-chain swap record", { cause: error });
+          }
+          this.events.onChange();
+          return { swap: built.swap, preview };
+        }),
+      executePreparedBoltzMelt: async ({ mint, meltQuoteId, preview }) => {
+        const wallet = await this.wallet(mint);
+        const { MeltChangeError } = await loadCashu();
+        let result: MeltProofsResponse<MeltQuoteBolt11Response>;
+        try {
+          result = await wallet.completeMelt(preview);
+        } catch (error) {
+          if (!mintRefused(error) && !(error instanceof MeltChangeError)) {
+            void this.pollMelts();
+            return { outcome: "pending" as const, error };
+          }
+          return this.locked(mint, async () => {
+            const current = await openRow(
+              STORES.melts,
+              await wrap<PendingMelt | undefined>((await store(STORES.melts, "readonly")).get(meltQuoteId)),
+            );
+            if (!current) return { outcome: "pending" as const, error };
+            const settled = await this.settleMeltDetailed(await this.meltAnswered(current), true).catch(() => ({
+              outcome: "pending" as const,
+              actualSpentSats: undefined,
+            }));
+            this.events.onChange();
+            return { ...settled, error };
+          });
+        }
+        return this.locked(mint, async () => {
+          const current = await openRow(
+            STORES.melts,
+            await wrap<PendingMelt | undefined>((await store(STORES.melts, "readonly")).get(meltQuoteId)),
+          );
+          if (!current) return { outcome: "paid" as const };
+          if (result.quote.state === "PAID") {
+            const actualSpentSats = current.outlay - sats(result.change);
+            await this.finishMelt(current, result.change);
+            this.events.onChange();
+            return { outcome: "paid" as const, actualSpentSats };
+          }
+          const settled = await this.settleMeltDetailed(await this.meltAnswered(current), true).catch(() => ({
+            outcome: "pending" as const,
+            actualSpentSats: undefined,
+          }));
+          this.events.onChange();
+          return settled;
+        });
+      },
+      reconcileBoltzMelt: ({ mint, meltQuoteId, forceAnswered }) =>
+        this.locked(mint, async () => {
+          const current = await openRow(
+            STORES.melts,
+            await wrap<PendingMelt | undefined>((await store(STORES.melts, "readonly")).get(meltQuoteId)),
+          );
+          if (!current) return { outcome: "gone" as const };
+          const target = forceAnswered ? await this.meltAnswered(current) : current;
+          const settled = await this.settleMeltDetailed(target, Boolean(forceAnswered));
+          // Pending: nothing moved, so the wallet is not read again.
+          if (settled.outcome !== "pending") this.events.onChange();
+          return settled;
+        }),
+      recordBoltzClaimed: async ({ swap, storageKey, tx }) => {
+        const storedSwap: StoredOnchainSwap = isTerminalOnchainSwapState(swap.state)
+          ? (() => {
+              const { sealedSecrets: _wiped, ...cleanSwap } = swap;
+              return cleanSwap;
+            })()
+          : swap;
+        await transact([STORES.settings, STORES.walletTx], (stores) => {
+          stores[STORES.settings].put(storedSwap, storageKey);
+          stores[STORES.walletTx].put(tx);
+        });
+        this.events.onChange();
+        return storedSwap;
+      },
+      notifyChanged: () => this.events.onChange(),
+    };
   }
 }

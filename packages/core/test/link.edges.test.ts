@@ -10,6 +10,7 @@ import {
   IDLE_THRESHOLD,
   LinkSession,
   MAX_DHT_TEXT_BYTES,
+  OFFER_FAST_MS,
   PRESENCE_HEARTBEAT,
   PRESENCE_WINDOW,
   presenceSeenAt,
@@ -17,14 +18,17 @@ import {
   SIGNAL_DUE_READS,
   SIGNAL_OUT_READS,
   STALLED_LOOK_MS,
+  TRANSPORTS_GONE_MS,
   WATCH_PEER_MS,
   DEPARTED_READ_MS,
   UNUSED_INVITE_WAIT_MAX_MS,
   countUnusedInvite,
+  offerLookWait,
   type LinkSessionEvents,
   type LinkSessionOptions,
 } from "../src/link";
-import type { GhostRecord, SignedPacket } from "../src/pkarr";
+import { PKARR_FUTURE_SKEW_MS, type GhostRecord, type SignedPacket } from "../src/pkarr";
+import { offerIsFresh } from "../src/signal";
 import { DiscoveryBudgetError, type PkarrTransport } from "../src/transport";
 
 // covers: chat.legacy.send, core.records, chat.paired.clock-skew, app.clock-off
@@ -398,6 +402,34 @@ describe("LinkSession presence and signals", () => {
     await b.s.stop(false);
   });
 
+  it.each([
+    ["ten years", BigInt(NOW + 10 * 365 * 86_400_000) * 1000n], ["as far as a packet's date goes", 2n ** 64n - 1n],
+  ])("a packet under the peer's key dated %s ahead holds the peer's later offers against no later than readers take a date", async (_, timestampMicros) => {
+    // Anyone holding the invite holds the key the peer's records go under, and dates its packet as it likes.
+    const { net, params, a, b } = pair({}, { getServices: () => [] });
+    const theirs = identityFromSeedB64(params.invite.seedB64).pubKeyZ32;
+    b.s.start();
+    await settle();
+    a.s.start();
+    await settle();
+    const ahead = buildLinkRecords(theirs, { messages: [], ackTimestamp: 0, services: [] }, fromBase64Url(params.invite.encKeyB64)).records;
+    net.packets.set(theirs, { pubKeyZ32: theirs, timestampMicros, records: ahead });
+    vi.setSystemTime(NOW + 4_000);
+    a.s.pollNow();
+    await settle();
+    // The peer's own packet replaces it, its offer in it, made once that far date's bound has passed.
+    const offerAt = NOW + 4_000 + PKARR_FUTURE_SKEW_MS + 1_000, offer = JSON.stringify({ t: "o", ts: offerAt });
+    vi.setSystemTime(offerAt);
+    await b.s.setRtcSignal(offer);
+    vi.setSystemTime(offerAt + 2_000);
+    a.s.pollNow();
+    await settle();
+    expect(a.ev.onRtcSignal.mock.calls).toEqual([[offer, { since: NOW + 4_000, after: NOW + 4_000 + PKARR_FUTURE_SKEW_MS }]]);
+    expect(offerIsFresh(offerAt, a.ev.onRtcSignal.mock.calls[0][1], offerAt + 2_000)).toBe(true);
+    await a.s.stop(false);
+    await b.s.stop(false);
+  });
+
   it("a read that found nothing of the peer's, or only the inviter's empty packet, says so: there is no packet to hold a signal against", async () => {
     for (const placeholder of [false, true]) {
       const { net, params, a, b } = pair(); const theirs = identityFromSeedB64(params.invite.seedB64).pubKeyZ32;
@@ -716,6 +748,37 @@ describe("LinkSession discovery errors", () => {
 });
 
 describe("LinkSession poll pacing", () => {
+  it("resume offers that share their looks wait their count's share, and one on screen, stopped or answered leaves the count", async () => {
+    const net = network();
+    const relays = net.transport();
+    const chats = Array.from({ length: 5 }, () => session(createLink().mine, relays));
+    const look = async (chat: (typeof chats)[number]) => { chat.s.pollNow(); await settle(); return lastPoll(chat.ev); };
+    for (const chat of chats) chat.s.start();
+    await settle();
+    for (const chat of chats) { chat.s.setFastPoll(true, true, true); await chat.s.setRtcSignal('{"t":"o"}'); }
+    await settle();
+    for (const chat of chats) expect(await look(chat)).toBe(offerLookWait(5));
+    // The chat on screen looks at its own pace, and is no longer counted.
+    chats[0].s.setActive(true);
+    expect(await look(chats[0])).toBe(I.fast);
+    expect(await look(chats[4])).toBe(offerLookWait(4));
+    // A chat that stops (removed) leaves the count at once.
+    await chats[1].s.stop(false);
+    expect(await look(chats[4])).toBe(offerLookWait(3));
+    // So does one whose offer was answered (its window ended), at its next read.
+    chats[2].s.setFastPoll(false);
+    await look(chats[2]);
+    expect(await look(chats[4])).toBe(offerLookWait(2));
+    // Another app's relays (another transport) share nothing with these.
+    const other = session(createLink().mine, net.transport());
+    other.s.start();
+    await settle();
+    other.s.setFastPoll(true, true, true);
+    await other.s.setRtcSignal('{"t":"o"}');
+    expect(await look(other)).toBe(offerLookWait(1));
+    for (const chat of [...chats, other]) await chat.s.stop(false);
+  });
+
   it("waits at the active pace for a contact never seen, then falls back to the background pace", async () => {
     const { a } = pair();
     a.s.start();
@@ -725,6 +788,23 @@ describe("LinkSession poll pacing", () => {
     a.s.pollNow();
     await settle();
     expect(lastPoll(a.ev)).toBe(I.background);
+    await a.s.stop(false);
+  });
+
+  it("a clock set back during a read took no time: the next read waits its interval, not the step on top", async () => {
+    const { a } = pair();
+    a.s.start();
+    await settle();
+    expect(lastPoll(a.ev)).toBe(I.active);
+    let answer!: () => void;
+    a.transport.resolve.mockImplementationOnce(async () => { await new Promise<void>(resolve => { answer = resolve; }); return null; });
+    a.s.pollNow();
+    await settle();
+    // The system clock is corrected an hour back while the relays answer.
+    vi.setSystemTime(NOW - 3_600_000);
+    answer();
+    await settle();
+    expect(lastPoll(a.ev)).toBe(I.active);
     await a.s.stop(false);
   });
 
@@ -859,6 +939,235 @@ describe("LinkSession poll pacing", () => {
     await a.s.stop(false);
   });
 
+  it("a clock set back while looking fast or watching a contact gone ends those windows on time, not the step later", async () => {
+    const { a, b } = pair();
+    await b.s.refreshAdvertisement();
+    a.s.start();
+    await settle();
+    expect(lastPoll(a.ev)).toBe(I.background);
+    // The contact left a live session: fast, then the active pace for WATCH_PEER_MS. The clock is set an hour back.
+    a.s.watchPeer();
+    await settle();
+    expect(lastPoll(a.ev)).toBe(I.fast);
+    vi.setSystemTime(NOW - 3_600_000);
+    await vi.advanceTimersByTimeAsync(EXPECT_PEER_MS + 1_000);
+    // Past the fast window: the reads slow down, not 2 s apart for the hour on top.
+    expect(lastPoll(a.ev)).toBeGreaterThan(I.fast);
+    await vi.advanceTimersByTimeAsync(WATCH_PEER_MS);
+    const reads = a.transport.resolve.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(10 * I.background);
+    // And past the watch: the background pace, where the active one read every 4 s.
+    expect(a.transport.resolve.mock.calls.length - reads).toBeLessThanOrEqual(11);
+    expect(lastPoll(a.ev)).toBe(I.background);
+    await a.s.stop(false);
+    await b.s.stop(false);
+  });
+
+  it("a clock set back while the data link stalled ends its fast reads on time", async () => {
+    const { a } = pair();
+    a.s.start();
+    await settle();
+    a.s.setDataLinkOpen(true);
+    a.s.setDataLinkStalled(true);
+    await settle();
+    expect(lastPoll(a.ev)).toBe(I.fast);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await vi.advanceTimersByTimeAsync(STALLED_LOOK_MS + 3_000);
+    expect(lastPoll(a.ev)).toBe(I.connected);
+    await a.s.stop(false);
+  });
+
+  it("a clock set back as a contact went away ends the reads that say it departed on time", async () => {
+    const { a } = pair();
+    a.s.start();
+    await settle();
+    const last = () => (a.transport.resolve.mock.calls.at(-1) as unknown[] | undefined)?.[1] as { departed?: boolean } | undefined;
+    a.s.watchPeer();
+    await settle();
+    expect(last()?.departed).toBe(true);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await vi.advanceTimersByTimeAsync(DEPARTED_READ_MS + 5_000);
+    const reads = a.transport.resolve.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(a.transport.resolve.mock.calls.length).toBeGreaterThan(reads);
+    expect(a.transport.resolve.mock.calls.slice(reads).some((call) => ((call as unknown[])[1] as { departed?: boolean } | undefined)?.departed)).toBe(false);
+    await a.s.stop(false);
+  });
+
+  it("a clock set back while an offer is out steps its looks down on time", async () => {
+    const { a, b } = pair();
+    await b.s.refreshAdvertisement();
+    a.s.start();
+    await settle();
+    a.s.setFastPoll(true, true);
+    await settle();
+    expect(lastPoll(a.ev)).toBe(I.fast);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await vi.advanceTimersByTimeAsync(OFFER_FAST_MS + 3_000);
+    // Past its first seconds of fast looks, inside its window: less often, not 2 s apart for the hour on top.
+    expect(lastPoll(a.ev)).toBeGreaterThan(I.fast);
+    expect(lastPoll(a.ev)).toBeLessThan(I.background);
+    await a.s.stop(false);
+    await b.s.stop(false);
+  });
+
+  it("a clock set back as the contact was due steps the reads down after the window, not the background pace at once", async () => {
+    const { a, b } = pair();
+    await b.s.refreshAdvertisement();
+    a.s.start();
+    await settle();
+    a.s.expectPeer();
+    await settle();
+    expect(lastPoll(a.ev)).toBe(I.fast);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await vi.advanceTimersByTimeAsync(EXPECT_PEER_MS + 1_000);
+    expect(lastPoll(a.ev)).toBe(2 * I.fast);
+    await a.s.stop(false);
+    await b.s.stop(false);
+  });
+
+  it("a clock set back while a peer is awaited ends the reads that go as a resume's on time", async () => {
+    const { a } = pair({}, { getServices: () => [] });
+    a.s.start();
+    await settle();
+    a.s.expectPeer(true);
+    await settle();
+    expect((a.transport.resolve.mock.calls.at(-1) as unknown[])[1]).toMatchObject({ resume: true });
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await vi.advanceTimersByTimeAsync(EXPECT_PEER_MS + 5_000);
+    const reads = a.transport.resolve.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(a.transport.resolve.mock.calls.length).toBeGreaterThan(reads);
+    expect(a.transport.resolve.mock.calls.slice(reads).some((call) => ((call as unknown[])[1] as { resume?: boolean } | undefined)?.resume)).toBe(false);
+    await a.s.stop(false);
+  });
+
+  it("an offer that goes out after the clock was set back, before any read saw it, keeps its first fast looks", async () => {
+    const { a, b } = pair();
+    await b.s.refreshAdvertisement();
+    a.s.start();
+    await settle();
+    a.s.setFastPoll(true, true);
+    await settle();
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await a.s.setRtcSignal('{"t":"o"}');
+    await vi.advanceTimersByTimeAsync(I.fast + 100);
+    expect(lastPoll(a.ev)).toBe(I.fast);
+    await a.s.setRtcSignal(null);
+    await a.s.stop(false);
+    await b.s.stop(false);
+  });
+
+  it("a window that opens after the clock was set back, before any read saw it, keeps its fast reads", async () => {
+    const { a, b } = pair();
+    await b.s.refreshAdvertisement();
+    a.s.start();
+    await settle();
+    expect(lastPoll(a.ev)).toBe(I.background);
+    // An offer starts right after the step.
+    vi.setSystemTime(Date.now() - 3_600_000);
+    a.s.setFastPoll(true, true);
+    await settle();
+    expect(lastPoll(a.ev), "offer").toBe(I.fast);
+    a.s.setFastPoll(false);
+    a.s.calm();
+    // The contact is due.
+    vi.setSystemTime(Date.now() - 3_600_000);
+    a.s.expectPeer();
+    await settle();
+    expect(lastPoll(a.ev), "expectPeer").toBe(I.fast);
+    a.s.calm();
+    // The contact left a live session.
+    vi.setSystemTime(Date.now() - 3_600_000);
+    a.s.watchPeer();
+    await settle();
+    expect(lastPoll(a.ev), "watchPeer").toBe(I.fast);
+    expect((a.transport.resolve.mock.calls.at(-1) as unknown[])[1], "watchPeer").toMatchObject({ departed: true });
+    a.s.calm();
+    // The data link stalls.
+    a.s.setDataLinkOpen(true);
+    a.s.pollNow();
+    await settle();
+    expect(lastPoll(a.ev)).toBe(I.connected);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    a.s.setDataLinkStalled(true);
+    await settle();
+    expect(lastPoll(a.ev), "stalled").toBe(I.fast);
+    await a.s.stop(false);
+    await b.s.stop(false);
+  });
+
+  it.each([
+    ["an hour back", 1, 3_600_000],
+    ["three days back", 1, 3 * 86_400_000],
+    ["20 s back every 10 s", 60, 20_000],
+  ])("a contact never seen, no longer awaited, is not awaited again after a clock set %s", async (_, times, step) => {
+    const { a, params } = pair({ ownInvite: () => true });
+    a.s.start();
+    await settle();
+    vi.setSystemTime(NOW + AWAITING_PEER_MS + 60_000);
+    a.s.pollNow();
+    await settle();
+    expect(lastPoll(a.ev)).toBe(I.background);
+    for (let i = 0; i < times; i++) {
+      vi.setSystemTime(Date.now() - step);
+      await vi.advanceTimersByTimeAsync(10_000);
+    }
+    await vi.advanceTimersByTimeAsync(I.background);
+    // The background pace, not the active one every 4 s with the invite's knock read as awaited.
+    expect(lastPoll(a.ev)).toBe(I.background);
+    expect(a.transport.resolve).toHaveBeenLastCalledWith(params.mine.peerPubKeyZ32, { background: true, urgent: false }, false);
+    await a.s.stop(false);
+  });
+
+  it("a chat on screen and quiet stays at the idle pace after a clock set back an hour", async () => {
+    const { a, b } = pair();
+    await b.s.refreshAdvertisement();
+    a.s.start();
+    await settle();
+    a.s.setActive(true);
+    await settle();
+    vi.setSystemTime(NOW + IDLE_THRESHOLD + 1);
+    a.s.pollNow();
+    await settle();
+    expect(lastPoll(a.ev)).toBe(I.idle);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(lastPoll(a.ev)).toBe(I.idle);
+    await a.s.stop(false);
+    await b.s.stop(false);
+  });
+
+  it("a packet published before a clock set back an hour is not taken as published lately for the hour", async () => {
+    const { a } = pair({ getServices: () => [] });
+    await a.s.refreshAdvertisement();
+    expect(a.s.publishedRecently(60_000)).toBe(true);
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    expect(a.s.publishedRecently(60_000)).toBe(false);
+  });
+
+  it("a contact's transports unsaid since before a clock set back an hour are gone on time, not the step later", async () => {
+    const gone = vi.fn();
+    const { a, b } = pair({ events: { ...events(), onPeerTransportsGone: gone } }, { getServices: () => [] });
+    b.s.start();
+    b.s.setTransports("w");
+    await settle();
+    a.s.start();
+    await settle();
+    b.s.setTransports(null);
+    await settle();
+    a.s.pollNow();
+    await settle();
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await vi.advanceTimersByTimeAsync(TRANSPORTS_GONE_MS + 30_000);
+    a.s.pollNow();
+    await settle();
+    expect(gone).toHaveBeenCalledOnce();
+    await a.s.stop(false);
+    await b.s.stop(false);
+  });
+
   it("says its reads watch a contact that went away until the contact shows itself back (the relays' budget gives them a share)", async () => {
     const { a, b } = pair({}, { getServices: () => [] });
     b.s.start();
@@ -937,6 +1246,35 @@ describe("LinkSession poll pacing", () => {
     expect(last()?.departed).toBeUndefined();
     await a.s.stop(false);
     await b.s.stop(false);
+  });
+
+  it("says its reads of an invite it just made are awaited, until the joiner shows (the relays' budget lets a few go over)", async () => {
+    // An invite this side made: its reads say so while its joiner is due.
+    const { a, b } = pair({ ownInvite: () => true, awaitingSince: NOW }, { getServices: () => [] });
+    const last = () => (a.transport.resolve.mock.calls.at(-1) as unknown[] | undefined)?.[1] as { awaited?: boolean } | undefined;
+    a.s.start();
+    await settle();
+    expect(last()?.awaited).toBe(true);
+    // The joiner's packet read: the next reads are the contact's like any other.
+    b.s.start();
+    await settle();
+    a.s.pollNow();
+    await settle();
+    expect(a.s.peerPresence.lastPacketAt).toBeGreaterThan(0);
+    a.s.pollNow();
+    await settle();
+    expect(last()?.awaited).toBeUndefined();
+    await a.s.stop(false);
+    await b.s.stop(false);
+    // Not one this side joined, nor an invite no longer awaited.
+    for (const options of [{ awaitingSince: NOW }, { ownInvite: () => true, awaitingSince: NOW - AWAITING_PEER_MS }]) {
+      const other = pair(options);
+      other.a.s.start();
+      await settle();
+      expect(other.a.transport.resolve).toHaveBeenCalled();
+      expect(((other.a.transport.resolve.mock.calls.at(-1) as unknown[] | undefined)?.[1] as { awaited?: boolean } | undefined)?.awaited).toBeUndefined();
+      await other.a.s.stop(false);
+    }
   });
 
   it("says its reads are a resume's back after a restart, until one is answered (a group edge's go on the relays' floor)", async () => {
