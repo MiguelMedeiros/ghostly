@@ -305,6 +305,8 @@
     "contactAwayNext": "等对方在线后再邀请。",
     "currentLink": "加入此群组需使用它当前的链接",
     "editEmpty": "编辑内容不能为空",
+    "editEveryoneBeforeAdmin": "在你成为管理员之前发送的消息，编辑时不能提及所有人",
+    "editEveryoneBeforeAdminNext": "发送一条新消息来提及所有人。",
     "editOwnOnly": "只能编辑自己的消息",
     "editTooLong": "内容太长，无法在此群组中编辑",
     "editTooMany": "这条消息已编辑太多次",

@@ -14,6 +14,7 @@ import { dragCarriesFiles, droppedFiles, pastedFiles, pasteIsPictureOnly, pasteN
 import { rawError } from "../lib/errorText";
 import { touchOnly } from "../lib/touchOnly";
 import { useI18n } from "../contexts/I18nContext";
+import { useMediaRef } from "../hooks/useMediaRef";
 import type { SessionKeys } from "../lib/storage";
 import { problemText, type Problem } from "../lib/problemText";
 import { FocusSafeButton } from "./ui/FocusSafeButton";
@@ -46,6 +47,7 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
   const [busy, setBusy] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const video = useRef<HTMLVideoElement>(null);
+  const media = useMediaRef(video);
   const stream = useRef<MediaStream | null>(null);
   const generation = useRef(0), joined = useRef(false);
   const [input, setInput] = useState("");
@@ -63,11 +65,13 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
   }, [own]);
   const [scanning, setScanning] = useState(false);
   const [starting, setStarting] = useState(false);
+  // The preview stays in the dialog, hidden: it gives the stream back here, and as the dialog closes (`useMediaRef`).
   const stop = () => {
     generation.current++;
     busyRef.current = false; setBusy(false);
     stream.current?.getTracks().forEach(track => track.stop());
     stream.current = null;
+    if (video.current) video.current.srcObject = null;
     setScanning(false); setStarting(false);
   };
   const close = () => { closed.current = true; stop(); onClose(); };
@@ -303,7 +307,7 @@ export function JoinDialog({ onJoin, onOpenChat, onJoinGroup, onDevice, onClose,
       <h2 id="join-title" className="min-w-0 grow basis-[6.5em] break-words font-semibold">{onDevice ? t("devices.join.addThis") : t("join.title")}</h2>
       <button onClick={close} aria-label={t(onDevice ? "common.close" : "join.close")} className="tap-target ms-auto h-10 w-10 shrink-0 cursor-pointer rounded-lg text-xl hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent">×</button>
     </div>
-    <video ref={video} muted playsInline aria-label={t("join.cameraPreview")} className={`${scanning ? "block" : "hidden"} mb-3 aspect-square w-full rounded-xl bg-black object-cover`} />
+    <video ref={media} muted playsInline aria-label={t("join.cameraPreview")} className={`${scanning ? "block" : "hidden"} mb-3 aspect-square w-full rounded-xl bg-black object-cover`} />
     {camera ? <button ref={cancelButton} onClick={() => { focusSwap.current = hadDialogFocus() ? "scan" : null; stop(); }} className={`${button} mb-3 w-full border border-border`}>{t("common.cancel")}</button> : <>
       {/* Busy, not disabled: a press from the keys keeps the focus here through a refusal, as `paste` ignores a second one. */}
       <button ref={primary} aria-disabled={busy || undefined} aria-busy={busy || undefined} onClick={() => void paste()} className={`${button} min-h-12 w-full bg-accent text-panel-header forced-colors:border forced-colors:border-[color:ButtonText] aria-disabled:opacity-40 aria-disabled:cursor-progress`}>
