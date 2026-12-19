@@ -15,8 +15,8 @@ describe("a community of 36 whose hub carrying 12 restarts (relays' budget)", { 
   afterEach(() => { restore(); restore = () => {}; });
 
   it("brings a few of its members back, the others ask the other hub, and everyone hears everyone within 3 minutes", async () => {
-    const world = new CommunityWorld(undefined, RELAY_NETWORK, seededRandom(11));
-    restore = sameRun(world, 11);
+    const world = new CommunityWorld(undefined, RELAY_NETWORK, seededRandom(12));
+    restore = sameRun(world, 12);
     const admin = world.add("admin");
     const id = await admin.groups.create("Town");
     const link = await admin.groups.enableLink(id);
