@@ -63,6 +63,7 @@ describe("Start on Testnet's progress", () => {
     expect(screen.getByTestId("wallet-first-progress").closest("[aria-hidden=true]")).not.toBeNull();
     await finish(made("cashu", "testnet"));
     await finish(made("usdt", "testnet"));
+    await finish(made("arkade", "testnet"));
     await waitFor(() => expect(screen.queryByTestId("wallet-first-progress")).toBeNull());
   });
 });

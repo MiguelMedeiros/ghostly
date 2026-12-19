@@ -419,12 +419,12 @@
     "creating": "作成中…",
     "networks": "Testnet：価値のないテスト用コインでお試し。Mainnet：本物のお金。",
     "openMade": "作成されたものを開く",
-    "orNew": "または {{new}} から好きな種類のウォレットを選べます：Ark、Lightning、Bitcoin、Fedimint など。",
+    "orNew": "または {{new}} からほかの種類のウォレットを選べます：Lightning、Bitcoin、Fedimint など。",
     "progress": "ウォレットを作成し、サーバーを確認しています…",
     "retry": "{{wallet}} を再試行",
     "startMainnet": "Mainnet で始める",
     "startTestnet": "Testnet で始める",
-    "text": "ウォレットごとにネットワークがあります。まずは Lightning で支払いと受け取りができる Cashu と、USDT から。選んだネットワークでワンクリックです。",
+    "text": "ウォレットごとにネットワークがあります。まずは設定のいらないウォレット（{{wallets}}）から。選んだネットワークでワンクリックです。",
     "title": "最初のウォレットを作成"
   },
   "lightning": {
