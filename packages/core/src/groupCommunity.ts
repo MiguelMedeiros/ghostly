@@ -276,6 +276,7 @@ const TAG = /^[A-Za-z0-9_-]{43}$/;
 const SIG = /^[A-Za-z0-9_-]{86}$/;
 const NONCE = /^[A-Za-z0-9_-]{22}$/;
 const B64 = /^[A-Za-z0-9_-]*$/;
+const LOST_REASON = "Two members let people in at the same moment and yours did not count. Asking to be let in again…";
 
 const tuple = (c: Omit<CommunityCommit, "sig">, tag = c.c) =>
   JSON.stringify([2, c.g, c.e, c.p, c.k, c.m, c.by, c.s ?? "", c.x ?? "", c.n ?? "", c.ls ?? "", c.ts, tag]);
@@ -972,6 +973,11 @@ export interface CommunityLeaveFrame { t: "group-leave"; v: 2; g: string; s: str
 export interface CommunityLeftFrame { t: "group-left"; v: 2; g: string; h: string; hi: Record<string, number>; sig: string }
 /** The seed of the link's current entry key, sealed to one member: after a `link` commit, or at a sync. */
 export interface CommunityEntryFrame { t: "group-entry"; v: 2; g: string; to: string; x: string; s: SealedSecret }
+/**
+ * To a key let in only on a branch that lost to a new link (`p`, the full hash of the main-branch commit its branch parts
+ * from): the answer to its sync stops before that link's commit, so this says it lost, and names no link.
+ */
+export interface CommunityLostFrame { t: "group-lost"; v: 2; g: string; p: string }
 export interface CommunityInviteFrame { t: "group-invite"; v: 2; g: string; name: string; admin: string; e: number; n: number }
 export interface CommunityChainFrame { t: "group-chain"; v: 2; g: string; commits: CommunityCommit[] }
 export interface CommunityWelcomeFrame {
@@ -979,7 +985,7 @@ export interface CommunityWelcomeFrame {
   checkpoint?: CommunityCheckpoint;
   secrets: { h: string; s: SealedSecret }[]; rv: SealedSecret; entry: SealedSecret;
 }
-export type CommunityFrame = CommunityMessageFrame | CommunityCommitFrame | CommunitySecretFrame | CommunitySecretsFrame | CommunitySyncFrame | CommunityLeaveFrame | CommunityLeftFrame | CommunityEntryFrame | GroupMetaFrame;
+export type CommunityFrame = CommunityMessageFrame | CommunityCommitFrame | CommunitySecretFrame | CommunitySecretsFrame | CommunitySyncFrame | CommunityLeaveFrame | CommunityLeftFrame | CommunityEntryFrame | CommunityLostFrame | GroupMetaFrame;
 
 export type CommunityStatus = "active" | "left" | "removed" | "forked" | "lost";
 
@@ -1005,6 +1011,11 @@ export interface CommunityState {
   rv: string;
   status: CommunityStatus;
   statusReason?: string;
+  /**
+   * The tip I held when a member told me my admission lost to a new link (`group-lost`): no commit says so, as none
+   * past it is handed to me, so I stay `lost` while it is my tip. Absent otherwise, and in older states.
+   */
+  lostToLink?: string;
   /** My next sequence number under the commit `seqH` (full hash). */
   seq: number;
   seqH: string;
@@ -1622,6 +1633,8 @@ export class CommunitySession {
     }
     return this.entryKey;
   }
+  /** My admission lost to a new link, a member told me (`group-lost`): the link I was let in by is replaced. */
+  get lostToNewLink(): boolean { return this.state.status === "lost" && this.state.lostToLink !== undefined; }
   role(key: string): GroupRole | undefined { return this.roster.find(([k]) => k === key)?.[1]; }
   /** The group's picture, if it has one. */
   get picture(): string | undefined { return groupMetaPicture(this.state.meta); }
@@ -1776,6 +1789,25 @@ export class CommunitySession {
     this.keepLeft(h, { hi: marks, sig });
     this.persistSoon();
     return true;
+  }
+  /**
+   * A member of my roster says my admission lost to a new link (`group-lost`): its answer to my sync stops before that
+   * link's commit (`receiveSync`), so nothing I hold says so. Taken when `p` is on my main branch and my admission is past
+   * it: I am `lost`, as one whose branch lost to a commit it holds is, and stay so while my tip is the one I held then.
+   */
+  private async receiveLost(from: string, frame: Record<string, unknown>): Promise<void> {
+    const p = frame.p, at = typeof p === "string" && HASH.test(p) ? this.mainIndex.get(p) : undefined;
+    if (at === undefined || from === this.myKey || !rosterHas(this.roster, from) || this.state.lostToLink === this.topHash) return;
+    const past = (c: CommunityCommit) => {
+      if (c.k !== "add" || c.s !== this.myKey) return false;
+      const h = this.hashOf(c), i = this.mainIndex.get(h), path = i === undefined ? this.pathToMain(h) : null;
+      return i !== undefined ? i > at : !!path?.length && this.mainIndex.get(this.known.get(path[0])!.p)! >= at;
+    };
+    if (!this.state.chain.slice(at + 1).some(past) && !this.state.side.some(past)) return;
+    if (this.state.status === "active") { this.state.status = "lost"; this.state.statusReason = LOST_REASON; }
+    this.state.lostToLink = this.topHash;
+    await this.persist();
+    this.hooks.changed();
   }
   /**
    * What someone the chain took out is told when it comes back (WISP 903 § Leaving and removal): the commits from where
@@ -2176,7 +2208,7 @@ export class CommunitySession {
     const status = this.state.status;
     const best = this.bestBranch();
     if (best.tip !== this.topHash) await this.adopt(best.tip);
-    if (this.state.status === "lost" && rosterHas(this.roster, this.myKey)) { this.state.status = "active"; delete this.state.statusReason; }
+    if (this.state.status === "lost" && rosterHas(this.roster, this.myKey) && this.state.lostToLink !== this.topHash) { this.state.status = "active"; delete this.state.statusReason; delete this.state.lostToLink; }
     this.followEntry();
     this.pruneSide();
     // A held request goes once the branch I follow takes its member out (its leave or a removal), or lets that key back
@@ -2232,7 +2264,7 @@ export class CommunitySession {
     if (lostMine && this.state.status === "active") {
       const out = [...path].reverse().map(h => this.known.get(h)!).find(c => (c.k === "remove" || c.k === "leave") && c.s === this.myKey);
       if (out) this.out(out.k === "remove" ? "removed" : "left", out.k === "remove" ? "You were removed from this group" : "You left this group");
-      else { this.state.status = "lost"; this.state.statusReason = "Two members let people in at the same moment and yours did not count. Asking to be let in again…"; }
+      else { this.state.status = "lost"; this.state.statusReason = LOST_REASON; }
     }
   }
 
@@ -3415,7 +3447,7 @@ export class CommunitySession {
       }
       // A member who lost its admission still hears commits: the next one may take it in. One that left, while it
       // follows its chain (`followAfterLeave`): the next one may hand it the role.
-      if (this.state.status !== "active" && !((this.state.status === "lost" || this.following) && (frame.t === "group-commit" || frame.t === "group-secret" || frame.t === "group-secrets"))) return false;
+      if (this.state.status !== "active" && !((this.state.status === "lost" || this.following) && (frame.t === "group-commit" || frame.t === "group-secret" || frame.t === "group-secrets")) && !(this.state.status === "lost" && frame.t === "group-lost")) return false;
       switch (frame.t) {
         case "group-msg": return this.receiveMessage(from, raw);
         case "group-commit": return this.receiveCommit(from, frame.commit);
@@ -3442,6 +3474,7 @@ export class CommunitySession {
           return took;
         }
         case "group-left": return this.receiveLeft(frame);
+        case "group-lost": await this.receiveLost(from, frame); return false;
         case "group-entry": {
           if (frame.to !== this.myKey || !isSealed(frame.s) || frame.x !== this.currentEntryKey()) return false;
           // Every sync answer carries it: the seed of that key, held already, is not opened again (a key has one seed).
@@ -3838,14 +3871,16 @@ export class CommunitySession {
     if (recent) await this.vouch(from, frame.mt);
     // Let in only on a branch that lost: the commits from where it parts up to the one that makes it lose, and nothing
     // else (no secret, no frame, no later link), as `farewell` tells one taken out. Its app then knows to ask again.
-    // A new link's commit is never among them: its `x` is the link. When it is what makes the branch lose, the answer
-    // stops before it, and the key is not told it lost.
+    // A new link's commit is never among them: its `x` is the link. When the answer stops before it, the commits left do
+    // not make the branch lose: a `group-lost` naming where it parts tells the key so, without the link.
     if (lost) {
       const at = this.mainIndex.get(frame.h);
       let commits = this.state.chain.slice(at !== undefined ? at + 1 : lost.fork + 1, lost.end + 1);
       const link = commits.findIndex(c => c.k === "link" && !!c.x);
       if (link >= 0) commits = commits.slice(0, link);
-      if (commits.length) this.answers.handOut(from, commits.map(commit => ({ t: "group-commit" as const, v: 2 as const, g: this.id, commit })));
+      const answer: CommunityFrame[] = commits.map(commit => ({ t: "group-commit" as const, v: 2 as const, g: this.id, commit }));
+      if (link >= 0) answer.push({ t: "group-lost", v: 2, g: this.id, p: this.hashOf(this.state.chain[lost.fork]) });
+      if (answer.length) this.answers.handOut(from, answer);
       return;
     }
     // The answer, in this order, goes out a slice at a time (`CatchUpAnswers`): a member back after the store filled

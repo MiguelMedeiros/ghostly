@@ -1263,7 +1263,7 @@ describe("a key let in only on a branch that lost", () => {
     expect(stranger.got).toEqual([]);
   });
 
-  it("a member let in on a branch that lost to a new link asks again at the link it came by", async () => {
+  it("a member let in on a branch that lost to a new link is told it lost, without the new link", async () => {
     const net = new Net();
     const alice = net.create("alice");
     const bob = await net.admit(alice, "bob");
@@ -1279,14 +1279,39 @@ describe("a key let in only on a branch that lost", () => {
     await net.meet(alice, bob);
     expect(bob.session.topHash).toBe(alice.session.topHash);
     // The link commit is what makes her admission lose, and it carries the new link: no member sends it to her, so
-    // nothing she holds names the new link, and she is not told she lost.
+    // nothing she holds names the new link. A `group-lost` says she lost all the same.
     await net.meet(bob, carol);
     await net.meet(alice, carol);
     expect(JSON.stringify(carol.session.state)).not.toContain(entry);
     expect(carol.session.state.chain.some(c => c.k === "link")).toBe(false);
-    expect(carol.session.status).toBe("active");
+    expect(carol.session.status).toBe("lost");
+    expect(carol.session.lostToNewLink).toBe(true);
+    expect(carol.session.isMember).toBe(false);
     expect(carol.session.entryKey).toBe(old);
     expect(carol.session.lostEntryKey).toBe(old);
+  });
+
+  it("a group-lost is taken only from a member of my roster, at a commit my admission is past", async () => {
+    const net = new Net();
+    const alice = net.create("alice");
+    const bob = await net.admit(alice, "bob");
+    await net.meet(alice, bob);
+    const before = alice.session.topHash;
+    const carol = await net.admit(alice, "carol");
+    await net.meet(alice, carol);
+    const g = carol.session.id, at = (p: string) => ({ t: "group-lost", v: 2, g, p }), from = bob.session.myKey;
+    const stranger = listener(net, "stranger");
+    // Not from a key outside my roster, nor at a commit I do not hold, nor at one past my admission.
+    await carol.session.handle(stranger.key, at(before));
+    await carol.session.handle(from, at("0".repeat(64)));
+    await carol.session.handle(from, at(carol.session.topHash));
+    expect(carol.session.status).toBe("active");
+    // From a member, where my admission's branch parts: I am lost, and stay so while my tip does not move.
+    await carol.session.handle(from, at(before));
+    expect(carol.session.status).toBe("lost");
+    expect(carol.session.lostToNewLink).toBe(true);
+    await net.meet(alice, carol);
+    expect(carol.session.status).toBe("lost");
   });
 
   it("is heard no more once a member knows its admission lost, as one removed: neither shown nor handed on", async () => {

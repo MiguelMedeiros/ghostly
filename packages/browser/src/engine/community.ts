@@ -1337,11 +1337,12 @@ export class Communities {
       // the same key, at the link I was let in by, and whoever is there lets me in. What it lost to replaced that link (or
       // turned it off): nobody reads knocks there any more, so I am told, as a joiner holding that link is, and ask for
       // the current one. Not let in through it on my own: the admin replaced the link to keep out whoever holds the old.
+      // A new link's commit is never handed to me: a member says I lost to one (`lostToNewLink`), and no commit I hold.
       if (live.hub) { live.hub = false; live.leaving = 0; await this.publishBeacon(group.id, live, now, false).catch(() => {}); }
       await this.closeEntries(group.id);
       const lostAt = live.session.lostEntryKey;
       await this.startJoining({ g: group.id, host: lostAt }, live.session.state.seedB64, now);
-      if (lostAt !== live.session.entryKey) await this.linkReplaced(group);
+      if (lostAt !== live.session.entryKey || live.session.lostToNewLink) await this.linkReplaced(group);
       return;
     }
     if (live.session.status !== "active") {

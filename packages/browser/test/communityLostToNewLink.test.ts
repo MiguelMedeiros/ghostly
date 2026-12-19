@@ -5,8 +5,8 @@ import { CommunityWorld, sameRun, seededRandom, type Peer } from "./communityWor
 /**
  * The admin, cut off from the others, replaces the link while a hub at the door lets Dave in through the old one. When
  * the two sides meet, the admin's `link` commit wins (WISP 903 § Races and forks, rule 1) and Dave's admission loses.
- * The commit that makes it lose carries the new link, so no member sends it to him: he is not told, holds nothing that
- * names the new link, and is let in only once given the current one. The control: the admin's change is a rotation,
+ * The commit that makes it lose carries the new link, so no member sends it to him: he is told he lost (`group-lost`), holds
+ * nothing that names the new link, and is let in only once given the current one. The control: the admin's change is a rotation,
  * the link is the same, and Dave's knock there is answered.
  */
 describe("a newcomer whose admission lost to the admin's change made while cut off", { timeout: 300_000 }, () => {
@@ -31,8 +31,8 @@ describe("a newcomer whose admission lost to the admin's change made while cut o
 
       world.part = null;
       if (change === "rotate") { await world.until(() => world.member(dave, id) && inAdmin(), 5 * 60_000); return; }
-      // The link commit is what makes his admission lose, and it carries the new link: no member hands it to him, so he
-      // is not told he lost, and nothing he holds names the new link. He is not let in through it on his own.
+      // The link commit is what makes his admission lose, and it carries the new link: no member hands it to him, so
+      // nothing he holds names the new link. He is not let in through it on his own.
       const entry = admin.groups.communities.session(id)!.entryKey;
       await world.run(30 * 60_000);
       expect(entry).not.toBe("");
