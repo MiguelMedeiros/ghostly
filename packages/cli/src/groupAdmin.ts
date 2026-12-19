@@ -1,4 +1,4 @@
-import { readFile, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { MAX_AVATAR_LENGTH, MAX_AVATAR_SIDE, MAX_GROUP_CALL_SFU, NO_PICTURE_METADATA, sanitizeAvatar, stripPictureMetadata } from "@ghostly/core";
 import type { GroupView } from "@ghostly/browser/shared/types";
@@ -113,14 +113,23 @@ async function picture(params: Params): Promise<string | null> {
   return pictureFrom(str(params, "path", true));
 }
 
+/** A path under /dev or /proc: `/dev/stdin`, `/dev/fd/N`, `/proc/self/fd/N`, whatever file they stand for. */
+const SPECIAL_FILES = /^\/(dev|proc)\//;
+
 /**
  * `profile.picture`'s check before a one-shot's chats start (api.ts `refuseBeforeStart`). A pipe or a device
- * (`/dev/stdin`, `<(curl …)`) can be read only once, so it is left to the handler, which reads it then.
+ * (`/dev/stdin`, `<(curl …)`) can be read only once, so it is left to the handler, which reads it then. So is any path
+ * under /dev or /proc, by its name and where it leads: `/dev/stdin < me.jpg` is a regular file to `stat`, but macOS
+ * opens `/dev/fd/0` again at the offset the first read left, its end.
  */
 export async function pictureShape(params: Params): Promise<void> {
   const path = params.path;
   if (typeof path === "string" && !bool(params, "clear")) {
-    const kind = await stat(resolve(path)).catch(() => null);
+    const full = resolve(path);
+    if (SPECIAL_FILES.test(full)) return;
+    const real = await realpath(full).catch(() => null);
+    if (real && SPECIAL_FILES.test(real)) return;
+    const kind = await stat(full).catch(() => null);
     if (kind && (kind.isFIFO() || kind.isCharacterDevice() || kind.isSocket())) return;
   }
   await picture(params);

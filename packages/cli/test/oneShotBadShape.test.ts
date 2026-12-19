@@ -1,11 +1,12 @@
 import { getEncodedToken } from "@cashu/cashu-ts";
 import { fakeInvoice } from "@ghostly/browser/engine/paymentAdapters/providers/testing";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { open, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { error, ghostly, home, localRelay, ok, type LocalRelay } from "./support/cli";
+import { pictureShape } from "../src/groupAdmin";
+import { BIN, error, ghostly, home, localRelay, ok, testEnv, type LocalRelay } from "./support/cli";
 // covers: headless.cli
 
 /**
@@ -63,6 +64,30 @@ describe("a one-shot with a malformed argument", { timeout: 120_000 }, () => {
       await new Promise((wait) => setTimeout(wait, 50));
     }
     ok(await run);
+  });
+
+  // `/dev/stdin < me.jpg`: a regular file to `stat`, but macOS opens `/dev/fd/0` again where the first read ended.
+  it.skipIf(process.platform === "win32")("a profile picture read from stdin redirected from a file is still set", async () => {
+    const stdin = await open(join(import.meta.dirname, "../../../e2e/support/avatar-fixtures/avatar.jpg"));
+    try {
+      const child = spawn(process.execPath, [BIN, "--home", dir, "profile", "picture", "/dev/stdin"], { env: testEnv(env), stdio: [stdin.fd, "pipe", "pipe"] });
+      let stderr = "";
+      child.stderr!.on("data", (d) => (stderr += d));
+      const code = await new Promise<number | null>((done) => child.on("close", done));
+      expect(code, stderr).toBe(0);
+    } finally {
+      await stdin.close();
+    }
+  });
+
+  // Linux reopens `/dev/fd/N` at its start, so the run above passes there either way: the check itself reads no such path.
+  it.skipIf(process.platform === "win32")("the check before start leaves a path under /dev to the handler", async () => {
+    const png = await open(join(import.meta.dirname, "../../../e2e/support/avatar-fixtures/avatar.png"));
+    try {
+      await expect(pictureShape({ path: `/dev/fd/${png.fd}` })).resolves.toBeUndefined();
+    } finally {
+      await png.close();
+    }
   });
 });
 
