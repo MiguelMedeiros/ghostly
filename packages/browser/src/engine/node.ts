@@ -86,6 +86,9 @@ import { bootMark } from "../shared/bootMarks";
 import { dropDataKey, hasDataKey } from "./dataKey";
 import { unlockProfile } from "./profileEncryption";
 
+/** A start or an unlock the engine's stop overtook. */
+const STOPPED = "The engine stopped";
+
 /** The same items, each as many times, in any order: a list sent again reordered is not a new one. */
 function sameItems(a: readonly unknown[], b: readonly unknown[]): boolean {
   const sorted = (list: readonly unknown[]) => JSON.stringify(list.map((item) => JSON.stringify(item)).sort());
@@ -358,7 +361,10 @@ export class GhostlyNode implements EngineImplementation {
     return this.waiting;
   }
 
-  /** The start gate of an encrypted profile: nothing below `start()` runs before the passphrase opened it. */
+  /**
+   * The start gate of an encrypted profile: nothing below `start()` runs before the passphrase opened it. A stop ends
+   * it: the start fails ("The engine stopped"), so what waits for it (`ready`, `starting`, the queued calls) settles.
+   */
   private async startGate(): Promise<void> {
     const key = this.options.profileKey;
     this.passphraseNeeded = (async () => {
@@ -366,6 +372,7 @@ export class GhostlyNode implements EngineImplementation {
       return this.waiting;
     })();
     if (await this.passphraseNeeded) await this.passphraseGiven;
+    if (this.shuttingDown) throw new Error(STOPPED);
   }
 
   /**
@@ -375,8 +382,12 @@ export class GhostlyNode implements EngineImplementation {
    */
   async unlockProfile(params: { passphrase: string }): Promise<void> {
     const key = this.options.profileKey;
+    if (this.shuttingDown) throw new Error(STOPPED);
     if (!key || !this.passphraseNeeded || !(await this.passphraseNeeded) || !this.waiting) throw new Error("This profile is not waiting for its passphrase");
     await unlockProfile(key.home, params.passphrase, key.profile);
+    // Stopped while the passphrase was checked: the key would outlive the stop's own drop, and the next engine in the
+    // page would take it as its own unlock.
+    if (this.shuttingDown) { dropDataKey(); throw new Error(STOPPED); }
     this.waiting = false;
     this.opened();
   }
@@ -484,6 +495,9 @@ export class GhostlyNode implements EngineImplementation {
     // Awaited only then: the goodbyes below go out at once otherwise, as the stop's first step.
     if (!quiet && this.groups.linksUntaken().length) await this.linksOut(LINK_OUT_MS);
     this.shuttingDown = true;
+    // A start still waiting for the passphrase ends (`startGate`).
+    this.waiting = false;
+    this.opened();
     this.stopBegan();
     const deviceLinks = this.deviceOps.stopTimers();
     this.appOps.stop();

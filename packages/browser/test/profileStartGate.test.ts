@@ -157,4 +157,44 @@ describe("the start gate of an encrypted profile", () => {
     expect(again.server.node.waitsForPassphrase).toBe(true);
     expect(again.reads.links).not.toHaveBeenCalled();
   });
+
+  it("a stop while the start waits for the passphrase ends the start: ready, starting and the queued calls settle", async () => {
+    const made = engine({ home, profile: "" });
+    void made.ask(1, "getState");
+    await flush();
+    expect(made.server.node.waitsForPassphrase).toBe(true);
+    await made.server.node.shutdown({ quiet: true });
+    await expect(made.server.ready).rejects.toThrow("The engine stopped");
+    expect(await made.server.node.starting).toBe(false);
+    await flush();
+    expect(made.answer(1)?.error, "a call queued behind the start is answered").toContain("The engine stopped");
+    expect(made.server.node.waitsForPassphrase).toBe(false);
+    expect(made.reads.settings).not.toHaveBeenCalled();
+    expect(made.startLink).not.toHaveBeenCalled();
+    await made.ask(2, "unlockProfile", { passphrase: PASSPHRASE });
+    expect(made.answer(2)?.error).toContain("The engine stopped");
+    expect(hasDataKey()).toBe(false);
+  });
+
+  it("an unlock the stop overtook leaves no key behind and does not start the stopped engine", async () => {
+    const made = engine({ home, profile: "" });
+    await flush();
+    // The passphrase's derivation is held until the stop has ended.
+    const derive = vi.mocked(crypto.subtle.deriveKey);
+    const fewer = derive.getMockImplementation()!;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let deriving = false;
+    derive.mockImplementationOnce(((...args: Parameters<typeof crypto.subtle.deriveKey>) => { deriving = true; return held.then(() => fewer(...args)); }) as typeof crypto.subtle.deriveKey);
+    const unlocking = made.ask(1, "unlockProfile", { passphrase: PASSPHRASE });
+    while (!deriving) await flush(5);
+    await made.server.node.shutdown({ quiet: true });
+    release();
+    await unlocking;
+    expect(made.answer(1)?.error).toContain("The engine stopped");
+    expect(hasDataKey(), "the next engine in the page asks for its passphrase").toBe(false);
+    await expect(made.server.ready).rejects.toThrow("The engine stopped");
+    expect(made.reads.settings).not.toHaveBeenCalled();
+    expect(made.reads.links).not.toHaveBeenCalled();
+  });
 });
