@@ -173,10 +173,11 @@ describe("a group's call without a call node on the CLI (WISP 603)", () => {
     expect(Math.abs(dominantHz(atAHeard, RATE, 1200, 1800) - 1500)).toBeLessThanOrEqual(10);
     expect(Math.abs(dominantHz(last(pb.heard, 500), RATE, 100, 500) - 300)).toBeLessThanOrEqual(10);
     expect(Math.abs(dominantHz(last(pc.heard, 500), RATE, 100, 500) - 300)).toBeLessThanOrEqual(10);
-    // A program that reads at real time is given real time: about 50 frames a second, not one per member.
-    const before = Buffer.concat(pa.heard).length;
+    // A program that reads at real time is given real time: about 50 frames a second, not one per member. Measured
+    // against the time the speaking took: on a busy machine its 50 timers of 20 ms take well over a second.
+    const before = Buffer.concat(pa.heard).length, startedAt = performance.now();
     await speak(pb.socket, 700, 1000);
-    const got = (Buffer.concat(pa.heard).length - before) / (RATE * 2);
+    const got = (Buffer.concat(pa.heard).length - before) / (RATE * 2) / ((performance.now() - startedAt) / 1000);
     expect(got).toBeGreaterThan(0.8);
     expect(got).toBeLessThan(1.25);
     await Promise.all([a, b, c].map((side) => side.calls.stopAll()));
