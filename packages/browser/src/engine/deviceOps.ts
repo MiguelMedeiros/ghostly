@@ -1078,6 +1078,8 @@ export class DeviceOps {
   groupMembersChanged(groupId: string): void {
     this.node.groupOps.quietOutsideEdges(groupId);
     this.node.groupEdits.membersChanged(groupId);
+    // An open escrow proposal of mine reaches a member let in after it (WISP 208 § 4.1).
+    this.node.escrowOps.groupMembersChanged(groupId);
     const holders = this.node.settings.wakeHeldBy?.[groupId];
     if (!holders?.length) return;
     const members = this.node.membership(groupId)?.members;
