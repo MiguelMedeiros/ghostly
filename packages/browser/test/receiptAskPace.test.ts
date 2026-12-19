@@ -34,7 +34,7 @@ function setup(stored: StoredPayment[]) {
   const verifyReceipt = vi.fn(async (_txid: string, _address: string, _amount: number) => false);
   const arkWallet = { adapter: { config: { provider: ARK, network: "mutinynet" }, received, verifyReceipt } };
   const receipt = vi.fn(async (): Promise<{ settled?: boolean; failed?: boolean; pending?: boolean }> => ({ settled: false }));
-  const usdtWallet = { adapter: { receipt } };
+  const usdtWallet = { adapter: { receipt }, hurry: vi.fn() };
   const desk = new PaymentDesk({} as CashuWallet, host, arkWallet as unknown as ArkWallet, usdtWallet as unknown as UsdtWallet);
   const state = (id: string) => rows<StoredPayment>("payments").find((p) => p.id === id)?.state;
   return { desk, received, verifyReceipt, receipt, state };
