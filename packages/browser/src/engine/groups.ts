@@ -1701,6 +1701,14 @@ export class Groups {
     return "error" in result ? result.error : null;
   }
   /**
+   * Says my message again to the members of a private group let in after it, when the app needs them to read it (an
+   * open escrow proposal, WISP 208 § 4.1): `GroupSession.sayAgainToNewcomers`. A community has no such copy: `"gone"`.
+   */
+  sayAgainToNewcomers(groupId: string, messageId: string): Promise<"sent" | "reached" | "wait" | "gone"> {
+    const session = this.isCommunity(groupId) ? undefined : this.sessions.get(groupId);
+    return session ? session.sayAgainToNewcomers(messageId) : Promise.resolve("gone");
+  }
+  /**
    * Whether my edit of `messageId` may mention everyone: a private group's admin who was its admin when the message
    * was sent too (`GroupSession.editMentionsEveryone`); never in a community, which has no everyone.
    */
