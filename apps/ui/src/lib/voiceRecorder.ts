@@ -1,4 +1,5 @@
 import { VOICE_LIMITS, VOICE_METER, downsamplePeaks, recordingMime, voiceFileName, voiceLevel, type VoiceMeta } from "@ghostly/core";
+import { holdAudioFocus } from "./audioSession";
 import { preferredDevice } from "./mediaDevices";
 
 /**
@@ -78,20 +79,25 @@ export class VoiceRecorder {
    */
   private measured = 0;
   private heard = false;
+  /** The audio this recording holds, from the microphone's ask until it is let go of (lib/audioSession.ts). */
+  private focus: (() => void) | null = null;
 
   /** Asks for the microphone and starts recording. Rejects with a `MicrophoneError`. */
   async start(): Promise<void> {
     this.type = recorderType();
     if (!this.type || !navigator.mediaDevices?.getUserMedia) throw new MicrophoneError("unsupported", MICROPHONE_MESSAGES.unsupported);
+    this.focus ??= holdAudioFocus();
     let stream: MediaStream;
     try {
       // The microphone chosen in Settings → Audio & video, or the default when it is not connected.
       stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, deviceId: preferredDevice("audioinput") } });
     } catch (error) {
+      this.focus?.();
+      this.focus = null;
       throw micError(error);
     }
     // Cancelled while the permission prompt was up: give the microphone straight back.
-    if (this.closed) { for (const track of stream.getTracks()) track.stop(); return; }
+    if (this.closed) { for (const track of stream.getTracks()) track.stop(); this.focus?.(); this.focus = null; return; }
     this.stream = stream;
     try {
       const recorder = new MediaRecorder(stream, { mimeType: this.type.recorder, audioBitsPerSecond: VOICE_LIMITS.audioBitsPerSecond });
@@ -254,5 +260,7 @@ export class VoiceRecorder {
     this.stream = null;
     void this.context?.close().catch(() => {});
     this.context = null;
+    this.focus?.();
+    this.focus = null;
   }
 }
