@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
+import { sinceRepeat } from "@ghostly/core";
 import { engine } from "@ghostly/browser/platform/engine";
 import { DID_KEPT_MS, type EngineState } from "@ghostly/browser/shared/types";
 import { Block, Button, Notice, Row, Switch } from "../wallet/ui";
@@ -32,8 +33,8 @@ export function PublicDid({ state }: { state: Pick<EngineState, "did" | "identit
   const listable = state.identityProofs.filter(p => p.publicUri);
   // Published and unchanged: still out there when only its refresh failed (offline, a relay hiccup), so it stays Published
   // while Mainline can still keep the last good put. After that, or for a document never published or changed and not out
-  // yet, a failure is the red line while there is a network.
-  const live = !!did.published && did.upToDate && (!did.error || Date.now() - did.published.at < DID_KEPT_MS);
+  // yet, a failure is the red line while there is a network. A put dated after now (the clock went back) counts as long ago.
+  const live = !!did.published && did.upToDate && (!did.error || sinceRepeat(did.published.at, Date.now()) < DID_KEPT_MS);
   const offline = !state.settings.online || !deviceOnline;
   const publishFailed = !!did.error && !live && !offline;
   // With the network turned off in Settings the engine does not try again, so no "trying again" there.
