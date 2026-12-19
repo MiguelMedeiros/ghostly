@@ -12,6 +12,7 @@ import { viewNews } from "./viewNews";
 import { AskBackoff } from "../askBackoff";
 import { intentRepository, newDeviceKey, sealSeed, unsealSeed, type EncryptedSeed } from "./persistence";
 import type { SavedIntent } from "./coordinator";
+import { ALWAYS_PACE, type WalletPace, type WalletTick } from "./walletPace";
 
 export interface BarkWalletView {
   configured: boolean; locked: boolean;
@@ -82,8 +83,8 @@ export const BARK_SLOW_MS = 5 * 60_000;
 export class BarkWallet {
   private readonly key: string;
   private saved?: StoredBark;
-  private timer?: ReturnType<typeof setTimeout>;
-  private retry?: ReturnType<typeof setTimeout>;
+  private timer?: WalletTick;
+  private retry?: WalletTick;
   /** What the waiting retry makes when it runs (`ready`'s `create`); undefined while none waits. */
   private retrying?: boolean;
   private readonly reads = new AskBackoff(READ_MS, BARK_SLOW_MS);
@@ -98,7 +99,8 @@ export class BarkWallet {
   adapter?: BarkAdapter;
   view: BarkWalletView = { configured: false, locked: true, balance: 0 };
   /** `changed(false)`: a balance read that found nothing new; the receipts are checked, the wallet view stays. */
-  constructor(readonly network: WalletNetwork, private changed: (viewChanged?: boolean) => void, private sdk: () => Promise<BarkSdk> = loadBarkSdk) { this.key = walletKey("barkWallet", network); }
+  /** `pace`: when its own timers may ask the server (walletPace.ts). */
+  constructor(readonly network: WalletNetwork, private changed: (viewChanged?: boolean) => void, private sdk: () => Promise<BarkSdk> = loadBarkSdk, private pace: WalletPace = ALWAYS_PACE) { this.key = walletKey("barkWallet", network); }
   /** Creating, replacing and restoring never interleave: two of them could each think the profile is empty. */
   private serial<T>(run: () => Promise<T>): Promise<T> { const next = this.queue.then(run, run); this.queue = next.catch(() => {}); return next; }
   private idle(config?: BarkConfig): BarkWalletView {
@@ -120,7 +122,7 @@ export class BarkWallet {
   private startReady(create: boolean): Promise<void> { return this.readying ??= this.ready(create).finally(() => { this.readying = undefined; }); }
   private needsReady(create: boolean) { return !this.stopped && (this.saved ? !this.adapter : create); }
   private async ready(create: boolean) {
-    clearTimeout(this.retry); this.retrying = undefined;
+    this.pace.cancel(this.retry); this.retrying = undefined;
     try {
       await requireTurn();
       if (!this.saved) { if (create) await this.serial(async () => { if (!this.saved) await this.createNow({ ...barkDefaults(this.network) }); }); }
@@ -130,7 +132,7 @@ export class BarkWallet {
       if (this.stopped || error instanceof ModeChanged) return;
       const readable = readableBarkError(error);
       this.view = { ...this.view, error: `Connecting to Bark… ${readable instanceof Error ? readable.message : ""}`.trim() }; this.changed();
-      this.retrying = create; this.retry = setTimeout(() => void this.ensureReady(create), this.connects.missed("server", Date.now()));
+      this.retrying = create; this.retry = this.pace.after(() => void this.ensureReady(create), this.connects.missed("server", Date.now()));
     }
   }
   /** A wallet of this network on its default server, made now: it answers first, or nothing is saved. */
@@ -224,12 +226,12 @@ export class BarkWallet {
       this.view = this.idle(); this.changed();
     }).finally(() => this.gate.resume());
   }
-  async lock() { clearTimeout(this.timer); clearTimeout(this.retry); this.retrying = undefined; this.reads.forget("server"); const adapter = this.adapter; this.adapter = undefined; this.scanning = false; this.view = { ...this.view, locked: true, address: undefined, scanning: undefined }; this.changed(); await adapter?.dispose(); }
+  async lock() { this.pace.cancel(this.timer); this.pace.cancel(this.retry); this.retrying = undefined; this.reads.forget("server"); const adapter = this.adapter; this.adapter = undefined; this.scanning = false; this.view = { ...this.view, locked: true, address: undefined, scanning: undefined }; this.changed(); await adapter?.dispose(); }
 
   /** Stopping ends it where it is: a wallet shutting down needs no balance. */
   async refresh() { await this.poll().catch((error) => { if (!(error instanceof ModeChanged)) throw error; }); }
   private async poll() {
-    clearTimeout(this.timer);
+    this.pace.cancel(this.timer);
     const adapter = this.adapter;
     if (!adapter) return;
     const failed: string[] = [];
@@ -262,14 +264,14 @@ export class BarkWallet {
     this.changed(viewNews(before, this.view));
     const wait = failed.length ? this.reads.missed("server", Date.now()) : READ_MS;
     if (!failed.length) this.reads.forget("server");
-    if (this.adapter) { clearTimeout(this.timer); this.timer = setTimeout(() => void this.refresh(), wait); }
+    if (this.adapter) { this.pace.cancel(this.timer); this.timer = this.pace.after(() => void this.refresh(), wait); }
   }
   /**
    * The app is back (in front, online, the computer woke): a wallet whose last refresh or connect failed tries now,
-   * not at the end of its wait. One that reads fine keeps its pace.
+   * not at the end of its wait. One that reads fine keeps its pace. Nothing while the wallets may not ask (walletPace.ts).
    */
   wake() {
-    if (this.stopped) return;
+    if (this.stopped || !this.pace.allowed()) return;
     if (this.adapter) { if (this.view.error) { this.reads.forget("server"); void this.refresh(); } return; }
     if (this.retrying !== undefined && !this.readying) { const create = this.retrying; this.connects.forget("server"); void this.ensureReady(create); }
   }
