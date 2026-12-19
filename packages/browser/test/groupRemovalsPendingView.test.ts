@@ -21,16 +21,19 @@ describe("a group's view counts my removals not said yet", { timeout: 120_000 },
     await world.until(() => world.member(bob, id), 5 * 60_000);
     expect(alice.groups.view(id)?.removalsPending).toBeUndefined();
 
-    const waiting: Removal = { id: "mine:1", e: 1, at: world.now, pending: true }, said: Removal = { id: "mine:2", e: 1, at: world.now };
-    await alice.groups.setRemovals(id, [waiting, said, { ...waiting, id: "mine:3" }]);
+    // Messages Bob has, so a removal of each has a member to go to.
+    const [one, two, three] = await Promise.all(["one", "two", "three"].map(async text => (await alice.groups.send(id, text)).messageId!));
+    const { messageId: bobs } = await bob.groups.send(id, "mine");
+    const waiting: Removal = { id: one, e: 1, at: world.now, pending: true }, said: Removal = { id: two, e: 1, at: world.now };
+    await alice.groups.setRemovals(id, [waiting, said, { ...waiting, id: three }]);
     expect(alice.groups.view(id)?.removalsPending).toBe(2);
     expect(alice.groups.views().find(g => g.id === id)?.removalsPending).toBe(2);
 
-    await alice.groups.setRemovals(id, [said, { ...said, id: "mine:1" }, { ...said, id: "mine:3" }]);
+    await alice.groups.setRemovals(id, [said, { ...said, id: one }, { ...said, id: three }]);
     expect(alice.groups.view(id)?.removalsPending).toBeUndefined();
 
     // Out of the group (removed), nothing of mine is said any more: Delete group has no such line to show.
-    await bob.groups.setRemovals(id, [{ ...waiting, id: "bob:1" }]);
+    await bob.groups.setRemovals(id, [{ ...waiting, id: bobs! }]);
     expect(bob.groups.view(id)?.removalsPending).toBe(1);
     await alice.groups.remove(id, world.view(bob, id)!.myKey!);
     await world.until(() => world.view(bob, id)?.status === "removed", 5 * 60_000);
@@ -54,6 +57,41 @@ describe("a group's view counts my removals not said yet", { timeout: 120_000 },
     expect(await alice.groups.sendEdit(id, { id: messageId!, e: 1, ts: world.now, m: REMOVED_TEXT, rm: true })).toBeNull();
     await world.until(() => alice.groups.view(id)?.removalsPending === undefined, 60_000);
     expect(alice.groups.removals(id).find(r => r.id === messageId)).not.toHaveProperty("reached");
+  });
+
+  /*
+   * A private group's removal goes to the members who can open the message, those of its epoch still in the group. With
+   * none of them left (I deleted it alone in the group, or they all left), no member will ever take it: Leave and the
+   * CLI's leave have nothing to wait for.
+   */
+  it.each(["alone when deleted", "its readers left"] as const)("in a mesh group: not counted once no member can take it (%s)", async (how) => {
+    const world = new CommunityWorld();
+    vi.spyOn(Date, "now").mockImplementation(() => world.now);
+    const [alice, bob, carol] = ["alice", "bob", "carol"].map(name => world.add(name));
+    const id = await alice.groups.create("Club", "mesh");
+    if (how === "its readers left") {
+      await bob.groups.joinByLink(await alice.groups.enableLink(id));
+      await world.until(() => world.member(bob, id), 5 * 60_000);
+    }
+    const { messageId } = await alice.groups.send(id, "oops");
+    if (how === "its readers left") {
+      await world.until(() => bob.messages.some(m => m.id === messageId), 60_000);
+      bob.online = false;
+    }
+    await alice.groups.setRemovals(id, [{ id: messageId!, e: 1, at: world.now, reached: false }]);
+    expect(await alice.groups.sendEdit(id, { id: messageId!, e: 1, ts: world.now, m: REMOVED_TEXT, rm: true })).toBeNull();
+    if (how === "its readers left") {
+      world.reopen(bob);
+      await bob.groups.leave(id);
+      await world.until(() => !world.view(alice, id)?.members.some(m => !m.me), 5 * 60_000);
+    }
+
+    await carol.groups.joinByLink(await alice.groups.enableLink(id));
+    await world.until(() => world.member(carol, id), 5 * 60_000);
+    await world.run(60_000);
+    expect(alice.groups.removals(id).find(r => r.id === messageId)).toHaveProperty("reached", false);
+    expect(alice.groups.removalIdsPending(id)).toEqual([]);
+    expect(alice.groups.view(id)?.removalsPending).toBeUndefined();
   });
 
   /*
