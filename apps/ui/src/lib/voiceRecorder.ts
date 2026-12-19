@@ -28,7 +28,7 @@ export interface Recording {
 }
 
 /** Shorter than this is a slip of the finger, not a message. */
-export const MIN_RECORDING_MS = 400;
+export const MIN_RECORDING_MS = 500;
 
 function recorderType(): { recorder: string; file: string } | null {
   if (typeof MediaRecorder === "undefined") return null;
@@ -53,6 +53,8 @@ export class VoiceRecorder {
   onLimit?: () => void;
   /** The microphone went (unplugged, taken away) and the recorder stopped by itself: what was recorded is kept, to send or discard. */
   onEnded?: () => void;
+  /** Set by `stop` when it gave nothing back because the microphone heard nothing at all: every reading was silence. */
+  silent = false;
 
   private stream: MediaStream | null = null;
   private recorder: MediaRecorder | null = null;
@@ -70,6 +72,12 @@ export class VoiceRecorder {
   /** Stop or cancel asked the recorder to stop: its `stop` is not the microphone going. */
   private stopping = false;
   private endedAlone = false;
+  /**
+   * Readings measured by a running analyser, and whether any of them heard a sound. A suspended AudioContext (one made
+   * outside a tap on iOS) reads silence whatever the microphone takes in: those readings tell nothing.
+   */
+  private measured = 0;
+  private heard = false;
 
   /** Asks for the microphone and starts recording. Rejects with a `MicrophoneError`. */
   async start(): Promise<void> {
@@ -182,6 +190,8 @@ export class VoiceRecorder {
     this.release();
     const type = this.type?.file;
     if (!type || duration < MIN_RECORDING_MS || this.chunks.length === 0) return null;
+    // A microphone that handed over only silence (muted, or held by the system): nothing in it to listen to.
+    if (this.measured > 0 && this.measured === this.levels.length && !this.heard) { this.silent = true; return null; }
     const timestamp = Date.now();
     const file = new File(this.chunks, voiceFileName(type, timestamp), { type, lastModified: timestamp });
     this.chunks = [];
@@ -226,6 +236,10 @@ export class VoiceRecorder {
       if (analyser && samples) {
         analyser.getFloatTimeDomainData(samples);
         level = voiceLevel(samples);
+        if (this.context?.state === "running") {
+          this.measured += 1;
+          if (level > 0) this.heard = true;
+        }
       }
       this.levels.push(level);
       this.onLevel?.(level);
