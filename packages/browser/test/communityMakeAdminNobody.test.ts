@@ -54,4 +54,19 @@ describe("a community admin who makes a member the admin", { timeout: 120_000 },
     expect(world.view(carol, id)?.isAdmin).toBe(false);
     await world.until(() => !!world.view(dave, id)?.isAdmin && bob.groups.communities.session(id)?.admin === keyOf(dave, id), 3 * 60_000);
   });
+
+  it("to a member who has left, with nobody else connected, keeps the refusal that names the leave", async () => {
+    const world = new CommunityWorld();
+    const { id, peers } = await town(world, ["carol", "bob", "dave"]);
+    const [carol, bob, dave] = peers;
+    const bobKey = keyOf(bob, id);
+    await bob.groups.leave(id);
+    await world.settle();
+    expect(carol.groups.communities.session(id)!.state.pendingLeaves.map(r => r.s)).toContain(bobKey);
+    dave.online = false;
+    // No edge would make that hand-over go: the admin is told to pick someone else, not to wait for a member.
+    await expect(carol.groups.makeAdmin(id, bobKey)).rejects.toThrow("This member has left the group. Make someone else the admin.");
+    await expect(carol.groups.makeAdmin(id, keyOf(dave, id))).rejects.toThrow("Nobody in the group is connected right now to take the hand-over.");
+    expect(world.view(carol, id)?.isAdmin).toBe(true);
+  });
 });

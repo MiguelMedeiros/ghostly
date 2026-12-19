@@ -1161,8 +1161,9 @@ export class Communities {
     const s = this.require(groupId);
     // Only a hand-over that would go: the session's own refusals (not the admin, not a member, managing off) keep their
     // words, and nothing asks to confirm the admin's turn for a commit that could not leave. The members counted are the
-    // leave's: those still staying (`gone`), as an edge to one leaving carries the commit to nobody who stays.
-    if (live && s.isAdmin && s.adminWork && s.others.includes(key)
+    // leave's: those still staying (`gone`), as an edge to one leaving carries the commit to nobody who stays. A member
+    // who has left keeps the session's own refusal (pick another member), which no edge would change.
+    if (live && s.isAdmin && s.adminWork && s.others.includes(key) && !this.gone(live, key)
       && !this.readyMembers(groupId, s.others.filter(k => !this.gone(live, k))).length)
       throw new Error("Nobody in the group is connected right now to take the hand-over. Try again in a moment.");
     await s.transferAdmin(key);
