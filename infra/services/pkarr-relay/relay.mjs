@@ -8,21 +8,37 @@ import { WebSocketServer } from 'ws'
 const monotonicNow = () => performance.now()
 
 /**
- * A wall clock (ms) for packet dates that never runs back while the relay runs: the host's clock, or the latest time
- * it read carried forward by the monotonic clock when the host's is now behind that. The far-ahead rule
- * (`comparePacketSeq`) needs wall time, and a host clock set back (by hand, a restored VM, a step after a resume) would
- * make every packet dated by a right clock look far ahead and lose to the older one the relay holds.
+ * How long `forwardWallClock` carries its latest reading past a host clock that is now behind it. A step back that the
+ * host keeps longer reads the host's time again, and so does a host that ran ahead and was set right.
  */
-export function forwardWallClock (wallNow = () => Date.now(), monoNow = monotonicNow) {
+export const WALL_CLOCK_CARRY_MAX_MS = 10 * 60_000
+
+/**
+ * A wall clock (ms) for packet dates that does not run back for up to `maxCarryMs` after the host's clock does: the
+ * host's clock, or the latest time it read carried forward by the monotonic clock while the host's is behind that.
+ * The far-ahead rule (`comparePacketSeq`) needs wall time, and a host clock set back (by hand, a restored VM, a step
+ * after a resume) would make every packet dated by a right clock look far ahead and lose to the older one the relay
+ * holds. The carry lasts at most `maxCarryMs` after the host fell behind: a host that ran ahead and was set right never
+ * catches up with a carried reading, so without that bound the far-ahead rule would stay out by the whole step until a
+ * restart.
+ */
+export function forwardWallClock (wallNow = () => Date.now(), monoNow = monotonicNow, maxCarryMs = WALL_CLOCK_CARRY_MAX_MS) {
   let wall = wallNow()
   let mono = monoNow()
+  // The monotonic time of the first reading that found the host stepped back behind the carried one, or -1 while it
+  // is not. A lag under a second is not a step: Date.now() counts whole milliseconds while the monotonic clock has a
+  // fraction, so a second reading in the same millisecond is always a little behind the carried one.
+  let behindSince = -1
   return () => {
     const nowWall = wallNow()
     const nowMono = monoNow()
     const carried = wall + Math.max(0, nowMono - mono)
-    if (nowWall >= carried) {
+    if (nowWall >= carried - 1_000) behindSince = -1
+    else if (behindSince < 0) behindSince = nowMono
+    if (nowWall >= carried || (behindSince >= 0 && nowMono - behindSince >= maxCarryMs)) {
       wall = nowWall
       mono = nowMono
+      behindSince = -1
       return nowWall
     }
     return Math.floor(carried)
@@ -761,6 +777,17 @@ function createSemaphore (max, maxQueue) {
   }
 }
 
+/**
+ * Holds a stream's writes until the current tick ends, so the frames written in one synchronous stretch reach the
+ * socket in one system call rather than one each (a 256-key WebSocket snapshot was 256 writes). An SSE response
+ * needs none: Node's HTTP response already joins the writes of one tick, and corking it undoes that in Node 22.
+ */
+function corkForTick (stream) {
+  if (!stream || stream.writableCorked) return
+  stream.cork()
+  process.nextTick(() => stream.uncork())
+}
+
 /** Reads an HTTP response body up to `maxBytes` strictly, cancelling the stream if exceeded. */
 async function readBoundedResponse (response, maxBytes) {
   const cl = Number(response.headers.get('content-length'))
@@ -913,7 +940,7 @@ export function startRelay ({
       : Math.max(limits.maxHighWaterEntries, limits.maxCacheEntries)
   const highWater = createSegmentedLru(highWaterMax)
   // The wall time every packet-order check reads (forwardWallClock): a host clock set back never turns this relay's
-  // packets dated now into far-ahead ones.
+  // packets dated now into far-ahead ones for the first WALL_CLOCK_CARRY_MAX_MS.
   const wallNow = forwardWallClock()
   const validKeys = createSegmentedLru(VALID_Z32_CACHE_MAX)
   const negativeCache = createNegativeCache(limits.maxCacheEntries, limits.negativeCacheTtlMs)
@@ -2495,7 +2522,10 @@ export function startRelay ({
         idleTimer: null,
         open: () => ws.readyState === 1,
         buffered: () => ws.bufferedAmount,
-        write: (frame, flushed) => { ws.send(frame, flushed) },
+        write: (frame, flushed) => {
+          corkForTick(ws._socket)
+          ws.send(frame, flushed)
+        },
         dropSlow: () => {
           refusals.refuse('slow consumer')
           ws.close(1008, 'Slow consumer')

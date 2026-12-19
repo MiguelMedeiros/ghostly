@@ -111,7 +111,8 @@ it("Accept counts what the files already taken still need: one that fits only wi
  * of it ends (`expired`), and its room goes back to the others.
  */
 it("files under way that get no byte for a week of open session give their room back: another chat's Accept goes", async () => {
-  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  // The quiet time counts on the monotonic clock: the week passes on it as on the device clock.
+  vi.useFakeTimers({ toFake: ["Date", "performance", "setInterval", "clearInterval"] });
   try {
     const t = desk(() => 100 * MiB);
     const stuck = ["wIdleRoom01", "wIdleRoom02", "wIdleRoom03"];

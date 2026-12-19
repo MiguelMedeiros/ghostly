@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AWAITING_PEER_MS, createIdentity, OwnInviteError, type PairingProgress } from "@ghostly/core";
+import { AWAITING_PEER_MS, createIdentity, MAX_ICE_SERVERS, MAX_PKARR_RELAYS, OwnInviteError, type PairingProgress } from "@ghostly/core";
 import type { EngineState, GroupView, LinkView, Settings, StoredMessage } from "@ghostly/browser/shared/types";
 import { callApi, findChat, findGroup, hideStateSecrets, mentionsFor, redactSettings, type ApiContext } from "../src/api";
 import { chatOrGroup, findChatOrGroup, findOwnNamedChat } from "../src/apiKit";
@@ -151,6 +151,43 @@ describe("chats", () => {
     }
     expect(calls.createGroup).toHaveBeenCalledTimes(2);
     expect(calls.renameGroup).toHaveBeenCalledTimes(1);
+  });
+
+  // A name of 10 MiB was cleaned whole before it was counted: `group.create` answered in 4 s, `profile.set` in 3.6 s, and
+  // the daemon answered no other client meanwhile. Far past its bound as given (64 units a character), it is refused
+  // unread; up to that, what cleaning drops still does not count.
+  it("a name far past its bound as given is refused before it is cleaned, counted as given", async () => {
+    const { ctx, node } = fake();
+    const calls = Object.assign(node, { renameLink: vi.fn(), createGroup: vi.fn(async () => ({ groupId: "g2" })), renameGroup: vi.fn(async () => undefined) });
+    const huge = "hello there ".repeat(Math.ceil(10 * 1024 * 1024 / 12));
+    const given = huge.length;
+    for (const [method, params, subject, max] of [
+      ["group.create", { name: huge, profile: "mesh" }, "A group's name", 64],
+      ["group.rename", { group: "Crew", name: huge }, "A group's name", 64],
+      ["profile.set", { name: huge }, "name", 64],
+      ["settings.set", { nick: huge }, "nick", 64],
+      ["chat.rename", { chat: "chat-one", name: huge }, "A chat's name", 48],
+    ] as const) {
+      await expect(callApi(ctx, method, params), method).rejects.toMatchObject({ code: "bad_request", message: `${subject} is up to ${max} characters as stored (this one is ${given} as given)`, details: { given, max } });
+    }
+    expect(calls.createGroup).not.toHaveBeenCalled();
+    expect(calls.renameGroup).not.toHaveBeenCalled();
+    expect(calls.renameLink).not.toHaveBeenCalled();
+    expect(calls.updateSettings).not.toHaveBeenCalled();
+    // At the bound as given: cleaned, and only what shows counts.
+    await callApi(ctx, "group.create", { name: `${" ".repeat(4095)}x`, profile: "mesh" });
+    expect(calls.createGroup).toHaveBeenLastCalledWith({ name: "x", profile: "mesh" });
+    await expect(callApi(ctx, "group.create", { name: `${" ".repeat(4096)}x`, profile: "mesh" })).rejects.toMatchObject({ message: "A group's name is up to 64 characters as stored (this one is 4097 as given)" });
+  });
+
+  // A file's name of 10 MiB was searched whole by the secret guard (2 s, the daemon answering no one else), and past
+  // ~8 MiB of word characters the search threw "Maximum call stack size exceeded": `engine`. It reads what
+  // `sanitizeFileName` keeps of it, its start and its end, so a secret at the end is still found.
+  it("file.send's guard reads a file's name as far as the name is kept, a secret at its end included", async () => {
+    const { ctx } = fake();
+    const seed = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+    await expect(callApi(ctx, "file.send", { chat: "nope", path: "/nope", name: "a".repeat(9 * 1024 * 1024) })).rejects.toMatchObject({ code: "not_found" });
+    await expect(callApi(ctx, "file.send", { chat: "nope", path: "/nope", name: `${" ".repeat(10 * 1024 * 1024)}${seed}` })).rejects.toMatchObject({ code: "confirm" });
   });
 
   // A name is counted in code points, as the engine keeps it, so a joined emoji counts as several (a family of four is
@@ -659,6 +696,39 @@ describe("chats", () => {
     expect(await callApi(ctx, "group.send", { group: "Crew", text: "hi" })).not.toHaveProperty("note");
   });
 
+  // The same group's other writes answered `sent: false, edges: 0` at once and said nothing more.
+  it("a reaction, edit, pin, removal or forward in a private group with nobody else in it says nobody gets it too", async () => {
+    const alone = { ...group, profile: "mesh", members: [group.members[0]] } as GroupView;
+    let seq = 0;
+    const node = {
+      chatView: chatViewOf, groupView: groupViewOf, getState: () => ({ links: [], groups: [alone] }), groupTaken: () => 0, setGroupTyping: vi.fn(),
+      getMessage: async (linkId: string, id: string) => ({ ...msg(id, 5, { sender: "me" }), linkId, ...(seq ? { edit: { seq, at: 1, history: [] } } : {}) }),
+      react: vi.fn(async () => ({ error: null, n: 1 })),
+      editMessage: vi.fn(async () => { seq++; return { error: null, messageId: "mekey:0:0" }; }),
+      pinMessage: vi.fn(async () => ({ error: null, n: 1 })),
+      removeMessage: vi.fn(async () => ({ error: null, e: 1 })),
+      forwardMessages: vi.fn(async () => ({ results: [{ messageIds: ["mekey:0:1"], sent: [], error: null }] })),
+    };
+    const ctx = { runtime: { server: { node } }, mode: "one-shot" } as unknown as ApiContext;
+    const nobody = (what: string) => `Nobody else is in this group: nobody gets ${what}, not even someone who joins later`;
+    const calls: [string, Record<string, unknown>, string][] = [
+      ["group.react", { group: "Crew", message: "mekey:0:0", emoji: "👍" }, "this reaction"],
+      ["group.edit", { group: "Crew", message: "mekey:0:0", text: "new", wait: "sent" }, "this edit"],
+      ["chat.pin", { chat: "Crew", message: "mekey:0:0" }, "this pin"],
+      ["chat.pin", { chat: "Crew", remove: true }, "this unpin"],
+      ["chat.delete", { chat: "Crew", message: "mekey:0:0", everyone: true }, "this removal"],
+    ];
+    for (const [method, params, what] of calls) {
+      await expect(callApi(ctx, method, { ...params, timeout: 1 })).resolves.toMatchObject({ sent: false, edges: 0, note: nobody(what) });
+    }
+    expect(await callApi(ctx, "chat.forward", { chat: "Crew", messages: ["mekey:0:0"], to: ["Crew"], wait: "sent", timeout: 1 }))
+      .toMatchObject({ results: [{ kind: "group", edges: 0, note: nobody("this message") }] });
+    // Another member: no note.
+    Object.assign(node, { getState: () => ({ links: [], groups: [{ ...alone, members: group.members }] }) });
+    for (const [method, params] of calls) expect(await callApi(ctx, method, { ...params, wait: "none" })).not.toHaveProperty("note");
+    expect((await callApi(ctx, "chat.forward", { chat: "Crew", messages: ["mekey:0:0"], to: ["Crew"], wait: "none" }) as { results: object[] }).results[0]).not.toHaveProperty("note");
+  });
+
   it("typing tells the engine this side writes, or stopped, and says whether the chat is live", async () => {
     const { ctx, node } = fake();
     expect(await callApi(ctx, "chat.typing", { chat: "Alice" })).toEqual({ chat: "chat-one", typing: true, kind: "typing", live: false, sendTyping: true });
@@ -1042,7 +1112,7 @@ describe("chat wait", () => {
     const listeners = new Set<(s: EngineState) => void>();
     const stateOf = () => ({ links, groups: [], settings: { online: true } as unknown as Settings, transport: { protocol: "p", relays: [] } }) as unknown as EngineState;
     const ctx = {
-      runtime: { server: { node: { chatView: chatViewOf, groupView: groupViewOf, getState: stateOf } }, paths: { name: "default" } },
+      runtime: { server: { node: { chatView: chatViewOf, groupView: groupViewOf, getState: stateOf, resumeTurns: { now: () => {} } } }, paths: { name: "default" } },
       hub: { onEvent: () => () => {}, onState: (l: (s: EngineState) => void) => { listeners.add(l); return () => listeners.delete(l); }, lastSeq: 0, replay: () => [] },
       mode: "daemon", version: "test",
     } as unknown as ApiContext;
@@ -1153,6 +1223,17 @@ describe("status", () => {
     // A one-shot asked no relay: nothing to say about them.
     Object.assign(ctx, { mode: "one-shot" });
     expect((await callApi(ctx, "status", {}) as { discovery: unknown }).discovery).toEqual({ protocol: "p", relays: relays.map((r) => r.relay) });
+  });
+
+  // The engine marks a relay that refused this app's origin for the apps' Network settings; `status --json` keeps its
+  // documented fields, without that mark.
+  it("leaves a relay's origin refusal out of a daemon's health", async () => {
+    const { ctx, node } = fake();
+    const relays = [{ relay: "https://relay-one.test", state: "failing", until: 1_000_000, reason: "HTTP 403", refused: "origin" }];
+    const was = node.getState;
+    node.getState = () => ({ ...was(), transport: { protocol: "p", relays: ["https://relay-one.test"], discovery: { path: null, relays } } }) as unknown as EngineState;
+    const { discovery } = await callApi(ctx, "status", {}) as { discovery: { health: object[] } };
+    expect(discovery.health).toEqual([{ relay: "https://relay-one.test", state: "failing", until: 1_000_000, reason: "HTTP 403" }]);
   });
 
   // A daemon whose clock was 30 minutes ahead: its chats did not go live and its DHT texts never came, while the engine
@@ -1392,9 +1473,11 @@ describe("the engine passthrough", () => {
   it("a call that deletes chats or groups asks for yes, as the commands made for it do", async () => {
     const { ctx, node } = fake();
     const calls = { clearProfileData: vi.fn(), removeLink: vi.fn(), leaveGroup: vi.fn(async () => ({})), forgetGroup: vi.fn(), switchGroup: vi.fn(), deviceRemove: vi.fn() };
+    // What each takes: a call given less is told that first, and asks for nothing (the test below).
+    const given: Record<string, Record<string, string>> = { clearProfileData: {}, removeLink: { linkId: "chat-one" }, leaveGroup: { groupId: "g1" }, forgetGroup: { groupId: "g1" }, switchGroup: { groupId: "g1", to: "chat-one" }, deviceRemove: { key: "k" } };
     Object.assign(node, calls, { removalsPending: () => [] });
     for (const [method, call] of Object.entries(calls)) {
-      await expect(callApi(ctx, "engine.call", { method, params: {} }), method).rejects.toMatchObject({ code: "confirm", message: expect.stringContaining("--yes") });
+      await expect(callApi(ctx, "engine.call", { method, params: given[method] }), method).rejects.toMatchObject({ code: "confirm", message: expect.stringContaining("--yes") });
       expect(call, method).not.toHaveBeenCalled();
     }
     expect(ctx.calls.forgetChat).not.toHaveBeenCalled();
@@ -1435,6 +1518,10 @@ describe("the engine passthrough", () => {
     expect(await call("renameLink", {})).toMatchObject(takes("renameLink", "linkId, label missing"));
     expect(await call("renameLink", { linkId: "c" })).toMatchObject(takes("renameLink", "label missing"));
     expect(await call("updateSettings", { nick: "x" })).toMatchObject(takes("updateSettings", "settings missing"));
+    // Said before --yes is asked, over the socket too: a call that cannot run asked to confirm a deletion (confirm) first.
+    expect(await call("switchGroup")).toMatchObject(takes("switchGroup", "no parameters given"));
+    expect(await call("removeLink", {})).toMatchObject(takes("removeLink", "linkId missing"));
+    expect(await call("removeLink", { linkId: "c" })).toMatchObject({ code: "confirm", message: expect.stringContaining("--yes") });
     expect(renameLink).not.toHaveBeenCalled();
     expect(updateSettings).not.toHaveBeenCalled();
     // A number for the text: the engine's words behind it.
@@ -1730,6 +1817,25 @@ describe("settings", () => {
     }
   });
 
+  it("ask to leave out the user and password of an Iroh or HyperDHT relay that is right without them, as of a Pkarr relay", async () => {
+    // The engine's "not a relay address" named the address without them: one it then takes.
+    const { ctx, node } = fake();
+    const refusals: [Record<string, unknown>, string][] = [
+      [{ irohRelays: ["https://iroh.example.org", "https://alice:s3cret@iroh.lan"] }, "irohRelays: leave the user and password out of the address: https://iroh.lan"],
+      [{ irohRelays: ["https://alice@iroh.lan/"] }, "irohRelays: leave the user and password out of the address: https://iroh.lan/"],
+      [{ hyperdhtRelay: "wss://alice:s3cret@relay.lan" }, "hyperdhtRelay: leave the user and password out of the address: wss://relay.lan"],
+    ];
+    for (const [patch, said] of refusals) {
+      await expect(callApi(ctx, "settings.set", patch)).rejects.toMatchObject({ code: "bad_request", message: said });
+    }
+    expect(node.updateSettings).not.toHaveBeenCalled();
+    // Wrong without them too: the engine's words name what else is wrong.
+    for (const patch of [{ irohRelays: ["ftp://alice:s3cret@iroh.lan"] }, { irohRelays: ["https://alice:s3cret@iroh.lan/?token=t0k"] }, { hyperdhtRelay: "wss://alice:s3cret@relay.lan/#t0k" }]) {
+      node.updateSettings.mockRejectedValueOnce(new Error("Not a relay address"));
+      await expect(callApi(ctx, "settings.set", patch)).rejects.toMatchObject({ code: "bad_request", message: expect.not.stringContaining("leave the user") });
+    }
+  });
+
   it("name the Pkarr relay it can't use, as the app's Settings does, and ask for one only for an empty list", async () => {
     // The engine says "Enter at least one relay address" for any list it can't use: the one given went unnamed.
     const { ctx, node } = fake();
@@ -1746,6 +1852,10 @@ describe("settings", () => {
     // A usable one next to a bad one: the engine kept the usable one and dropped the rest unsaid (exit 0), while
     // irohRelays and the app's Settings refuse the list. A blank entry is no relay, as a blank line in the app.
     await expect(callApi(ctx, "settings.set", { relays: ["https://relay.example.org", "garbage"] })).rejects.toMatchObject({ code: "bad_request", message: "relays: not a relay address: garbage" });
+    expect(node.updateSettings).not.toHaveBeenCalled();
+    // One with a user and password in it: the engine kept it without them, unsaid (exit 0), so a relay that needs them
+    // was asked without them. Refused as the app's Settings refuses it, and named without them.
+    await expect(callApi(ctx, "settings.set", { relays: ["https://relay.example.org", "https://alice:s3cret@relay.lan"] })).rejects.toMatchObject({ code: "bad_request", message: "relays: leave the user and password out of the address: https://relay.lan" });
     expect(node.updateSettings).not.toHaveBeenCalled();
     await callApi(ctx, "settings.set", { relays: ["https://relay.example.org", " "] });
     expect(node.updateSettings).toHaveBeenLastCalledWith({ settings: { relays: ["https://relay.example.org", " "] } });
@@ -1771,6 +1881,26 @@ describe("settings", () => {
     // A user and password in the address, which the check takes, are not said.
     const login = await callApi(ctx, "settings.set", { iceServers: [turn("turn:u:s3cr3t@t.example.org:3478?transport=tcp, turns:u:s3cr3t@t.example.org:443")] }) as Record<string, unknown>;
     expect(login.warning).toBe("The CLI reaches TURN over UDP only: it does not use turn:t.example.org:3478?transport=tcp, turns:t.example.org:443 (the apps do). Add a turn: server over UDP for the CLI");
+  });
+
+  it("take as many Pkarr relays and ICE servers as the device record's copy holds, and say one more as a wrong value", async () => {
+    // Taken with exit 0 before, and then the copy of the settings a device set keeps stopped following them.
+    const { ctx, node } = fake();
+    const relays = (n: number) => Array.from({ length: n }, (_, i) => `https://r${i}.example.org`);
+    const turn = (n: number) => Array.from({ length: n }, (_, i) => ({ urls: `turn:t${i}.example.org:3478`, username: "u", credential: "c" }));
+    await callApi(ctx, "settings.set", { relays: relays(MAX_PKARR_RELAYS) });
+    expect(node.updateSettings).toHaveBeenLastCalledWith({ settings: { relays: relays(MAX_PKARR_RELAYS) } });
+    // A relay given twice is one relay, as the engine keeps it.
+    await callApi(ctx, "settings.set", { relays: [...relays(MAX_PKARR_RELAYS), "https://r0.example.org/"] });
+    await callApi(ctx, "settings.set", { iceServers: turn(MAX_ICE_SERVERS) });
+    expect(node.updateSettings).toHaveBeenLastCalledWith({ settings: { iceServers: turn(MAX_ICE_SERVERS) } });
+    const calls = node.updateSettings.mock.calls.length;
+    await expect(callApi(ctx, "settings.set", { relays: relays(MAX_PKARR_RELAYS + 1) })).rejects.toMatchObject({ code: "bad_request", message: `relays: use at most ${MAX_PKARR_RELAYS} Pkarr relays` });
+    await expect(callApi(ctx, "settings.set", { iceServers: turn(MAX_ICE_SERVERS + 1) })).rejects.toMatchObject({ code: "bad_request", message: `iceServers: use at most ${MAX_ICE_SERVERS} ICE servers` });
+    expect(node.updateSettings.mock.calls.length).toBe(calls);
+    // The engine's own refusal (a daemon's, say) is the same wrong value.
+    node.updateSettings.mockRejectedValueOnce(new Error(`Use at most ${MAX_PKARR_RELAYS} Pkarr relays`));
+    await expect(callApi(ctx, "settings.set", { relays: relays(1) })).rejects.toMatchObject({ code: "bad_request", message: `relays: use at most ${MAX_PKARR_RELAYS} Pkarr relays` });
   });
 });
 

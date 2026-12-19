@@ -6,8 +6,11 @@ import { useI18n } from "../../contexts/I18nContext";
 import { useSettings } from "../../contexts/SettingsContext";
 import { useFocusKept } from "../../hooks/useFocusKept";
 import { useFocusLanding } from "../../hooks/useFocusLanding";
+import { namesText } from "../../lib/listText";
 import { tryLockPassword, waitSeconds } from "../../lib/lockAttempts";
 import { problemText, type Problem } from "../../lib/problemText";
+import { rawError } from "../../lib/errorText";
+import { focusToRetype } from "../../lib/focus";
 import { activeProfileId } from "../../lib/profiles";
 import { copySecret, copyText } from "../../lib/shareLink";
 import { CopiedStatus } from "../ui/CopiedStatus";
@@ -17,6 +20,9 @@ import { DeviceGlyph } from "./DeviceGlyph";
 
 const REFRESH_MS = 5_000;
 type ProtectedAction = "pair" | "reveal" | "copy";
+/** What Pair companion refuses in what was typed (engine/companionPeer.ts): said under the field, not under the section. */
+const TYPED_REFUSAL = /^companion-(?:bad-key|bad-code|bad-name|bad-secret|secret-hidden|self-key): /;
+type PairRefusal = { at: "code" | "secret"; problem: Problem };
 /** What Save companion asks before it pairs: the device and what it gets, then a replaced secret or a revoked device. */
 type PairConfirm = "pair" | "secret" | "revoked";
 type PairFlags = { replaceSecret?: boolean; readmitRevoked?: boolean };
@@ -64,7 +70,8 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
   const [codeOrKey, setCodeOrKey] = useState("");
   const [sharedSecret, setSharedSecret] = useState("");
   const [peerName, setPeerName] = useState("");
-  // While a confirm step is open the fields are read-only: its answer is for the code it asked about.
+  // While a confirm step is open, or the password step it led to, the fields are read-only: its answer is for the code it
+  // asked about.
   const [pairConfirm, setPairConfirm] = useState<PairConfirm | null>(null);
   const pairFlags = useRef<PairFlags>({});
   const [busy, setBusy] = useState(false);
@@ -76,6 +83,9 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
   useEffect(() => () => clearTimeout(copiedTimer.current), []);
   const [syncDone, setSyncDone] = useState(false);
   const [error, setError] = useState<Problem | null>(null);
+  const [refusal, setRefusal] = useState<PairRefusal | null>(null);
+  const codeInputRef = useRef<HTMLInputElement>(null);
+  const secretInputRef = useRef<HTMLInputElement>(null);
   const didInitRef = useRef(false);
   const lockInputRef = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLElement>(null);
@@ -93,6 +103,9 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
   });
 
   const needsPassword = Boolean(passwordHash && unlockedForHash !== passwordHash);
+  // The lock-password step waiting to pair keeps the form as confirmed: the password pairs the code that was asked about.
+  const pairWaiting = pendingAction === "pair";
+  const pairFrozen = pairConfirm !== null || pairWaiting;
 
   // The error a 5 s background refresh put up: the next one that works takes it away. An error an action put up
   // (pair, sync, toggle, ...) is another object and stays until the person does something else.
@@ -146,6 +159,11 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
     if (pendingAction) lockInputRef.current?.focus();
   }, [pendingAction]);
 
+  // A refused pairing: the field it is about takes the focus back, its text selected, once it points at the line.
+  useEffect(() => {
+    if (refusal) focusToRetype((refusal.at === "secret" ? secretInputRef : codeInputRef).current);
+  }, [refusal]);
+
   const toggleEnabled = async (enabled: boolean) => {
     setBusy(true);
     setError(null);
@@ -169,6 +187,11 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
     setPeerName("");
     setPairConfirm(null);
     pairFlags.current = {};
+    if (pairWaiting) {
+      setPendingAction(null);
+      setLockPassword("");
+      setLockError(null);
+    }
   };
 
   const executePair = async () => {
@@ -176,6 +199,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
     if (!trimmed) return;
     setBusy(true);
     setError(null);
+    setRefusal(null);
     setSyncDone(false);
     try {
       const looksLikeCode = trimmed.startsWith("ghostly-companion:") || trimmed.startsWith("{");
@@ -199,6 +223,11 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
       if (ask) {
         setPairConfirm(ask);
         setLanding("[data-testid=companion-pair-confirm-submit]");
+      } else if (TYPED_REFUSAL.test(rawError(cause))) {
+        // A bad secret is the Shared secret field's when one was typed there, else the pasted code's.
+        setPairConfirm(null);
+        const at = /^companion-bad-secret: /.test(rawError(cause)) && sharedSecret.trim() ? "secret" : "code";
+        setRefusal({ at, problem: problemText(cause, t) });
       } else {
         setPairConfirm(null);
         setError(problemText(cause, t));
@@ -208,9 +237,19 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
     }
   };
 
+  const closePairing = () => {
+    setPairingOpen(false);
+    // A password step still waiting for this pairing would otherwise pair it after all.
+    if (pendingAction === "pair") {
+      setPendingAction(null);
+      setLockPassword("");
+      setLockError(null);
+    }
+  };
+
   const submitPair = (e: React.FormEvent) => {
     e.preventDefault();
-    if (busy) return;
+    if (busy || pairWaiting) return;
     if (!codeOrKey.trim()) return;
     pairFlags.current = {};
     setError(null);
@@ -391,7 +430,8 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
           disabled={busy}
           onClick={() => {
             setError(null);
-            setPairingOpen((was) => !was);
+            if (pairingOpen) closePairing();
+            else setPairingOpen(true);
           }}
         >
           {t("devices.companion.pairButton")}
@@ -401,7 +441,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
       {status?.rePairNeeded && status.rePairNeeded.length > 0 && (
         <div className="px-4 py-3">
           <Notice tone="warning" testId="companion-repair-notice">
-            {t("devices.companion.rePairNotice", { devices: status.rePairNeeded.map((name) => `\u2068${name}\u2069`).join(", ") })}
+            {t("devices.companion.rePairNotice", { devices: namesText(status.rePairNeeded, t) })}
           </Notice>
         </div>
       )}
@@ -558,16 +598,28 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
                 {t("devices.companion.codeLabel")}
               </label>
               <input
+                ref={codeInputRef}
                 id="companion-code-field"
                 data-testid="companion-input-code"
-                readOnly={pairConfirm !== null}
+                readOnly={pairFrozen}
                 className={`${input} w-full`}
                 placeholder={t("devices.companion.codePlaceholder")}
+                aria-invalid={refusal?.at === "code" ? true : undefined}
+                aria-describedby={refusal?.at === "code" ? `${fieldId}-code-error` : undefined}
                 value={codeOrKey}
-                onChange={(e) => setCodeOrKey(e.target.value)}
+                onChange={(e) => {
+                  setCodeOrKey(e.target.value);
+                  if (refusal) setRefusal(null);
+                }}
                 autoComplete="off"
                 spellCheck={false}
               />
+              {/* As Take over's: the line in the app's language, the engine's English behind its ⓘ (errorText.ts). */}
+              {refusal?.at === "code" && (
+                <div id={`${fieldId}-code-error`} data-testid="companion-code-error" className="mt-1">
+                  <Notice problem={refusal.problem} testId="companion-code-refusal" />
+                </div>
+              )}
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1">
@@ -575,16 +627,27 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
                   {t("devices.companion.secretLabel")}
                 </label>
                 <input
+                  ref={secretInputRef}
                   id="companion-secret-field"
                   type="password"
                   data-testid="companion-input-secret"
-                  readOnly={pairConfirm !== null}
+                  readOnly={pairFrozen}
                   className={`${input} w-full`}
                   placeholder={t("devices.companion.secretPlaceholder")}
+                  aria-invalid={refusal?.at === "secret" ? true : undefined}
+                  aria-describedby={refusal?.at === "secret" ? `${fieldId}-secret-error` : undefined}
                   value={sharedSecret}
-                  onChange={(e) => setSharedSecret(e.target.value)}
+                  onChange={(e) => {
+                    setSharedSecret(e.target.value);
+                    if (refusal) setRefusal(null);
+                  }}
                   autoComplete="off"
                 />
+                {refusal?.at === "secret" && (
+                  <div id={`${fieldId}-secret-error`} data-testid="companion-secret-error" className="mt-1">
+                    <Notice problem={refusal.problem} testId="companion-secret-refusal" />
+                  </div>
+                )}
               </div>
               <div className="space-y-1">
                 <label htmlFor="companion-name-field" className="block text-xs font-medium text-text-secondary">
@@ -593,7 +656,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
                 <input
                   id="companion-name-field"
                   data-testid="companion-input-name"
-                  readOnly={pairConfirm !== null}
+                  readOnly={pairFrozen}
                   className={`${input} w-full`}
                   placeholder={t("devices.companion.namePlaceholder")}
                   value={peerName}
@@ -658,7 +721,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
                   type="submit"
                   variant="primary"
                   data-testid="companion-pair-submit"
-                  disabled={busy || !codeOrKey.trim()}
+                  disabled={busy || pairWaiting || !codeOrKey.trim()}
                 >
                   {t("devices.companion.pairSubmit")}
                 </Button>
@@ -668,7 +731,7 @@ export function CompanionSyncSection({ takeFocus = false }: { takeFocus?: boolea
                   disabled={busy}
                   onClick={() => {
                     clearPairForm();
-                    setPairingOpen(false);
+                    closePairing();
                   }}
                 >
                   {t("common.cancel")}

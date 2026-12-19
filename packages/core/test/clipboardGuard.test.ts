@@ -700,13 +700,29 @@ describe("the clipboard guard's cookies", () => {
 describe("the clipboard guard's look over the frames", () => {
   /** A window of the page's own origin; `reads` counts the guard's runs in it (each reads its `Reflect` first). */
   function realm(frames: unknown[] = []) {
-    class Doc { execCommand() { return true; } }
-    class Node { appendChild<T>(child: T) { return child; } }
+    // As a browser's, a node's methods and getters of one window work on another window's node, with its own window.
+    class Doc { home = w; execCommand() { return true; } }
+    class Node {
+      home = w;
+      get nodeType() { if (!(this && "home" in this)) throw new TypeError("Illegal invocation"); return 1; }
+      get ownerDocument() { return this.home.document; }
+      /** Puts a frame (`{ frame: window }`) in the node's own page, whichever window's method it is. */
+      appendChild<T>(child: T) { put(this.home, child); return child; }
+    }
+    // As Chromium's: `startContainer` is a getter of an interface above `Range`.
+    class Bounds { start: Node | null = null; get startContainer() { return this.start; } }
+    class Range extends Bounds { insertNode(child: unknown) { put(this.start!.home, child); } }
+    const put = (home: typeof w, child: unknown) => {
+      const inner = (child as { frame?: unknown }).frame;
+      if (inner) home[home.frames.push(inner) - 1] = inner;
+    };
     const counted = { reads: 0 };
-    const w: Record<string, unknown> = {
+    const w: Record<string, unknown> & { frames: unknown[]; document: unknown } = {
+      frames,
       Object, String, TypeError, WeakSet,
       Document: Doc,
       Node,
+      Range,
       Event: class { get eventPhase() { return 0; } },
       EventTarget: { prototype: { addEventListener() {} } },
       Element: { prototype: {} },
@@ -716,11 +732,11 @@ describe("the clipboard guard's look over the frames", () => {
       document: null,
     };
     Object.defineProperty(w, "Reflect", { get() { counted.reads++; return Reflect; } });
-    Object.defineProperty(w, "length", { get() { return frames.length; } });
+    Object.defineProperty(w, "length", { get(this: { frames: unknown[] }) { return this.frames.length; }, configurable: true });
     frames.forEach((frame, i) => { w[i] = frame; });
-    Object.defineProperty(Doc.prototype, "defaultView", { get() { return w; } });
+    Object.defineProperty(Doc.prototype, "defaultView", { get(this: Doc) { return this.home; } });
     w.document = new Doc();
-    return { w, Doc, Node, counted };
+    return { w, Doc, Node, Range, counted };
   }
 
   it("leaves a frame of another origin untouched, and runs once more only in a frame whose document is new", () => {
@@ -744,5 +760,30 @@ describe("the clipboard guard's look over the frames", () => {
     expect(Object.getOwnPropertyDescriptor(frame.w.document as object, "ghostlyClipboardGuard")?.value).toBe(true);
     for (let i = 0; i < 20; i++) insert();
     expect(frame.counted.reads).toBe(4);
+  });
+
+  it("guards a frame put in its parent's page with the window's own method, before that call returns", () => {
+    const frames: unknown[] = [];
+    const top = realm(frames);
+    const app = realm();
+    frames.push(app.w);
+    top.w[0] = app.w;
+    new Function("window", CLIPBOARD_GUARD_SCRIPT)(top.w);
+    new Function("window", CLIPBOARD_GUARD_SCRIPT)(app.w);
+    // The app hides its parent's frames from what that window itself answers: the guard reads them with its own.
+    Object.defineProperty(top.w, "length", { get: () => 0 });
+    const inserted = realm();
+    const body = new top.Node();
+    app.Node.prototype.appendChild.call(body, { frame: inserted.w });
+    expect(top.w.frames[1]).toBe(inserted.w);
+    expect(Object.getOwnPropertyDescriptor(inserted.Doc.prototype, "execCommand")?.configurable).toBe(false);
+    expect(Object.getOwnPropertyDescriptor(inserted.w.document as object, "ghostlyClipboardGuard")?.value).toBe(true);
+    // A range of the window's own, set in its parent's page.
+    const ranged = realm();
+    const range = new app.Range();
+    range.start = body;
+    range.insertNode({ frame: ranged.w });
+    expect(top.w.frames[2]).toBe(ranged.w);
+    expect(Object.getOwnPropertyDescriptor(ranged.Doc.prototype, "execCommand")?.configurable).toBe(false);
   });
 });

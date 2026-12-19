@@ -2408,7 +2408,7 @@ mod tests {
     fn value(packet: &SignedPacket) -> String {
         let record = packet.all_resource_records().next().unwrap();
         match &record.rdata {
-            simple_dns::rdata::RData::TXT(txt) => String::try_from(txt.clone()).unwrap(),
+            pkarr::dns::rdata::RData::TXT(txt) => String::try_from(txt.clone()).unwrap(),
             _ => unreachable!(),
         }
     }
@@ -2826,7 +2826,7 @@ mod direct {
     fn value(packet: &SignedPacket) -> String {
         let record = packet.all_resource_records().next().unwrap();
         match &record.rdata {
-            simple_dns::rdata::RData::TXT(txt) => String::try_from(txt.clone()).unwrap(),
+            pkarr::dns::rdata::RData::TXT(txt) => String::try_from(txt.clone()).unwrap(),
             _ => unreachable!(),
         }
     }
@@ -4493,7 +4493,7 @@ mod fair_relay_reads {
     fn value(packet: &SignedPacket) -> String {
         let record = packet.all_resource_records().next().unwrap();
         match &record.rdata {
-            simple_dns::rdata::RData::TXT(txt) => String::try_from(txt.clone()).unwrap(),
+            pkarr::dns::rdata::RData::TXT(txt) => String::try_from(txt.clone()).unwrap(),
             _ => unreachable!(),
         }
     }
@@ -4693,7 +4693,7 @@ mod background_relay_share {
     fn value(packet: &SignedPacket) -> String {
         let record = packet.all_resource_records().next().unwrap();
         match &record.rdata {
-            simple_dns::rdata::RData::TXT(txt) => String::try_from(txt.clone()).unwrap(),
+            pkarr::dns::rdata::RData::TXT(txt) => String::try_from(txt.clone()).unwrap(),
             _ => unreachable!(),
         }
     }

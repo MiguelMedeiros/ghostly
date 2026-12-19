@@ -59,6 +59,17 @@ const isBellRead = (who: Asker): boolean => !!who.bell && who.background && !who
 const isTurnRead = (who: Asker): boolean => !who.write && !isDoorRead(who) && (who.background || !who.group);
 /** A write that goes first once the budget frees a request (see `WRITE_FIRST_MS`): a chat's or a group's, never a background one. */
 const firstWriter = (who: Asker): "chat" | "group" | null => (!who.write || who.background ? null : who.group ? "group" : "chat");
+/**
+ * A key's reads the budget holds back are traced (`read.held`) once in this long, a clock gone back aside. The Desktop
+ * app's log takes every line and rotates at 2 MiB: a ~1 KB line at each held read, 100 a minute behind a community
+ * door, pushed the pairing traces out of it in 13 minutes.
+ */
+const HELD_TRACE_MS = 60_000;
+/**
+ * At most this many `read.held` lines in `HELD_TRACE_MS`, across keys: one line a minute per key still wrote 100 a
+ * minute with 100 keys held. The holds left out are counted in the next line (`unlisted`).
+ */
+const HELD_TRACE_LINES = 20;
 /** Who asked, in words, for the link trace's tally of a relay's minute (`read.held`). */
 const ASKER_FLAGS = ["door", "bell", "urgent", "signal", "watch", "watchWrite", "departed", "awaited", "resume", "back", "catchUp"] as const;
 const askerLabel = (who: Asker): string =>
@@ -480,6 +491,8 @@ const CATCH_UP_ASKER: Asker = { background: true, group: false, urgent: false, d
 const READ_TURNS_KEPT = 512;
 /** A relay that fails at the network level is left alone for this long. */
 const NETWORK_ERROR_COOLDOWN_MS = 20_000;
+/** The most of a 403's body read for what it says (`originAnswer`): the relay's own is `{"error":"Origin not allowed"}`. */
+const REFUSAL_MAX_BYTES = 1_024;
 /**
  * Relays whose limit per address is far from the others': this client's share of theirs, a minute, in place of
  * `REQUESTS_PER_MINUTE`. relay.pkarr.org (not a default, see docs/RELAYS.md) and pkarr.miguelmedeiros.dev (a default
@@ -573,6 +586,8 @@ export interface RelayTransportOptions {
   pushPingIntervalMs?: number;
   /** Optional stream idle timeout in ms (`PUSH_IDLE_TIMEOUT_MS` by default; `0` disables). */
   pushIdleTimeoutMs?: number;
+  /** Least time between two openings of an SSE push stream for keys watched later (`PUSH_SSE_REOPEN_GAP_MS`). */
+  pushSseReopenGapMs?: number;
   /** Custom WebSocket factory for push streams; pass `null` to disable WebSocket and use SSE directly. */
   createWebSocket?: ((url: string) => RelayWebSocketLike) | null;
   /** Optional observer invoked whenever a relay's push connection state changes. */
@@ -674,6 +689,20 @@ function withinSkew(timestamp: bigint): boolean {
 }
 
 /**
+ * How far ahead of this clock a packet dated past the skew may be and still be got past, when it holds a key on every
+ * relay: a device whose clock ran an hour ahead for a moment (a wrong time zone, a manual change set right) dated a
+ * group's beacon or lobby an hour ahead, and each relay refused (409) every other member's packet of the key, dated
+ * now, for that hour. Within this, a writer refused everywhere dates past it (`publishDated`), and a reader takes a
+ * packet so dated the first time it sees it (`RelayTransport.newer`). Further ahead, both keep to the skew as before.
+ */
+export const PKARR_RECOVER_AHEAD_MS = 24 * 3_600_000;
+
+/** A packet date past the skew, but no further ahead than `PKARR_RECOVER_AHEAD_MS`, with room for one after it in 64 bits. */
+function recoverable(timestamp: bigint): boolean {
+  return !withinSkew(timestamp) && timestamp <= BigInt(Date.now() + PKARR_RECOVER_AHEAD_MS) * 1000n && timestamp < (1n << 64n) - 1n;
+}
+
+/**
  * A read the relays failed (or left alone for failing before), when its caller has another path to ask
  * (`RelayTransport.resolve` with `keptOnFailure` false): `kept` is the newest packet the relays gave for the key before.
  */
@@ -697,8 +726,14 @@ export class RelayTransport implements PkarrTransport {
    * caught up with the other one: minutes, or an hour. Only up to `PKARR_FUTURE_SKEW_MS` ahead of this clock
    * (`withinSkew`): a packet one holder of a shared key dated further ahead must not date every later one of this
    * device past it (past 64 bits, unsignable; else ahead of every reader's clock, never taken over one dated now).
+   * One that holds the key on every relay is still got past, once refused everywhere (`PKARR_RECOVER_AHEAD_MS`).
    */
   private readonly seenTimestamp = new Map<string, bigint>();
+  /**
+   * Per key, the latest date past the skew (within `PKARR_RECOVER_AHEAD_MS`) of a packet read there: one dated later
+   * still is new to this client, and is preferred to one dated now (`newer`); one read again is not.
+   */
+  private readonly aheadSeen = new Map<string, bigint>();
   /**
    * The last packet this client put under a key that a relay took. A read the budget holds back answers the newer of
    * it and the last one read: a hub that wrote its own beacon entry since it last read the beacon must not see that
@@ -795,6 +830,14 @@ export class RelayTransport implements PkarrTransport {
    */
   private readonly heldBack = new Map<string, { until: number; times: number; since: number }>();
   /**
+   * Per key, when the link trace last said a read of it was held (`HELD_TRACE_MS`), and how many holds of it went
+   * untraced since (`quiet`, in its next line).
+   */
+  private readonly heldTracedAt = new Map<string, { at: number; quiet: number }>();
+  /** When the last `read.held` lines went (`HELD_TRACE_LINES`), and the holds no line said since, of keys with none due. */
+  private heldTraceLines: number[] = [];
+  private heldUnlisted = 0;
+  /**
    * Per relay, the requests of the last minute and who asked for each: kept only while the link trace is on, for the
    * tally a held-back read traces (`read.held`), which says what spent the minute it waits for.
    */
@@ -819,6 +862,8 @@ export class RelayTransport implements PkarrTransport {
   private readonly answeredAt = new Map<string, number>();
   /** Keys whose last read was answered 404: their next read hedges later (`HEDGE_MISSING_MS`). */
   private readonly missing = new Set<string>();
+  /** Relays whose last answer refused this app's origin (`RelayHealth.refused`), until one answers otherwise. */
+  private readonly originRefused = new Set<string>();
   private readonly listeners = new Set<(change?: DiscoveryChange) => void>();
   /** Batch GET settings, per-relay capability cache and open coalescing batches (`${relay} ${lane}`). */
   private readonly batchEnabled: boolean;
@@ -843,6 +888,7 @@ export class RelayTransport implements PkarrTransport {
     reconnectMaxMs: number;
     pingIntervalMs?: number;
     idleTimeoutMs?: number;
+    sseReopenGapMs?: number;
     createWebSocket: ((url: string) => RelayWebSocketLike) | null;
     onRelayState?: (event: RelayPushStateEvent) => void;
   };
@@ -877,6 +923,7 @@ export class RelayTransport implements PkarrTransport {
       reconnectMaxMs: Math.max(10, options.pushReconnectMaxMs ?? PUSH_RECONNECT_MAX_MS),
       pingIntervalMs: options.pushPingIntervalMs,
       idleTimeoutMs: options.pushIdleTimeoutMs,
+      sseReopenGapMs: options.pushSseReopenGapMs,
       createWebSocket: options.createWebSocket === undefined ? defaultPushWebSocket(options.fetch !== undefined) : options.createWebSocket,
       onRelayState: options.onPushState,
     };
@@ -912,7 +959,8 @@ export class RelayTransport implements PkarrTransport {
   discovery(): DiscoveryStatus {
     const relays = this.breaker.health(this.relays).map((health) => {
       const limited = this.rateLimitedFor(health.relay);
-      return health.state === "ok" && limited > 0 ? { ...health, state: "throttled" as const, until: Date.now() + limited, reason: "rate limited (429)" } : health;
+      const shown = health.state === "ok" && limited > 0 ? { ...health, state: "throttled" as const, until: Date.now() + limited, reason: "rate limited (429)" } : health;
+      return this.originRefused.has(health.relay) ? { ...shown, refused: "origin" as const } : shown;
     });
     return { path: this.lastRelay ? { via: "relay", relay: this.lastRelay } : null, relays };
   }
@@ -1118,7 +1166,7 @@ export class RelayTransport implements PkarrTransport {
     if (this.closed) return;
     const key = packet.pubKeyZ32;
     const prev = this.newest.get(key);
-    const next = newerPacket(prev, packet)!;
+    const next = this.newer(key, prev, packet);
     const changed = !prev || next.timestampMicros !== prev.timestampMicros;
     this.sawTimestamp(key, packet.timestampMicros);
     this.newest.set(key, next);
@@ -1148,14 +1196,14 @@ export class RelayTransport implements PkarrTransport {
    * `PkarrTransport.forget`: the packets and dates this client kept under these keys go, on every relay (`written`,
    * `newest`, `lastTimestamp`, `seenTimestamp`, `lastPut`). A spare invite replaced unused left them here for its two keys
    * for good: an idle CLI daemon gained 8 keys an hour (343 in `written` and 690 `lastPut` entries after a day). The maps
-   * that bound themselves (`readAt`, `lastReadFrom`, `heldBack`, `missing`, the turns) and the catch-ups, which go once
+   * that bound themselves (`readAt`, `lastReadFrom`, `heldBack`, `heldTracedAt`, `missing`, the turns) and the catch-ups, which go once
    * put, are left as they are. A later put under one of these keys goes as a key's first.
    */
   forget(keys: Iterable<string>): void {
     const gone = new Set(keys);
     if (gone.size === 0) return;
     for (const key of gone) {
-      for (const perKey of [this.lastTimestamp, this.seenTimestamp, this.newest, this.written]) perKey.delete(key);
+      for (const perKey of [this.lastTimestamp, this.seenTimestamp, this.newest, this.written, this.aheadSeen]) perKey.delete(key);
       this.pushedUnread.delete(key);
     }
     // Per relay and key (`${relay} ${key}`), on the relays set now and any set before.
@@ -1170,8 +1218,21 @@ export class RelayTransport implements PkarrTransport {
     return () => this.listeners.delete(listener);
   }
 
-  private changed(change: DiscoveryChange): void {
+  /** `change` left out: only what `discovery` says changed (a relay's refusal of this app's origin). */
+  private changed(change?: DiscoveryChange): void {
     for (const listener of this.listeners) try { listener(change); } catch { /* a listener that fails must not fail a request */ }
+  }
+
+  /**
+   * The relay answered `status` (`said`: the body of a 403, read): a self-hosted relay whose `GHOSTLY_RELAY_ORIGINS`
+   * leaves this app's origin out answers every request `403 {"error":"Origin not allowed"}` (infra/services/pkarr-relay),
+   * which the breaker counts as a relay down. Kept for Settings to name the origin to add, until it answers otherwise.
+   */
+  private originAnswer(relay: string, status: number, said?: Uint8Array): void {
+    const refuses = status === 403 && !!said && /Origin not allowed/.test(new TextDecoder().decode(said));
+    if (refuses === this.originRefused.has(relay)) return;
+    if (refuses) this.originRefused.add(relay); else this.originRefused.delete(relay);
+    this.changed();
   }
 
   /** What the relay did, for its breaker. */
@@ -1191,6 +1252,7 @@ export class RelayTransport implements PkarrTransport {
     this.batchCapability.prune(keep);
     for (const slot of this.relayReadAt.keys()) if (!keep.has(slot.slice(0, slot.lastIndexOf(" ")))) this.relayReadAt.delete(slot);
     for (const r of this.pushDisconnectedAt.keys()) if (!keep.has(r)) this.pushDisconnectedAt.delete(r);
+    for (const r of this.originRefused) if (!keep.has(r)) this.originRefused.delete(r);
     if (!this.closed) this.pushSubscriber?.setRelays(this.relays);
   }
 
@@ -1246,10 +1308,28 @@ export class RelayTransport implements PkarrTransport {
     }
     const timestamp = this.nextTimestamp(key);
     let redated: Promise<boolean> | undefined;
+    // A packet dated past the skew, but within `PKARR_RECOVER_AHEAD_MS`, that a relay which refused this one holds: the
+    // date the next try goes just past, if every relay refuses this one (`publishDated`'s catch).
+    let restartAt: bigint | undefined;
     const conflict = (relay: string, read?: () => Promise<bigint | null>) => {
       if (again || redated) return;
       redated = (async () => {
         const held = read ? await read().catch(() => null) : await this.heldAt(relay, key, asker(options, true));
+        if (held !== null && held >= timestamp && recoverable(held)) restartAt = held;
+        // This client's dates under the key still follow a packet it put while its clock ran ahead past the skew, and
+        // this relay, one that lets a packet dated now replace one dated past the skew (the self-hosted Pkarr relay),
+        // holds one dated now and refuses them. The relays that keep the packet dated latest (Pkarr's) may have taken
+        // this one: that relay still gets the records, at once, dated by this clock, and so do this client's next packets
+        // under the key. Without this, on the default relays, that relay kept a packet dated now from before for as long
+        // as the clock had been ahead, and a reader that read it there went back to it.
+        if (held !== null && held < timestamp && withinSkew(held) && !withinSkew(timestamp)) {
+          // A later publication of this key went out meanwhile: it is dated past this one, and redates the same way.
+          if (this.lastTimestamp.get(key) !== timestamp) return true;
+          traceLink(key, "publish-redated", { aheadMs: Number((held - timestamp) / 1000n), relay, clockRanAhead: true });
+          this.lastTimestamp.set(key, held);
+          await this.publishDated(identity, records, put, options, true, elsewhere);
+          return true;
+        }
         // Not dated later than this one: the relay was still putting another packet. The caller tries again, as before.
         // Dated too far ahead to follow (`seenTimestamp`): that relay keeps it, the others take this one.
         if (held === null || held < timestamp || !withinSkew(held)) return false;
@@ -1265,7 +1345,20 @@ export class RelayTransport implements PkarrTransport {
     catch (error) {
       // Refused everywhere, and somewhere for a later-dated packet: what the publication dated past it did is the answer.
       const pending = redated as Promise<boolean> | undefined;
-      if (!pending || !(await pending.catch((later: unknown) => { throw laterRound(error, later); }))) throw error;
+      if (pending && await pending.catch((later: unknown) => { throw laterRound(error, later); })) return;
+      // Refused everywhere while a relay holds a packet dated past the skew (within `PKARR_RECOVER_AHEAD_MS`): a clock,
+      // here or where another writer of the key is, ran that far ahead for a moment (a wrong time zone, a manual change
+      // set right), and every relay that keeps the packet dated latest took it, so none takes a packet dated now until
+      // this clock passes it, an hour or more. Only when refused everywhere: when a relay took this packet dated now,
+      // readers find it there, and dating past a packet dated ahead whenever some relay holds one would have two writers
+      // date past each other's packets in turn. Once, the records go again dated just past it; this client's next packets
+      // under the key follow (`nextTimestamp`), and readers take a packet dated ahead the first time they see it
+      // (`newer`). Not when a later publication of the key went out meanwhile.
+      const held = restartAt as bigint | undefined;
+      if (held === undefined || again || this.lastTimestamp.get(key) !== timestamp) throw error;
+      traceLink(key, "publish-redated", { aheadMs: Number((held - timestamp) / 1000n), clockRanAhead: true });
+      this.lastTimestamp.set(key, held);
+      await this.publishDated(identity, records, put, options, true, elsewhere).catch((later: unknown) => { throw laterRound(error, later); });
     }
   }
 
@@ -1396,6 +1489,24 @@ export class RelayTransport implements PkarrTransport {
   /** A packet under this key was read (on a relay, or by the CLI on the DHT): its time, for `nextTimestamp`. */
   sawTimestamp(pubKeyZ32: string, timestamp: bigint): void {
     if (withinSkew(timestamp) && timestamp > (this.seenTimestamp.get(pubKeyZ32) ?? 0n)) this.seenTimestamp.set(pubKeyZ32, timestamp);
+  }
+
+  /**
+   * The packet this client keeps for a key, of the one it kept and one just read: `newerPacket`, except for a packet
+   * dated past the skew but within `PKARR_RECOVER_AHEAD_MS` that this client has not seen before (none read here was
+   * dated as late). Relays keep the packet dated latest, so one dated an hour ahead holds a key on every relay until a
+   * writer dates past it (`publishDated`): read now for the first time, it came after the one kept, whatever its date
+   * says, and is taken. Read again, it is not new: a packet dated now, read since on another relay, stays over it, so
+   * a packet dated ahead still never keeps a later one from being taken. Anyone who can sign under the key can put a
+   * packet dated now too: taking a new one dated ahead gives no signer more than that.
+   */
+  private newer(key: string, known: SignedPacket | undefined, packet: SignedPacket): SignedPacket {
+    const at = packet.timestampMicros;
+    if (recoverable(at) && at > (this.aheadSeen.get(key) ?? 0n)) {
+      this.aheadSeen.set(key, at);
+      if (known && withinSkew(known.timestampMicros)) return packet;
+    }
+    return newerPacket(known, packet)!;
   }
 
   /**
@@ -1753,7 +1864,7 @@ export class RelayTransport implements PkarrTransport {
         if (withinSkew(outcome.packet.timestampMicros)) {
           this.pushSubscriber?.recordKnownSeq(pubKeyZ32, outcome.packet.timestampMicros);
         }
-        this.newest.set(pubKeyZ32, newerPacket(this.newest.get(pubKeyZ32), outcome.packet)!);
+        this.newest.set(pubKeyZ32, this.newer(pubKeyZ32, this.newest.get(pubKeyZ32), outcome.packet));
         this.missing.delete(pubKeyZ32);
       } else {
         this.missing.delete(pubKeyZ32);
@@ -1869,12 +1980,14 @@ export class RelayTransport implements PkarrTransport {
   private async fetchSingleKey(relay: string, pubKeyZ32: string, signal: AbortSignal): Promise<ReadOutcome> {
     let status = 0;
     try {
-      let payload: Uint8Array | undefined;
+      let payload: Uint8Array | undefined, said: Uint8Array | undefined;
       const response = await this.request(`${relay}/${pubKeyZ32}`, { method: "GET" }, async (r, s) => {
         status = r.status;
         if (r.ok && r.status !== 404) payload = await readRelayBody(r, s);
+        else if (r.status === 403) said = await readRelayBody(r, s, REFUSAL_MAX_BYTES).catch(() => undefined);
       }, signal);
       status = response.status;
+      this.originAnswer(relay, status, said);
       if (response.status === 429) return { kind: "throttled", response };
       if (response.status === 404) return { kind: "missing" };
       // An answer about this key (an off-curve key draws `400 Invalid public key`), not a failure of the relay.
@@ -2100,7 +2213,7 @@ export class RelayTransport implements PkarrTransport {
     };
 
     let status = 0;
-    let rawBody: Uint8Array | undefined;
+    let rawBody: Uint8Array | undefined, said: Uint8Array | undefined;
     try {
       const response = await this.request(
         `${relay}/batch`,
@@ -2115,11 +2228,12 @@ export class RelayTransport implements PkarrTransport {
           if (r.ok) rawBody = await readRelayBody(r, signal, batchResponseMaxBytes(keys.length));
           else if (r.status === 400 || r.status === 413) {
             rawBody = await readRelayBody(r, signal, BATCH_RESPONSE_OVERHEAD_BYTES).catch(() => undefined);
-          }
+          } else if (r.status === 403) said = await readRelayBody(r, signal, REFUSAL_MAX_BYTES).catch(() => undefined);
         },
         fetchController.signal,
       );
       status = response.status;
+      this.originAnswer(relay, status, said);
       detach();
       this.releaseBatchProbe(batch);
 
@@ -2291,10 +2405,28 @@ export class RelayTransport implements PkarrTransport {
 
   /**
    * The link trace's line for a read the budget held back (`read.held`): who asked, for how long, whether it answered
-   * the packet already known, and per relay what spent the last minute (who asked, how many; the keys asked most).
+   * the packet already known, and per relay what spent the last minute (who asked, how many; the keys asked most). Once
+   * per key in `HELD_TRACE_MS`, `HELD_TRACE_LINES` in all: the holds left out are counted in the next line.
    */
   private traceHeld(pubKeyZ32: string, who: Asker, waitMs: number, known: boolean): void {
-    const now = Date.now();
+    const now = Date.now(), last = this.heldTracedAt.get(pubKeyZ32);
+    const recent = (at: number) => now >= at && now - at < HELD_TRACE_MS;
+    // The key's line went less than `HELD_TRACE_MS` ago: its next line counts this hold.
+    if (last && recent(last.at)) { last.quiet++; return; }
+    // The minute's lines are all out, or every key kept had its line within it (none to make room for this one): counted.
+    this.heldTraceLines = within(this.heldTraceLines, now, HELD_TRACE_MS);
+    const oldest = last || this.heldTracedAt.size < READ_TURNS_KEPT ? undefined : this.heldTracedAt.entries().next().value!;
+    if (this.heldTraceLines.length >= HELD_TRACE_LINES || (oldest && recent(oldest[1].at))) {
+      if (last) last.quiet++;
+      else this.heldUnlisted++;
+      return;
+    }
+    if (oldest) { this.heldTracedAt.delete(oldest[0]); this.heldUnlisted += oldest[1].quiet; }
+    this.heldTracedAt.delete(pubKeyZ32);
+    this.heldTracedAt.set(pubKeyZ32, { at: now, quiet: 0 });
+    this.heldTraceLines.push(now);
+    const unlisted = this.heldUnlisted;
+    this.heldUnlisted = 0;
     const spent = this.relays.map((relay) => {
       const list = (this.spentBy.get(relay) ?? []).filter((s) => now - s.at < 60_000);
       const by: Record<string, number> = {}, keys: Record<string, number> = {};
@@ -2302,7 +2434,8 @@ export class RelayTransport implements PkarrTransport {
       const background = within(this.spentBackground.get(relay) ?? [], now, 60_000).length, catchUp = this.catchUpWaiting.get(relay) ?? 0;
       return { n: list.length, background, catchUp, signaling: this.urgentAt + SIGNALING_WINDOW_MS > now, wait: this.heldFor(relay, who, now, pubKeyZ32, false), by, top: Object.entries(keys).sort((a, b) => b[1] - a[1]).slice(0, 6) };
     });
-    traceLink(pubKeyZ32, "read.held", { as: askerLabel(who), waitMs, known, spent });
+    // `quiet`: this key's holds since its line at `lastAt`; `unlisted`: other keys' holds no line said (`HELD_TRACE_LINES`).
+    traceLink(pubKeyZ32, "read.held", { as: askerLabel(who), waitMs, known, quiet: last?.quiet ?? 0, lastAt: last?.at ?? null, unlisted, spent });
   }
 
   private heldBackUntil(pubKeyZ32: string, until: number): void {
@@ -2447,11 +2580,12 @@ export class RelayTransport implements PkarrTransport {
     if (refused) throw refused;
     if (!this.take(relay, who, pubKeyZ32)) throw new DiscoveryBudgetError(this.heldFor(relay, who));
     if (probe) this.breaker.beginAllDown(relay); else this.breaker.begin(relay);
+    let said: Uint8Array | undefined;
     const request = this.request(`${relay}/${pubKeyZ32}`, {
       method: "PUT",
       body: payload as BodyInit,
       headers: replaces === undefined ? undefined : { "If-Match": replaces.toString() },
-    });
+    }, async (r, s) => { if (r.status === 403) said = await readRelayBody(r, s, REFUSAL_MAX_BYTES).catch(() => undefined); });
     sent?.(request.then((r) => r.ok, () => false));
     let response: Response;
     try { response = await request; } catch (error) {
@@ -2461,6 +2595,7 @@ export class RelayTransport implements PkarrTransport {
       // connection dropped on the way may have left the packet there; one never made did not.
       throw new RelayNoAnswerError(`${relay} did not answer`, !connectFailed(error));
     }
+    this.originAnswer(relay, response.status, said);
     // 409, 412 and 428 are the relay working as it should; its rate limit and its own errors count against it.
     if (response.status === 429) this.answered(relay, { kind: "throttled", reason: "rate limited (429)" });
     else if (response.status >= 500) this.answered(relay, { kind: "error", reason: `HTTP ${response.status}` });

@@ -1261,6 +1261,52 @@ describe("with the apps flag on", () => {
       await waitFor(() => expect(fakeEngine.callsTo("appUpdateAccept")).toHaveLength(1));
       expect(await files.list(REF, "Chess")).toHaveLength(1);
     });
+
+    // Two tabs: this one's screen was opened first; the other installs, or accepts the update, then picks a folder.
+    // The engine answers this tab's press with what it granted: nothing new, so the other tab's folder stays.
+    const otherTab = () => {
+      const files = webLinkedFiles({ text: () => ({}) as never, ask: async () => ({ files: [{ path: "Private/tax.pdf", file: new Blob(["1040"]) }] }) });
+      setLinkedFiles(files);
+      let installedThere = false;
+      return { files, installedThere: () => installedThere, install: async () => { installedThere = true; await files.pick(REF, "Chess", { folder: true, accept: [] }); } };
+    };
+
+    it("Install on a screen opened before another tab installed the same version keeps the folder that tab picked", async () => {
+      const tab = otherTab();
+      fakeEngine.on("appPreview", () => preview({ asks: ["chat", "files"] }))
+        .on("appInstall", () => installed({ permissions: ["chat", "files"], granted: tab.installedThere() ? [] : ["chat", "files"] }));
+      const onInstalled = vi.fn();
+      const { user } = renderApp(<AppInstallDialog source={{ url: URL_ }} onClose={() => {}} onInstalled={onInstalled} />);
+      const confirm = await screen.findByTestId("app-install-confirm");
+      await tab.install();
+      await user.click(confirm);
+      await waitFor(() => expect(onInstalled).toHaveBeenCalled());
+      expect(await tab.files.list(REF, "Chess")).toHaveLength(1);
+    });
+
+    it("a first install that grants files drops links an earlier grant left", async () => {
+      const files = await linked();
+      fakeEngine.on("appPreview", () => preview({ asks: ["chat", "files"] })).on("appInstall", () => installed({ permissions: ["chat", "files"], granted: ["chat", "files"] }));
+      const onInstalled = vi.fn();
+      const { user } = renderApp(<AppInstallDialog source={{ url: URL_ }} onClose={() => {}} onInstalled={onInstalled} />);
+      await user.click(await screen.findByTestId("app-install-confirm"));
+      await waitFor(() => expect(onInstalled).toHaveBeenCalled());
+      expect(await files.list(REF, "Chess")).toEqual([]);
+    });
+
+    it("Update on a screen drawn before another tab accepted that update keeps the folder that tab picked", async () => {
+      const tab = otherTab();
+      fakeEngine.on("appList", () => []).on("appUpdateAccept", () => installed({ permissions: ["chat", "files"], granted: tab.installedThere() ? [] : ["files"] }));
+      const { user } = renderApp(<InstalledAppDialog onClose={() => {}} onOpen={() => {}}
+        app={installed({ pending: { sequence: 9, version: "1.4.0", added: ["files"] } })} />);
+      const update = await screen.findByTestId("app-update-accept");
+      await tab.install();
+      await user.click(update);
+      await waitFor(() => expect(fakeEngine.callsTo("appUpdateAccept")).toHaveLength(1));
+      // Done once the button is free again: what the press forgets, it forgot by then.
+      await waitFor(() => expect((screen.getByTestId("app-update-accept") as HTMLButtonElement).disabled).toBe(false));
+      expect(await tab.files.list(REF, "Chess")).toHaveLength(1);
+    });
   });
 
   it("an installed app's row is named with all it shows, then details, so a stopped app says so to a screen reader", async () => {
@@ -1435,9 +1481,39 @@ describe("with the apps flag on", () => {
     expect(question).not.toHaveTextContent("updates or takedowns");
   });
 
+  it("a store's Remove says a takedown ends only for an app it alone stops: one its publisher revoked or another store took down stays stopped", async () => {
+    const removal = { ref: REF, digest: DIGEST, reason: "It steals your messages", at: 1 };
+    const store = (key: string, name: string): AppStoreSummary => ({ key, fingerprint: "abcd efgh ijkl mnop", url: `https://raw.githubusercontent.com/g/${key}/HEAD/ghostly-store.json`,
+      preloaded: false, name, kind: "curated", sequence: 2, expires: 2_000_000_000, expired: false, fetchedAt: 1, apps: [], removed: [removal] });
+    const by = (key: string, name: string) => ({ store: key, name, reason: removal.reason, at: 1 });
+    let run: InstalledAppView["run"] = { status: "revoked", reason: "Key leaked" };
+    fakeEngine.on("appList", () => [installed({ run })]).on("appStoreList", () => [store("s", "Hunt"), store("t", "Other")]).on("appCheckUpdates", () => []);
+    const ask = async () => {
+      forgetInstalledApps();
+      const { user, unmount } = renderApp(<Apps />, { route: "/apps" });
+      await screen.findByTestId("installed-app");
+      const block = (await screen.findAllByTestId("app-store")).find((el) => el.getAttribute("data-key") === "s")!;
+      await user.click(within(block).getByTestId("app-store-remove"));
+      const question = within(block).getByTestId("app-store-remove-question");
+      const said = question.textContent;
+      unmount();
+      return said;
+    };
+
+    // Revoked by its publisher: removing Hunt leaves it stopped.
+    expect(await ask()).not.toContain("ends that takedown");
+    // Taken down by Hunt and by another store: removing Hunt leaves the other's takedown.
+    run = { status: "removed", by: [by("s", "Hunt"), by("t", "Other")] };
+    expect(await ask()).not.toContain("ends that takedown");
+    // Hunt's takedown alone: removing Hunt ends it.
+    run = { status: "removed", by: [by("s", "Hunt")] };
+    expect(await ask()).toContain("ends that takedown");
+  });
+
   it("a store's Remove in Arabic names each installed app in its own direction: \"Chess!\" is not \"!Chess\"", async () => {
     const listing = (ref: string, title: string) => ({ ref, sequence: 1, digest: DIGEST, urls: [URL_], title, tagline: "" });
-    fakeEngine.on("appList", () => [installed({ title: "Chess!" }), installed({ ref: `${KEY}/notes`, name: "notes", title: "Notes (beta)" }),
+    const hunt = [{ key: "s", name: "Hunt", kind: "curated" as const }];
+    fakeEngine.on("appList", () => [installed({ title: "Chess!", listedBy: hunt }), installed({ ref: `${KEY}/notes`, name: "notes", title: "Notes (beta)", listedBy: hunt }),
       installed({ ref: `${KEY}/snake`, name: "snake", title: "Snake", run: { status: "removed", by: [{ store: "s", name: "Hunt", reason: "spam", at: 1 }] } })])
       .on("appStoreList", () => [{ key: "s", fingerprint: "abcd efgh ijkl mnop", url: "https://raw.githubusercontent.com/g/s/HEAD/ghostly-store.json", preloaded: false,
         name: "Hunt", kind: "curated", sequence: 1, expires: 2_000_000_000, expired: false, fetchedAt: 1,
@@ -1468,6 +1544,54 @@ describe("with the apps flag on", () => {
     expect(question).not.toHaveTextContent("updates or takedowns");
     expect(question).toHaveTextContent("its link");
     expect(question).toHaveAccessibleDescription("To add it again, you will need its link.");
+  });
+
+  it("a store's Remove names an installed app only when it lists the version installed or holds its updates, not for a listing of another version", async () => {
+    const V8 = "b".repeat(43);
+    const listing = (digest: string, sequence: number) => ({ ref: REF, sequence, digest, urls: [URL_], title: "Chess", tagline: "Play chess with a contact" });
+    const store = (key: string, name: string, apps: ReturnType<typeof listing>[], removed: AppStoreSummary["removed"] = []): AppStoreSummary => ({ key, fingerprint: "abcd efgh ijkl mnop", url: `https://raw.githubusercontent.com/g/${key}/HEAD/ghostly-store.json`,
+      preloaded: false, name, kind: "curated", sequence: 1, expires: 2_000_000_000, expired: false, fetchedAt: 1, apps, removed });
+    const by = (key: string, name: string) => ({ key, name, kind: "curated" as const });
+    // What the engine's `listedBy` says for Chess 7 in each case: its stores listing that digest, and the store its
+    // updates are pinned to whatever version that store lists now.
+    let stores = [store("a", "Alpha", [listing(DIGEST, 7)]), store("b", "Beta", [listing(V8, 8)])];
+    let listedBy = [by("a", "Alpha")];
+    let run: InstalledAppView["run"] = { status: "ok" };
+    fakeEngine.on("appList", () => [installed({ listedBy, unknownPublisher: false, run })]).on("appStoreList", () => stores).on("appCheckUpdates", () => []);
+    // Each case opens the page anew, with the installed list read again (the page holds the one read last).
+    const ask = async (key: string, name: string, says: RegExp) => {
+      forgetInstalledApps();
+      const { user, unmount } = renderApp(<Apps />, { route: "/apps" });
+      await screen.findByTestId("installed-app");
+      const block = (await screen.findAllByTestId("app-store")).find((el) => el.getAttribute("data-key") === key)!;
+      await user.click(within(block).getByTestId("app-store-remove"));
+      const question = within(block).getByTestId("app-store-remove-question");
+      await waitFor(() => expect(question).toHaveAccessibleDescription(says));
+      expect(question).toHaveTextContent(`Remove ${name}?`);
+      unmount();
+    };
+    const names = /^It lists an app you installed: Chess ?\. It will no longer get updates or takedowns from this store\.$/;
+    const none = /^To add it again, you will need its link\.$/;
+
+    // Pinned to Alpha, and Beta lists only version 8: Beta never gave Chess an update and does not list the one installed.
+    await ask("b", "Beta", none);
+    await ask("a", "Alpha", names);
+
+    // Beta lists version 7, the one installed: it vouches for it, and removed, its takedowns no longer reach it.
+    stores = [store("a", "Alpha", [listing(DIGEST, 7)]), store("b", "Beta", [listing(DIGEST, 7)])];
+    listedBy = [by("a", "Alpha"), by("b", "Beta")];
+    await ask("b", "Beta", names);
+
+    // Beta is the store its updates are pinned to, and lists version 8 already (not taken yet): it is named.
+    stores = [store("a", "Alpha", []), store("b", "Beta", [listing(V8, 8)])];
+    listedBy = [by("b", "Beta")];
+    await ask("b", "Beta", names);
+    await ask("a", "Alpha", none);
+
+    // The store it is pinned to took version 7 down: named once, as taken down, and not as an app it still vouches for.
+    stores = [store("a", "Alpha", []), store("b", "Beta", [listing(V8, 8)], [{ ref: REF, digest: DIGEST, reason: "spam", at: 1 }])];
+    run = { status: "removed", by: [{ store: "b", name: "Beta", reason: "spam", at: 1 }] };
+    await ask("b", "Beta", /^It took down an app you installed: Chess ?\. Removing the store ends that takedown\.$/);
   });
 
   it("the focus goes back to Add when Add closes, and to the new app's Open after Install from a pasted link", async () => {

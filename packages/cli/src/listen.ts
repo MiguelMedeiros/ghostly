@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { accessSync, constants, existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, fstatSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { contactKeyOf, groupPrefixed, nameKey, namedByThem, sharedGroupIds } from "./apiKit";
 import { childEnv } from "./childEnv";
@@ -175,10 +175,15 @@ async function otherFlag(lookup: Promise<unknown>, ref: string, flag: "--from" |
   try { return await lookup; } catch (error) {
     const other = flag === "--from" ? "group" : "chat";
     // A name more than one group has: `--group` with the id of the one meant (`matches`), not `group show`. Asked of the
-    // group lookup: a `not_found` with `matches` may hold chats (`group:<name>` a chat's label has).
-    if (flag === "--from" && error instanceof CliError && error.code === "not_found" && Array.isArray(error.details?.matches)) {
+    // group lookup: a `not_found` with `matches` may hold chats (`group:<name>` a chat's label has), and a `bad_request`
+    // with them is a name more than one chat has unless they are the groups' ids. `bad_request` (exit 1), as every
+    // command refuses a name more than one group has.
+    if (flag === "--from" && error instanceof CliError && (error.code === "not_found" || error.code === "bad_request") && Array.isArray(error.details?.matches)) {
+      const given = (error.details.matches as unknown[]).map(String);
       const shared = await call("group.get", { group: ref }).then(() => undefined, sharedGroupIds);
-      if (shared) throw new CliError("not_found", `${shownValue(ref)} names more than one group, not a chat: ghostly listen --group <group>, with the id of the group meant (ghostly group list)`, { matches: shared });
+      if (shared && (error.code === "not_found" || (given.length === shared.length && given.every((id) => shared.includes(id))))) {
+        throw new CliError("bad_request", `${shownValue(ref)} names more than one group, not a chat: ghostly listen --group <group>, with the id of the group meant (ghostly group list)`, { matches: shared });
+      }
     }
     if (!(error instanceof CliError) || error.code !== "not_found" || typeof error.details?.[other] !== "string") throw error;
     if (other === "chat" && contactKeyOf(ref) === undefined) await fromChat(ref, call);
@@ -344,7 +349,19 @@ class NoEventNumber extends CliError {}
 export function readCursor(path: string | undefined): number | undefined {
   if (!path || !existsSync(path)) return undefined;
   let text: string;
-  try { text = readFileSync(path, "utf8"); } catch (error) { throw localFileError(error, path) ?? error; }
+  // Opened without waiting (`O_NONBLOCK`) and looked at before it is read: a pipe left where the cursor goes held the
+  // start forever, with no word, waiting for a writer (the writes already refuse it). A folder is the read's to refuse.
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+    const stat = fstatSync(fd);
+    if (!stat.isFile() && !stat.isDirectory()) throw new CliError("bad_request", `${path} is not a file: name a file`);
+    text = readFileSync(fd, "utf8");
+  } catch (error) {
+    throw error instanceof CliError ? error : localFileError(error, path) ?? error;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
   const trimmed = text.trim();
   const value = trimmed === "" ? NaN : Number(trimmed);
   if (Number.isSafeInteger(value) && value >= 0 && /^\d+$/.test(trimmed)) return value;
@@ -391,11 +408,66 @@ export function checkCursor(path: string | undefined): void {
   accessSync(folder, constants.W_OK | constants.X_OK);
 }
 
+/** A cursor's bytes: the number in 19 digits (any safe integer fits) and a line feed; `readCursor` takes the zeros. */
+const CURSOR_BYTES = 20;
+/**
+ * Never through a link, and never waiting on a pipe left where the cursor goes. Undefined where the platform cannot
+ * open a file without following a link (Windows): there every write is the rename, as before.
+ */
+const NO_FOLLOW = constants.O_NOFOLLOW === undefined ? undefined : constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0);
+
+/**
+ * Writes the cursor over itself: one 20-byte write at offset 0 of a cursor file this version wrote (20 bytes). Before,
+ * each event made a new file and renamed it over the cursor; on ext4 a rename over a file flushes the new file's data
+ * first, so on a busy disk each event could hold the listener (the daemon, when listen is it) for seconds.
+ * The 20 bytes sit in the file's first block and go in one write at the same width, so a crash leaves the old number or
+ * the new one, never a mix of both nor a stale tail. Anything else where the cursor goes (no file yet, an older build's
+ * shorter number, a file edited by hand, a link, a second name of another file, a file this user may not write) is
+ * replaced whole as before, by a new file renamed over it, once: a crash never leaves it empty or half-written, and a
+ * link or another name is replaced, never written through. A pipe or another non-file is refused, never waited on.
+ */
 function writeCursor(path: string, seq: number): void {
+  const line = Buffer.from(String(seq).padStart(CURSOR_BYTES - 1, "0") + "\n");
+  let fd: number | undefined;
+  try { if (NO_FOLLOW !== undefined) fd = openSync(path, constants.O_WRONLY | NO_FOLLOW); } catch (error) {
+    // Not there, a link (`O_NOFOLLOW`), or a file this user may not write (another user's, or made read-only): made
+    // new below, as before, when the folder takes it.
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ELOOP" && code !== "EACCES" && code !== "EPERM") throw error;
+  }
+  if (fd !== undefined) {
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile()) throw new CliError("bad_request", `${path} is not a file: name a file`);
+      // One name only: a hard link is a second name of another file (`O_NOFOLLOW` stops symlinks alone), which an
+      // in-place write would change; the rename gives the cursor its own file and leaves the other one as it was.
+      if (stat.size === CURSOR_BYTES && stat.nlink === 1) {
+        for (let at = 0; at < line.length;) at += writeSync(fd, line, at, line.length - at, at);
+        return;
+      }
+    } finally {
+      closeSync(fd);
+    }
+  }
   // A new file each time (`wx`): a link left where the temporary file goes is removed, never written through.
   rmSync(path + ".tmp", { force: true });
-  writeFileSync(path + ".tmp", String(seq) + "\n", { mode: 0o600, flag: "wx" });
+  writeFileSync(path + ".tmp", line, { mode: 0o600, flag: "wx" });
   renameSync(path + ".tmp", path);
+}
+
+/**
+ * `<cursor>.exec`: the event whose --exec ran while the webhook still held it when the listen stopped, the cursor before
+ * it. The next start hands it again for the webhook, and does not run --exec on it a second time. Read only while it is
+ * past the cursor's number (an old one is removed); a file that holds no number is taken as none. The cursor file
+ * itself is unchanged: an older ghostly reads it as before, and only runs that one hook again.
+ */
+function readExecMark(cursor: string): number | undefined {
+  const path = cursor + ".exec";
+  let mark: number | undefined, kept: number | undefined;
+  try { mark = readCursor(path); kept = readCursor(cursor); } catch { return undefined; }
+  if (mark === undefined || mark > (kept ?? -1)) return mark;
+  try { rmSync(path, { force: true }); } catch { /* past the cursor: never read again */ }
+  return undefined;
 }
 
 /**
@@ -421,7 +493,7 @@ export const EVENT_TYPES: readonly string[] = [
   "app.closed", "app.message", "app.opened",
   "button.pressed",
   "call.connected", "call.ended", "call.incoming", "call.outgoing", "call.resumed", "call.stalled",
-  "chat.announced", "chat.connection", "chat.created", "chat.held", "chat.joined", "chat.pairing", "chat.pinned", "chat.released", "chat.removed", "chat.renamed",
+  "chat.announced", "chat.connection", "chat.created", "chat.held", "chat.joined", "chat.notice", "chat.pairing", "chat.pinned", "chat.released", "chat.removed", "chat.renamed",
   "companion.connected", "companion.disabled", "companion.disconnected", "companion.enabled", "companion.revoked", "companion.synced",
   "daemon.started",
   "escrow.cancelled", "escrow.cosign_requested", "escrow.disputed", "escrow.funded", "escrow.joined", "escrow.proposed", "escrow.settled",
@@ -620,12 +692,18 @@ export function eventHandler(options: ListenOptions): EventHandler {
   let kept = -1, dropped = -1;
   /** When the cursor was last written, and the write past dropped events that waits for `CURSOR_WRITE_MS`. */
   let wroteAt = 0, later: ReturnType<typeof setTimeout> | undefined;
+  /** The event `<cursor>.exec` names (`readExecMark`), whose --exec is not run again; the event the webhook holds after its --exec ran. */
+  let ran = options.cursor ? readExecMark(options.cursor) : undefined, unposted: GhostlyEvent | null = null;
   const keep = (seq: number) => {
     // Typing and app frames carry the last journaled event's number: each one wrote that same number again.
     if (!options.cursor || seq === kept) return;
     try { writeCursor(options.cursor, seq); } catch (error) { throw new CursorError(error); }
     kept = Math.max(kept, seq);
     wroteAt = Date.now();
+    if (ran !== undefined && seq >= ran) {
+      ran = undefined;
+      try { rmSync(options.cursor + ".exec", { force: true }); } catch { /* behind the cursor now: never read again */ }
+    }
   };
   /**
    * The cursor past events dropped meanwhile, once nothing before them is left to handle; at most once per
@@ -676,7 +754,9 @@ export function eventHandler(options: ListenOptions): EventHandler {
       if (options.translate) event = await options.translate(event);
       if (options.turns && !gap) event = turnOf(event)!;
       const full = options.print && options.write(jsonOut(event)) === false;
-      if (options.exec) {
+      // Its hook ran before a stop that found the webhook holding it: the webhook only.
+      if (options.exec && event.seq === ran) process.stderr.write(`ghostly: --exec ran on event ${event.seq} (${event.type}) before listen stopped: not run again\n`);
+      else if (options.exec) {
         const hook = running = runExec(options.exec, event, options.print, options.profile);
         // Once, as the webhook's "not answering": a hook that never ends held every later event without a word.
         const slow = setTimeout(() => process.stderr.write(`ghostly: --exec still runs on event ${hook.event.seq} (${hook.event.type}) after ${Math.round(slowMs / 1000)} s: the events after it wait for it\n`), slowMs);
@@ -689,7 +769,9 @@ export function eventHandler(options: ListenOptions): EventHandler {
       }
       // A refusal passes the event for good: said with what the bridge answered, so a wrong path (404) or a missing
       // token (401) is seen in the log, not only as messages that never came.
+      if (options.exec && webhook) unposted = event;
       const answered = webhook ? await post(webhook, event, options.retryMs ?? 500) : true;
+      unposted = null;
       if (webhook && answered !== true) process.stderr.write(`ghostly: the webhook at ${webhook.origin} answered ${answered}: event ${event.seq} (${event.type}) passed, not taken (a 4xx or a redirect is not tried again)\n`);
       // An output whose reader stopped holds the next event here, not one more line in its buffer per event.
       if (full) await options.drained?.();
@@ -710,15 +792,31 @@ export function eventHandler(options: ListenOptions): EventHandler {
     }).finally(() => { behind--; keepDropped(); });
   };
   const within = (promise: Promise<unknown>, ms: number) => Promise.race([promise.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), ms).unref())]);
+  /**
+   * A stop while the webhook holds an event whose --exec ran: the cursor stays before it, and `<cursor>.exec` says its
+   * hook ran, so the next start posts it and does not run --exec on it again. Before, nothing was said, and each
+   * restart ran the hook on that event once more while the webhook was down.
+   */
+  const held = () => {
+    const event = unposted;
+    if (!event || !webhook) return;
+    const { seq, type } = event;
+    let marked = false;
+    if (options.cursor) try { writeCursor(options.cursor + ".exec", seq); ran = seq; marked = true; } catch { /* said below */ }
+    process.stderr.write(`ghostly: stopped while the webhook at ${webhook.origin} held event ${seq} (${type}) after --exec ran on it: `
+      + (marked ? "the next start posts it, and does not run --exec on it again\n"
+        : options.cursor ? `the next start posts it, and runs --exec on it again (${options.cursor}.exec could not be written)\n`
+          : `with no --cursor it is not handed again (start with --since ${seq - 1} to post it, which runs --exec on it again)\n`));
+  };
   const stop = async () => {
     keepDropped(true);
     stopped = true;
     const hook = running;
-    if (!hook) return;
+    if (!hook) return held();
     if (await within(hook.ended, stopMs)) {
       // It ended on its own: its event's cursor is written in a moment (not waited for past the bound: a webhook down).
       await within(chain, stopMs);
-      return;
+      return held();
     }
     hook.stopped = true;
     // Only a cursor keeps where it stopped: without one the next start begins at the journal's end, and the event is

@@ -30,9 +30,14 @@ export interface FakeEngineControl {
   /** Peers starting and stopping, in order: `start <database>`, `stop <database>`. */
   log: string[];
   ready: Promise<void>;
+  /**
+   * When the next peer's chats are restored (`GhostlyNode.restored`), what the document answers the worker's ping on:
+   * `ready` when unset, as a start whose links take no time.
+   */
+  restored?: Promise<void>;
   respond: (peer: string, service: string, init: EngineRequestInit) => Promise<EngineResponse>;
   /** The chats the peer's state lists (`getState().links`): what a contact shares, by name. */
-  links?: { id?: string; peerPubKeyZ32: string; peerServices: { id: string; name: string }[] | null }[];
+  links?: { id?: string; peerPubKeyZ32: string; peerServices: { id: string; name: string }[] | null; lastMessageAt?: number }[];
   /** The apps this peer shares (`getState().services`), which `setServiceEnabled` turns on and off as the engine's does. */
   services?: StoredService[];
   /** Per chat or group, the whole history `history` sends the client that asks for it; none sends nothing. */
@@ -74,12 +79,16 @@ export class FakeEngineServer {
   unheardAttention?: (event: AttentionEvent) => void;
   /** Set by the host: a contact's call ringing with no page attached, and its end (`EngineServer.unheardCall`). */
   unheardCall?: (linkId: string, signal: string | null) => void;
+  /** Set by the host: a contact's call that rang with no page attached and was missed (`EngineServer.unheardMissed`). */
+  unheardMissed?: (linkId: string, offer: string) => void;
   /** The whole engine, as `EngineServer` says of itself: device-link-only mode is the other kind of peer (WISP 06). */
   readonly gated = false;
   readonly ready: Promise<void>;
   /** The peer database the document had chosen when it started this peer (mock `shared/idb` to read it). */
   readonly database = databaseName();
   readonly node = {
+    /** Taken from the control as the peer is made, as `ready` is. */
+    restored: engineControl().restored ?? engineControl().ready,
     request: (peer: string, service: string, init: EngineRequestInit) => {
       this.requests.push({ peer, service, init });
       return engineControl().respond(peer, service, init);
@@ -133,6 +142,11 @@ export class FakeEngineServer {
   /** A contact's call rings with no page attached (an offer), or that ring ends (`null`), as `EngineServer` tells it. */
   ring(linkId: string, signal: string | null): void {
     this.unheardCall?.(linkId, signal);
+  }
+
+  /** That ring was missed with no page attached (`offer`, the one it rang with), as `EngineServer` tells it. */
+  missed(linkId: string, offer: string): void {
+    this.unheardMissed?.(linkId, offer);
   }
 
   async history(client: EngineClientSink, linkId: unknown): Promise<void> {

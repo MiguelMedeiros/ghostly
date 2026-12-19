@@ -158,6 +158,25 @@ describe("a 1:1 file, read out to a screen reader", () => {
     expect(heard.slice(2)).toEqual(["holiday.mov: Not moving · 35% of 300.0 MB · Send again"]);
   });
 
+  // A file heard as it came is quiet for ANNOUNCE_WINDOW_MS (its arrival is said). That came out of `Date.now()`, so
+  // with the device clock set back after it came (an NTP step, a wake), every later step stayed unsaid for the step.
+  it("after the device clock is set back, a file that came before it still says what it does next", async () => {
+    const update = setup(HISTORY);
+    await transfers({ [incoming.id]: moving(incoming, "in", 0, { stage: "asking" }) });
+    await update([...HISTORY, fileMessage(incoming, "peer")]);
+    await wait(ANNOUNCE_WINDOW_MS + ANNOUNCE_CLEAR_MS);
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    await transfers({ [incoming.id]: moving(incoming, "in", 0.5, { stage: "paused", pausedBy: "peer" }) });
+    await wait(ANNOUNCE_CLEAR_MS);
+    await transfers({ [incoming.id]: { state: "done", direction: "in", transferred: incoming.size, size: incoming.size } });
+    await wait(ANNOUNCE_CLEAR_MS);
+    expect(heard).toEqual([
+      "Alice wants to send report.pdf (40.0 MB) · waiting for your answer",
+      "Alice paused report.pdf",
+      "report.pdf arrived, ready to save",
+    ]);
+  });
+
   it("an offer this person declines: its arrival only", async () => {
     const update = setup(HISTORY);
     await transfers({ [incoming.id]: moving(incoming, "in", 0, { stage: "asking" }) });

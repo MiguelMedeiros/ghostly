@@ -7,10 +7,10 @@
 | Document kind | Profile |
 | Editors | Ghostly contributors; maintainer review pending |
 | Dependencies | [02](02-peer-keys.md), [600](600-media.md), [601](601-webrtc-media.md), [602](602-group-calls.md), [902](902-group-mesh.md), [903](903-group-community.md) |
-| Implementation | The frame, its checks and the board of who is in the call, in core [`groupMeshCalls.ts`](../../packages/core/src/groupMeshCalls.ts). The engine's [`groupMeshCall.ts`](../../packages/browser/src/engine/groupMeshCall.ts) carries it in private groups and in communities that name no call node. |
+| Implementation | The frame, its checks and the board of who is in the call, in core [`groupMeshCalls.ts`](../../packages/core/src/groupMeshCalls.ts). The engine's [`groupMeshCall.ts`](../../packages/browser/src/engine/groupMeshCall.ts) carries it in private groups and in communities that name no call node, and the app's call button and window ([`P2PGroupCallHost`](../../apps/ui/src/components/P2PGroupCallHost.tsx)) since release 1.18. |
 | Summary | Up to 8 members of a group call each other without a forwarding node, one WebRTC connection per pair, signalled over the group's own edges. |
-| Availability | Planned |
-| Notes | For private groups, and communities whose metadata names no call node (WISP 602). Media is DTLS-SRTP on each connection, end to end between two members. |
+| Availability | Available |
+| Notes | For private groups, and communities whose metadata names no call node (WISP 602). Media is DTLS-SRTP on each connection, end to end between two members. Joined from the web app, the extension, Android and the desktop app on macOS and Windows; not from the desktop app on Linux or the CLI yet. Off in a private group past 16 members, on hubs. |
 
 > This is a review draft. Candidate numbers and new wire formats are not registered standards. Normative language describes a candidate requirement, not a shipped guarantee. See the [catalogue](README.md), [implementation evidence](IMPLEMENTATION.md), and [interoperability plan](INTEROP.md).
 

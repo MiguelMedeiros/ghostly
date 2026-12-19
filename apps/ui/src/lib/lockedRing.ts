@@ -26,13 +26,14 @@ export function ringingCall(offer: CallSignal | null): { signal?: string; ts?: n
  * A call answered from the lock screen of an app locked since it started (WISP 601 § Locked). The chat that rang
  * before the password goes with the lock; the chat the app opens once unlocked takes the call over and answers it at
  * once, as it came. Kept for one ring at most, and for that offer only (its `ts`), so a handover nobody took never
- * answers a later call.
+ * answers a later call. The ring is timed on the monotonic clock: the app has just started, and the system setting its
+ * time a minute or two ahead while the password was typed dropped the call that was answered.
  */
 let handed: { sessionId: string; offer: number; video: boolean; at: number } | null = null;
 
 export function handOverCall(sessionId: string, offer: string | null | undefined, video: boolean): void {
   const ts = offer ? parseCallSignal(offer)?.ts : undefined;
-  handed = ts === undefined ? null : { sessionId, offer: ts, video, at: Date.now() };
+  handed = ts === undefined ? null : { sessionId, offer: ts, video, at: performance.now() };
 }
 
 /** Whether to answer the offer ringing in this chat, and with the camera or not: once, and only the one handed over. */
@@ -41,5 +42,5 @@ export function takeHandedCall(sessionId: string, offer: string | null | undefin
   const { offer: ts, video, at } = handed;
   handed = null;
   if (!offer || parseCallSignal(offer)?.ts !== ts) return undefined;
-  return Date.now() - at <= RING_MS ? video : undefined;
+  return performance.now() - at <= RING_MS ? video : undefined;
 }

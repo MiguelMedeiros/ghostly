@@ -1,5 +1,6 @@
 import { act, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { MAX_PKARR_RELAYS, MAX_PUSH_RELAY_LENGTH } from "@ghostly/core";
 import { irohRelayProblem } from "@ghostly/browser/platform/irohWeb";
 import { NetworkSettings } from "../../components/NetworkSettings";
 import { renderApp } from "../render";
@@ -54,6 +55,37 @@ describe("Settings, Network: Pkarr relays", () => {
     expect(await info(user, screen.getByTestId("network-relays-field"))).toHaveTextContent(/Browsers cannot reach the Mainline DHT/);
   });
 
+  // A self-hosted relay whose GHOSTLY_RELAY_ORIGINS leaves this app out answers 403 "Origin not allowed": taken for a relay down, and never named.
+  it("names a listed relay that refuses this app's origin, with the origin to add, in the app's language; not once it is out of the field or answers", async () => {
+    const SELF = "https://pkarr.self.example";
+    const protocol = "Pkarr relays (HTTP) → Mainline DHT (BEP44)";
+    const refusing = { path: null, relays: [{ relay: RELAYS[0], state: "ok" as const }, { relay: SELF, state: "failing" as const, reason: "HTTP 403", refused: "origin" as const }] };
+    // The field shows the relays as saved when the page opens.
+    fakeEngine.update({ transport: { protocol, relays: [...RELAYS, SELF] }, settings: { relays: [...RELAYS, SELF] } });
+    const { engine, user } = renderApp(<NetworkSettings />);
+    expect(screen.queryByTestId("network-relay-origin")).toBeNull();
+    act(() => engine.update({ transport: { protocol, relays: [...RELAYS, SELF], discovery: refusing } }));
+    expect(screen.getAllByTestId("network-relay-origin").map((note) => note.textContent)).toEqual([
+      `pkarr.self.example does not let this app in (HTTP 403), so nothing is read or written through it. Ask whoever runs it to add ${window.location.origin} to its allowed origins (GHOSTLY_RELAY_ORIGINS).`]);
+    expect([...screen.getByTestId("network-relay-origin").querySelectorAll("bdi")].map((name) => name.textContent)).toEqual(["pkarr.self.example", window.location.origin]);
+    // Taken out of the field: the note is about a relay no longer there.
+    await user.clear(screen.getByTestId("network-relays"));
+    await user.type(screen.getByTestId("network-relays"), RELAYS.join("\n"));
+    expect(screen.queryByTestId("network-relay-origin")).toBeNull();
+    await user.type(screen.getByTestId("network-relays"), `\n${SELF}/`);
+    expect(screen.getByTestId("network-relay-origin")).toBeInTheDocument();
+    act(() => engine.update({ transport: { protocol, relays: [...RELAYS, SELF], discovery: { path: null, relays: [{ relay: SELF, state: "ok" }] } } }));
+    expect(screen.queryByTestId("network-relay-origin")).toBeNull();
+  });
+
+  it("pt: names a relay that refuses this app's origin in the app's language", () => {
+    const SELF = "https://pkarr.self.example";
+    fakeEngine.update({ transport: { protocol: "Pkarr relays (HTTP) → Mainline DHT (BEP44)", relays: [SELF], discovery: { path: null, relays: [{ relay: SELF, state: "failing", refused: "origin" }] } }, settings: { relays: [SELF] } });
+    renderApp(<NetworkSettings />, { language: "pt" });
+    expect(screen.getByTestId("network-relay-origin").textContent).toBe(
+      `pkarr.self.example não deixa este app entrar (HTTP 403), então nada é lido ou escrito por ele. Peça a quem o mantém para adicionar ${window.location.origin} às origens permitidas (GHOSTLY_RELAY_ORIGINS).`);
+  });
+
   // The engine keeps the relays it can read and drops the rest unsaid: next to working ones, a typo looked saved.
   it("names a line that is not a relay next to working ones, in the app's language, and saves nothing", async () => {
     const { engine, user } = renderApp(<NetworkSettings />, { language: "pt" });
@@ -103,6 +135,114 @@ describe("Settings, Network: Pkarr relays", () => {
     expect(screen.queryByTestId("network-error")).toBeNull();
     expect(field).not.toHaveAttribute("aria-invalid");
     expect(field).not.toHaveAttribute("aria-describedby");
+  });
+
+  // The device record's copy of the settings holds 16: past it, adding a device failed and the copy stopped following.
+  it("takes as many relays as the device record holds, each counted once, and refuses one more under the list, in the app's language", async () => {
+    const { engine, user } = renderApp(<NetworkSettings />, { language: "pt" });
+    act(() => engine.update({ transport: { protocol: "Pkarr relays (HTTP) → Mainline DHT (BEP44)", relays: RELAYS }, settings: { relays: RELAYS } }));
+    engine.on("updateSettings", () => undefined);
+    const list = (n: number) => Array.from({ length: n }, (_, i) => `https://r${i}.example.org`);
+    const field = screen.getByTestId("network-relays");
+    await user.clear(field);
+    await user.click(field);
+    await user.paste(list(MAX_PKARR_RELAYS + 1).join("\n"));
+    await user.click(screen.getByTestId("network-save"));
+    expect(screen.getByTestId("network-error").textContent).toBe(`Use no máximo ${MAX_PKARR_RELAYS} relays Pkarr`);
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(field).toHaveFocus();
+    expect(engine.callsTo("updateSettings")).toEqual([]);
+    // One given twice is one relay.
+    await user.clear(field);
+    await user.paste([...list(MAX_PKARR_RELAYS), "https://r0.example.org/"].join("\n"));
+    await user.click(screen.getByTestId("network-save"));
+    expect(engine.callsTo("updateSettings").slice(-1)[0]).toMatchObject({ settings: { relays: [...list(MAX_PKARR_RELAYS), "https://r0.example.org/"] } });
+    expect(screen.getByTestId("network-saved")).toBeInTheDocument();
+  });
+
+  it("an engine refusal of too many relays marks the relay list", async () => {
+    const { engine, user } = renderApp(<NetworkSettings />);
+    act(() => engine.update({ transport: { protocol: "Pkarr relays (HTTP) → Mainline DHT (BEP44)", relays: RELAYS }, settings: { relays: RELAYS } }));
+    engine.on("updateSettings", () => { throw new Error(`Use at most ${MAX_PKARR_RELAYS} Pkarr relays`); });
+    await user.click(screen.getByTestId("network-save"));
+    expect(screen.getByTestId("network-relays")).toHaveAccessibleDescription(`Use at most ${MAX_PKARR_RELAYS} Pkarr relays`);
+  });
+
+  it("relays saved over the cap before still go with the switches and another field's Save; a changed list over it is refused", async () => {
+    const list = (n: number) => Array.from({ length: n }, (_, i) => `https://r${i}.example.org/`);
+    const saved = list(MAX_PKARR_RELAYS + 1);
+    const push = "https://push.example.org/" + "a".repeat(MAX_PUSH_RELAY_LENGTH);
+    const TURN = { urls: "turn:turn.example.org:3478", username: "ghost", credential: "c" };
+    // The page as such a profile opens it: the fields hold what is saved.
+    fakeEngine.update({ transport: { protocol: "Mainline DHT (BEP44) — Direct UDP", relays: [], direct: true }, settings: { relays: saved, iceServers: [TURN], pushRelay: push } });
+    const { engine, user } = renderApp(<NetworkSettings />);
+    engine.on("updateSettings", () => undefined);
+    await user.click(screen.getByTestId("network-read-relays"));
+    expect(engine.callsTo("updateSettings").slice(-1)[0]).toEqual({ settings: { relays: saved, readRelays: true } });
+    await user.click(screen.getByTestId("network-relay-only"));
+    expect(engine.callsTo("updateSettings").slice(-1)[0]).toEqual({ settings: { relays: saved, relayOnly: true } });
+    expect(screen.queryByTestId("network-error")).toBeNull();
+    // Save after another field's edit: the relays and the push relay as saved go along, not refused.
+    await user.clear(screen.getByLabelText("TURN username"));
+    await user.type(screen.getByLabelText("TURN username"), "ghost2");
+    await user.click(screen.getByTestId("network-save"));
+    expect(engine.callsTo("updateSettings").slice(-1)[0]).toMatchObject({ settings: { relays: saved, pushRelay: push } });
+    expect(screen.queryByTestId("network-error")).toBeNull();
+    // One relay changed, still over the cap: refused under the list, nothing sent.
+    const calls = engine.callsTo("updateSettings").length;
+    const field = screen.getByTestId("network-relays");
+    await user.clear(field);
+    await user.click(field);
+    await user.paste([...saved.slice(1), "https://other.example.org/"].join("\n"));
+    await user.click(screen.getByTestId("network-save"));
+    expect(screen.getByTestId("network-error").textContent).toBe(`Use at most ${MAX_PKARR_RELAYS} Pkarr relays`);
+    expect(engine.callsTo("updateSettings")).toHaveLength(calls);
+  });
+
+  // The engine keeps a relay as `normalizeRelayUrl` spells it, without its user and password: they were dropped unsaid.
+  it("refuses a relay with a user and password in it, as the push relay does, and saves nothing", async () => {
+    const { engine, user } = renderApp(<NetworkSettings />, { language: "pt" });
+    act(() => engine.update({ transport: { protocol: "Pkarr relays (HTTP) → Mainline DHT (BEP44)", relays: RELAYS }, settings: { relays: RELAYS } }));
+    engine.on("updateSettings", () => undefined);
+    const field = screen.getByTestId("network-relays");
+    for (const login of ["https://me:secret@relay.example.org", "https://me@relay.example.org"]) {
+      await user.clear(field);
+      await user.type(field, `${RELAYS[0]}\n${login}`);
+      await user.click(screen.getByTestId("network-save"));
+      expect(screen.getByTestId("network-error").textContent).toBe(lookup("pt", "errors.relays.noLogin"));
+      expect(field).toHaveAttribute("aria-invalid", "true");
+      expect(field).toHaveFocus();
+    }
+    // Every relay with one, too: the engine would have taken them all, each without its login.
+    await user.clear(field);
+    await user.type(field, "https://me:secret@relay.example.org");
+    await user.click(screen.getByTestId("network-save"));
+    expect(screen.getByTestId("network-error").textContent).toBe(lookup("pt", "errors.relays.noLogin"));
+    expect(screen.queryByTestId("network-saved")).toBeNull();
+    expect(engine.callsTo("updateSettings")).toEqual([]);
+  });
+
+  // The same for a query or a fragment: kept without them, so a relay that needs its `?key=` was asked without it.
+  it("refuses a relay with a query or a fragment in it, as the Iroh relays do, and saves nothing", async () => {
+    const { engine, user } = renderApp(<NetworkSettings />, { language: "pt" });
+    act(() => engine.update({ transport: { protocol: "Pkarr relays (HTTP) → Mainline DHT (BEP44)", relays: RELAYS }, settings: { relays: RELAYS } }));
+    engine.on("updateSettings", () => undefined);
+    const field = screen.getByTestId("network-relays");
+    for (const extra of ["https://relay.example.org/?key=abc", "https://relay.example.org/pkarr#main"]) {
+      await user.clear(field);
+      await user.type(field, `${RELAYS[0]}\n${extra}`);
+      await user.click(screen.getByTestId("network-save"));
+      expect(screen.getByTestId("network-error").textContent).toBe(lookup("pt", "errors.relays.notAddress")!.replace("{{address}}", extra));
+      expect(field).toHaveAttribute("aria-invalid", "true");
+      expect(field).toHaveFocus();
+    }
+    // Alone, too: the engine would have taken it without its query.
+    await user.clear(field);
+    await user.type(field, "https://relay.example.org/?key=abc");
+    await user.click(screen.getByTestId("network-save"));
+    expect(screen.getByTestId("network-error").textContent).toBe(lookup("pt", "errors.relays.notAddress")!.replace("{{address}}", "https://relay.example.org/?key=abc"));
+    expect(screen.queryByTestId("network-saved")).toBeNull();
+    expect(engine.callsTo("updateSettings")).toEqual([]);
   });
 });
 
@@ -248,6 +388,44 @@ describe("Settings, Network: Iroh relays", () => {
     expect(field).toHaveAccessibleDescription("Não é um endereço de relay: https://a.example,https://b.example");
     expect(field).toHaveFocus();
   });
+
+  // Said as "Not a relay address" with the address without them, which is one the field takes: a typo looked for in vain.
+  it("says to leave the user and password out of an Iroh or HyperDHT relay, under that field, and never says the password", async () => {
+    const { engine, user } = renderApp(<NetworkSettings />, { language: "pt" });
+    act(() => engine.update({ transport, settings: { relays: RELAYS } }));
+    engine.on("updateSettings", ({ settings }) => {
+      const problem = (settings as { irohRelays?: string[] }).irohRelays?.map(irohRelayProblem).find(Boolean);
+      if (problem) throw new Error(problem);
+    });
+    const noLogin = lookup("pt", "errors.relays.noLogin")!;
+    const field = screen.getByTestId("network-iroh-relays");
+    await user.clear(field);
+    await user.type(field, `${DEFAULTS[0]}\nhttps://me:secret@relay.example.org`);
+    await user.click(screen.getByTestId("network-save"));
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(field).toHaveAccessibleDescription(noLogin);
+    expect(field).toHaveFocus();
+    expect(screen.queryByTestId("network-saved")).toBeNull();
+    // Another problem in it is said as before, the address named without its user and password.
+    await user.clear(field);
+    await user.type(field, "https://me:secret@relay,example.org");
+    await user.click(screen.getByTestId("network-save"));
+    expect(field).toHaveAccessibleDescription("Não é um endereço de relay: https://relay,example.org");
+    await user.clear(field);
+    await user.type(field, DEFAULTS.join("\n"));
+    const hyperdht = screen.getByTestId("network-hyperdht-relay");
+    const calls = engine.callsTo("updateSettings").length;
+    await user.type(hyperdht, "wss://me:secret@relay.example.org");
+    await user.click(screen.getByTestId("network-save"));
+    expect(hyperdht).toHaveAccessibleDescription(noLogin);
+    expect(hyperdht).toHaveFocus();
+    expect(engine.callsTo("updateSettings")).toHaveLength(calls);
+    await user.clear(hyperdht);
+    await user.type(hyperdht, "wss://me:secret@relay,example.org");
+    await user.click(screen.getByTestId("network-save"));
+    expect(hyperdht).toHaveAccessibleDescription("Não é um endereço de relay: wss://relay,example.org");
+    for (const line of screen.getAllByTestId("network-error")) expect(line.textContent).not.toContain("secret");
+  });
 });
 
 describe("Settings, Network: push relay", () => {
@@ -260,6 +438,25 @@ describe("Settings, Network: push relay", () => {
     await user.click(screen.getByTestId("network-save"));
     expect(screen.getByTestId("network-error").textContent).toBe("Use https:// no endereço do relay: http://push.example.org/");
     expect(engine.callsTo("updateSettings")).toEqual([]);
+  });
+
+  it("takes a push relay address as long as the device record holds, and asks for a shorter one past it", async () => {
+    const { engine, user } = renderApp(<NetworkSettings />, { language: "pt" });
+    act(() => engine.update({ transport, settings: { relays: RELAYS } }));
+    engine.on("updateSettings", () => undefined);
+    const base = "https://push.example.org/";
+    const address = (length: number) => base + "a".repeat(length - base.length);
+    const field = screen.getByTestId("network-push-relay");
+    await user.click(field);
+    await user.paste(address(MAX_PUSH_RELAY_LENGTH + 1));
+    await user.click(screen.getByTestId("network-save"));
+    expect(screen.getByTestId("network-error").textContent).toBe(`Use um endereço de relay mais curto: ${base}${"a".repeat(15)}…`);
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(engine.callsTo("updateSettings")).toEqual([]);
+    await user.clear(field);
+    await user.paste(address(MAX_PUSH_RELAY_LENGTH));
+    await user.click(screen.getByTestId("network-save"));
+    expect(engine.callsTo("updateSettings").slice(-1)[0]).toMatchObject({ settings: { pushRelay: address(MAX_PUSH_RELAY_LENGTH) } });
   });
 
   const RELAY = "https://push-relay.example/";

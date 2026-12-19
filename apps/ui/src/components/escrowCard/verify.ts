@@ -15,6 +15,8 @@ import {
   type EscrowState,
 } from "@ghostly/core/plsEscrow";
 import type { EscrowCard } from "@ghostly/core/statusCards";
+import { formatAmount } from "../../lib/amount";
+import type { Language } from "../../lib/settings";
 
 export const MAX_ESCROW_EVIDENCE_BYTES = 100 * 1024 * 1024;
 
@@ -61,6 +63,14 @@ export interface EscrowSecurityEvaluation {
 }
 
 const FUNDED_OR_LATER: ReadonlySet<EscrowState> = new Set(["funded_mempool", "funded_confirmed", "settling", "disputed", "settled"]);
+
+/**
+ * Whether an escrow is past what Mainnet (Beta) holds back, joining and funding: funded or later, or cancelled. A
+ * Mainnet one is then checked and shown with the Beta off too, and its card and bar ask for nothing.
+ */
+export function pastMainnetOptIn(state: EscrowState): boolean {
+  return FUNDED_OR_LATER.has(state) || state === "cancelled";
+}
 
 function looksLikeMainnetAddress(addr: string | undefined): boolean {
   if (!addr) return false;
@@ -467,12 +477,9 @@ export function sanitizeEvidenceFileName(rawName: string): string {
   return (cleaned || "evidence.bin").slice(0, 200);
 }
 
-export function formatEscrowSats(sats: number, language: string): string {
-  try {
-    return new Intl.NumberFormat(language).format(sats);
-  } catch {
-    return sats.toLocaleString("en-US");
-  }
+/** Sats as the rest of the app writes amounts (`formatAmount`: Latin digits, the app's language tag). */
+export function formatEscrowSats(sats: number, language: Language): string {
+  return formatAmount(sats, language);
 }
 
 export function shortenMiddle(value: string, head = 10, tail = 8): string {

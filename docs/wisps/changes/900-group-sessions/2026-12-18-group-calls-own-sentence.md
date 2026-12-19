@@ -1,0 +1,1 @@
+The note on where group calls, group files and payments are specified leaves the list of open decisions for a sentence of its own, so it no longer reads as part of "approval, expiry and use counts on links". No rule changes.

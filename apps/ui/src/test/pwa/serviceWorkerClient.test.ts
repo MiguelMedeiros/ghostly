@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SHARE_FORWARD_AFTER_MS, applyUpdate, askForShare, buildGone, followNewVersion, forwardShare, handShareOver, listenForShares, listenForTaps, onBuildGone, openedForShare, prepareUpdate, shareCarriedOver } from "../../../../web/src/pwa/serviceWorker";
+import { SHARE_FORWARD_AFTER_MS, applyUpdate, askForShare, buildGone, followNewVersion, forwardShare, handShareOver, keepLanguageOffline, listenForShares, listenForTaps, onBuildGone, openedForShare, prepareUpdate, shareCarriedOver } from "../../../../web/src/pwa/serviceWorker";
 import { SHARE_HOLD_MS } from "../../../../web/src/sw/messages";
 import { carryIncomingShare, dropIncomingShare, incomingShare, resetIncomingShare, sendShareTo, takeShareFor } from "../../lib/incomingShare";
 import { activeProfileId, createProfile, unregisterProfile } from "../../lib/profiles";
@@ -721,5 +721,42 @@ describe("a wake-up notification tapped, on the page's side", () => {
       expect(switched).toEqual([other]);
       expect(answered).toEqual([[{ taken: true }]]);
     });
+  });
+});
+
+describe("the page's language, for offline", () => {
+  it("a page the worker did not control yet names its language, as it reads then, to the worker that takes it", () => {
+    container.controller = null;
+    let language = "fr";
+    keepLanguageOffline(() => language);
+    // Picked in Settings while the worker installed: the one read when the worker takes the page.
+    language = "ar";
+    const worker = registration.active!;
+    container.controller = worker;
+    container.dispatchEvent(new Event("controllerchange"));
+    expect(worker.posted).toEqual([{ type: "keep-language", language: "ar" }]);
+  });
+
+  it("a page the worker controls already names it at once", () => {
+    keepLanguageOffline(() => "ar");
+    expect(registration.active!.posted).toEqual([{ type: "keep-language", language: "ar" }]);
+  });
+
+  it("said once: a later worker taking the page (a new version, which reloads it) is not told", () => {
+    container.controller = null;
+    keepLanguageOffline(() => "ar");
+    const first = registration.active!;
+    container.controller = first;
+    container.dispatchEvent(new Event("controllerchange"));
+    const next = new FakeWorker("activated");
+    container.controller = next;
+    container.dispatchEvent(new Event("controllerchange"));
+    expect(first.posted).toHaveLength(1);
+    expect(next.posted).toEqual([]);
+  });
+
+  it("without service workers, nothing", () => {
+    Reflect.deleteProperty(navigator, "serviceWorker");
+    expect(() => keepLanguageOffline(() => "ar")).not.toThrow();
   });
 });

@@ -2,7 +2,8 @@
 //! relay-only calls to connect through it. An allocation after the 401 challenge, permissions, channel bindings,
 //! a refresh, Send and Data indications, and ChannelData both ways (a server that drops a client's ChannelData
 //! gives a call its candidates and then no media). It reads the username and checks no message integrity: it is
-//! for tests alone.
+//! for tests alone. Its answers to authenticated requests carry their MESSAGE-INTEGRITY, as a real server's do:
+//! the client drops a success response that is not signed (RFC 8489 §9.2.5).
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -36,6 +37,9 @@ const XOR_RELAYED_ADDRESS: u16 = 0x0016;
 const XOR_MAPPED_ADDRESS: u16 = 0x0020;
 
 const LIFETIME_S: u32 = 600;
+const REALM_NAME: &str = "ghostly.test";
+/// The password the calls under test give with the user (`turn_server` in engine.rs's tests).
+const PASSWORD: &str = "test-credential";
 
 /// What one client was allocated: its relay socket, the peers it permits and the channels it bound to them.
 struct Allocation {
@@ -112,6 +116,21 @@ fn message(kind: u16, id: &[u8], attributes: &[(u16, Vec<u8>)]) -> Vec<u8> {
     out.extend_from_slice(id);
     out.extend_from_slice(&body);
     out
+}
+
+/// `message` with a MESSAGE-INTEGRITY last: the HMAC-SHA1, under the long-term key MD5(username:realm:password),
+/// of the message up to it, its header's length already counting the attribute (RFC 8489 §14.5, §9.2.2).
+fn signed(mut message: Vec<u8>, username: &str) -> Vec<u8> {
+    use md5::{Digest, Md5};
+    let key = Md5::digest(format!("{username}:{REALM_NAME}:{PASSWORD}"));
+    let length = (message.len() - 20 + 24) as u16;
+    message[2..4].copy_from_slice(&length.to_be_bytes());
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &key);
+    let tag = ring::hmac::sign(&key, &message);
+    message.extend_from_slice(&MESSAGE_INTEGRITY.to_be_bytes());
+    message.extend_from_slice(&20u16.to_be_bytes());
+    message.extend_from_slice(tag.as_ref());
+    message
 }
 
 /// An IPv4 address as an XOR address attribute, and back.
@@ -263,7 +282,7 @@ async fn serve(
                     id,
                     &[
                         (ERROR_CODE, [&[0, 0, 4, 1][..], b"Unauthorized"].concat()),
-                        (REALM, b"ghostly.test".to_vec()),
+                        (REALM, REALM_NAME.as_bytes().to_vec()),
                         (NONCE, b"0123456789abcdef".to_vec()),
                     ],
                 ))
@@ -373,7 +392,11 @@ async fn serve(
             }
             _ => None,
         };
-        if let Some(reply) = reply {
+        if let Some(mut reply) = reply {
+            // What a request that passed the challenge is granted comes signed; the 401 itself cannot be.
+            if kind != BINDING && u16::from_be_bytes([reply[0], reply[1]]) & ERROR == SUCCESS {
+                reply = signed(reply, username);
+            }
             let _ = server.send_to(&reply, client).await;
         }
     }

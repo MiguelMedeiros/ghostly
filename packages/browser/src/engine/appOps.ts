@@ -34,9 +34,13 @@ export class AppOps {
     return this.appShelf ??= lazyApps({
       fetcher: this.node.options.appFetch,
       fetchOnline: () => this.node.networkOn,
-      isChat: (scope) => { const stored = this.node.links.get(scope)?.stored; return !!stored && !stored.group && !!stored.profile && !!stored.pairedPeerKey; },
+      // A 1:1 chat from the moment it exists, paired or not: its storage is this profile's, under the chat's id, which
+      // pairing does not change (and its contact, once pinned, never does). Nothing reaches a contact before the pairing
+      // (`appChat` needs the pinned key). An app opened while the contact was still joining had every storage call refused.
+      isChat: (scope) => { const stored = this.node.links.get(scope)?.stored; return !!stored && !stored.group && !!stored.profile; },
       online: () => this.node.networkOn && !this.node.shuttingDown,
-      checked: () => this.node.events.onAppsChecked?.(),
+      // The update check read every store again; an app's files dropped or fetched back changed no store.
+      checked: (_results, stores = false) => this.node.events.onAppsChecked?.({ stores }),
       ...(this.node.options.builtInApp && { readBuiltIn: this.node.options.builtInApp }),
     });
   }
@@ -49,18 +53,33 @@ export class AppOps {
 
   appStorePreview(params: { url: string }): Promise<AppStorePreview> { return this.appStore.previewStore(params); }
 
-  appStoreAdd(params: { url: string; key?: string }): Promise<AppStoreSummary> { return this.appStore.addStore(params); }
+  /**
+   * A store added, removed or read again: the pages are told, as after an update check, so another tab's Apps page reads
+   * its stores again, and its installed apps (a store can list, remove or revoke one; a removed one unpins its apps).
+   */
+  async appStoreAdd(params: { url: string; key?: string }): Promise<AppStoreSummary> {
+    const added = await this.appStore.addStore(params);
+    this.node.events.onAppsChecked?.({ stores: true });
+    return added;
+  }
 
-  appStoreRemove(params: { key: string }): Promise<void> { return this.appStore.removeStore(params); }
+  async appStoreRemove(params: { key: string }): Promise<void> {
+    await this.appStore.removeStore(params);
+    this.node.events.onAppsChecked?.({ stores: true });
+  }
 
-  appStoreRefresh(params: { key?: string } = {}): Promise<AppStoreSummary[]> { return this.appStore.refreshStores(params); }
+  async appStoreRefresh(params: { key?: string } = {}): Promise<AppStoreSummary[]> {
+    const read = await this.appStore.refreshStores(params);
+    this.node.events.onAppsChecked?.({ stores: true });
+    return read;
+  }
 
   appPreview(params: AppSource): Promise<AppPreview> { return this.appStore.preview(params); }
 
   /** Installs an app; the pages are told, so another tab's Apps page, built-in row and cards show it installed. */
   async appInstall(params: { stage?: string; digest: string; grant: string[]; asks?: string[] }): Promise<InstalledAppView> {
     const app = await this.appStore.install(params);
-    this.node.events.onAppsChecked?.();
+    this.node.events.onAppsChecked?.({ stores: false });
     return app;
   }
 
@@ -72,7 +91,7 @@ export class AppOps {
     try {
       return await this.appStore.acceptUpdate(params);
     } finally {
-      this.node.events.onAppsChecked?.();
+      this.node.events.onAppsChecked?.({ stores: false });
     }
   }
 
@@ -82,7 +101,7 @@ export class AppOps {
   async appUninstall(params: { ref: string }): Promise<void> {
     await this.appStore.uninstall(params);
     this.node.appsCloseOf(params.ref);
-    this.node.events.onAppsChecked?.();
+    this.node.events.onAppsChecked?.({ stores: false });
   }
 
   appRunCheck(params: { ref: string }): Promise<AppRunStatus> { return this.appStore.runCheck(params); }

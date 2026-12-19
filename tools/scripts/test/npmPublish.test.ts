@@ -41,7 +41,10 @@ describe("the CLI on npm", () => {
 
   it("authenticates with OIDC only: no npm token, in the workflow or the release docs", () => {
     const workflow = read(".github/workflows/npm-publish.yml");
-    expect(workflow).not.toMatch(/NPM_TOKEN|NODE_AUTH_TOKEN|secrets\./);
+    // Only the distributable Breez client key, scoped to the build step. Publishing still uses OIDC alone.
+    const clientKey = "          VITE_BREEZ_API_KEY: ${{ secrets.VITE_BREEZ_API_KEY }}";
+    expect(workflow).toContain(clientKey + "\n        run: npm run build -w @ghostlytools/cli");
+    expect(workflow.replace(clientKey, "")).not.toMatch(/NPM_TOKEN|NODE_AUTH_TOKEN|secrets\./);
     expect(read("docs/RELEASING.md")).not.toContain("NPM_TOKEN");
     expect(read("docs/RELEASING.md")).toContain("disallow tokens");
   });

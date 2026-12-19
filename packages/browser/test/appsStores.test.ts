@@ -389,6 +389,98 @@ describe("no request with nothing installed", () => {
     store.stop();
   });
 
+  it("while one app's publisher is not reached, the retry and the check after a reload ask only that app's files, not every app's", async () => {
+    const OTHER = "https://raw.githubusercontent.com/ana/draughts/HEAD";
+    const chess = await bundle({ sources: [BUNDLE_URL] });
+    const draughts = await bundle({ name: "draughts", sources: [`${OTHER}/app.ghostlyapp`] });
+    net.put(BUNDLE_URL, chess.bytes);
+    net.put(`${OTHER}/app.ghostlyapp`, draughts.bytes);
+    const first = apps(net);
+    for (const [url, b] of [[BUNDLE_URL, chess], [`${OTHER}/app.ghostlyapp`, draughts]] as const) {
+      await first.preview({ url });
+      await first.install({ digest: b.digest, grant: ["chat"] });
+    }
+    clock();
+    // Only chess's folder answers 503.
+    const real = net.fetch.getMockImplementation()! as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    let down = true;
+    net.fetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (down && String(input).startsWith(REPO)) { net.requests.push(String(input)); return new Response("busy", { status: 503 }); }
+      return real(input, init);
+    });
+    const asked = () => net.fetch.mock.calls.map(([u]) => String(u));
+    net.fetch.mockClear();
+    const store = apps(net, { now: () => Date.now() });
+    await store.start();
+    await pass(APP_CHECK_TIMINGS.afterStartMs);
+    expect(asked().some((u) => u.startsWith(OTHER)), "the first check asks every app's files").toBe(true);
+    const checkedAt = (await store.list()).find((a) => a.ref === draughts.ref)!.checkedAt;
+    expect(checkedAt, "draughts reached").toBeGreaterThan(Date.now() - APP_CHECK_TIMINGS.afterStartMs);
+    net.fetch.mockClear();
+    await pass(APP_CHECK_TIMINGS.offlineRetryMs);
+    expect(asked().some((u) => u.startsWith(REPO)), "chess tried again 10 minutes later").toBe(true);
+    expect(asked().filter((u) => u.startsWith(OTHER)), "draughts, reached, not asked again").toEqual([]);
+    // A reload within the hour: only the app not reached is checked.
+    store.stop();
+    net.fetch.mockClear();
+    const reloaded = apps(net, { now: () => Date.now() });
+    await reloaded.start();
+    await pass(APP_CHECK_TIMINGS.afterStartMs);
+    expect(asked().some((u) => u.startsWith(REPO)), "chess checked after the reload").toBe(true);
+    expect(asked().filter((u) => u.startsWith(OTHER)), "draughts not asked after the reload").toEqual([]);
+    // Chess's publisher answers again: reached, the next check is of every app, a day after draughts's.
+    down = false;
+    net.fetch.mockClear();
+    await pass(APP_CHECK_TIMINGS.offlineRetryMs);
+    expect(asked().some((u) => u.startsWith(REPO))).toBe(true);
+    expect(asked().filter((u) => u.startsWith(OTHER))).toEqual([]);
+    expect((await reloaded.list()).every((a) => a.checkedAt! > Date.now() - APP_CHECK_TIMINGS.freshMs), "both marked checked").toBe(true);
+    net.fetch.mockClear();
+    await pass(checkedAt! + APP_CHECK_TIMINGS.everyMs - Date.now() - 1000);
+    expect(net.fetch).not.toHaveBeenCalled();
+    await pass(1000);
+    expect(asked().some((u) => u.startsWith(OTHER)), "the next day's check asks every app's files").toBe(true);
+    reloaded.stop();
+  });
+
+  it("an outage of one app's publisher that ends late does not push the other apps' next check past the day", async () => {
+    const OTHER = "https://raw.githubusercontent.com/ana/draughts/HEAD";
+    const chess = await bundle({ sources: [BUNDLE_URL] });
+    const draughts = await bundle({ name: "draughts", sources: [`${OTHER}/app.ghostlyapp`] });
+    net.put(BUNDLE_URL, chess.bytes);
+    net.put(`${OTHER}/app.ghostlyapp`, draughts.bytes);
+    const first = apps(net);
+    for (const [url, b] of [[BUNDLE_URL, chess], [`${OTHER}/app.ghostlyapp`, draughts]] as const) {
+      await first.preview({ url });
+      await first.install({ digest: b.digest, grant: ["chat"] });
+    }
+    clock();
+    const real = net.fetch.getMockImplementation()! as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    let down = true;
+    net.fetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (down && String(input).startsWith(REPO)) { net.requests.push(String(input)); return new Response("busy", { status: 503 }); }
+      return real(input, init);
+    });
+    const otherAsked: number[] = [];
+    const store = apps(net, { now: () => Date.now() });
+    const start = Date.now();
+    await store.start();
+    const hour = 60 * 60 * 1000;
+    let seen = 0;
+    const note = () => {
+      const calls = net.fetch.mock.calls.slice(seen);
+      seen = net.fetch.mock.calls.length;
+      if (calls.some(([u]) => String(u).startsWith(OTHER))) otherAsked.push(Date.now() - start);
+    };
+    // Chess's folder answers 503 for 20 hours, then again.
+    while (Date.now() - start < 20 * hour) { await pass(10 * 60 * 1000); note(); }
+    down = false;
+    while (Date.now() - start < 30 * hour) { await pass(10 * 60 * 1000); note(); }
+    expect(otherAsked.length, "draughts asked at the first check and again within the day").toBeGreaterThanOrEqual(2);
+    expect(otherAsked[1]! - otherAsked[0]!, "draughts's checks at most a day apart").toBeLessThanOrEqual(APP_CHECK_TIMINGS.everyMs + 10 * 60 * 1000);
+    store.stop();
+  });
+
   it("a publisher with no revocations file (404) answered: the app is marked checked, and the next check is a day later", async () => {
     const v1 = await bundle({ sources: [BUNDLE_URL] });
     net.put(BUNDLE_URL, v1.bytes);
@@ -774,6 +866,40 @@ describe("stores", () => {
     await expect(apps(net).addStore({ url: STORE_URL })).rejects.toThrow(/^expires-too-far/);
     await net.putStore(await storeFiles({ expires: NOW_S - 1 }));
     expect(await apps(net).addStore({ url: STORE_URL })).toMatchObject({ expired: true });
+  });
+
+  it("a newer index refused for its expires alone (a clock behind the store's) still stops what it removes and revokes", async () => {
+    const chess = await bundle();
+    const go = await bundle({ name: "go" });
+    const GO_URL = `${REPO}/go.ghostlyapp`;
+    net.put(BUNDLE_URL, chess.bytes);
+    net.put(GO_URL, go.bytes);
+    await net.putStore(await storeFiles({ apps: [listing(chess), listing(go, [GO_URL])] }));
+    let now = NOW_MS;
+    const store = apps(net, { now: () => now });
+    await store.addStore({ url: STORE_URL });
+    for (const b of [chess, go]) {
+      await store.preview({ store: keyOf(STORE_KEY), ref: b.ref });
+      await store.install({ digest: b.digest, grant: ["chat"] });
+    }
+    const runs = async (on = store) => Object.fromEntries((await on.list()).map((a) => [a.ref, a.run.status]));
+    expect(await runs()).toEqual({ [chess.ref]: "ok", [go.ref]: "ok" });
+    // The store takes chess down and copies go's revocation, signed 80 days ahead, read on a clock 11 days behind.
+    await net.putStore(await storeFiles({
+      sequence: 2, expires: NOW_S + 80 * 24 * 3600,
+      removed: [{ ref: chess.ref, digest: chess.digest, reason: "Malware", at: NOW_S }], revoked: [await revocation(go.ref, [go.digest])],
+    }));
+    now = NOW_MS - 11 * 24 * 3600 * 1000;
+    expect(await store.refreshStores()).toMatchObject([{ sequence: 1, problem: "expires-too-far" }]);
+    expect(await runs()).toEqual({ [chess.ref]: "removed", [go.ref]: "revoked" });
+    await expect(store.preview({ store: keyOf(STORE_KEY), ref: chess.ref }), "the held listing no longer installs it").rejects.toThrow(/^not-listed/);
+    expect(await store.refreshStores(), "read again: the same").toMatchObject([{ sequence: 1, problem: "expires-too-far" }]);
+    expect(await runs(apps(net, { now: () => now })), "after a restart").toEqual({ [chess.ref]: "removed", [go.ref]: "revoked" });
+    // The clock set right: the newer index is taken whole.
+    now = NOW_MS;
+    expect((await store.refreshStores())[0]).toMatchObject({ sequence: 2, apps: [] });
+    expect((await store.listStores())[0]!.problem).toBeUndefined();
+    store.stop();
   });
 
   it("reads at most 4 MiB of an index and stops there (WISP 1200 § Stores, Privacy), though the format allows 16 MiB", async () => {

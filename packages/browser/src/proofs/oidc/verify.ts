@@ -22,6 +22,13 @@ const REFUSED_HEADERS = ['crit', 'jku', 'jwk', 'x5u', 'x5c', 'zip', 'enc'];
 export class OidcVerificationError extends Error {
   constructor(message: string) { super(message); this.name = 'OidcVerificationError'; }
 }
+/**
+ * A token refused for when it was issued. `issuedAt` is its `iat`, on the provider's clock: the person's own check,
+ * run right after they signed in, compares it with this device's clock to say when that clock is off.
+ */
+export class OidcTimeError extends OidcVerificationError {
+  constructor(message: string, readonly issuedAt: number) { super(message); }
+}
 const refuse = (message: string): never => { throw new OidcVerificationError(message); };
 
 /** What a contact is shown: only claims the provider signed, bounded. */
@@ -135,10 +142,10 @@ export async function verifyIdToken(token: string, options: VerifyOptions): Prom
   if (typeof iat !== 'number' || typeof exp !== 'number' || !Number.isFinite(iat) || !Number.isFinite(exp)) return refuse('Token has no validity window');
   if (exp <= iat || exp - iat > MAX_LIFETIME) refuse('Token validity window refused');
   // A proof's sign-in may be checked on a clock as slow as the proof engine accepts.
-  if (iat > now + (options.issuedWithin ? IDENTITY_CLOCK_SKEW : CLOCK_TOLERANCE)) refuse('Token is not valid yet');
+  if (iat > now + (options.issuedWithin ? IDENTITY_CLOCK_SKEW : CLOCK_TOLERANCE)) throw new OidcTimeError('Token is not valid yet', iat);
   if (options.issuedWithin) {
     const [from, to] = options.issuedWithin;
-    if (iat < from || iat > to) refuse('The sign-in does not belong to this proof: it happened at another time');
+    if (iat < from || iat > to) throw new OidcTimeError('The sign-in does not belong to this proof: it happened at another time', iat);
   } else {
     if (typeof nbf === 'number' && nbf > now + CLOCK_TOLERANCE) refuse('Token is not valid yet');
     if (exp + CLOCK_TOLERANCE < now) refuse('Token expired');

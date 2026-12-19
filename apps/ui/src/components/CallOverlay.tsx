@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import type { CallState } from "../lib/types";
 import { CORNERS, useFloatingBox, type Corner } from "../hooks/useFloatingBox";
 import type { CallDevices } from "../hooks/useCallDevices";
+import { useMediaRef } from "../hooks/useMediaRef";
 import { applySpeaker, type DeviceKind } from "../lib/mediaDevices";
 import { useI18n } from "../contexts/I18nContext";
 import { useIsLocked } from "../contexts/LockScreenContext";
@@ -77,6 +78,14 @@ interface CallOverlayProps {
 
 const MINI_KEY = "ghostly_call_mini";
 
+/**
+ * A call's round button at rest (microphone and camera on, share, devices, the small window's), in the 1:1 call and the
+ * group call. Their window follows the theme (`bg-chat-bg`), so the button does too: the theme's raised surface under
+ * its ink, inside an edge in the muted ink, 3:1 or more on the window, on a tile and over a picture in every colour
+ * theme. White on a 10 % white tint was about 1.0:1 on a light theme's pale window: the buttons all but vanished.
+ */
+export const CALL_BUTTON = "border border-field-border bg-surface-hover text-text-primary";
+
 /** Corner grips of a floating box; they show when the pointer is over it. */
 function Grips({ handleProps }: { handleProps: (corner: Corner) => Record<string, unknown> }) {
   return (
@@ -123,6 +132,9 @@ export function CallOverlay({
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
   const remoteAudioRef = useRef<HTMLAudioElement>(null);
+  const localVideo = useMediaRef(localVideoRef);
+  const remoteVideo = useMediaRef(remoteVideoRef);
+  const remoteAudio = useMediaRef(remoteAudioRef);
   const [duration, setDuration] = useState(0);
 
   // The call can shrink into a floating window, so the chat underneath stays usable.
@@ -309,11 +321,11 @@ export function CallOverlay({
     >
       {mini && !compact && <Grips handleProps={miniWindow.handleProps} />}
       {/* The one-line bar's who (index.css): the contact's picture or avatar, which says it otherwise, has no room there. */}
-      {compact && <p dir="auto" className="call-compact-name min-w-0 truncate text-text-primary text-sm font-medium">{peerName}</p>}
+      {compact && <p dir="auto" title={peerName} className="call-compact-name min-w-0 truncate text-text-primary text-sm font-medium">{peerName}</p>}
       {/* Shrink to a floating window, or back to the whole screen */}
       <button
         onClick={() => (pinned ? onReturnToChat?.() : setMini(!mini))}
-        className="call-resize absolute top-4 left-4 z-20 w-11 h-11 rounded-full bg-white/10 text-white hover:bg-white/20 flex items-center justify-center cursor-pointer transition-colors"
+        className={`call-resize absolute top-4 left-4 z-20 w-11 h-11 rounded-full ${CALL_BUTTON} hover:bg-border-bright flex items-center justify-center cursor-pointer transition-colors`}
         title={pinned ? t("calls.window.chat") : mini ? t("calls.window.full") : t("calls.window.small")}
         data-testid="call-minimize"
       >
@@ -327,12 +339,12 @@ export function CallOverlay({
       <p role="status" className="sr-only" data-testid="call-state-spoken">{callState !== "connected" ? "" : reconnecting ? t("calls.reconnecting") : t("calls.connected")}</p>
 
       {/* Remote audio: the only element that plays the peer's sound */}
-      <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" data-testid="remote-audio" />
+      <audio ref={remoteAudio} autoPlay playsInline className="hidden" data-testid="remote-audio" />
 
       {/* Remote video (always rendered, visibility controlled). Muted: it shows the same stream as the <audio>, and
           with both playing it the peer's voice came out twice. */}
       <video
-        ref={remoteVideoRef}
+        ref={remoteVideo}
         autoPlay
         playsInline
         muted
@@ -350,7 +362,8 @@ export function CallOverlay({
                 {initial(peerName)}
               </span>
             </div>
-            <p dir="auto" className="call-name max-w-full truncate text-text-primary text-lg font-medium">{peerName}</p>
+            {/* Cut with "…" when long: its title shows it whole, as the ringing card does. */}
+            <p dir="auto" title={peerName} className="call-name max-w-full truncate text-text-primary text-lg font-medium">{peerName}</p>
           </div>
           {showSelf && (
             <div className="call-peer call-self flex flex-col items-center gap-4">
@@ -371,7 +384,7 @@ export function CallOverlay({
           {!remoteHasVideo && isVideoOff && callState === "connected" && (
             <span className="inline-block text-accent">{t("calls.audio")}</span>
           )}
-          {/* Each part a block of its own: wrapped, the line breaks between "Llamada de audio" and "Reconectando...". */}
+          {/* Each part a block of its own: wrapped, the line breaks between "Llamada de voz" and "Reconectando...". */}
           {statusText && (
             <span className={`inline-block ${callState === "connected" ? "ms-2" : ""}`}>
               {statusText}
@@ -425,7 +438,7 @@ export function CallOverlay({
         >
           {!mini && <Grips handleProps={selfView.handleProps} />}
           <video
-            ref={localVideoRef}
+            ref={localVideo}
             autoPlay
             playsInline
             muted
@@ -465,7 +478,7 @@ export function CallOverlay({
           className={`call-compact-keep w-14 h-14 max-md:w-16 max-md:h-16 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
             isMuted
               ? "bg-danger/30 text-danger"
-              : "bg-white/10 text-white hover:bg-white/20"
+              : `${CALL_BUTTON} hover:bg-border-bright`
           }`}
           data-testid="call-mute"
           title={isMuted ? t("calls.unmute") : t("calls.mute")}
@@ -513,7 +526,7 @@ export function CallOverlay({
             className={`w-14 h-14 max-md:w-16 max-md:h-16 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
               !cameraOn
                 ? "bg-danger/30 text-danger"
-                : "bg-white/10 text-white hover:bg-white/20"
+                : `${CALL_BUTTON} hover:bg-border-bright`
             }`}
             data-testid="call-camera"
             title={cameraOn ? t("calls.turnCameraOff") : t("calls.turnCameraOn")}
@@ -564,7 +577,7 @@ export function CallOverlay({
             aria-label={isScreenSharing ? t("calls.stopSharing") : t("calls.shareScreen")}
             className={`w-14 h-14 max-md:w-16 max-md:h-16 rounded-full flex items-center justify-center transition-colors cursor-pointer aria-disabled:opacity-40 aria-disabled:cursor-not-allowed ${
               // Its icon is the same on and off: in forced colors, where the accent goes, Highlight tells you are sharing.
-              isScreenSharing ? "bg-accent text-on-accent forced-colors:forced-color-adjust-none forced-colors:bg-[color:Highlight] forced-colors:text-[color:HighlightText]" : `bg-white/10 text-white ${canShareScreen ? "hover:bg-white/20" : ""}`
+              isScreenSharing ? "bg-accent text-on-accent forced-colors:forced-color-adjust-none forced-colors:bg-[color:Highlight] forced-colors:text-[color:HighlightText]" : `${CALL_BUTTON} ${canShareScreen ? "hover:bg-border-bright" : ""}`
             }`}
             title={isScreenSharing ? t("calls.stopSharing") : shareOffText ?? t("calls.shareScreen")}
           >
@@ -628,7 +641,7 @@ export function DeviceMenu({ devices, overVideo, overPicture = false, host }: { 
         aria-expanded={open}
         aria-haspopup="true"
         title={label}
-        className={`w-14 h-14 max-md:w-16 max-md:h-16 rounded-full flex items-center justify-center transition-colors cursor-pointer ${overPicture ? (open ? "bg-black/80 text-white" : "bg-black/70 text-white hover:bg-black/80") : open ? "bg-white/25 text-white" : "bg-white/10 text-white hover:bg-white/20"}`}
+        className={`w-14 h-14 max-md:w-16 max-md:h-16 rounded-full flex items-center justify-center transition-colors cursor-pointer ${overPicture ? (open ? "bg-black/80 text-white" : "bg-black/70 text-white hover:bg-black/80") : open ? "border border-field-border bg-border-bright text-text-primary" : `${CALL_BUTTON} hover:bg-border-bright`}`}
       >
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1" />

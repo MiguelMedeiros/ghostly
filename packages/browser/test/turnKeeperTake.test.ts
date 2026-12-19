@@ -173,6 +173,35 @@ describe("the take of a handoff", () => {
     expect((await keeper.take(release, N + 1))?.kind).toBe("start");
   });
 
+  it.each([["back ten minutes", -600_000], ["back an hour", -3_600_000], ["forward an hour", 3_600_000]])("the device clock set %s right after the put: it still waits T from the put's end, on the monotonic clock", async (_, step) => {
+    const { store, stored } = await taker(network);
+    network.seed(stored);
+    let monotonic = 0;
+    const amendStored = store.amend;
+    store.amend = async (profile, patch) => { const record = await amendStored(profile, patch); if (patch.settle?.at) clock.t += step; return record; };
+    const keeper = new TurnKeeper({
+      profile: "ghostly", network, store, signer: (bytes) => sign(bytes, devices[1].seed), now: () => clock.t, monotonic: () => monotonic,
+      sleep: async (ms) => { clock.slept.push(ms); clock.t += ms; monotonic += ms; },
+    });
+    expect((await keeper.take(await releaseTo(N + 1, 0, 1), N + 1))?.kind).toBe("start");
+    expect(clock.slept).toEqual([TURN_SETTLE_MS]);
+  });
+
+  it("a reload after the device clock was set back past the stored end of the put: waits T from now, not the step too", async () => {
+    const { keeper, store } = await taker(network);
+    const release = await releaseTo(N + 1, 0, 1);
+    clock.onSleep = async () => { throw new Error("the app stopped"); };
+    await expect(keeper.take(release, N + 1)).rejects.toThrow("the app stopped");
+    clock.onSleep = undefined;
+    clock.slept = [];
+    clock.t -= 3_600_000;
+    const again = new TurnKeeper({ profile: "ghostly", network, store, signer: (bytes) => sign(bytes, devices[1].seed), now: () => clock.t, monotonic: () => 0, sleep: async (ms) => { clock.slept.push(ms); clock.t += ms; } });
+    // The check a reload makes reads its own record back and settles from the stored end of the put: never later than now.
+    expect((await again.check(true)).kind).toBe("start");
+    expect(network.puts()).toHaveLength(2);
+    expect(clock.slept).toEqual([TURN_SETTLE_MS]);
+  });
+
   it("refuses a device that is not taking", async () => {
     const { keeper, store } = await taker(network);
     store.record = { ...store.record, state: "standby" };

@@ -161,6 +161,8 @@
     "forgetBody": "Deleting the group from this device also leaves it.",
     "forgetTitle": "Delete {{name}}?",
     "forgetTitleUnnamed": "Delete this group?",
+    "removalsPending": "{{count}} messages you deleted for everyone have not reached the members yet: if you leave now, they keep them.",
+    "removalsPending_one": "A message you deleted for everyone has not reached the members yet: if you leave now, they keep it.",
     "successor": "You are the admin: {{name}} becomes the admin when you leave.",
     "title": "Leave {{name}}?",
     "titleUnnamed": "Leave this group?",
