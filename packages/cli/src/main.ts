@@ -688,6 +688,7 @@ function interruptible(s: Session): { run<T>(work: (s: Session) => Promise<T>): 
  * what stage it is). One not paired yet comes with the next step, since nothing pairs once the command has left.
  */
 export async function oneShotJoinWait(s: Pick<Session, "call">, result: Record<string, unknown>, label?: string): Promise<{ answer: Record<string, unknown>; note?: string }> {
+  // `stage` is the engine's (api.ts reads `pairingProgress`), not the chat summary's, which is null once paired: it says `live` then.
   const answer = { ...result, paired: result.paired === true, stage: result.stage ?? null };
   if (answer.paired) return { answer };
   // The label only when a shell reads it as typed: `O'Brien` waited for a closing quote, `$work` named no chat. And only
