@@ -4,12 +4,14 @@ import { pasteInvite } from "../support/clipboard";
 import { DEVICE_SET_PASSWORD, finishJoin } from "../support/devices";
 import { mockEthereum } from "../support/ethereum";
 import { mockMainnetMints } from "../support/mint";
+import { defaultMainnetArks } from "../support/ark-mainnet";
 
 /**
  * A phone adds itself to the desktop's profile with first-run Mainnet wallets on, as every new profile of the installed
- * web app makes them: Cashu, which brings the Cashu mints' Lightning card, and USDT. Those hold nothing, so they never
- * make a profile "in use". Under test the apps never make them by themselves (an automated browser): this spec turns
- * the setup on with its test switch, and answers the mints and the Ethereum RPC itself. Phone width throughout.
+ * web app makes them: Cashu, which brings the Cashu mints' Lightning card, USDT, and Ark (Bark is refused here, see
+ * `defaultMainnetArks`). Those hold nothing, so they never make a profile "in use". Under test the apps never make
+ * them by themselves (an automated browser): this spec turns the setup on with its test switch, and answers the mints,
+ * the Ethereum RPC and Arkade's Ark server itself. Phone width throughout.
  */
 
 const setupOn = (context: BrowserContext) => context.addInitScript(() => { try { localStorage.setItem("ghostly-test-wallet-setup", "on"); } catch { /* opaque origin */ } });
@@ -43,7 +45,7 @@ const nameStepOn = (page: Page) => page.evaluate(() => localStorage.setItem("gho
 /** Whether a profile on this page still has the first-run name question pending. */
 const namePending = (page: Page) => page.evaluate(() => Object.keys(localStorage).some((key) => key.endsWith("name_step") && localStorage.getItem(key) === "ask"));
 
-const phoneOptions = { mobile: true, beforeOpen: async (context: BrowserContext) => { await mockMainnetMints(context); await mockEthereum(context); await setupOn(context); } };
+const phoneOptions = { mobile: true, beforeOpen: async (context: BrowserContext) => { await mockMainnetMints(context); await mockEthereum(context); await defaultMainnetArks(context); await setupOn(context); } };
 
 test("a locked phone in use opens the code's link: one password, one button, and the new profile joins with its first-run wallets on", { tag: ["@feature:devices.enroll", "@feature:wallet.instances.first-run"] }, async ({ peer }) => {
   const [desktop, phone] = await Promise.all([peer("desktop"), peer("phone", phoneOptions)]);
@@ -98,6 +100,8 @@ test("a new profile that already made its first-run wallets joins in place: the 
   await page.goto("/#/wallet");
   await expect(walletCard(page, "cashu-mainnet")).toBeVisible({ timeout: 60_000 });
   await expect(walletCard(page, "usdt-mainnet")).toBeVisible({ timeout: 60_000 });
+  // The Ark wallet too (Arkade's server answered here), empty: it holds nothing, so it does not make the profile in use.
+  await expect(walletCard(page, "arkade-mainnet")).toBeVisible({ timeout: 60_000 });
   // Its first start would ask for a name; it is added to a profile instead.
   expect(await namePending(page)).toBe(true);
   await nameStepOn(page);

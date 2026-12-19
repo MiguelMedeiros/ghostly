@@ -405,6 +405,9 @@ describe("my message in a private group deleted for everyone", () => {
     expect(shown(node)).toBeUndefined();
     expect(await node.removeMessage({ linkId: chat, messageId })).toMatchObject({ error: null });
     await vi.waitFor(() => expect(shown(node)).toBe(1));
+    // What `group leave` / `group forget` wait on (the CLI's --force): handed to the group, so no longer `pending`, but
+    // taken by nobody. Read as `pending` only, it was [] here and the leave went through.
+    expect(node.removalsPending({ linkId: chat })).toEqual([messageId]);
 
     await node.shutdown();
     nodes.splice(nodes.indexOf(node), 1);
@@ -426,6 +429,18 @@ describe("my message in a private group deleted for everyone", () => {
     const top = inner.groups.sessions.get(groupId) ?? session;
     await events.onGroupFrame({ t: "group-sync", g: groupId, e: top.epoch, h: commitHash(top.top), have: {}, secrets: [], mt: "" });
     await vi.waitFor(() => expect(shown(again)).toBeUndefined());
+    expect(again.removalsPending({ linkId: chat })).toEqual([]);
+  }, 30_000);
+
+  // Alone in the group, nobody is there to take it: leaving waits on nothing, as Leave group says nothing then.
+  it("waits on nothing in a group with nobody else in it", async () => {
+    const { node, inner, groupId } = await adminOf([]);
+    const chat = `group:${groupId}`;
+    const { messageId } = await node.sendGroupMessage({ groupId, text: "oops" }) as { messageId: string };
+    expect(await node.removeMessage({ linkId: chat, messageId })).toMatchObject({ error: null });
+    await settle();
+    expect(inner.groups.removals(groupId).map(r => r.id)).toEqual([messageId]);
+    expect(node.removalsPending({ linkId: chat })).toEqual([]);
   }, 30_000);
 });
 
