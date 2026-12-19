@@ -112,7 +112,7 @@ describe("an on-chain withdrawal the mint never received, whatever the device cl
     dropDataKey();
   });
 
-  async function withdrawLost(skewS: number) {
+  async function withdrawLost(skewS: number, whileSending?: () => void) {
     const destination = fakeAddress();
     const mintNow = () => Math.floor(Date.now() / 1000) + skewS;
     let expiry = 0;
@@ -127,7 +127,10 @@ describe("an on-chain withdrawal the mint never received, whatever the device cl
       if (url.endsWith("/fee-estimates")) return json({ "3": 2 });
       if (url === `${TEST_MINT}/v1/melt/quote/onchain`) { expiry = mintNow() + QUOTE_LIFE_S; return json(quote("UNPAID")); }
       // The melt request never reaches the mint: the connection drops.
-      if (url === `${TEST_MINT}/v1/melt/onchain`) throw new TypeError("Failed to fetch");
+      if (url === `${TEST_MINT}/v1/melt/onchain`) {
+        whileSending?.();
+        throw new TypeError("Failed to fetch");
+      }
       // The mint never saw it: the quote is still unpaid, and its proofs unspent.
       if (url === `${TEST_MINT}/v1/melt/quote/onchain/nut05_q_lost`) return json(quote("UNPAID"));
       throw new Error(`Unexpected fetch URL: ${url}`);
@@ -167,6 +170,23 @@ describe("an on-chain withdrawal the mint never received, whatever the device cl
     // The wall clock jumps a day ahead (set by hand, or a time server's step): the quote reads long expired on this
     // device a minute after the request went, while the mint may still be working on it.
     vi.setSystemTime(Date.now() + SKEW_S * 1000);
+    vi.advanceTimersByTime(30_000);
+    const soon = await wallet.recoverPendingOnchainSwaps({ network: "testnet" });
+    expect(soon[0]?.state).toBe("melting");
+    expect(await wallet.balance("testnet")).toBe(500);
+    vi.advanceTimersByTime(MELT_REQUEST_TIMEOUT_MS + SWAP_SETTLED_MS);
+    const after = await wallet.recoverPendingOnchainSwaps({ network: "testnet" });
+    expect(after[0]?.state).toBe("failed");
+    expect(await wallet.balance("testnet")).toBe(12_500);
+    await wallet.stop();
+  });
+
+  it("holds the sats while a request may still reach the mint, though the device clock steps a day forward while the request is out", async () => {
+    // The step lands before any recovery pass has asked about the withdrawal.
+    const wallet = await withdrawLost(0, () => {
+      vi.advanceTimersByTime(60_000);
+      vi.setSystemTime(Date.now() + SKEW_S * 1000);
+    });
     vi.advanceTimersByTime(30_000);
     const soon = await wallet.recoverPendingOnchainSwaps({ network: "testnet" });
     expect(soon[0]?.state).toBe("melting");
