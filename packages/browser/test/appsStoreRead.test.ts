@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { APP_PREFIXES, APP_STORE_LIMITS, canonicalJsonBytes, signAppObject, signAppRevocation, type AppStoreIndex, type SignedAppRevocation } from "@ghostly/core";
+import { APP_PREFIXES, APP_STATEMENT_LIMITS, APP_STORE_LIMITS, canonicalJsonBytes, signAppObject, signAppRevocation, type AppStoreIndex, type SignedAppRevocation } from "@ghostly/core";
 import { FakeNet, NOW_S, STORE_KEY, STORE_URL, apps, emptyProfile, keyOf, signer, storeFiles } from "./appsSupport";
 // covers: apps.engine.stores
 
@@ -87,14 +87,18 @@ describe("reading a store's index", () => {
     expect(await store.refreshStores()).toMatchObject([{ sequence: 2 }]);
     expect(verifies, "the new revocation and the index").toHaveBeenCalledTimes(2);
 
-    // A revocation that does not verify is never remembered as checked: it refuses the index at every read.
+    // A revocation that does not verify is never remembered as checked: it refuses every index that carries it.
     const forged = { ...held[0]!, statement: { ...held[0]!.statement, upTo: 9 } };
-    await net.putStore(await signedAsIs(3, [...held, forged]));
-    for (let i = 0; i < 2; i++) {
+    for (const sequence of [3, 4]) {
+      await net.putStore(await signedAsIs(sequence, [...held, forged]));
       verifies.mockClear();
       expect(await store.refreshStores()).toMatchObject([{ sequence: 2, problem: "bad-revocation" }]);
-      expect(verifies, "the index and the forged one, each time").toHaveBeenCalledTimes(2);
+      expect(verifies, "the index and the forged one, each index").toHaveBeenCalledTimes(2);
     }
+    // The same refused bytes again: refused by their digest, nothing checked.
+    verifies.mockClear();
+    expect(await store.refreshStores()).toMatchObject([{ sequence: 2, problem: "bad-revocation" }]);
+    expect(verifies).not.toHaveBeenCalled();
   });
 
   it("Add takes the index the preview just read: no second download or check, unless it is another URL or key, or minutes old", async () => {
@@ -144,7 +148,7 @@ describe("reading a store's index", () => {
 
   it("holds a bounded number of checked revocations, the one read longest ago dropped first", () => {
     const store = apps(net) as unknown as { checkedRevocations: { has(id: string): boolean; add(id: string): void }; storeRevocations: Set<string> };
-    const max = 4 * APP_STORE_LIMITS.revoked;
+    const max = 4 * APP_STORE_LIMITS.revoked + 4 * APP_STATEMENT_LIMITS.revocations;
     for (let i = 0; i < max; i++) store.checkedRevocations.add(`id-${i}`);
     expect(store.checkedRevocations.has("id-0"), "read again: now the newest").toBe(true);
     store.checkedRevocations.add("one more");

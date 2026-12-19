@@ -1,11 +1,14 @@
 {
   "added": "{{app}} ajoutée. Choisissez qui peut l’ouvrir dans Personnes.",
+  "allowNamed": "Autoriser {{app}}",
+  "allowNext": "Autoriser demande au navigateur l'accès à {{host}}, sur tous les ports. Retirer toutes les apps sur {{host}} le rend.",
   "fromContacts": "De vos contacts",
   "fromContactsEmpty": "Les apps que vos contacts partagent apparaissent ici.",
   "ghostlyOnline": "Ghostly en ligne",
   "goOffline": "Passer hors ligne : rien de ce que vous partagez ne reste accessible",
   "goOnline": "Passer en ligne",
   "letReach": "Autoriser {{contact}} à accéder à {{app}}",
+  "nameLabel": "Nom",
   "namePlaceholder": "Nom (Atlas)",
   "needsApp": "Pour partager une app web locale, il faut l’extension Ghostly pour navigateur ou l’app de bureau.",
   "noContacts": "Aucun contact pour l’instant.",
@@ -29,12 +32,14 @@
   "shareLocal": "Partager un service local",
   "shareNamed": "Partager {{app}}",
   "status": {
+    "needsAccess": "Pas encore autorisé dans ce navigateur : vos contacts ne peuvent pas ouvrir {{app}}",
     "notShared": "Partagé avec personne pour l’instant",
     "offline": "Inaccessible hors ligne",
     "sharedCount": "Partagé avec {{count}} contacts",
     "sharedOne": "Partagé avec 1 contact",
     "stopped": "Arrêté"
   },
+  "targetLabel": "Adresse locale",
   "window": {
     "blocked": "Ce navigateur bloque ce dont {{app}} a besoin pour s’ouvrir ici : le stockage d’un site dans un autre. Autorisez-le pour ce site, ou ouvrez {{app}} dans l’app de bureau Ghostly ou l’extension.",
     "busy": "{{app}} charge trop de pages à la fois sur la machine de votre contact. Réessayez dans un instant.",

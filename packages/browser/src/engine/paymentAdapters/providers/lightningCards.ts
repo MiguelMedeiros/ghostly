@@ -1,15 +1,13 @@
 import { dropLoneJoiners, hasVisible, stripHidden } from "@ghostly/core";
 import { STORES, transact } from "../../../shared/idb";
 import type { WalletMode } from "../../../shared/mints";
-import { CASHU_MINT_SOURCE } from "./cashuMint";
+import { BREEZ_SOURCE, CASHU_MINT_SOURCE, normalizePhrase, NWC_SOURCE, nwcWalletName } from "./ids";
 import type { LightningProviderDescriptor } from "./lightning";
 import { LightningService, readLightningJournal, type LightningEvents, type LightningOp, type LightningView } from "./lightningService";
 import { sourceKey } from "./sources";
 import { awayFrom } from "../away";
 import { breezDatabaseInUse } from "./breezDatabases";
-import { BreezLightning } from "./breez";
-import { nwc, nwcWalletName } from "./nwcProvider";
-import { normalizePhrase } from "./recoveryPhrase";
+import type { BreezLightning } from "./breez";
 import type { ProviderHost } from "./types";
 
 /**
@@ -95,7 +93,7 @@ const ALIAS_IN_NAME = 20;
  * ends, with "…", never in the middle of a word.
  */
 export function defaultCardName(providerId: string, alias: string | undefined, short: string): string {
-  const own = cleanName(alias && providerId === nwc.id ? nwcWalletName(alias) : alias ?? "");
+  const own = cleanName(alias && providerId === NWC_SOURCE ? nwcWalletName(alias) : alias ?? "");
   return own ? `${cutAtWord(own, ALIAS_IN_NAME)} (${short})` : short;
 }
 
@@ -217,7 +215,7 @@ export class LightningCards {
   /** The card opened the Breez database the network's Spark wallet has open: one wallet behind both cards. */
   private isSpark(service: LightningService): boolean {
     const spark = this.options.sparkStorage?.(), active = service.sources.active;
-    return !!spark && active instanceof BreezLightning && active.storage === spark;
+    return !!spark && service.view.providerId === BREEZ_SOURCE && (active as BreezLightning | undefined)?.storage === spark;
   }
 
   /** The card holding this quote (each card quotes through its own source). */
@@ -347,7 +345,7 @@ export class LightningCards {
     return (owner && this.services.get(owner)) || this.services.get(CASHU_CARD) || this.receiving;
   }
   async reportInvoicePaid(invoice: string, context: { paymentId?: string; mint?: string } = {}) { await (await this.ownerOf("in", invoice)).reportInvoicePaid(invoice, context); }
-  async reportPaymentResolved(invoice: string, paid: boolean, context: { paymentId?: string; mint?: string } = {}) { await (await this.ownerOf("out", invoice)).reportPaymentResolved(invoice, paid, context); }
+  async reportPaymentResolved(invoice: string, paid: boolean, context: { paymentId?: string; mint?: string; fee?: number } = {}) { await (await this.ownerOf("out", invoice)).reportPaymentResolved(invoice, paid, context); }
 
   // -- Lightning addresses: resolved by one card, and the invoice asked by that same one --------
 

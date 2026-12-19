@@ -1,0 +1,1 @@
+The verifier now reads the signature's own expiration time (rule 10): the proof's recorded expiry is the earliest of the primary key's, the signing subkey's and the signature's, and a check after the signature expired refuses it as expired. A proof made before with a signature that expires ends then.

@@ -74,14 +74,18 @@ export async function guardPublicProfiles(context: BrowserContext): Promise<void
 }
 
 /**
- * The real-money servers a new profile's first-run wallets reach (packages/browser/src/engine/walletSetup.ts): the
- * default Mainnet mints, the Ethereum RPC of Mainnet USDT, and Mainnet Esplora servers (Bitcoin on-chain).
+ * The real-money servers a profile's default wallets reach (packages/browser/src/engine/walletSetup.ts): the default
+ * Mainnet mints, the Ethereum RPC of Mainnet USDT, Mainnet Esplora servers (Bitcoin on-chain, Ark's explorer),
+ * Arkade's Ark server and Second's Ark server and Esplora (Bark).
  */
 export const MAINNET_SETUP_SERVICES: ((url: URL) => boolean)[] = [
   ...MAINNET_MINTS.map((mint) => (url: URL) => url.origin === new URL(mint).origin),
   (url) => url.origin === "https://ethereum.publicnode.com",
   (url) => url.origin === "https://blockstream.info" && url.pathname.startsWith("/api/"),
   (url) => url.origin === "https://mempool.space" && url.pathname.startsWith("/api/"),
+  (url) => url.origin === "https://arkade.computer",
+  (url) => url.origin === "https://ark.second.tech",
+  (url) => url.origin === "https://mempool.second.tech",
 ];
 
 /** Requests that got past every stub to a real Mainnet server during this test. */
@@ -111,8 +115,8 @@ export const NO_IROH_RELAY = "http://127.0.0.1:9/";
  */
 export const deployedBuild = !!process.env.E2E_WEB_URL && !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(process.env.E2E_WEB_URL);
 
-/** The Mainnet Ark server and explorer, and the Ethereum RPC: what a spec that moves test coins only refuses at once. */
-export const MAINNET_SERVICES = [/^https:\/\/arkade\.computer\//, /^https:\/\/mempool\.space\/api\//, /^https:\/\/ethereum\.publicnode\.com/];
+/** The Mainnet Ark servers (Arkade's and Second's) and their explorers, and the Ethereum RPC: what a spec that moves test coins only refuses at once. */
+export const MAINNET_SERVICES = [/^https:\/\/arkade\.computer\//, /^https:\/\/mempool\.space\/api\//, /^https:\/\/ark\.second\.tech\//, /^https:\/\/mempool\.second\.tech\//, /^https:\/\/ethereum\.publicnode\.com/];
 
 type Fixtures = {
   /** Fails the test if any request got past the stubs to the real Internet Archive (see `guardArchive`). Automatic. */
@@ -345,7 +349,9 @@ export async function chooseDhtOnly(page: Page): Promise<void> {
  * Off leaves it for Automatic, or for the one transport a browser runs (which is Automatic there too).
  */
 export async function setDhtOnly(page: Page, on: boolean): Promise<void> {
-  if ((await page.getByTestId("connection-menu").getAttribute("open")) === null) await page.getByTestId("connection-options").click();
+  const menu = page.getByTestId("connection-menu"), trigger = page.getByTestId("connection-options");
+  if ((await menu.getAttribute("open")) === null) await trigger.click();
+  if ((await menu.getAttribute("open")) === null) await trigger.click();
   const panel = page.getByRole("dialog", { name: "Connection options" });
   const choice = panel.getByRole("radio", { name: "DHT only", exact: true });
   const back = panel.getByRole("radio", { name: "Automatic", exact: true }).or(panel.getByRole("radio", { name: "WebRTC", exact: true })).first();

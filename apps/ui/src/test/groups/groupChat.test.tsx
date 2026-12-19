@@ -1,6 +1,7 @@
 import { act, screen, within } from "@testing-library/react";
 import { Route, Routes, useLocation, useNavigate } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { readStatusCard } from "@ghostly/core";
 import type { GroupJoinStage, GroupMemberView, GroupView, StoredMessage } from "@ghostly/browser/shared/types";
 import { Sidebar } from "../../components/Sidebar";
 import { UpdateProvider } from "../../contexts/UpdateContext";
@@ -48,13 +49,20 @@ describe("GroupChat: what the header says", () => {
 
   it("makes the members line under the name a 24 px tap target on a phone", () => {
     openGroup(active());
-    expect(screen.getByTestId("group-members").className.split(/\s+/)).toContain("max-md:min-h-[24px]");
+    expect(screen.getByTestId("group-members").className.split(/\s+/)).toContain("touch:min-h-[24px]");
   });
 
   it("makes ⋮ and the connection button 44 px on a phone, as the chat header's and the group's own Back", () => {
     // They were 38 px (`max-md:p-2.5` around an 18 px icon) beside the 44 px Back.
     openGroup(active());
-    for (const id of ["group-options", "group-connection-options"]) expect(screen.getByTestId(id)).toHaveClass("max-md:h-[44px]", "max-md:w-[44px]", "max-md:p-0");
+    for (const id of ["group-options", "group-connection-options"]) expect(screen.getByTestId(id)).toHaveClass("touch:h-[44px]", "touch:w-[44px]", "touch:p-0");
+  });
+
+  it("makes the Tasks button 44 px on a touch screen too, as ⋮ and the connection button beside it", async () => {
+    // It grew only below 768 px (`max-md:`): on a phone on its side or a tablet it stayed 34 px between two 44 px ones.
+    const card = readStatusCard({ kind: "task", id: "relay", title: "Fix relay rotation", status: "running" })!;
+    openGroup(active(), [stored({ text: "Working on it", member: ALICE, card })]);
+    expect(await screen.findByTestId("chat-tasks")).toHaveClass("touch:h-[44px]", "touch:w-[44px]", "touch:p-0");
   });
 
   it("names a group that has no name", () => {
@@ -137,6 +145,61 @@ describe("GroupChat: what the header says", () => {
     expect(screen.getByTestId("group-accept")).toBeInTheDocument();
     expect(await screen.findByText("from before")).toBeInTheDocument();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  });
+
+  it("keeps the band over a member invited back while the history kept from before is still being read", async () => {
+    // After a reload its rows came a moment after the page: until then it was the whole-page card of a fresh invitation,
+    // whose Decline goes to the chat list, and then turned into the band over the history.
+    let rows!: (list: StoredMessage[]) => void;
+    const later = new Promise<StoredMessage[]>(resolve => { rows = resolve; });
+    fakeEngine.on("groupMessages", () => later).on("messagePage", () => later.then(messages => ({ messages })) as never).on("updateSettings", () => undefined);
+    fakeEngine.update({ groups: [groupView({ lastMessageAt: 1_700_000_000_000, canSend: false, invitation: { linkId: "link-1", contact: "Alice", admin: ALICE, members: 3, accepted: false } })] });
+    renderApp(<Routes><Route path="/group/:groupId" element={<GroupChat />} /></Routes>, { route: "/group/group-1" });
+    expect(screen.getByTestId("group-invitation")).toHaveClass("border-b");
+    expect(screen.getByTestId("group-reading")).toBeInTheDocument();
+    rows([stored({ id: "old", text: "from before", member: ALICE })]);
+    expect(await screen.findByText("from before")).toBeInTheDocument();
+    expect(screen.getByTestId("group-invitation")).toHaveClass("border-b");
+  });
+
+  /** Every look the invitation takes while the page is up, in order: "card" (the whole page) or "band" (over the history). */
+  function invitationLooks(): string[] {
+    const looks: string[] = [];
+    const look = () => {
+      const el = document.querySelector("[data-testid=group-invitation]");
+      const now = !el ? undefined : el.classList.contains("border-b") ? "band" : "card";
+      if (now && looks[looks.length - 1] !== now) looks.push(now);
+    };
+    const watcher = new MutationObserver(look);
+    watcher.observe(document.body, { childList: true, subtree: true, attributes: true });
+    onTestFinished(() => watcher.disconnect());
+    return looks;
+  }
+
+  it("keeps the band over a member invited back whose kept history is only membership lines, from the first render", async () => {
+    // Membership lines leave lastMessageAt at 0 (only messages count), so after a reload it opened as the whole-page card
+    // of a fresh invitation, whose Decline goes to the chat list, until the line came and it turned into the band.
+    let rows!: (list: StoredMessage[]) => void;
+    const later = new Promise<StoredMessage[]>(resolve => { rows = resolve; });
+    fakeEngine.on("groupMessages", () => later).on("messagePage", () => later.then(messages => ({ messages })) as never).on("updateSettings", () => undefined);
+    fakeEngine.update({ groups: [groupView({ lastMessageAt: 0, canSend: false, invitation: { linkId: "link-1", contact: "Alice", admin: ALICE, members: 3, accepted: false, kept: true } })] });
+    const looks = invitationLooks();
+    renderApp(<Routes><Route path="/" element={<p>Chat list</p>} /><Route path="/group/:groupId" element={<GroupChat />} /></Routes>, { route: "/group/group-1" });
+    expect(screen.getByTestId("group-invitation")).toHaveClass("border-b");
+    await act(async () => { rows([stored({ id: "event:2:removed:1", event: "removed", text: "You were removed" })]); await later; });
+    expect(await screen.findByTestId("group-event")).toBeInTheDocument();
+    expect(screen.getByTestId("group-invitation")).toHaveClass("border-b");
+    expect(looks).toEqual(["band"]);
+  });
+
+  it("opens a fresh invitation (nothing kept from before) as the whole-page card at once, while its history is read", async () => {
+    fakeEngine.on("groupMessages", () => new Promise(() => {})).on("messagePage", () => new Promise(() => {}) as never).on("updateSettings", () => undefined);
+    fakeEngine.update({ groups: [groupView({ lastMessageAt: 0, canSend: false, invitation: { linkId: "link-1", contact: "Alice", admin: ALICE, members: 3, accepted: false, kept: false } })] });
+    const looks = invitationLooks();
+    renderApp(<Routes><Route path="/" element={<p>Chat list</p>} /><Route path="/group/:groupId" element={<GroupChat />} /></Routes>, { route: "/group/group-1" });
+    expect(screen.getByTestId("group-invitation")).not.toHaveClass("border-b");
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    expect(looks).toEqual(["card"]);
   });
 
   const takenBack = groupView({ name: "Book club", canSend: false, invitation: { linkId: "link-1", contact: "Alice", admin: ALICE, members: 3, accepted: false, takenBack: true } });
@@ -224,6 +287,19 @@ describe("GroupChat: what the header says", () => {
     expect(screen.queryByText("Chat list")).not.toBeInTheDocument();
   });
 
+  // The band goes with the button: Accept there hands the focus to the ⋮, a Decline left it on the page's body.
+  it.each([["Decline", "group-decline", false], ["Delete of a taken-back invitation", "group-taken-back-delete", true]] as const)(
+    "%s by keyboard on the band over a member's kept history gives the focus to the group's ⋮", async (_, button, takenBack) => {
+      const { user, engine } = openGroup(groupView({ status: "removed", canSend: false, invitation: { linkId: "link-1", contact: "Alice", admin: ALICE, members: 3, accepted: false, takenBack } }),
+        [stored({ id: "old", text: "from before", member: ALICE })]);
+      engine.on("declineGroupInvitation", () => { fakeEngine.update({ groups: [groupView({ status: "removed", canSend: false })] }); });
+      await screen.findByText("from before");
+      act(() => within(screen.getByTestId("group-invitation")).getByTestId(button).focus());
+      await user.keyboard("{Enter}");
+      await vi.waitFor(() => expect(screen.queryByTestId("group-invitation")).not.toBeInTheDocument());
+      expect(screen.getByTestId("group-options")).toHaveFocus();
+    });
+
   it("says the group is gone when this device does not have it, with a way back to the chat list", async () => {
     // Deleted on another device, say: the group page has no tabs, and an installed iPhone web app no system back.
     const { user } = openGroup(null);
@@ -231,10 +307,49 @@ describe("GroupChat: what the header says", () => {
     await user.click(within(screen.getByTestId("group-gone")).getByRole("button", { name: "Back" }));
     expect(await screen.findByText("Chat list")).toBeInTheDocument();
   });
+
+  it("says nothing is gone while the app is still loading its groups, and opens the group once they are in", () => {
+    // The app opened again on a group's page (a reload, Desktop started again): the engine's first state has no groups yet.
+    fakeEngine.update({ groups: [], groupsLoaded: undefined });
+    openGroup(null);
+    expect(screen.queryByTestId("group-gone")).not.toBeInTheDocument();
+    expect(screen.queryByText("This group is gone from this device.")).not.toBeInTheDocument();
+    act(() => fakeEngine.update({ groups: [active()], groupsLoaded: true }));
+    expect(screen.getByTestId("group-name")).toHaveTextContent("Friends");
+    expect(screen.queryByTestId("group-gone")).not.toBeInTheDocument();
+  });
 });
 
 describe("GroupChat: joining through a link", () => {
   const viaLink = (admin: string) => groupView({ canSend: false, invitation: { linkId: "", contact: "", admin, members: 0, accepted: true, viaLink: true } });
+
+  it("opens no member list while knocking: the engine knows no member until the group lets me in", async () => {
+    // The line under the name and the avatar were buttons: they opened "0 members" under "Waiting to be let in".
+    const { user } = openGroup(viaLink(""));
+    await user.click(screen.getByTestId("group-members"));
+    await user.click(screen.getByTestId("group-avatar"));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("group-avatar-open")).not.toBeInTheDocument();
+    expect(screen.getByTestId("group-members").tagName).not.toBe("BUTTON");
+    await user.click(screen.getByTestId("group-options"));
+    expect(screen.getByTestId("group-options-menu")).not.toHaveTextContent("Members");
+  });
+
+  it("closes a members panel left open when the page turns into one with no member list: invited back, a link's knock", async () => {
+    // Removed while looking at it, then invited back: it stayed, saying "0 members" over the invitation.
+    const { user } = openGroup(groupView({ status: "removed", canSend: false, epoch: 2, members }));
+    await user.click(screen.getByTestId("group-members"));
+    expect(screen.getByTestId("group-members-dialog")).toBeInTheDocument();
+    act(() => fakeEngine.update({ groups: [groupView({ canSend: false, invitation: { linkId: "link-1", contact: "Alice", admin: ALICE, members: 3, accepted: false, kept: true } })] }));
+    expect(screen.queryByTestId("group-members-dialog")).not.toBeInTheDocument();
+    // Back in, it does not open again by itself.
+    act(() => fakeEngine.update({ groups: [active()] }));
+    expect(screen.queryByTestId("group-members-dialog")).not.toBeInTheDocument();
+    // Another group's knock through its link opened over it (a link from outside the app) does not show it either.
+    await user.click(screen.getByTestId("group-members"));
+    act(() => fakeEngine.update({ groups: [viaLink("")] }));
+    expect(screen.queryByTestId("group-members-dialog")).not.toBeInTheDocument();
+  });
 
   it("waits for the admin's app, and says it can be left alone", () => {
     openGroup(viaLink(""));
@@ -349,17 +464,23 @@ describe("GroupChat: joining through a link", () => {
     expect(card).not.toHaveTextContent("web app");
   });
 
-  it("Cancel joining is a thumb's height on a phone", () => {
+  it("Cancel joining is a thumb's height on a phone (including >= 768 px phones on their side)", () => {
     // It was 24 px tall, the only way off the joining card.
     openGroup({ ...groupView({ canSend: false, invitation: { linkId: "", contact: "", admin: "", members: 0, accepted: true, viaLink: true, stage: "knocked" } }), profile: "community" });
-    expect(screen.getByTestId("group-joining-cancel")).toHaveClass("max-md:min-h-11", "max-md:px-3");
+    expect(screen.getByTestId("group-joining-cancel")).toHaveClass("touch:min-h-11", "touch:px-3");
   });
 
   it("says when the admin's app answered", () => {
     openGroup(viaLink(ALICE));
     expect(screen.getByTestId("group-members")).toHaveTextContent("Joining…");
-    expect(screen.getByTestId("group-joining")).toHaveTextContent("Joining Friends…");
+    expect(screen.getByTestId("group-joining")).toHaveTextContent("Joining ⁨Friends⁩…");
     expect(screen.getByTestId("group-joining")).toHaveTextContent("The admin's app answered: getting the group's keys.");
+  });
+
+  it("the joining card's title keeps the group's name in its own direction", () => {
+    // It was put in as it is: in Arabic, "Book club!" read "!Book club" (the "!" taken by the line's direction).
+    openGroup({ ...viaLink(ALICE), name: "Book club!" });
+    expect(screen.getByRole("heading", { name: "Joining ⁨Book club!⁩…" })).toBeInTheDocument();
   });
 
   it("let into a community five minutes ago and still no keys: says no member could finish, and to ask for the current link", () => {
@@ -454,6 +575,14 @@ describe("GroupChat: joining through a link", () => {
     expect(screen.getByTestId("group-joining")).toHaveTextContent(text);
     expect(screen.getByTestId("group-joining-steps")).toHaveAttribute("data-stage", stage);
     expect(steps()).toEqual(states);
+  });
+
+  // In a Contrast theme the accent is gone: the step under way drew the same empty ring as the steps to come.
+  it.each([["knocking", ""], ["knocked", ""], ["answered", ""], ["admitted", ALICE]] as const)("in forced colors the step under way, and only it, is filled with Highlight: %s", (stage, admin) => {
+    openGroup({ ...staged(stage, admin), profile: "community" });
+    const marked = within(screen.getByTestId("group-joining-steps")).getAllByRole("listitem")
+      .map(li => li.querySelector("span[aria-hidden=true]")!).map(dot => ["forced-colors:forced-color-adjust-none", "forced-colors:bg-[color:Highlight]", "forced-colors:border-[color:Highlight]"].every(name => dot.classList.contains(name)));
+    expect(marked).toEqual(steps().map(state => state === "current"));
   });
 
   it("with others knocking just before, says the admin's app may be busy letting them in, not that it must be opened", () => {
@@ -684,12 +813,60 @@ describe("GroupChat: out of the group", () => {
     expect(screen.getByTestId("group-rejoin-cancel")).toHaveFocus();
   });
 
+  // On a phone, beside both buttons, the line was squeezed to what they left: 78 px in Spanish on a 375 px screen, 23 px
+  // on a 320 px one (Chromium, the app's CSS). The row wraps, the line keeps a 12rem basis, and the buttons go under it together.
+  it("removed from a community and knocking again: on a phone the line nobody answered keeps its width, Try again and Cancel joining go under it together", () => {
+    openGroup({ ...knockingAgain(), invitation: { ...knockingAgain().invitation!, unanswered: true } });
+    const notice = screen.getByTestId("group-notice"), line = within(notice).getByTestId("group-rejoin-line");
+    expect(line).toHaveTextContent("This link did not answer");
+    const row = line.parentElement!;
+    expect(row).toHaveClass("flex", "flex-wrap");
+    expect(line).toHaveClass("flex-[1_1_12rem]");
+    const buttons = within(notice).getByTestId("group-link-retry").parentElement!;
+    expect(buttons.parentElement).toBe(row);
+    expect(buttons).toHaveClass("flex", "flex-wrap");
+    expect(within(buttons).getByTestId("group-rejoin-cancel")).toBeInTheDocument();
+  });
+
   it("removed from a community and knocking again: a cancel the engine refuses is said, and the knock goes on", async () => {
     const { user, engine } = openGroup(knockingAgain());
     engine.on("declineGroupInvitation", () => { throw new Error("No invitation to decline"); });
     await user.click(within(screen.getByTestId("group-notice")).getByRole("button", { name: "Cancel joining" }));
     expect(await within(screen.getByTestId("group-notice")).findByRole("alert")).toBeInTheDocument();
     expect(within(screen.getByTestId("group-notice")).getByTestId("group-rejoin-cancel")).toBeInTheDocument();
+  });
+
+  // The whole notice was the live region: each step read its title, its body and Cancel joining again.
+  it("removed from a community and knocking again: one hidden line says each step, not the notice and its button", () => {
+    // Knocking since now: not yet the two-minute line.
+    const at = (stage: GroupJoinStage) => ({ ...knockingAgain(stage), invitation: { ...knockingAgain(stage).invitation!, since: Date.now() } });
+    const view = openGroup(at("knocking"));
+    const notice = screen.getByTestId("group-notice");
+    expect(notice).not.toHaveAttribute("role");
+    const live = within(notice).getByTestId("group-rejoin-live");
+    expect(live).toHaveAttribute("role", "status");
+    expect(live).toHaveTextContent("Waiting to be let in");
+    for (const [stage, said] of [["knocked", "Knock sent to the group"], ["answered", "A member's app is answering"]] as const) {
+      act(() => view.engine.update({ groups: [at(stage)] }));
+      expect(screen.getByTestId("group-rejoin-live")).toBe(live);
+      expect(live.textContent).toBe(said);
+    }
+    for (const region of document.querySelectorAll("[role=status], [role=alert], [aria-live]")) expect(region.querySelector("button")).toBeNull();
+  });
+
+  // The timeline's "You are now the admin" is an event, which the message announcer leaves out.
+  it("says once that I am now the admin when the role comes to me while the group is open", () => {
+    const view = openGroup(active());
+    expect(screen.getByTestId("group-role-live")).toBeEmptyDOMElement();
+    const mine = active({ isAdmin: true, members: members.map(m => ({ ...m, role: m.me ? "admin" as const : "member" as const })) });
+    act(() => view.engine.update({ groups: [mine] }));
+    expect(screen.getByTestId("group-role-live")).toHaveAttribute("role", "status");
+    expect(screen.getByTestId("group-role-live")).toHaveTextContent("You are now the admin");
+  });
+
+  it("says nothing of the admin role for a group opened with it already mine", () => {
+    openGroup(active({ isAdmin: true }));
+    expect(screen.getByTestId("group-role-live")).toBeEmptyDOMElement();
   });
 
   it("names the status when the engine gave no reason, in the notice too", () => {
@@ -743,6 +920,88 @@ describe("GroupChat: the options menu", () => {
     await user.click(screen.getByTestId("group-options"));
     await user.click(screen.getByTestId("group-rotate"));
     expect(await screen.findByTestId("group-notice")).toHaveTextContent("Bob is not reachable");
+  });
+
+  // Each rotation is a commit of its own (a fresh epoch every member fetches): a second press while the first is still
+  // going must not sign a second one.
+  describe("while a rotation is still going", () => {
+    const pending = (engine: typeof fakeEngine) => {
+      const calls: { resolve: () => void; reject: (e: Error) => void }[] = [];
+      engine.on("rotateGroup", () => new Promise<void>((resolve, reject) => { calls.push({ resolve, reject }); }));
+      return calls;
+    };
+    const rotateRow = async (user: ReturnType<typeof openGroup>["user"]) => {
+      await user.click(screen.getByTestId("group-options"));
+      return within(screen.getByTestId("group-options-menu")).getByTestId("group-rotate");
+    };
+
+    it("Rotate keys is busy and a second press sends nothing; once done it can be pressed again", async () => {
+      const { user, engine } = openGroup(active({ isAdmin: true }));
+      const calls = pending(engine);
+      await user.click(await rotateRow(user));
+      const again = await rotateRow(user);
+      await user.click(again);
+      expect(engine.callsTo("rotateGroup")).toHaveLength(1);
+      expect(again).toHaveAttribute("aria-disabled", "true");
+      expect(again).toHaveAttribute("aria-busy", "true");
+      // Busy, not disabled: the row keeps the focus it has and its place in the menu's arrow keys.
+      expect(again).not.toBeDisabled();
+      again.focus();
+      await user.keyboard("{Enter}");
+      expect(engine.callsTo("rotateGroup")).toHaveLength(1);
+      expect(again).toHaveFocus();
+      await act(async () => calls[0]!.resolve());
+      expect(again).not.toHaveAttribute("aria-disabled");
+      await user.click(again);
+      expect(engine.callsTo("rotateGroup")).toHaveLength(2);
+    });
+
+    // The menu closes at the press: a polite line says it started and, once done, that it is (the timeline's event line is
+    // not read out); the busy row says why it does nothing.
+    it("says it is rotating, on the busy row and in a live line, then that it is done", async () => {
+      const { user, engine } = openGroup(active({ isAdmin: true }));
+      const calls = pending(engine);
+      // There before the press, and silent, so its words are read when they come.
+      expect(screen.getByTestId("group-rotate-live")).toBeEmptyDOMElement();
+      await user.click(await rotateRow(user));
+      expect(screen.getByTestId("group-rotate-live")).toHaveAttribute("role", "status");
+      expect(screen.getByTestId("group-rotate-live")).toHaveTextContent("Rotating keys…");
+      // Seen while it goes: the row saying so is in a closed menu.
+      expect(screen.getByTestId("group-rotate-live")).not.toHaveClass("sr-only");
+      expect(await rotateRow(user)).toHaveTextContent("Rotating keys…");
+      await user.keyboard("{Escape}");
+      await act(async () => calls[0]!.resolve());
+      expect(screen.getByTestId("group-rotate-live")).toHaveTextContent("Keys rotated: members get the new keys");
+      // Once done, the timeline's event line shows it.
+      expect(screen.getByTestId("group-rotate-live")).toHaveClass("sr-only");
+      expect(await rotateRow(user)).toHaveTextContent(/^Rotate keys$/);
+    });
+
+    it("a refused second rotation does not leave the first one's done line", async () => {
+      const { user, engine } = openGroup(active({ isAdmin: true }));
+      const calls = pending(engine);
+      await user.click(await rotateRow(user));
+      await act(async () => calls[0]!.resolve());
+      expect(screen.getByTestId("group-rotate-live")).toHaveTextContent("Keys rotated: members get the new keys");
+      await user.click(await rotateRow(user));
+      await act(async () => calls[1]!.reject(new Error("Bob is not reachable")));
+      expect(await screen.findByTestId("group-notice")).toHaveTextContent("Bob is not reachable");
+      expect(screen.getByTestId("group-rotate-live")).toBeEmptyDOMElement();
+    });
+
+    it("a refused rotation says why and lets it be pressed again", async () => {
+      const { user, engine } = openGroup(active({ isAdmin: true }));
+      const calls = pending(engine);
+      await user.click(await rotateRow(user));
+      await act(async () => calls[0]!.reject(new Error("Bob is not reachable")));
+      expect(await screen.findByTestId("group-notice")).toHaveTextContent("Bob is not reachable");
+      // Said once, by the notice: not "rotated" too.
+      expect(screen.getByTestId("group-rotate-live")).toBeEmptyDOMElement();
+      const again = await rotateRow(user);
+      expect(again).not.toHaveAttribute("aria-disabled");
+      await user.click(again);
+      expect(engine.callsTo("rotateGroup")).toHaveLength(2);
+    });
   });
 
   // One page for every group (Root.tsx): a refusal in one group's notice is about that group, not the next one opened.
@@ -800,6 +1059,30 @@ describe("GroupChat: the options menu", () => {
       await act(async () => refuse(new Error("Bob is not reachable")));
       expect(screen.getByTestId("group-name")).toHaveTextContent("Others");
       expect(screen.queryByTestId("group-notice")).not.toBeInTheDocument();
+    });
+
+    it("a rotation done while another group was open is not said on coming back", async () => {
+      const { user, engine } = open(other());
+      let done = () => {};
+      engine.on("rotateGroup", () => new Promise<void>(resolve => { done = resolve; }));
+      await rotate(user);
+      await act(async () => screen.getByRole("button", { name: "two" }).click());
+      await act(async () => done());
+      expect(screen.getByTestId("group-rotate-live")).toBeEmptyDOMElement();
+      await act(async () => screen.getByRole("button", { name: "one" }).click());
+      expect(screen.getByTestId("group-rotate-live")).toBeEmptyDOMElement();
+    });
+
+    it("a rotation still going in one group leaves Rotate keys free in the next", async () => {
+      const { user, engine } = open(other());
+      engine.on("rotateGroup", () => new Promise<void>(() => {}));
+      await rotate(user);
+      await act(async () => screen.getByRole("button", { name: "two" }).click());
+      await user.click(screen.getByTestId("group-options"));
+      const row = within(screen.getByTestId("group-options-menu")).getByTestId("group-rotate");
+      expect(row).not.toHaveAttribute("aria-disabled");
+      await user.click(row);
+      expect(engine.callsTo("rotateGroup")).toEqual([{ groupId: "group-1" }, { groupId: "group-2" }]);
     });
   });
 
@@ -890,6 +1173,32 @@ describe("GroupChat: the options menu", () => {
     expect(engine.callsTo("forgetGroup")).toEqual([{ groupId: "group-1" }]);
   });
 
+  it.each(["removed", "left"] as const)(
+    "Delete from the keyboard on a %s group's page hands the focus to the next row of the list, or to New after the last", async status => {
+    // The ⋮ the dialog gives it back to goes with the page: it was left on the page's body once home.
+    const gone = active({ status, canSend: false });
+    const other = active({ id: "group-2", name: "Others" });
+    fakeEngine.on("groupMessages", () => []).on("updateSettings", () => undefined);
+    for (const [groups, next] of [[[gone, other], "group-2"], [[gone], undefined]] as const) {
+      fakeEngine.update({ groups: [...groups] });
+      const { user, engine, unmount } = renderApp(<UpdateProvider><Sidebar /><Routes>
+        <Route path="/" element={<p>Chat list</p>} />
+        <Route path="/group/:groupId" element={<GroupChat />} />
+      </Routes></UpdateProvider>, { route: "/group/group-1" });
+      engine.on("forgetGroup", () => { fakeEngine.update({ groups: groups.slice(1) }); });
+      screen.getByTestId("group-options").focus();
+      await user.keyboard("{Enter}");
+      screen.getByTestId("group-forget").focus();
+      await user.keyboard("{Enter}");
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Delete from this device" }).focus();
+      await user.keyboard("{Enter}");
+      expect(await screen.findByText("Chat list")).toBeInTheDocument();
+      const row = next && screen.getAllByTestId("group-row").find(r => r.dataset.group === next)!;
+      await vi.waitFor(() => expect(row ? within(row).getByTestId("group-row-open") : screen.getByTestId("sidebar-new-chat")).toHaveFocus());
+      unmount();
+    }
+  });
+
   it("deleting an invitation says its sender is told it was declined", async () => {
     const { user } = openGroup(groupView({ canSend: false, invitation: { linkId: "link-1", contact: "Ana", admin: ALICE, members: 3, accepted: false } }));
     await user.click(screen.getByTestId("group-options"));
@@ -963,6 +1272,7 @@ describe("GroupChat: the options menu", () => {
     const { user, engine } = openGroup(active({ profile: "community", isAdmin: true, entryLink, community: { hub: true, hubs: 1, connected: 0, unansweredKnocks: 16 } }));
     engine.on("enableGroupLink", () => ({ link: entryLink }));
     expect(screen.getByTestId("group-knocks-unanswered")).toHaveTextContent("People opening the link may not be getting in");
+    expect(screen.getByTestId("group-knocks-reset")).toHaveClass("touch:min-h-11", "touch:px-3");
     await user.click(screen.getByTestId("group-knocks-reset"));
     expect(screen.getByTestId("group-link-ask-dialog")).toHaveAttribute("data-kind", "reset");
     expect(engine.callsTo("enableGroupLink")).toEqual([]);

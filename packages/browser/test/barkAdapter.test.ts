@@ -51,3 +51,16 @@ it("the on-chain balance is still read when its sync fails", async () => {
   server.wallets.get(`ghostly-bark-${c.walletId}`)!.onchain = 4_200;
   expect((await offline.onchainBalance()).totalSats).toBe(4_200);
 });
+
+it("a wallet whose explorer or server is out of reach says which host, not the SDK's words", async () => {
+  const refused = (thrown: unknown) => { const sdk = server.sdk(); sdk.open = async () => { throw thrown; }; return sdk; };
+  await expect(BarkAdapter.connect(config(), MNEMONIC, { sdk: refused(new Error("Failed to create chain source: error sending request")) }))
+    .rejects.toThrow(/^Could not reach esplora\.signet\.2nd\.dev$/);
+  await expect(BarkAdapter.connect(config(), MNEMONIC, { sdk: refused(new Error("Failed to connect to Ark server: error sending request")) }))
+    .rejects.toThrow(/^Could not reach ark\.signet\.2nd\.dev$/);
+  // The WebAssembly may throw a bare string.
+  await expect(BarkAdapter.connect(config(), MNEMONIC, { sdk: refused("Failed to create chain source: error sending request") }))
+    .rejects.toThrow(/^Could not reach esplora\.signet\.2nd\.dev$/);
+  // Anything else keeps its own words.
+  await expect(BarkAdapter.connect(config(), MNEMONIC, { sdk: refused(new Error("Invalid mnemonic")) })).rejects.toThrow(/^Invalid mnemonic$/);
+});

@@ -193,6 +193,52 @@ describe("Menu: one line per row", () => {
     expect(menu.style.top).toBe(`${136 + 4}px`);
   });
 
+  it("portal: in use with the keyboard up, measured without its own cap from an earlier fit, so a later fit keeps it over its opener and capped", async () => {
+    // The reaction picker's search on a phone on its side (874 × 402, a 200px keyboard): 202px left above it, and a
+    // 370px picker that fits on neither side of its ⋮. While typing, index.css caps the picker to `--menu-room`: a
+    // later fit measured that earlier room (186px), found it fits under a ⋮ scrolled just above the screen, and drew
+    // the picker there at its full height, its field above the screen.
+    viewport(874, 202);
+    let opener = { left: 700, right: 732, top: 100, bottom: 136 };
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const room = this.dataset.testid === "menu" ? parseFloat(this.style.getPropertyValue("--menu-room")) : NaN;
+      const box = this.dataset.testid === "menu" ? { left: 0, right: 352, top: 0, bottom: Number.isNaN(room) ? 370 : room }
+        : this.dataset.testid === "anchor" ? opener : { left: 0, right: 0, top: 0, bottom: 0 };
+      return { ...box, x: box.left, y: box.top, width: box.right - box.left, height: box.bottom - box.top, toJSON: () => box } as DOMRect;
+    });
+    function Picker() {
+      const [open, setOpen] = useState(false);
+      const anchor = useRef<HTMLDivElement>(null);
+      return <div ref={anchor} data-testid="anchor">
+        <button onClick={() => setOpen(true)}>React</button>
+        <Menu testId="menu" open={open} onClose={() => setOpen(false)} anchorRef={anchor} portal><input data-testid="search" aria-label="Search" /></Menu>
+      </div>;
+    }
+    const { user } = renderApp(<Picker />);
+    await user.click(screen.getByRole("button", { name: "React" }));
+    const menu = screen.getByTestId("menu");
+    try {
+      document.documentElement.dataset.keyboard = "true";
+      act(() => { screen.getByTestId("search").focus(); });
+      act(() => { window.dispatchEvent(new Event("resize")); });
+      expect(menu.style.top).toBe("8px");
+      expect(menu.style.maxHeight).toBe(`${202 - 16}px`);
+      expect(menu.style.getPropertyValue("--menu-room")).toBe(`${202 - 16}px`);
+
+      // The list scrolls under it (a new message), the ⋮'s bottom 30px above the screen: fitted again at each scroll and
+      // resize. Measured capped, it went to the ⋮'s bottom uncapped on one fit and back over it on the next.
+      opener = { left: 700, right: 732, top: -66, bottom: -30 };
+      for (const moved of ["scroll", "resize", "scroll"]) {
+        act(() => { window.dispatchEvent(new Event(moved)); });
+        expect(menu.style.top).toBe("8px");
+        expect(menu.style.maxHeight).toBe(`${202 - 16}px`);
+        expect(menu.style.getPropertyValue("--menu-room")).toBe(`${202 - 16}px`);
+      }
+    } finally {
+      delete document.documentElement.dataset.keyboard;
+    }
+  });
+
   /**
    * An iPhone on its side (844 × 390): 47px each side for the notch and the rounded corners, 21px at the bottom for the
    * home indicator. With larger text a menu kept 8px from the window's edges reached into them: the chat's ⋮ ran 15px
@@ -248,6 +294,39 @@ describe("Menu: one line per row", () => {
     const backdrop = screen.getByTestId("menu-backdrop");
     act(() => { backdrop.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); backdrop.dispatchEvent(new PointerEvent("pointerup", { bubbles: true })); });
     expect(screen.queryByTestId("menu")).not.toBeInTheDocument();
+  });
+
+  it("in a phone's sheet a row's hint wraps onto more lines instead of being cut: a touch screen never shows its title", async () => {
+    // At a larger text size the French New menu cut "Un lien que tout le monde peut ou…", and nothing showed the rest.
+    viewport(375, 667);
+    const { user } = renderApp(<Harness />);
+    await user.click(screen.getByRole("button", { name: "Options" }));
+    const [label, hint] = screen.getByTestId("long").querySelectorAll<HTMLElement>("[data-menu-text]");
+    expect(hint).toHaveTextContent("Uma pessoa, com um convite");
+    expect(hint.className).not.toMatch(/\btruncate\b/);
+    expect(hint.className).toMatch(/\bwhitespace-normal\b/);
+    expect(hint.className).toMatch(/\bbreak-words\b/);
+    // The name stays one line, as in the popover.
+    expect(label.className).toMatch(/\btruncate\b/);
+  });
+
+  it("in a phone's sheet a row with no hint wraps its label: it alone says what the row does", async () => {
+    // At 200 % text on a 320 px phone a device's ⋮ cut "Verifica la connes…" in Italian, and nothing showed the rest.
+    viewport(320, 568);
+    const { user } = renderApp(<Harness />);
+    await user.click(screen.getByRole("button", { name: "Options" }));
+    const label = screen.getByTestId("short").querySelector<HTMLElement>("[data-menu-text]")!;
+    expect(label).toHaveTextContent("Refresh");
+    expect(label.className).not.toMatch(/\btruncate\b/);
+    expect(label.className).toMatch(/\bwhitespace-normal\b/);
+    expect(label.className).toMatch(/\bbreak-words\b/);
+  });
+
+  it("in a popover a row with no hint keeps its label on one line, the whole of it in its title when cut", async () => {
+    const { user } = renderApp(<Harness />);
+    await user.click(screen.getByRole("button", { name: "Options" }));
+    const label = screen.getByTestId("short").querySelector<HTMLElement>("[data-menu-text]")!;
+    expect(label.className).toMatch(/\btruncate\b/);
   });
 
   it("on a phone the sheet keeps Tab: Tab and Shift+Tab go round its rows, never to the page behind its backdrop", async () => {

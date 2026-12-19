@@ -1,7 +1,10 @@
-import { sanitizeAvatar, toBase64Url, type IdentityDisplay } from "@ghostly/core";
+import { sanitizeAvatar, sinceRepeat, toBase64Url, type IdentityDisplay } from "@ghostly/core";
 import { STORES, store, transact, wrap } from "../shared/idb";
 import { cacheAvatar } from "../profiles/public";
-import { checkedEvent, DEFAULT_NOSTR_RELAYS, normalizeNostrRelays, publishToRelays, readRelays, type NostrEvent, type RelayReadOptions } from "../nostr/relay";
+import { checkedEvent, publishToRelays, readRelays, type NostrEvent, type RelayReadOptions } from "../nostr/relay";
+import { effectiveNostrSettings } from "./lazyNostrSocial";
+
+export { effectiveNostrSettings };
 import {
   followHints, followsTemplate, KIND_FOLLOWS, KIND_MUTE, KIND_NOTE, KIND_PROFILE, MAX_NOTES_KEPT, mutedBecause, newestOf, normalizePubkey, noteTemplate,
   NOTES_PAGE, npub, parseFollows, parseMuteList, parseNote, parseProfile, profileTemplate, shortNpub, STALE_AFTER_SECONDS, type EventTemplate, type NostrMuteList, type NostrNote, type NostrProfile,
@@ -12,7 +15,7 @@ import type { NostrContactCache, NostrContactView, NostrDraft, NostrDraftRequest
 export interface NostrSocialHost {
   settings(): NostrSocialSettings | undefined;
   online(): boolean;
-  emit(): void;
+  emit(linkId?: string): void;
   /** The person's keys with a Nostr proof in this profile. */
   ownSubjects(): string[];
   /** A contact's keys with a currently verified Nostr proof in this chat. */
@@ -25,6 +28,8 @@ export interface NostrSocialHost {
   /** Tests: a socket factory and a clock. */
   makeSocket?: (url: string) => WebSocket;
   now?: () => number;
+  /** Tests: the monotonic clock drafts age by (default `performance.now()`). */
+  monotonic?: () => number;
 }
 
 const OWN_KEY = "nostrSocial";
@@ -33,13 +38,7 @@ const HEX64 = /^[a-f0-9]{64}$/;
 const MAX_DRAFTS = 8;
 const PROFILE_SOURCE = "Nostr profile (kind 0, signed by this key, self-described)";
 
-/** The settings with defaults filled in and the relay list validated; a broken stored list falls back to the defaults. */
-export function effectiveNostrSettings(s: NostrSocialSettings | undefined): NostrSocialSettings {
-  let relays: string[];
-  try { relays = normalizeNostrRelays(s?.relays ?? DEFAULT_NOSTR_RELAYS); } catch { relays = [...DEFAULT_NOSTR_RELAYS]; }
-  return { relays, autoLoadProfiles: s?.autoLoadProfiles === true, publish: s?.publish === true };
-}
-
+/** `at` is on the monotonic clock: a draft lives only in memory, so a device clock step must not move its age. */
 interface Draft { subject: string; template: EventTemplate; at: number; kind: "note" | "follow" | "unfollow" | "profile" }
 type Follows = NonNullable<NostrContactCache["follows"]>;
 type Notes = NonNullable<NostrContactCache["notes"]>;
@@ -65,6 +64,7 @@ export class NostrSocial {
   constructor(private host: NostrSocialHost) {}
 
   private get now() { return Math.floor((this.host.now?.() ?? Date.now()) / 1000); }
+  private draftClock(): number { return this.host.monotonic?.() ?? performance.now(); }
   private get settings() { return effectiveNostrSettings(this.host.settings()); }
   private readOptions(): RelayReadOptions {
     return { makeSocket: this.host.makeSocket, signal: AbortSignal.timeout(20_000) };
@@ -73,6 +73,8 @@ export class NostrSocial {
   async load(): Promise<void> {
     const settings = await store(STORES.settings, "readonly");
     this.own = (await wrap<Record<string, NostrOwnCache> | undefined>(settings.get(OWN_KEY))) ?? {};
+    // The parsed list is cached: parse it again from the cached event, so a parser fix reaches a list loaded before it.
+    for (const c of Object.values(this.own)) if (c.mute?.event) c.mute.list = parseMuteList(c.mute.event, c.subject);
   }
   private async saveOwn(): Promise<void> {
     await transact([STORES.settings], stores => { stores[STORES.settings].put(this.own, OWN_KEY); });
@@ -96,7 +98,8 @@ export class NostrSocial {
     if (avatar) view.avatar = avatar;
     return view;
   }
-  private stale = (fetchedAt: number) => this.now - fetchedAt > STALE_AFTER_SECONDS;
+  // A load dated after now was before the device clock went back: long ago, so stale, not fresh for the whole step.
+  private stale = (fetchedAt: number) => sinceRepeat(fetchedAt, this.now) > STALE_AFTER_SECONDS;
 
   private ownView(subject: string): NostrOwnView {
     const c = this.own[subject];
@@ -205,7 +208,7 @@ export class NostrSocial {
     if (existing) return existing;
     this.errors.delete(key);
     this.loading.set(key, what);
-    this.host.emit();
+    this.host.emit(linkId);
     const task = (async () => {
       try {
         if (what === "profile") await this.fetchProfile(linkId, subject);
@@ -217,7 +220,7 @@ export class NostrSocial {
       } finally {
         this.loading.delete(key);
         this.inflight.delete(key);
-        this.host.emit();
+        this.host.emit(linkId);
       }
     })();
     this.inflight.set(key, task);
@@ -324,7 +327,7 @@ export class NostrSocial {
     delete all[subject];
     this.errors.delete(`${linkId}:${subject}`);
     await this.host.writeContacts(linkId, all);
-    this.host.emit();
+    this.host.emit(linkId);
   }
 
   /**
@@ -421,10 +424,11 @@ export class NostrSocial {
       template = profileTemplate(await this.current(request.subject, KIND_PROFILE), request.fields, now);
       summary = "Update your profile"; kind = "profile";
     } else throw new Error("Unknown action");
-    for (const [id, d] of this.drafts) if (Date.now() - d.at > DRAFT_TTL_MS) this.drafts.delete(id);
+    const at = this.draftClock();
+    for (const [id, d] of this.drafts) if (at - d.at > DRAFT_TTL_MS) this.drafts.delete(id);
     while (this.drafts.size >= MAX_DRAFTS) this.drafts.delete(this.drafts.keys().next().value!);
     const draftId = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
-    this.drafts.set(draftId, { subject: request.subject, template, at: Date.now(), kind });
+    this.drafts.set(draftId, { subject: request.subject, template, at, kind });
     const what = kind === "note" ? "This note" : kind === "profile" ? "Your profile" : "Your follow list";
     const notice = `${what} will be public on Nostr: sent to ${relays.join(", ")}, readable by anyone, kept by relays for as long as they like. Deleting later is a request relays may ignore. The relays learn your IP address.`;
     return { draftId, subject: request.subject, template, notice, summary, relays };
@@ -433,7 +437,7 @@ export class NostrSocial {
   /** The draft, signed by the person's signer, checked against exactly what was drafted, then sent. */
   async publish({ draftId, event }: { draftId: string; event: unknown }): Promise<NostrPublishResult> {
     const draft = this.drafts.get(draftId);
-    if (!draft || Date.now() - draft.at > DRAFT_TTL_MS) throw new Error("This draft is too old. Start again.");
+    if (!draft || this.draftClock() - draft.at > DRAFT_TTL_MS) throw new Error("This draft is too old. Start again.");
     this.requirePublication(draft.subject);
     const signed = checkedEvent(event, 16 * 1024, this.host.now?.() ?? Date.now());
     if (!signed) throw new Error("The signer did not return a valid signed event");

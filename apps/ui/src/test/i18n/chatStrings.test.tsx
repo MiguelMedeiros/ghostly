@@ -17,11 +17,15 @@ import { LOCALES, lookup } from "./locales";
 describe("the chat's connection and call lines, in the app's language", () => {
   it("names the connection icon and its panel in Portuguese", async () => {
     const view = renderApp(<ChatConnection peerKey="peer" />, { language: "pt" });
+    view.engine.on("connect", () => undefined);
     act(() => view.engine.update({ links: [linkView({ availableTransports: ["webrtc/1", "iroh/1"], textDelivery: "dht", dataLink: "idle",
       peerParticipationKey: "saved", peerNick: "Bea", pairing: { status: "connecting" } as LinkView["pairing"] })] }));
     const state = lookup("pt", "connection.state.onDht")!;
     expect(state).not.toBe(lookup("en", "connection.state.onDht"));
     const icon = screen.getByTestId("connection-options");
+    // A press reconnects first (the name says so), the next one opens the panel.
+    expect(icon).toHaveAttribute("aria-label", lookup("pt", "connection.panel.reconnectWith")!.replace("{{label}}", state));
+    await view.user.click(icon);
     expect(icon).toHaveAttribute("aria-label", lookup("pt", "connection.panel.titleWith")!.replace("{{label}}", state));
     await view.user.click(icon);
     expect(screen.getByTestId("connection-state")).toHaveTextContent(state);

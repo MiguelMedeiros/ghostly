@@ -1,11 +1,14 @@
 {
   "added": "{{app}} aggiunta. Scegli chi può aprirla in Persone.",
+  "allowNamed": "Consenti {{app}}",
+  "allowNext": "Consenti chiede al browser l'accesso a {{host}}, su tutte le porte. Rimuovere tutte le app su {{host}} lo restituisce.",
   "fromContacts": "Dai tuoi contatti",
   "fromContactsEmpty": "Qui compaiono le app condivise dai tuoi contatti.",
   "ghostlyOnline": "Ghostly online",
   "goOffline": "Vai offline: niente di ciò che condividi resta raggiungibile",
   "goOnline": "Vai online",
   "letReach": "Consenti a {{contact}} di raggiungere {{app}}",
+  "nameLabel": "Nome",
   "namePlaceholder": "Nome (Atlas)",
   "needsApp": "Per condividere un'app web locale serve l'estensione Ghostly per il browser o l'app desktop.",
   "noContacts": "Ancora nessun contatto.",
@@ -29,12 +32,14 @@
   "shareLocal": "Condividi un servizio locale",
   "shareNamed": "Condividi {{app}}",
   "status": {
+    "needsAccess": "Non ancora consentito in questo browser: i contatti non possono aprire {{app}}",
     "notShared": "Non ancora condiviso con nessuno",
     "offline": "Non raggiungibile offline",
     "sharedCount": "Condiviso con {{count}} contatti",
     "sharedOne": "Condiviso con 1 contatto",
     "stopped": "Fermo"
   },
+  "targetLabel": "Indirizzo locale",
   "window": {
     "blocked": "Questo browser blocca ciò che serve a {{app}} per aprirsi qui: lo spazio di archiviazione per un sito dentro un altro. Consentilo per questo sito, oppure apri {{app}} nell’app desktop di Ghostly o nell’estensione.",
     "busy": "{{app}} sta caricando troppe pagine insieme sulla macchina del tuo contatto. Riprova tra poco.",

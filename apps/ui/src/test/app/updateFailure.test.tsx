@@ -67,7 +67,7 @@ describe("Settings → Updates after a failed check", () => {
     const { user } = renderSettings(raw);
     await user.click(screen.getByRole("button", { name: "Check now" }));
     const status = await screen.findByText("Could not check for updates");
-    const row = status.closest("[data-testid='update-status']")!.parentElement!.parentElement!.parentElement!;
+    const row = status.closest("[data-testid='update-status']")!.parentElement!.parentElement!.parentElement!.parentElement!;
     // The row says only that it failed; the reason waits behind the ⓘ.
     expect(screen.queryByText(/could not be reached/)).toBeNull();
     await user.click(within(row).getByTestId("row-info"));

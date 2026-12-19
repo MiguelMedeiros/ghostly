@@ -45,8 +45,10 @@ function usePictures(files: File[]): (string | undefined)[] {
  * Files pasted or dropped into a chat, before they go: the picture (or the name and size of a
  * file), a caption, Send and Cancel. Another paste adds to them; each can be taken out.
  */
-export function AttachmentSheet({ files, alert, status, returnFocus, onPaste, onRemove, onSend, onCancel }: {
+export function AttachmentSheet({ files, alert, status, returnFocus, settling, onPaste, onRemove, onSend, onCancel }: {
   files: File[];
+  /** True while files a share just put here are not seen yet: Enter in the caption does not send them. */
+  settling?: () => boolean;
   /** The message field: the focus goes there on close when nothing had it as the sheet opened (a share, a paste on the page). */
   returnFocus?: RefObject<HTMLElement | null>;
   /** What the composer has to say meanwhile (a paste that could not be read): here, where it is seen and announced. */
@@ -89,12 +91,13 @@ export function AttachmentSheet({ files, alert, status, returnFocus, onPaste, on
   const picture = (i: number) => broken.has(files[i]) ? undefined : pictures[i];
   const lost = (file: File) => setBroken((was) => new Set(was).add(file));
   const single = files.length === 1 ? files[0] : null;
-  const button = "min-h-10 max-md:min-h-11 px-4 rounded-full text-sm font-medium cursor-pointer";
+  const button = "min-h-10 touch:min-h-11 px-4 rounded-full text-sm font-medium cursor-pointer";
 
   return createPortal(
     // \`keyboard-layer\` (index.css): with a phone's keyboard up the layer ends where the keyboard starts, so the panel is
-    // centred in what is left, and the picture takes only the room the caption and the buttons leave.
-    <div className="keyboard-layer fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-4 animate-fade-in" {...backdrop}>
+    // centred in what is left, and the picture takes only the room the caption and the buttons leave. With the keyboard
+    // down it is padded clear of the notch, the home bar and the sides, as Set status is (StatusPicker.tsx).
+    <div className="keyboard-layer fixed inset-0 z-[70] flex items-center justify-center bg-black/70 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] [[data-keyboard=true]_&]:pb-2 animate-fade-in" {...backdrop}>
       <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t("composer.sendFiles")} data-testid="attachment-sheet"
         onPaste={paste} className="focus:outline-none w-full max-w-md max-h-full flex flex-col bg-panel-header border border-border rounded-2xl shadow-2xl overflow-y-auto">
         {single && picture(0) ? (
@@ -140,12 +143,16 @@ export function AttachmentSheet({ files, alert, status, returnFocus, onPaste, on
           {status}
           {alert && <div role="alert" className="animate-fade-in">{alert}</div>}
           <input ref={captionRef} type="text" value={caption} onChange={(e) => setCaption(e.target.value)} data-testid="attachment-caption"
-            {...composition.inputProps} onKeyDown={(e) => { if (composition.composing(e)) return; if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
+            {...composition.inputProps} onKeyDown={(e) => {
+              if (composition.composing(e)) return;
+              // A key held down sends once, not with each repeat.
+              if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (!e.repeat && !settling?.()) send(); }
+            }}
             placeholder={t("composer.caption")} aria-label={t("composer.caption")} maxLength={4000} dir={draftDirection(caption)}
             className="w-full min-h-10 px-3 rounded-lg bg-surface-alt border border-field-border text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:border-accent focus:ring-2 focus:ring-focus-ring" />
           <div className="flex items-center justify-end gap-2">
             <button type="button" data-testid="attachment-cancel" onClick={onCancel} className={`${button} bg-surface-alt text-text-primary border border-border`}>{t("common.cancel")}</button>
-            <button type="button" data-testid="attachment-send" onClick={send} className={`${button} bg-accent text-on-accent hover:bg-accent-hover`}>
+            <button type="button" data-testid="attachment-send" onClick={send} className={`${button} bg-accent forced-colors:border forced-colors:border-[color:ButtonText] text-on-accent hover:bg-accent-hover`}>
               {files.length > 1 ? t("composer.sendCount", { count: String(files.length) }) : t("composer.send")}
             </button>
           </div>

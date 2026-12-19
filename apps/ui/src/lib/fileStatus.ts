@@ -27,10 +27,6 @@ const percent = filePercent;
  */
 export const isGroupFile = (file: Pick<ChatFile, "id">): boolean => file.id.startsWith("group-");
 
-/** A group's file this device has not fetched, waiting for its person's Download. */
-export const groupFileOffered = (file: Pick<ChatFile, "id">, transfer: FileTransferState | null): boolean =>
-  isGroupFile(file) && transfer?.state === "transferring" && transfer.direction === "in" && transfer.stage === "asking";
-
 /**
  * Whether a file sent from here that did not go can be sent again: not one the contact declined or the sender
  * cancelled (files/3 says so with `retry`), and only where the platform sends files. Never a group's: it is announced
@@ -134,8 +130,13 @@ export function fileStatus(file: ChatFile, transfer: FileTransferState | null, n
       if (transfer.wait === "day") return tr("chat.file.daySpent", { size });
       return transfer.transferred > 0 ? tr("chat.file.waitingDone", { done }) : tr("chat.file.waitingSize", { size });
     case "asking": return incoming ? tr("chat.file.askingYou", { size }) : tr("chat.file.askingThem", { name: peerName, size });
-    case "queued": return incoming ? tr("chat.file.queuedHere", { done }) : tr("chat.file.queuedThere", { name: peerName, done });
-    case "paused": return `${transfer.pausedBy === "peer" ? tr("chat.file.pausedBy", { name: peerName }) : tr("chat.file.paused")} · ${of}`;
+    // Either way it waits its turn: the contact answered busy, or this side holds it back behind the contact's 256
+    // unfinished files, never offered (the contact's device knows nothing of it, so the line names nobody).
+    case "queued": return tr("chat.file.queuedHere", { done });
+    case "paused":
+      // Held for a contact blocked here: why, and what moves it (no Resume or Ask again beside it).
+      if (transfer.blocked) return tr("chat.file.blocked", { progress: of });
+      return `${transfer.pausedBy === "peer" ? tr("chat.file.pausedBy", { name: peerName }) : tr("chat.file.paused")} · ${of}`;
     // Sent from here, it arrived: what is left is the contact's check (and too late to cancel).
     case "verifying": return transfer.direction === "out" ? tr("chat.file.verifyingThere", { name: peerName, size }) : tr("chat.file.verifying", { size });
   }
@@ -143,7 +144,8 @@ export function fileStatus(file: ChatFile, transfer: FileTransferState | null, n
   if (transfer.stalled) return tr("chat.file.stalled", { progress: of });
   const parts = [of];
   if (transfer.rate && transfer.rate > 0) {
-    parts.push(`${statusSize(Math.round(transfer.rate), tr)}/s`);
+    // Its "per second" in the app's language: a bare "/s" read "م.ب/s" in Arabic, drawn as "s/… م.ب" right to left.
+    parts.push(tr("chat.file.rate", { size: statusSize(Math.round(transfer.rate), tr) }));
     const left = timeLeft((transfer.size - transfer.transferred) / transfer.rate, tr);
     if (left) parts.push(left);
   }
@@ -157,7 +159,7 @@ export function fileStatus(file: ChatFile, transfer: FileTransferState | null, n
  */
 export function stalledAction(transfer: FileTransferState | null, tr: Translate = englishT): { action: Extract<FileAction, "resend" | "request">; label: string; hint: string } | null {
   if (transfer?.state === "failed" && transfer.direction === "in" && transfer.retry) return { action: "request", label: tr("chat.file.askAgain"), hint: tr("chat.file.askGroupAgainHint") };
-  if (transfer?.state !== "transferring" || !transfer.stalled || !transfer.direction) return null;
+  if (transfer?.state !== "transferring" || !transfer.stalled || !transfer.direction || transfer.blocked) return null;
   return transfer.direction === "out"
     ? { action: "resend", label: tr("chat.message.retry"), hint: tr("chat.file.resendHint") }
     : { action: "request", label: tr("chat.file.askAgain"), hint: tr(transfer.wait === "damaged" ? "chat.file.askAgainDamagedHint" : "chat.file.askAgainHint") };

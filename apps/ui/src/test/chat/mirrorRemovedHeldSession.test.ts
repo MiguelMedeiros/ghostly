@@ -78,8 +78,9 @@ describe("a message deleted for everyone in a long chat", () => {
         await tick();
       }
     });
-    // Once per removal: the sync's own read of the chats (its reconcile, on `session-updated`); the session saved once.
-    expect(counts).toEqual({ reads: 3, saves: 3, writes: 3 });
+    // Zero parses of the chat, and one metadata-only `deletedIds` write per removal.
+    expect(counts).toEqual({ reads: 0, saves: 3, writes: 3 });
+    expect((JSON.parse(localStorage.getItem("ghostly_r")!) as { messages: unknown[] }).messages).toEqual([]);
 
     const session = loadSession(id)!;
     expect(session.messages).toHaveLength(N - 3);
@@ -106,7 +107,7 @@ describe("a message deleted for everyone in a long chat", () => {
       for (const gone of together) fakeEngine.emit({ kind: "message-changes", linkId, messages: [], deleted: [gone] });
       await tick();
     });
-    expect(batch).toEqual({ reads: 1, saves: 1, writes: 1 });
+    expect(batch).toEqual({ reads: 0, saves: 1, writes: 1 });
     const left = loadSession(id)!;
     expect(left.messages).toHaveLength(N - 5);
     expect(left.messages.some((m) => together.includes(m.id))).toBe(false);
