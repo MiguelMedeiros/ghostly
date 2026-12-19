@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { previewText } from "../../lib/chatList";
 import { findMoney } from "../../lib/money";
-import { DETECTORS, parseMessage, plainText, shownUrl, tokenizeInline, type Segment } from "../../lib/parse";
+import { DETECTORS, labelMisleads, parseMessage, plainText, shownUrl, tokenizeInline, type Segment } from "../../lib/parse";
 import { MAX_SPAN_DEPTH } from "../../lib/parse/inline";
 import { link } from "../../lib/parse/links";
 import { JSON_LIMITS, prettyJson } from "../../lib/parse/json";
@@ -208,6 +208,20 @@ describe("links each ended by Chinese or Arabic punctuation, with no space", () 
     }
   });
 
+  it("are each read once when each ends at a closing quote it did not open", () => {
+    // A quote pair's inside holds no other kind's closer: "“»”" ends at "»", not at the pair's own "”".
+    for (const unit of ["http://a”", "http://a»", "http://a›", "http://a“»”", "http://a«”»", "http://a‹”›"]) {
+      const count = Math.floor(SIZE / unit.length);
+      const accept = vi.spyOn(link, "accept");
+      const [block] = parseMessage(unit.repeat(count));
+      const read = accept.mock.calls.reduce((sum, [match]) => sum + match[0].length, 0);
+      accept.mockRestore();
+      const atoms = block.type === "paragraph" ? block.segments.filter((segment) => segment.type === "atom") : [];
+      expect(atoms.map((atom) => atom.type === "atom" && atom.data)).toEqual(Array(count).fill({ url: "http://a" }));
+      expect(read).toBeLessThan(SIZE);
+    }
+  });
+
   it("leave a link after a bare scheme a link of its own", () => {
     const [block] = parseMessage("https://。https://a.example/x");
     const urls = block.type === "paragraph" ? block.segments.flatMap((segment) => (segment.type === "atom" ? [segment.data] : [])) : [];
@@ -298,6 +312,11 @@ describe("direction controls in links", () => {
     expect(shownUrl("https://www.paypal.com:secret@evil.example")).toBe("https://evil.example/");
     expect(shownUrl("https://a@b@evil.example/x")).toBe("https://evil.example/x");
     expect(shownUrl("https://x.example/@alice")).toBe("https://x.example/@alice");
+    // The browser reads "\" as "/": what reads as a user part ends the host instead.
+    expect(shownUrl("https://evil.example\\@good.example")).toBe("https://evil.example/@good.example");
+    expect(shownUrl("https://evil.example\\\\@good.example/x")).toBe("https://evil.example//@good.example/x");
+    expect(plainText("see https://evil.example\\@good.example now")).toBe("see https://evil.example/@good.example now");
+    expect(labelMisleads("https://evil.example\\@good.example", "https://evil.example\\@good.example")).toBe(true);
   });
 
   it("shows the host a link opens when the typed one has escapes or other forms the parser rewrites", () => {

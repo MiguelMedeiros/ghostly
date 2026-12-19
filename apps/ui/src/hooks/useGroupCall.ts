@@ -65,6 +65,8 @@ export interface GroupCallError {
 
 export interface GroupCall extends GroupCallState {
   status: GroupCallStatus;
+  /** In the room, but its path to the node is lost and LiveKit is getting it back (its `Reconnecting`, until `Reconnected`). */
+  reconnecting: boolean;
   error: GroupCallError | null;
   /** The status is "left" because the group's admin took you out of the room (WISP 602 § Moderation), not by your own Leave. */
   removedByAdmin: boolean;
@@ -360,12 +362,14 @@ function admit(pub: RemoteTrackPublication): void {
  * `GROUP_CALL_MUTED_ABOVE` people. A new url or token leaves the old room first; unmounting leaves it too. `relayOnly`
  * turned on during a call joins the room again under the relay policy, with the microphone and camera as they were. With
  * `e2ee` set, the room is joined sealed with LiveKit's E2EE (a shared key per epoch, `GroupCallKeyProvider`), or not
- * at all: never unsealed. Sealing turned on or off for the group joins the room again; turned on before its key is here
- * (`e2ee` null), the unsealed room is left at once and joined sealed when the key comes, or failed after `KEY_WAIT_MS`.
+ * at all: never unsealed. Sealing turned on or off for the group joins the room again, the microphone and camera as they
+ * were; turned on before its key is here (`e2ee` null), the unsealed room is left at once and joined sealed when the
+ * key comes, or failed after `KEY_WAIT_MS`.
  */
 export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, newest, loadLivekit, sealWaitMs = SEAL_WAIT_MS, keyWaitMs = KEY_WAIT_MS }: UseGroupCallOptions): GroupCall {
   const [state, setState] = useState<Snapshot>(EMPTY);
   const [status, setStatus] = useState<GroupCallStatus>("idle");
+  const [reconnecting, setReconnecting] = useState(false);
   const [error, setError] = useState<GroupCallError | null>(null);
   const [removedByAdmin, setRemovedByAdmin] = useState(false);
   const [joinedElsewhere, setJoinedElsewhere] = useState(false);
@@ -420,6 +424,7 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
     session.current = s;
     setState(EMPTY);
     setStatus("connecting");
+    setReconnecting(false);
     setError(null);
     setRemovedByAdmin(false);
     setJoinedElsewhere(false);
@@ -462,7 +467,15 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
         const E = lk.RoomEvent;
         for (const event of [E.ParticipantConnected, E.ParticipantDisconnected, E.ParticipantNameChanged, E.TrackPublished,
           E.TrackUnpublished, E.TrackSubscribed, E.TrackUnsubscribed, E.TrackMuted, E.TrackUnmuted, E.LocalTrackPublished,
-          E.LocalTrackUnpublished, E.ActiveSpeakersChanged, E.Reconnected, E.ActiveDeviceChanged]) room.on(event, s.refresh);
+          E.LocalTrackUnpublished, E.ActiveSpeakersChanged, E.ActiveDeviceChanged]) room.on(event, s.refresh);
+        // The path to the node lost mid-call (a dropped link, another network): LiveKit gets it back by itself, or gives
+        // up (Disconnected). Said meanwhile, as a 1:1 call says it, not shown as connected.
+        const lost = (on: boolean) => { if (live && !s.ended) setReconnecting(on); };
+        for (const event of [E.Reconnecting, E.SignalReconnecting]) if (event) room.on(event, () => lost(true));
+        room.on(E.Reconnected, () => {
+          lost(false);
+          s.refresh();
+        });
         // LiveKit restarts your own microphone or camera by itself (a device came or went, access given back): the old
         // capture is stopped and a new one taken, told only on the track, and as a device change only when the device
         // differs. Read again then, or the device checks would take the stopped one for an unplugged device.
@@ -511,6 +524,7 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
           if (s.ended) return;
           void endSession(s);
           if (!live) return;
+          setReconnecting(false);
           setRemovedByAdmin(reason === PARTICIPANT_REMOVED);
           setJoinedElsewhere(reason === DUPLICATE_IDENTITY);
           setStatus("left");
@@ -574,11 +588,11 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
       clearTimeout(keyTimer);
       wasOn.current = !s.ended;
       if (!s.ended) {
-        // Sealing turned on in the room: joined again sealed with the microphone and camera as they were, through the
-        // wait for its key too (a session with no room yet passes them on).
+        // Sealing turned on or off in the room, or its key gone: joined again with the microphone and camera as they
+        // were, through the wait for its key too (a session with no room yet passes them on).
         const me = s.room?.localParticipant;
         if (!me) carry.current ??= kept;
-        else if (!sealed && seal.current !== undefined) carry.current = { mic: me.isMicrophoneEnabled, camera: me.isCameraEnabled };
+        else if (sealed !== (seal.current !== undefined) || keyed !== !!seal.current) carry.current = { mic: me.isMicrophoneEnabled, camera: me.isCameraEnabled };
       }
       void endSession(s);
       if (session.current === s) session.current = null;
@@ -708,5 +722,5 @@ export function useGroupCall({ url, token, iceServers, relayOnly = false, e2ee, 
     setStatus("left");
   }, []);
 
-  return { ...state, status, error, removedByAdmin, joinedElsewhere, joinAsking, toggleMic, toggleCamera, toggleScreen, switchMicrophone, switchCamera, leave };
+  return { ...state, status, reconnecting: reconnecting && status === "connected", error, removedByAdmin, joinedElsewhere, joinAsking, toggleMic, toggleCamera, toggleScreen, switchMicrophone, switchCamera, leave };
 }

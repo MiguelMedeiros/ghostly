@@ -13,7 +13,7 @@
  *   page and caches nothing, and only shows wake-ups (WISP 401 § Wake-up push). A scope per profile gives each
  *   profile a push subscription of its own, so contacts of two profiles cannot tell they share a browser.
  */
-import { CACHE_PREFIX, SHARED_ROUTE, assetAnswer, carriedOver, classify, installList, precacheMode, pushNotice, pushScopeProfile, quietWakeNotice, quietWakeTag, readShare, readShareBody, TOO_LARGE_SHARE, type SharedItem } from "./policy";
+import { CACHE_PREFIX, SHARED_ROUTE, assetAnswer, carriedOver, classify, installList, languageFiles, precacheMode, pushNotice, pushScopeProfile, quietWakeNotice, quietWakeTag, readShare, readShareBody, TOO_LARGE_SHARE, type SharedItem } from "./policy";
 import { readWakeEntry, readWakeText, type WakeText } from "./wakeStore";
 import { readPushDeviceView } from "./deviceState";
 import { deviceNoticeWords } from "./deviceWords";
@@ -117,6 +117,20 @@ async function carryOver(cache: Cache, paths: readonly string[], held: ReadonlyM
   return done.filter((path): path is string => path !== null);
 }
 
+/**
+ * Keeps in this build's cache those of `paths` it does not hold yet: the files of the language a page reads in
+ * (`keep-language`). One that cannot be fetched now (offline, gone) is left out; the page says it again at its next start.
+ */
+async function keepLanguage(paths: readonly string[]): Promise<void> {
+  if (!paths.length) return;
+  const cache = await caches.open(CACHE);
+  await Promise.all(paths.map(async (path) => {
+    try {
+      if (!(await cache.match(path))) await cache.add(new Request(path, { cache: precacheMode(path) }));
+    } catch { /* left for the next start */ }
+  }));
+}
+
 async function fromCache(key: string, request: Request): Promise<Response> {
   const cached = await caches.match(key, { cacheName: CACHE });
   return cached ?? fetch(request);
@@ -151,8 +165,8 @@ async function tellBuildGone(): Promise<void> {
 // ---------- share target ----------
 
 /**
- * A share held. `for`: the profile of the tab opened for it, once that tab asked to forward it (`share-forward`); from
- * then on only a page of that profile gets it. Null: a tab that did not say its profile. `waits`: no page of it was
+ * A share held. `for`: the profile of the tab opened for it, once that tab asked to forward it (`share-forward`), or the
+ * one a page gave it back for (`share-keep`: the profile it switches to); from then on only a page of that profile gets it. Null: a tab that did not say its profile. `waits`: no page of it was
  * there to forward it to (none yet, or this worker restarted and forgot them): the first that says it is there gets it.
  */
 type Held = { item: SharedItem; done: () => void; kept: boolean; for?: string | null; waits?: boolean };
@@ -183,15 +197,17 @@ let inFront = 0;
  * Holds a share for the page that asks for it, behind those held before; `done` once it is taken or dropped. Full, one
  * a page gives back waited before any posted since: the newest of those is dropped in its place.
  */
-function hold(item: SharedItem, done: () => void, kept = false): void {
+function hold(item: SharedItem, done: () => void, kept = false, profile?: string): void {
   if (held.length >= MAX_HELD_SHARES) {
     const newest = kept ? held.filter((other) => !other.kept).pop() : undefined;
     dropped += 1;
     if (!newest) { done(); return; }
     held = held.filter((other) => other !== newest);
+    // A tab that asked to forward it, and has no other held, hears it is gone: it would say "Sharing…" for good.
+    tellForwarding({ type: "share-none" });
     newest.done();
   }
-  const entry = { item, done, kept };
+  const entry: Held = { item, done, kept, ...(profile !== undefined && { for: profile }) };
   held.splice(kept ? held.filter((other) => other.kept).length : held.length, 0, entry);
   setTimeout(() => {
     if (!held.includes(entry)) return;
@@ -323,6 +339,11 @@ worker.addEventListener("message", (event) => {
   const message = event.data as ToWorker | null;
   if (!message || typeof message !== "object") return;
   if (message.type === "skip-waiting") { void worker.skipWaiting(); return; }
+  if (message.type === "keep-language") {
+    if (PUSH_PROFILE !== null) return;
+    event.waitUntil(keepLanguage(languageFiles(__SW_LANGUAGES__, message.language)));
+    return;
+  }
   if (message.type === "open-notification") {
     if (PUSH_PROFILE === null || typeof message.tag !== "string") return;
     event.waitUntil(worker.registration.getNotifications({ tag: message.tag }).then(([shown]) => (shown ? openFrom(shown) : undefined)));
@@ -333,8 +354,11 @@ worker.addEventListener("message", (event) => {
     // Those it counted as not kept are told to the next page all the same, with any dropped here.
     const lost = message.dropped;
     if (typeof lost === "number" && Number.isSafeInteger(lost) && lost > 0) dropped += lost;
+    // Only a page of the profile it was given back for takes it: a profile switch carries it to that one, and a tab of
+    // the profile left that takes over meanwhile would send it as that profile.
+    const profile = typeof message.profile === "string" ? message.profile : undefined;
     // The worker stays up while it waits again, as a share just posted does.
-    event.waitUntil(new Promise<void>((resolve) => hold(message.item, resolve, true)));
+    event.waitUntil(new Promise<void>((resolve) => hold(message.item, resolve, true, profile)));
     return;
   }
   const source = event.source;

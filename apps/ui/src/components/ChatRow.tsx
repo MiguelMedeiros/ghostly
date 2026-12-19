@@ -117,14 +117,16 @@ const rowAction = (hover = "hover:text-accent") =>
   `flex h-7 w-7 items-center justify-center rounded-full text-text-secondary transition-colors cursor-pointer hover:bg-text-primary/10 ${hover} data-[pinned]:text-accent aria-expanded:bg-text-primary/10 aria-expanded:text-accent data-[muted]:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent`;
 
 /**
- * The row's actions, laid over its marks and time (RowText's `timeCover`). Pointer devices only: a phone opens the
- * chat on a tap, and mutes and pins from the chat's ⋮. Hover or keyboard focus on one of them shows them, a click's
+ * The row's actions, laid over its marks and time (RowText's `timeCover`). Pointer devices only: a touch screen of any
+ * width (a phone, one on its side, a tablet) opens the chat on a tap, and mutes and pins from the chat's ⋮. Hidden there,
+ * not only see-through: under 768 px alone, a tap on the row's time on a wider touch screen landed on an unseen Pin,
+ * Mute or Delete and the chat did not open. Hover or keyboard focus on one of them shows them, a click's
  * leftover focus does not (else the layer would hide the new mark once the pointer leaves); an open menu keeps them up.
  * Keyboard focus elsewhere in the row (the identity marks, whose card it opens) leaves them down.
  */
 function RowActions({ active, children }: { active: boolean; children: ReactNode }) {
   return (
-    <div data-testid="chat-row-actions" className={`max-md:hidden absolute top-1/2 end-0 flex min-w-full -translate-y-1/2 items-center justify-end gap-1 rounded-md ps-1 opacity-0 transition-opacity group-hover:opacity-100 has-[:focus-visible]:opacity-100 has-[[aria-expanded=true]]:opacity-100 ${active ? "bg-surface-hover" : "bg-surface-alt"}`}>
+    <div data-testid="chat-row-actions" className={`touch:hidden absolute top-1/2 end-0 flex min-w-full -translate-y-1/2 items-center justify-end gap-1 rounded-md ps-1 opacity-0 transition-opacity group-hover:opacity-100 has-[:focus-visible]:opacity-100 has-[[aria-expanded=true]]:opacity-100 ${active ? "bg-surface-hover" : "bg-surface-alt"}`}>
       {children}
     </div>
   );
@@ -473,6 +475,35 @@ export type ListedGroup = Omit<GroupView, "members" | "typing" | "community"> & 
   reactors: Pick<GroupMemberView, "key" | "me" | "nick">[];
 };
 
+/** How long each stand-in row's two lines are, in % of the row: unlike lengths read as rows to come, not as a table. */
+const LOADING_LINES = [[46, 78], [34, 62], [52, 70], [40, 56], [30, 66]] as const;
+/** A stand-in shape: forced colors drop its fill, so there it is drawn in the system's grey. */
+const LOADING_SHAPE = "bg-surface-hover animate-pulse forced-colors:forced-color-adjust-none forced-colors:bg-[color:GrayText]";
+
+/**
+ * The list's rows before they are read (the engine starting, the chats' histories coming): rows' shapes where the
+ * rows will be, never an empty list that reads as "no chats". Only after a short wait (`.chat-list-loading`): a list
+ * read at once shows nothing of it.
+ */
+export function LoadingRows({ density }: { density: ChatListDensity }) {
+  const { t } = useI18n();
+  const size = AVATAR[density];
+  return (
+    <div role="status" data-testid="chat-list-loading" className="chat-list-loading">
+      <span className="sr-only">{t("sidebar.loadingChats")}</span>
+      {LOADING_LINES.map(([name, line], i) => (
+        <div key={i} aria-hidden="true" className={`flex items-center gap-3 px-3 ${ROW[density]}`}>
+          <div className={`shrink-0 rounded-full ${LOADING_SHAPE}`} style={{ width: size, height: size }} />
+          <div className="flex min-w-0 flex-1 flex-col gap-2">
+            <div className={`h-3.5 rounded ${LOADING_SHAPE}`} style={{ width: `${name}%` }} />
+            <div className={`h-3 rounded ${LOADING_SHAPE}`} style={{ width: `${line}%` }} />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /**
  * A group (private or community), or an invitation to one, in the chat list. Drawn again only when what it shows
  * changes, as a chat's row (`ChatRow`): its time and when it was read are taken here, at each draw of the list.
@@ -547,11 +578,11 @@ const SameGroupRow = memo(function SameGroupRow({ group, active, density, onOpen
           </span>}
         />
         {/* Taken back: nothing to answer, only to clear away (it says nothing to whoever took it back). */}
-        {/* On a phone, a thumb's height and apart: a Decline that went is said to the inviter. Outside the open button,
+        {/* On a touch screen, a thumb's height and apart: a Decline that went is said to the inviter. Outside the open button,
             each is described by the group's name, or two invitations' buttons all sounded alike ("Accept", "Accept"). */}
-        {invitation?.takenBack && <div className="mt-1.5 flex gap-2 max-md:gap-3"><TakenBackDelete busy={busy} answer={answer} describedBy={nameId} /></div>}
-        {invitation && answerable(invitation) && <div className="mt-1.5 flex gap-2 max-md:gap-3"><InvitationButtons busy={busy} answer={answer} describedBy={nameId} /></div>}
-        {invitation?.viaLink && invitation.unanswered && <div className="mt-1.5 flex gap-2 max-md:gap-3"><LinkTryAgain busy={busy} answer={answer} describedBy={nameId} /></div>}
+        {invitation?.takenBack && <div className="mt-1.5 flex gap-2 touch:gap-3"><TakenBackDelete busy={busy} answer={answer} describedBy={nameId} /></div>}
+        {invitation && answerable(invitation) && <div className="mt-1.5 flex gap-2 touch:gap-3"><InvitationButtons busy={busy} answer={answer} describedBy={nameId} /></div>}
+        {invitation?.viaLink && invitation.unanswered && <div className="mt-1.5 flex gap-2 touch:gap-3"><LinkTryAgain busy={busy} answer={answer} describedBy={nameId} /></div>}
         {invitation && refused && <InvitationRefusal refused={refused} className="mt-1" />}
       </div>
     </div>

@@ -5,7 +5,7 @@ import { availableSigners } from "@ghostly/browser/proofs/verify";
 import type { ApprovalRequest, IdentityProofProvider, IdentitySigner, SignerContext, SignerInstructions } from "@ghostly/browser/proofs/contract";
 import { tabbables, useBackdropDismiss, useDialogFocus } from "../../hooks/useDismiss";
 import { useMoneyCopy } from "../../hooks/useMoneyCopy";
-import { addableProviders, identityPlatform } from "../../lib/identities";
+import { addableProviders, identityPlatform, signInWindowLeftOpen } from "../../lib/identities";
 import { FieldGrid } from "../layout";
 import { Button, Notice, chosenInForcedColors, input } from "../wallet/ui";
 import { ProviderMark, StatusPill } from "./ProviderMark";
@@ -59,6 +59,8 @@ export function AddIdentityDialog({ onClose, fallback }: { onClose: () => void; 
   const [pasted, setPasted] = useState("");
   const [pending, setPending] = useState<Pending | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState<Problem | string>(""), [progress, setProgress] = useState(""), [authUrl, setAuthUrl] = useState("");
+  /** The subject Continue refused (its `error` is about it): marked on its field until it is changed. */
+  const [refusedSubject, setRefusedSubject] = useState<string | null>(null);
   /** A request the signer waits on elsewhere (Pubky Passport, Pubky Ring): shown in place of the form. */
   const [approval, setApproval] = useState<ApprovalRequest | null>(null);
   const abort = useRef<AbortController | null>(null);
@@ -110,13 +112,21 @@ export function AddIdentityDialog({ onClose, fallback }: { onClose: () => void; 
     [...region.current?.querySelectorAll<HTMLInputElement>('input[type="password"]') ?? []].find(f => !f.value)?.focus();
   }, [busy]);
 
-  /** Stopped by the person: nothing to do, and nothing was saved. */
-  const cancelled = (): Problem => ({ tone: "error", title: t("identities.add.cancelled") });
+  /** Stopped by the person: nothing to do, and nothing was saved. A sign-in window left open (the extension's) is said too. */
+  const cancelled = (): Problem => ({ tone: "error", title: t("identities.add.cancelled"), next: signInWindowLeftOpen() ? t("identities.signInWindowOpen") : undefined });
   /** Cancel while a signer works: a check already running is stopped with its draft, so the engine saves nothing. */
   const stop = () => {
     abort.current?.abort();
     if (draft.current) void engine.call("cancelIdentityProof", { draftId: draft.current }).catch(() => {});
     draft.current = null; setProgress(""); setError(cancelled());
+  };
+  /**
+   * The steps' Cancel while a redirect sign-in waits in a window the app cannot close (the extension's): back to the
+   * form, which says to close that window, rather than the dialog going and leaving the window unexplained. The form's
+   * controls come back at once, so the keys land on its first one, not on a Cancel that goes once the wait has ended.
+   */
+  const cancelSteps = () => {
+    if (busy && signer?.kind === "redirect" && signInWindowLeftOpen()) { stop(); setPending(null); setBusy(false); } else requestClose();
   };
   const validity = days || provider?.validity.defaultDays || 30;
   const validityOptions = provider ? [...new Set([...VALIDITY.filter(d => d <= provider.validity.maxDays), provider.validity.defaultDays])].sort((a, b) => a - b) : [];
@@ -157,7 +167,7 @@ export function AddIdentityDialog({ onClose, fallback }: { onClose: () => void; 
     } else {
       // A redirect signer opens its popup in the next click: that needs the click's user activation,
       // which an engine round trip here would use up.
-      const p = await begin(subject);
+      const p = await begin(subject).catch(e => { setRefusedSubject(subject); throw e; });
       setPending({ ...p, instructions: signer.kind === "redirect" ? undefined : signer.instructions(p.statement) });
     }
   });
@@ -188,9 +198,12 @@ export function AddIdentityDialog({ onClose, fallback }: { onClose: () => void; 
     {signer?.description && <p className="text-xs text-text-muted"><bdi>{signer.description}</bdi></p>}
   </>;
   const fieldsFilled = signer?.kind !== "in-app" || (signer.fields ?? []).every(f => f.optional || values[f.name]?.trim());
-  // A refused DID or pasted signature is said on its field too: a screen reader on it hears why, not a valid field.
+  // A refused subject or pasted signature is said on its field too: a screen reader on it hears why, not a valid field.
   const refusedBy = (id: string, refused: boolean) => refused ? { "aria-invalid": true, "aria-describedby": id } : {};
-  const subjectRefused = refusedBy("add-identity-preview-error-text", previewFirst && preview.status === "error");
+  const subjectRefused = previewFirst && preview.status === "error" ? refusedBy("add-identity-preview-error-text", true)
+    : refusedBy("add-identity-error-text", !!error && refusedSubject === subject);
+  // Changed, the subject Continue refused is not there any more: nor is its refusal.
+  const editSubject = (value: string) => { setSubject(value); if (refusedSubject !== null) { setRefusedSubject(null); setError(""); } };
   const pasteRefused = refusedBy("add-identity-error-text", !!error);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] [[data-keyboard=true]_&]:pb-2 max-md:p-0 animate-fade-in" {...backdrop}>
@@ -244,7 +257,7 @@ export function AddIdentityDialog({ onClose, fallback }: { onClose: () => void; 
                 </div>
               </div>
             ) : <div className="flex flex-wrap justify-end gap-2">
-              <Button className="touch:min-h-11" onClick={requestClose}>{t("common.cancel")}</Button>
+              <Button className="touch:min-h-11" onClick={cancelSteps}>{t("common.cancel")}</Button>
               <Button variant="primary" className="touch:min-h-11" data-testid="add-identity-finish" loading={busy} disabled={signer?.kind === "external-tool" && !pasted.trim()} onClick={finish}>{busy ? (signer?.kind === "redirect" ? t("identities.waiting") : t("identities.contact.checking")) : signer?.kind === "publish" ? t("identities.add.checkAndSave") : signer?.kind === "redirect" ? t("identities.add.continueWith", { provider: provider!.label }) : t("identities.add.verifyAndSave")}</Button>
             </div>}
           </div>
@@ -289,7 +302,7 @@ export function AddIdentityDialog({ onClose, fallback }: { onClose: () => void; 
               </div>
             ) : (
               <label className="block text-xs text-text-muted">{provider.subject.label}
-                <input data-testid="add-identity-subject" className={`${input} touch:min-h-11 mt-1 font-mono`} value={subject} placeholder={provider.subject.placeholder} disabled={busy} {...exactText} autoComplete="off" {...subjectRefused} onChange={e => setSubject(e.target.value)} />
+                <input data-testid="add-identity-subject" className={`${input} touch:min-h-11 mt-1 font-mono`} value={subject} placeholder={provider.subject.placeholder} disabled={busy} {...exactText} autoComplete="off" {...subjectRefused} onChange={e => editSubject(e.target.value)} />
                 {provider.subject.help && <span className="block mt-1">{provider.subject.help}</span>}
               </label>
             ))}

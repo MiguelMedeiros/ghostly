@@ -459,6 +459,10 @@ describe("a move on mobile data: files over the limit stay on the old device", (
     now += 30_000;
     await paced.receive(B, handoffFileRequestFrame(large.sha256));
     expect(pacedChecks).toBe(2);
+    // The device clock set back an hour: the last check is not taken for a recent one, the next request checks again.
+    now -= 3_600_000;
+    await paced.receive(B, handoffFileRequestFrame(large.sha256));
+    expect(pacedChecks).toBe(3);
   });
 
   it("moved back to a device that lost it meanwhile: nothing to fetch from itself", async () => {

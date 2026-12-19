@@ -54,6 +54,15 @@ const PINNED_CRYPTO = /^@(noble\/(ciphers|curves|hashes)|scure\/(base|bip32|bip3
 const NOSTR_TOOLS = "/node_modules/nostr-tools/";
 
 /**
+ * The Ark SDK pins exact versions of the same libraries, of `@scure/btc-signer` and of `micro-packed`, and the root
+ * btc-signer the descriptor libraries get is the one it pins: once the browser package moved past them, the Ark
+ * wallet's chunk carried a second secp256k1, SHA-2, base encoders and btc-signer. Both get the browser package's.
+ */
+const ARK_PINNED = /^(@noble\/(curves|hashes)|@scure\/(base|bip39|btc-signer)|micro-packed)(\/|$)/;
+const ARK_SDK = /\/node_modules\/(@arkade-os\/sdk|@bitcoinerlab\/[^/]+)\//;
+const FROM_BROWSER = viteId(resolve(repositoryRoot, "packages/browser/package.json"));
+
+/**
  * The Bitcoin descriptor libraries are CommonJS and `require()` noble's secp256k1; a `require()` keeps every export
  * of the module it loads, so they get a module with only the two they use (src/platform/nobleSecp256k1.ts).
  */
@@ -132,6 +141,7 @@ export function ghostlyPlatformModules(): Plugin {
       if (leftOut) return LEFT_OUT_WORDLIST + leftOut;
       if (NOBLE_SECP256K1.test(source) && viteId(importer).includes(DESCRIPTORS)) return platform("nobleSecp256k1.ts");
       if (PINNED_CRYPTO.test(source) && viteId(importer).includes(NOSTR_TOOLS)) return this.resolve(source, FROM_ROOT, { ...options, skipSelf: true });
+      if (ARK_PINNED.test(source) && ARK_SDK.test(viteId(importer))) return this.resolve(source, FROM_BROWSER, { ...options, skipSelf: true });
       if (!bundledPluginModules().length) return null;
       const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
       if (resolved && viteId(resolved.id) === BUNDLED) return VIRTUAL_BUNDLED;

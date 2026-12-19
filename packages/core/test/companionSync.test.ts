@@ -26,6 +26,7 @@ import {
   webCryptoSigner,
   type CompanionDeltaRecord,
   type CompanionEncryptedFrame,
+  type CompanionScope,
   type JsonValue,
 } from "../src/index";
 // covers: devices.companion.protocol
@@ -2039,6 +2040,76 @@ describe("companion-sync/1 multi-device convergence, idempotency, compaction, an
     expect(Object.keys(freshClient.getPeerCursors(source.deviceId))).toHaveLength(600);
   });
 
+  it("keeps a sibling's acks and delta cursors to what a snapshot restores, so the saved snapshot still loads", () => {
+    const { phone, companion, makeRoster } = createFixture();
+    const roster = makeRoster();
+    const engine = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster });
+    const phoneId = deviceKeyZ32(phone.publicKey);
+    engine.appendDelta({ scope: "chat:alice", itemId: "m-1", revision: 1, kind: "chat.message", timestamp: 10, payload: { text: "hi" } });
+
+    // Scopes this device never had, 512 to a frame (maxCursorsPerBatch), past maxTrackedScopesPerPeer in all.
+    const frames = Math.ceil(COMPANION_SYNC_LIMITS.maxTrackedScopesPerPeer / COMPANION_SYNC_LIMITS.maxCursorsPerBatch) + 1;
+    let n = 0;
+    for (let f = 0; f < frames; f++) {
+      const cursors: Record<string, number> = {};
+      for (let i = 0; i < COMPANION_SYNC_LIMITS.maxCursorsPerBatch; i++) cursors[`chat:made-up-${n++}`] = 1;
+      expect(engine.handleMessage(phoneId, { type: "sync.ack", batchId: `a-${f}`, cursors }).ok).toBe(true);
+      expect(engine.handleMessage(phoneId, { type: "sync.delta", batchId: `d-${f}`, hasMore: false, items: [], cursors }).ok).toBe(true);
+    }
+    // An ack of what was sent from here still counts, and never past its head.
+    engine.handleMessage(phoneId, { type: "sync.ack", batchId: "a-real", cursors: { "chat:alice": 9 } });
+
+    const snap = engine.exportSnapshot();
+    expect(snap.ackedByPeer[phoneId]).toEqual({ "chat:alice": 1 });
+    expect(Object.keys(snap.peerCursors[phoneId])).toHaveLength(COMPANION_SYNC_LIMITS.maxTrackedScopesPerPeer);
+    const restored = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster });
+    expect(restored.restoreSnapshot(JSON.parse(JSON.stringify(snap)))).toMatchObject({ ok: true });
+  });
+
+  it.each(["sync.ack", "sync.hello"] as const)(
+    "keeps a sibling's %s of more scopes than a snapshot restores, all sent from that sibling, to what still loads",
+    (via) => {
+      const { phone, companion, makeRoster } = createFixture();
+      const roster = makeRoster();
+      const sibling = new CompanionSyncEngine({ deviceKey: phone.publicKey, role: "client", roster });
+      const engine = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster });
+      const max = COMPANION_SYNC_LIMITS.maxTrackedScopesPerPeer;
+
+      // The sibling's deltas give this device max + 1 scopes of its own (a head of 1 each), so clamping to heads keeps them all.
+      const scopes: CompanionScope[] = [];
+      for (let start = 0; start <= max; start += COMPANION_SYNC_LIMITS.maxBatchItems) {
+        const items: CompanionDeltaRecord[] = [];
+        const cursors: Record<string, number> = {};
+        for (let n = start; n <= max && n < start + COMPANION_SYNC_LIMITS.maxBatchItems; n++) {
+          const scope = `chat:s-${n}` as const;
+          const rec = sibling.appendDelta({ scope, itemId: "m", revision: 1, kind: "chat.message", timestamp: 10, payload: {} });
+          if (!rec.ok) throw new Error(rec.error);
+          items.push(rec.value);
+          cursors[scope] = 1;
+          scopes.push(scope);
+        }
+        expect(engine.handleMessage(sibling.deviceId, { type: "sync.delta", batchId: `d-${start}`, hasMore: true, items, cursors }).ok).toBe(true);
+      }
+
+      const chunk = via === "sync.ack" ? COMPANION_SYNC_LIMITS.maxCursorsPerBatch : COMPANION_SYNC_LIMITS.maxScopesPerHello;
+      for (let start = 0; start < scopes.length; start += chunk) {
+        const cursors = Object.fromEntries(scopes.slice(start, start + chunk).map((scope) => [scope, 1]));
+        const reply = via === "sync.ack"
+          ? engine.handleMessage(sibling.deviceId, { type: "sync.ack", batchId: `a-${start}`, cursors })
+          : engine.handleMessage(sibling.deviceId, {
+            type: "sync.hello", version: COMPANION_SYNC_VERSION, deviceId: sibling.deviceId, role: "client", cursors, moreCursors: true,
+          });
+        expect(reply.ok).toBe(true);
+      }
+
+      const snap = engine.exportSnapshot();
+      expect(Object.keys(snap.ackedByPeer[sibling.deviceId])).toHaveLength(max);
+      const restored = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster });
+      expect(restored.restoreSnapshot(JSON.parse(JSON.stringify(snap)))).toMatchObject({ ok: true });
+    },
+    30_000,
+  );
+
   it("drives all remaining catch-up batches when pushUpdates / createPushBatch runs after an unacked dropped hello reply", async () => {
     const { desktop, companion, makeRoster } = createFixture();
     const roster = makeRoster();
@@ -2243,5 +2314,54 @@ describe("companion-sync/1 multi-device convergence, idempotency, compaction, an
     pullOneWay(laptop, piRestored);
     expect(piRestored.getScopeSnapshot("chat:alice").map((r) => r.payload.text)).toEqual(["NEW_CHAT"]);
     expect(piRestored.getScopeSnapshot("group:crew").map((r) => r.payload.text)).toEqual(["NEW_GROUP"]);
+  });
+});
+
+describe("companion-sync/1 role change on a live engine", () => {
+  it("changes the role in place, so a session bound before the change keeps applying the sibling's later deltas", async () => {
+    const { desktop, companion, makeRoster } = createFixture();
+    const pair = await openEncryptedPair({
+      initSeed: makeSeed("desktop-ed25519"),
+      initRole: "client",
+      initRoster: makeRoster(),
+      respSeed: makeSeed("pi-companion-ed25519"),
+      respRole: "companion",
+      respRoster: makeRoster(),
+    });
+    const desktopEngine = new CompanionSyncEngine({ deviceKey: desktop.publicKey, role: "client", roster: makeRoster() });
+    const companionEngine = new CompanionSyncEngine({ deviceKey: companion.publicKey, role: "companion", roster: makeRoster() });
+    const desktopSession = new CompanionSyncSession(pair.initChannel, desktopEngine);
+    const companionSession = new CompanionSyncSession(pair.respChannel, companionEngine);
+
+    const setNick = (revision: number, value: string) =>
+      expect(
+        companionEngine.appendDelta({
+          scope: "settings",
+          itemId: "nick",
+          revision,
+          kind: "setting.set",
+          timestamp: 1_000 + revision,
+          payload: { key: "nick", value },
+        }).ok,
+      ).toBe(true);
+
+    setNick(1, "ControlNick");
+    pumpSync(desktopSession, companionSession);
+    expect(desktopEngine.getItem("settings", "nick")?.payload.value).toBe("ControlNick");
+    const cursorsBefore = desktopEngine.getPeerCursors(companionEngine.deviceId);
+
+    desktopEngine.setRole("companion");
+    expect(desktopEngine.role).toBe("companion");
+    expect(desktopEngine.getPeerCursors(companionEngine.deviceId)).toEqual(cursorsBefore);
+    const hello = desktopEngine.createHello(companionEngine.deviceId);
+    expect(hello.ok && hello.value.role).toBe("companion");
+
+    setNick(2, "AfterRoleNick");
+    pumpSync(desktopSession, companionSession);
+    expect(desktopSession.engine).toBe(desktopEngine);
+    expect(desktopEngine.getItem("settings", "nick")?.payload.value).toBe("AfterRoleNick");
+
+    expect(() => desktopEngine.setRole("owner" as "client")).toThrow();
+    expect(desktopEngine.role).toBe("companion");
   });
 });

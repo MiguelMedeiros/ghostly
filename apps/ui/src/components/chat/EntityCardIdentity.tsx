@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { parseDid } from "@ghostly/core";
 import { PUBKY_RELAYS } from "@ghostly/browser/proofs/pubkyRelays";
-import { boundedIdentityFetch } from "@ghostly/browser/proofs/verify";
+import { uiIdentityFetch } from "@ghostly/browser/proofs/uiFetch";
 import { isGood, type BadgeState } from "../identities/contactBadges";
 import { ProviderMark, StatusPill } from "../identities/ProviderMark";
 import { useProofClock } from "../identities/proofClock";
@@ -14,7 +14,6 @@ import { localProvider } from "../../lib/providerWords";
 import { namesText } from "../../lib/listText";
 import { fillNames } from "../../lib/fillNodes";
 
-const fetchForCard = boundedIdentityFetch({ online: () => globalThis.navigator?.onLine !== false });
 const host = (url: string) => url.replace(/^https?:\/\//, "").replace(/\/.*$/, "");
 
 /** The badge's words for a contact's proof of it: "Proved by ~Ana", the name its own <bdi> (in Arabic "~Bob!" read "!Bob~"). */
@@ -48,9 +47,10 @@ type Lookup = { status: "idle" } | { status: "loading" } | { status: "ok"; facts
  * what the chats already know (a contact's verified proof of it, or yours). Resolving it (a DID document, a Pubky
  * key's homeserver) runs on a tap, or by itself as soon as the card is visible when that needs no network
  * (did:key, did:jwk). Resolving shows what the identifier is; only a proof ties it to a person. `othersChoice`: someone
- * else wrote it (a contact's message, or one I forwarded), so Hide my IP keeps its did:web server uncontacted.
+ * else wrote it (a contact's message, or one I forwarded), so Hide my IP keeps its did:web server uncontacted. `mine`:
+ * the card sits on my own (sent) bubble, forwarded or not, so its pill's words take the bubble's text colour.
  */
-export function IdentityEntityCard({ provider, subject, peerPubKey, othersChoice }: { provider: "pubky" | "did"; subject: string; peerPubKey?: string; othersChoice: boolean }) {
+export function IdentityEntityCard({ provider, subject, peerPubKey, othersChoice, mine = false }: { provider: "pubky" | "did"; subject: string; peerPubKey?: string; othersChoice: boolean; mine?: boolean }) {
   // Its badge only: the engine sends its whole state anew on every change. A contact's proof turns expiring and
   // expired by the clock alone, with nothing from the engine: the proof clock draws the card again then.
   useProofClock();
@@ -59,6 +59,7 @@ export function IdentityEntityCard({ provider, subject, peerPubKey, othersChoice
   const relayOnly = useEngineValue(state => state?.settings.relayOnly === true);
   const { offline, hidden, where } = lookupOf(t, provider, subject, relayOnly && othersChoice);
   const [lookup, setLookup] = useState<Lookup>({ status: "idle" });
+  const busy = lookup.status === "loading";
   const controller = useRef<AbortController | null>(null);
   const card = useRef<HTMLDivElement>(null);
   useEffect(() => () => controller.current?.abort(), []);
@@ -71,7 +72,7 @@ export function IdentityEntityCard({ provider, subject, peerPubKey, othersChoice
       let facts: readonly { label: string; value: string }[];
       if (provider === "pubky") {
         const { pubkyHomeserver } = await import("@ghostly/browser/proofs/pubky");
-        const { homeserver, endpoint } = await pubkyHomeserver(subject, fetchForCard, current.signal);
+        const { homeserver, endpoint } = await pubkyHomeserver(subject, uiIdentityFetch, current.signal);
         facts = [{ label: t("chat.entity.homeserver"), value: shortSubject("pubky", homeserver) }, { label: t("chat.entity.address"), value: endpoint.host }];
       } else {
         // In the app's language, as the Identities page says it: the provider's own words are English.
@@ -97,10 +98,10 @@ export function IdentityEntityCard({ provider, subject, peerPubKey, othersChoice
 
   const label = provider === "pubky" ? t("chat.entity.pubkyKey") : `DID · did:${parseDid(subject).method}`;
   const badge = standing.kind === "own"
-    ? <StatusPill ok testId="entity-identity-badge">{standing.of === "did" ? t("chat.entity.yourDid") : t("chat.entity.yourIdentity")}</StatusPill>
+    ? <StatusPill ok onSentBubble={mine} testId="entity-identity-badge">{standing.of === "did" ? t("chat.entity.yourDid") : t("chat.entity.yourIdentity")}</StatusPill>
     : standing.kind === "contact"
-      ? <StatusPill ok={isGood(standing.state)} warn={standing.state === "expiring" || standing.state === "failed"} testId="entity-identity-badge">{stateWords(t, standing.state, standing.who)}</StatusPill>
-      : <StatusPill testId="entity-identity-badge">{t("chat.entity.notProved")}</StatusPill>;
+      ? <StatusPill ok={isGood(standing.state)} warn={standing.state === "expiring" || standing.state === "failed"} onSentBubble={mine} testId="entity-identity-badge">{stateWords(t, standing.state, standing.who)}</StatusPill>
+      : <StatusPill onSentBubble={mine} testId="entity-identity-badge">{t("chat.entity.notProved")}</StatusPill>;
 
   return (
     <div ref={card}>
@@ -111,17 +112,18 @@ export function IdentityEntityCard({ provider, subject, peerPubKey, othersChoice
         {lookup.status === "ok" && (
           <dl data-testid="entity-identity-facts" className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5">
             {lookup.facts.map(f => <div key={f.label} className="contents">
-              <dt className="text-text-primary/65">{f.label}</dt>
+              <dt className="text-text-primary/80">{f.label}</dt>
               <dd className={`m-0 min-w-0 [overflow-wrap:anywhere] text-text-primary ${/\s/.test(f.value) ? "" : "font-mono"}`}>{f.value}</dd>
             </div>)}
           </dl>
         )}
         {lookup.status === "error" && <p role="alert" data-testid="entity-identity-error" className="m-0 text-danger-ink">{t("chat.entity.resolveFailed", { error: lookup.error })}</p>}
-        <p className="m-0 chat-text-card-label text-text-primary/65" data-testid="entity-identity-where">
+        <p className="m-0 chat-text-card-label text-text-primary/80" data-testid="entity-identity-where">
           {where} {standing.kind === "none" ? t("chat.entity.resolveNoteNone") : t("chat.entity.resolveNote")}
         </p>
+        {/* Not `disabled` while it runs (as the Nostr card's Load): a disabled button drops the keyboard's focus to the page. */}
         {!hidden && !(offline && lookup.status === "ok") && (
-          <button type="button" data-testid="entity-identity-resolve" disabled={lookup.status === "loading"} className={cardQuiet} onClick={() => void resolve()}>
+          <button type="button" data-testid="entity-identity-resolve" aria-disabled={busy || undefined} aria-busy={busy || undefined} className={cardQuiet} onClick={() => { if (!busy) void resolve(); }}>
             {lookup.status === "loading" ? t("chat.entity.lookingUp") : lookup.status === "idle" ? t("chat.entity.lookUp") : t("chat.entity.lookUpAgain")}
           </button>
         )}

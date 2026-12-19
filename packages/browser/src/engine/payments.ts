@@ -1201,11 +1201,13 @@ export class PaymentDesk {
       link?.sendPaymentResult({ id: payment.id, ok: false, error: reason });
       // Said once in the chat (same id on a retransmission), so a refusal is never silent. Spent ecash is said once
       // per token: the same token sent again under new ids is the same refusal.
-      const sats = parseSats(payment.amount.value, payment.amount.asset);
+      // What the token holds, never the amount the contact wrote beside it: ecash that could not be read, or is not sat
+      // ecash, says none.
+      const sats = inspected?.kind === "token" && inspected.unit === UNIT ? inspected.amount : undefined;
       const spent = error instanceof EngineError && error.engineCode === "ecashAlreadySpent";
       // The mint's network says whether these were test sats; ecash that could not be read says nothing of it.
       const network = inspected?.kind === "token" ? mintNetwork(inspected.mint) : undefined;
-      await this.refusalLine(linkId, spent ? `peer_spent_${digestHex(token).slice(0, 32)}` : `peer_${payment.timestamp}_refused`, refusedRow({ amount: sats ?? undefined, network, reason }), payment.timestamp);
+      await this.refusalLine(linkId, spent ? `peer_spent_${digestHex(token).slice(0, 32)}` : `peer_${payment.timestamp}_refused`, refusedRow({ amount: sats, network, reason }), payment.timestamp);
     }
   }
 
@@ -1268,9 +1270,11 @@ export class PaymentDesk {
     await this.refusalLine(record.linkId, `peer_${record.createdAt}_refused`, refusedRow({ amount: record.amount, network: record.mint ? mintNetwork(record.mint) : undefined, reason }), record.createdAt);
   }
 
-  async onPaymentResult(linkId: string, said: PaymentResult): Promise<void> {
+  async onPaymentResult(linkId: string, said: PaymentResult, { blocked = false }: { blocked?: boolean } = {}): Promise<void> {
     // The contact's reason, kept only as `contactReason` leaves it: without one the app's own words below are said.
-    const result: PaymentResult = { ...said, error: contactReason(said.error) };
+    // A blocked contact's words are never kept, but its states are: a request it says is paid turns Paid (no second
+    // Pay), one it closed stops being payable, and its refusal of our payment still gives our ecash back.
+    const result: PaymentResult = { ...said, error: blocked ? undefined : contactReason(said.error) };
     const payment = this.find(linkId, result.id);
     if (payment?.target?.method === "fedimint" && payment.linkId === linkId && payment.direction === "out" && payment.kind === "payment") {
       if (payment.state !== "pending") return;
@@ -1874,10 +1878,10 @@ export class PaymentDesk {
       if (now.state !== "pending") link?.sendPaymentResult({ id: payment.id, ok: now.state === "settled", credited: now.state === "settled" ? String(now.amount) : undefined, error: now.error });
       return;
     }
-    // The amount the contact said they sent; the network once the notes' federation is known.
-    const refuse = async (reason: string, network?: WalletNetwork) => {
+    // The amount and network once the notes are read: never the amount the contact wrote beside them.
+    const refuse = async (reason: string, read?: { amount: number; network?: WalletNetwork }) => {
       link?.sendPaymentResult({ id: payment.id, ok: false, error: reason });
-      await this.refusalLine(linkId, `peer_${payment.timestamp}_refused`, refusedRow({ amount: parseSats(payment.amount.value, payment.amount.asset) ?? undefined, network, method: "fedimint", reason }), payment.timestamp);
+      await this.refusalLine(linkId, `peer_${payment.timestamp}_refused`, refusedRow({ amount: read?.amount, network: read?.network, method: "fedimint", reason }), payment.timestamp);
     };
     if (!link?.allowsPayment("fedimint")) { await refuse("Fedimint is off in this chat"); return; }
     if (!this.fedimint) { await refuse("This app has no Fedimint wallet"); return; }
@@ -1890,7 +1894,7 @@ export class PaymentDesk {
     const amount = fedimintSats(found.amountMsats);
     if (amount < 1) { await refuse("These notes are worth less than a sat"); return; }
     const network = this.fedimintOf(found.federation)?.federation(found.federation)?.network;
-    if (network && !this.accepts(linkId, "fedimint", walletNetworkOf(network))) { await refuse(`${networkLabel(walletNetworkOf(network))} Fedimint is off in this chat`, walletNetworkOf(network)); return; }
+    if (network && !this.accepts(linkId, "fedimint", walletNetworkOf(network))) { await refuse(`${networkLabel(walletNetworkOf(network))} Fedimint is off in this chat`, { amount, network: walletNetworkOf(network) }); return; }
     // The same notes under another id: answered from what is known, with no new line and no new redeem.
     // Digested as the federation reads them (see fedimintNotesDigest); `bytes` and `spelled` find what earlier versions wrote down.
     const digest = fedimintNotesDigest(notes);

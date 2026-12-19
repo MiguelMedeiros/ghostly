@@ -159,6 +159,7 @@
     "published": "Pubblicato {{time}}. Viene ripubblicato ogni ora mentre l'app è aperta.",
     "publishing": "Pubblicazione…",
     "qrTitle": "Codice QR del tuo DID",
+    "refreshFailed": "Pubblicato {{time}}. L'ultimo rinnovo non è partito; nuovo tentativo tra qualche minuto.",
     "showQr": "Mostra codice QR",
     "title": "DID pubblico",
     "updating": "Pubblicazione della modifica…",
@@ -293,10 +294,12 @@
     "noticeNote": "Questa nota sarà pubblica su Nostr: inviata a {{relays}}, leggibile da chiunque, conservata dai relay per tutto il tempo che vogliono. Cancellarla in seguito è una richiesta che i relay possono ignorare. I relay vedono il tuo indirizzo IP.",
     "noticeProfile": "Il tuo profilo sarà pubblico su Nostr: inviato a {{relays}}, leggibile da chiunque, conservato dai relay per tutto il tempo che vogliono. Cancellarlo in seguito è una richiesta che i relay possono ignorare. I relay vedono il tuo indirizzo IP.",
     "olderNotes": "Note più vecchie",
+    "ownKeyProblem": "{{key}}: {{error}}",
     "picture": "Indirizzo della foto",
     "pictureHost": "La sua foto è su un host da cui Ghostly non scarica.",
     "picturePlaceholder": "Foto https://… (invariata se vuoto)",
     "post": "Pubblica una nota",
+    "postLabel": "Nota",
     "postPlaceholder": "A cosa stai pensando? Sarà pubblico.",
     "preparing": "Preparazione…",
     "profileFrom": "Profilo da {{relays}} {{time}}.",
@@ -912,6 +915,7 @@
     "rejected": "Non verificata dal tuo contatto",
     "stopping": "Interruzione…"
   },
+  "signInWindowOpen": "La finestra di accesso è ancora aperta: chiudila. Accedere lì ora non serve a nulla.",
   "status": {
     "expired": "Scaduta",
     "previousKey": "Da una chiave precedente",

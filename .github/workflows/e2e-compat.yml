@@ -42,11 +42,10 @@ jobs:
           ref: ${{ inputs.ref || (github.event_name == 'schedule' && 'dev') || github.ref }}
           persist-credentials: false
 
+      # Called from E2E, this job runs under its caller's event and ref: setup-node's `cache: "npm"` saved about 440 MB
+      # into each dispatched branch and each release's tag, which no other run could read. dev's npm cache, restored.
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "22"
-          cache: "npm"
+        uses: ./.github/actions/node-npm
 
       - name: Install dependencies
         run: npm ci
@@ -62,8 +61,10 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       # The built old releases only: a tag's build never changes, so the key is the tags and the script that builds them.
-      - name: Cache the old builds
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Restored in every run, saved by a run on dev alone (the nightly one, which builds them first after a release).
+      - name: Restore the old builds
+        id: compat-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ghostly/compat
           key: compat-web-v0.4.0-v1.1.4-v1.1.5-${{ steps.latest.outputs.tag }}-${{ hashFiles('tools/scripts/build-compat-web.mjs') }}
@@ -77,6 +78,13 @@ jobs:
           node tools/scripts/build-compat-web.mjs --tag v1.1.4
           node tools/scripts/build-compat-web.mjs --tag v1.1.5
           node tools/scripts/build-compat-web.mjs --tag "$E2E_COMPAT_LATEST"
+
+      - name: Save the old builds
+        if: steps.compat-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/dev'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ghostly/compat
+          key: ${{ steps.compat-cache.outputs.cache-primary-key }}
 
       - name: The current app with the old releases
         run: npm run test:e2e:compat

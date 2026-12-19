@@ -210,11 +210,6 @@ export function sha256HexUtf8(text: string): string {
   return sha256HexBytes(studioUtf8Encode(text));
 }
 
-export function shortHex(hex: string, edge = 8): string {
-  if (hex.length <= edge * 2 + 3) return hex;
-  return `${hex.slice(0, edge)}...${hex.slice(-edge)}`;
-}
-
 /**
  * Validates an optional Bitcoin payout address in the Studio builder.
  * Explicitly flags Mainnet SegWit (`bc1...`) and Mainnet Base58 (`1...`, `3...`) inputs as `mainnet_disabled`,
@@ -621,7 +616,16 @@ export type ParsePlsEscrowBlockResult =
       reason: string;
       claimedAddress?: string;
       recomputedAddress?: string;
+      /** Set when no escrow payload was found at all (no block, not JSON, unrecognised object): nothing here to fund. */
+      noBlock?: true;
     };
+
+// Any address-like token in the paste keeps the funding warning, even when no block could be read.
+// Bounded quantifiers only: an open `{11,}` overflows V8's regex stack on one multi-MiB run of bech32 characters.
+const ADDRESS_LIKE = /\b(?:bc|tb|bcrt)1[02-9ac-hj-np-z]{11}|\b[123mn][1-9A-HJ-NP-Za-km-z]{25,34}\b/i;
+function noBlockUnlessAddress(input: unknown): { noBlock?: true } {
+  return typeof input === "string" && ADDRESS_LIKE.test(input) ? {} : { noBlock: true };
+}
 
 /**
  * Independently parses and verifies a ```` ```pls-escrow ```` fenced block or raw JSON (`pls-escrow/1` envelope or
@@ -630,16 +634,16 @@ export type ParsePlsEscrowBlockResult =
  */
 export function parsePlsEscrowBlock(input: string, now = Date.now()): ParsePlsEscrowBlockResult {
   if (typeof input !== "string" || studioUtf8Encode(input).length > ESCROW_LIMITS.maxFrameBytes) {
-    return { ok: false, code: "invalid_frame", reason: "Input is empty or exceeds 32 KiB limit" };
+    return { ok: false, code: "invalid_frame", reason: "Input is empty or exceeds 32 KiB limit", ...noBlockUnlessAddress(input) };
   }
   const trimmed = input.trim();
   if (!trimmed) {
-    return { ok: false, code: "invalid_frame", reason: "Paste a pls-escrow block or contract JSON to verify" };
+    return { ok: false, code: "invalid_frame", reason: "Paste a pls-escrow block or contract JSON to verify", noBlock: true };
   }
 
   const fence = extractSingleFence(trimmed, PLS_ESCROW_FENCE);
   if (fence.unclosed) {
-    return { ok: false, code: "invalid_frame", reason: "Unclosed ```pls-escrow code fence" };
+    return { ok: false, code: "invalid_frame", reason: "Unclosed ```pls-escrow code fence", ...noBlockUnlessAddress(input) };
   }
   if (fence.multiple) {
     return { ok: false, code: "invalid_frame", reason: "Multiple ```pls-escrow blocks in a single input are rejected" };
@@ -650,10 +654,17 @@ export function parsePlsEscrowBlock(input: string, now = Date.now()): ParsePlsEs
   try {
     parsed = JSON.parse(jsonBody);
   } catch {
-    return { ok: false, code: "invalid_frame", reason: "Input is not valid JSON or a valid ```pls-escrow block" };
+    return { ok: false, code: "invalid_frame", reason: "Input is not valid JSON or a valid ```pls-escrow block", ...noBlockUnlessAddress(input) };
   }
   if (!isSafePlainObject(parsed) || hasForbiddenKeysDeep(parsed)) {
-    return { ok: false, code: "invalid_frame", reason: "Escrow payload must be a safe JSON object" };
+    // An object with forbidden keys may still be a (tampered) escrow block, so only a non-object counts as no block.
+    const notAnObject = typeof parsed !== "object" || parsed === null || Array.isArray(parsed);
+    return {
+      ok: false,
+      code: "invalid_frame",
+      reason: "Escrow payload must be a safe JSON object",
+      ...(notAnObject && noBlockUnlessAddress(input)),
+    };
   }
   const obj = parsed;
 
@@ -901,15 +912,18 @@ export function parsePlsEscrowBlock(input: string, now = Date.now()): ParsePlsEs
     if (col.type !== "taproot-v0" && col.type !== "taproot-csv-v1") {
       return { ok: false, code: "invalid_collateral_type", reason: `Unsupported collateral.type: ${String(col.type)}` };
     }
-    if (clients.length !== 2 || arbitrators.length < 1) {
-      return { ok: false, code: "invalid_quorum", reason: "Contract must list 2 clients and at least 1 arbitrator" };
+    if (clients.length !== 2 || arbitrators.length !== 1) {
+      return { ok: false, code: "invalid_quorum", reason: "Contract must list 2 clients and 1 arbitrator" };
+    }
+    if (col.arbitratorsQuorum !== undefined && col.arbitratorsQuorum !== 1) {
+      return { ok: false, code: "invalid_quorum", reason: "Contract arbitratorsQuorum must be 1" };
     }
     const claimedAddress = typeof col.multisigAddress === "string" ? col.multisigAddress.trim() : "";
     const spec: PlsEscrowSpec = {
       buyerXonly: String(clients[0] ?? ""),
       sellerXonly: String(clients[1] ?? ""),
       arbitrators: arbitrators.map((a) => String(a)),
-      quorum: typeof col.arbitratorsQuorum === "number" ? col.arbitratorsQuorum : 1,
+      quorum: 1,
       termsHash: String(doc.fileHash ?? ""),
       amountSats: ESCROW_LIMITS.dustSats,
       collateralType: col.type,
@@ -964,6 +978,7 @@ export function parsePlsEscrowBlock(input: string, now = Date.now()): ParsePlsEs
     ok: false,
     code: "invalid_frame",
     reason: "Unrecognized payload: expected a ```pls-escrow block or PLS version-0 contract JSON",
+    ...noBlockUnlessAddress(input),
   };
 }
 

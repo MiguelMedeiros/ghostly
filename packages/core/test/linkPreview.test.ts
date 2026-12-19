@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { LINK_PREVIEW_LIMITS, canonicalUrl, linksIn, parseLinkPreview, previewImageSize, sanitizePreviewImage, type LinkPreview } from "../src/linkPreview";
+import { LINK_PREVIEW_LIMITS, canonicalUrl, linkEnd, linksIn, parseLinkPreview, previewImageSize, sanitizePreviewImage, uriEnd, type LinkPreview } from "../src/linkPreview";
 import { MAX_PAIRED_MESSAGE_FRAME, pairedMessageFrame } from "../src/ghostlink";
 // covers: chat.link-preview.wire
 
@@ -54,6 +54,28 @@ describe("linksIn", () => {
       expect(linksIn(`Lies ${open}https://x.example/a${close}.`), close).toEqual(["https://x.example/a"]);
   });
 
+  // A word right after the closing quote kept the quote in the link: the bubble opened and the preview fetched
+  // "…/a%E2%80%9D%E5%90%8E".
+  it("ends a link at a closing quote it did not open, with a word right after it", () => {
+    expect(linksIn("打开“https://x.example/a”后看看")).toEqual(["https://x.example/a"]);
+    expect(linksIn("انظر «https://x.example/a»وشاهد")).toEqual(["https://x.example/a"]);
+    // A quote the link opens is its own.
+    expect(linksIn("https://x.example/?q=“a”b https://x.example/«a»b")).toEqual(["https://x.example/?q=“a”b", "https://x.example/«a»b"]);
+    // Its own quote closed, the one around it still ends it.
+    expect(linksIn("“https://x.example/?q=“a”b”后")).toEqual(["https://x.example/?q=“a”b"]);
+    expect(linksIn("‹https://x.example/a›و")).toEqual(["https://x.example/a"]);
+  });
+
+  // The bubble drew both links; the second was never read, so it could get no preview.
+  it("finds a link written right after a closing quote the first one did not open, as the bubble does", () => {
+    expect(linksIn("看“https://a.example/x”和“https://b.example/y”")).toEqual(["https://a.example/x", "https://b.example/y"]);
+    expect(linksIn("https://a.example/x»https://b.example/y")).toEqual(["https://a.example/x", "https://b.example/y"]);
+  });
+
+  it("leaves out a full-width full stop at a link's end", () => {
+    expect(linksIn("打开 https://x.example/a．")).toEqual(["https://x.example/a"]);
+  });
+
   // The bubble drew both links; the second was never read, so it could get no preview.
   it("finds a link written right after that punctuation with no space, as the bubble does", () => {
     expect(linksIn("見て https://a.example/x。https://b.example/y")).toEqual(["https://a.example/x", "https://b.example/y"]);
@@ -74,6 +96,17 @@ describe("linksIn", () => {
   it("leaves out the ~~ or || closing a strike or spoiler around a link, as the bubble does", () => {
     expect(linksIn("~~https://news.example/a~~ and ||https://news.example/ending||.")).toEqual(["https://news.example/a", "https://news.example/ending"]);
     expect(linksIn("https://x.example/~user/ https://x.example/a~b")).toEqual(["https://x.example/~user/", "https://x.example/a~b"]);
+  });
+});
+
+describe("linkEnd and uriEnd", () => {
+  // The bubble's run already stops at a closing quote its link did not open; a payment link, a draft's kept link and
+  // a Lightning address are ended here alone.
+  it("end at a closing quote the link did not open, and keep one it opened", () => {
+    for (const close of ["”", "»", "›"]) expect(linkEnd(`https://x.example/a${close}后`), close).toBe("https://x.example/a");
+    expect(linkEnd("https://x.example/?q=“a”b”后")).toBe("https://x.example/?q=“a”b");
+    expect(linkEnd("https://x.example/?q=«a»b»و")).toBe("https://x.example/?q=«a»b");
+    expect(uriEnd("bitcoin:bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq?amount=0.1”后")).toBe("bitcoin:bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq?amount=0.1");
   });
 });
 

@@ -15,17 +15,17 @@ import { setCallNoPath, useCallNoPath } from "../lib/callNoPath";
 import { asksEachAlone } from "../desktop/androidMediaDenied";
 import { createPortal } from "react-dom";
 import { ChatHoldDialog, ChatHoldLine } from "../components/ChatHoldDialog";
+import { lazyPart } from "../components/LazyPart";
 const ContactIdentitiesPanel = lazyPart(
   () => import("../components/identities/ContactIdentitiesPanel").then(m => m.ContactIdentitiesPanel),
   { dialog: true, closeOf: p => p.onClose },
 );
-import { lazyPart } from "../components/LazyPart";
 import { FaceCorner, IdentityMenuItem, IdentityStack } from "../components/identities/ContactMarks";
 import { shownContactName, useChosenProfile, useContactFace } from "../components/identities/contactFace";
 import { providerLabel } from "../lib/identities";
 import { IdentityShareLine } from "../components/identities/IdentityShareLine";
 import { ChatServicesDialog } from "../components/ChatServicesDialog";
-const ChatAppsDialog = lazy(() => import("../components/apps/ChatAppsDialog").then((m) => ({ default: m.ChatAppsDialog })));
+const ChatAppsDialog = lazyPart(() => import("../components/apps/ChatAppsDialog").then((m) => m.ChatAppsDialog), { dialog: true, closeOf: (p) => p.onClose });
 const LazyPlsEscrowStudioHost = lazy(() => import("../miniapps/PlsEscrowStudioHost").then((m) => ({ default: m.PlsEscrowStudioHost })));
 import { ChatAppResumeSlot, ChatAppSlot } from "../components/apps/ChatAppSlot";
 import { StudioLoading } from "../components/apps/StudioLoading";
@@ -653,14 +653,15 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     if (appHere) showAppWhy(why, { title: appWithContact(title, appHere, t) });
   }, [appHere, showAppWhy, t]);
   const openRequested = useOpenRequested(appHere);
-  const blockedNow = useRef(!!chatLink?.blocked);
-  blockedNow.current = !!chatLink?.blocked;
+  // Nothing opens with a blocked contact, nor in a chat stopped on a key change (`chatStop`): + → Apps says why.
+  const appsStopped = !!chatLink?.blocked || !!chatStop;
+  const blockedNow = useRef(appsStopped);
+  blockedNow.current = appsStopped;
   useEffect(() => {
     if (!visible || !appHere || !openRequested) return;
     const request = takeOpenRequest(appHere);
     if (!request) return;
-    // Nothing opens with a blocked contact: + → Apps says why.
-    if (chatLink?.blocked) { setShowApps(true); return; }
+    if (appsStopped) { setShowApps(true); return; }
     void openAppInChat(request.app, appHere, request.options).catch(async (e: unknown) => {
       // Refused as the contact was blocked meanwhile (the chat did not close): + → Apps says only that.
       if (blockedNow.current) { setShowApps(true); return; }
@@ -669,7 +670,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       if (chatAppOver(appHere)) sayAppWhy(why, request.app.title);
       else { setAppsError({ why }); setShowApps(true); }
     });
-  }, [visible, appHere, openRequested, chatLink?.blocked, t, sayAppWhy]);
+  }, [visible, appHere, openRequested, appsStopped, t, sayAppWhy]);
   /**
    * The message of mine the composer edits (WISP 400 § Edits): a paired chat's only. Only while the chat has it: deleted
    * meanwhile (from its own ⋮, or for everyone), the edit ends, its words with it, and the draft set aside comes back.
@@ -865,6 +866,15 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   // So also when the block comes from elsewhere: another tab of the extension (one engine), an engine client.
   const blockedOnCall = !!chatLink?.blocked && onCall;
   useEffect(() => { if (blockedOnCall) endCallOfBlocked(); }, [blockedOnCall, endCallOfBlocked]);
+  // And when the chat is deleted elsewhere during the call (another tab of the extension, whose check cannot see this
+  // page's call): its link goes, the engine hangs the call up on its way out (`removeLink`), and the call ends here too
+  // rather than talking on in a chat that is gone. A link not there yet (the chat still opening) is not one gone, nor
+  // one missing from a peer started again under the call (the extension's): its first states have not every chat yet.
+  // So only gone from the state of the same peer that showed it.
+  const linkSeenOn = useRef<number | null>(null);
+  if (chatLinkId) linkSeenOn.current = engine.stateLost;
+  const linkGoneOnCall = linkSeenOn.current === engine.stateLost && !chatLinkId && onCall;
+  useEffect(() => { if (linkGoneOnCall) endCallOfBlocked(); }, [linkGoneOnCall, endCallOfBlocked]);
 
   // What the contact last said on the session wins over a name read out of an older message.
   const contactNick = profileNick !== undefined ? profileNick : peerNick;
@@ -891,7 +901,10 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     answer: holdForUnlock
       // The offer goes back to the engine for the chat the unlocked app opens, which answers it at once (lib/lockedRing).
       ? () => { if (chatLink?.id && ringing.signal) engine.keepCallOffer(chatLink.id, ringing.signal); handOverCall(sessionId, ringing.signal, incomingHasVideo); nav.conversation(chatPath(sessionId)); }
-      : () => { webrtc.acceptCall(incomingHasVideo); if (!visible) nav.conversation(chatPath(sessionId)); },
+      // A dialog left open under the lock (Add a device, Delete chat?) keeps its page, as with the card (`overDialog` below). The card
+      // only counts the dialogs it was raised over; no card is drawn while locked, so this reads every dialog open but
+      // the lock screen's own, which under the lock comes to the same ones.
+      : () => { webrtc.acceptCall(incomingHasVideo); if (!visible && !document.querySelector("dialog[open]:not([data-lock-screen])")) nav.conversation(chatPath(sessionId)); },
     decline: webrtc.rejectCall,
     // Not answered, the call turned into the other kind: the offer goes back the same way, and rings there.
     ringOn: holdForUnlock
@@ -926,8 +939,9 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   // The connection stays in the row: it is the one mark that changes by itself, and a failure has to be seen.
   // So is a chat's column as narrow on a touch screen: beside the chat list (a phone on its side, a tablet upright), or
   // beside a docked mini-app or the identities (a tablet on its side). The column, not the pane: they dock in the pane.
+  // With a mouse too, in a column of 20 rem or less (a 768-880 px window at a 24 px browser font).
   const [column, setColumn] = useState<HTMLDivElement | null>(null);
-  const phoneHeader = usePhoneHeader(column);
+  const phoneHeader = usePhoneHeader(column, { mouse: true });
   // The tasks still going and the routines not paused: a phone's ⋮ counts them, and has Tasks while there is one.
   const [pickCardRow] = useState(() => rowPicker<ChatMessage, ChatMessage>(m => panelCard(m.card) ? m : undefined));
   const cardRows = useMemo(() => pickCardRow(messages), [pickCardRow, messages]);
@@ -939,10 +953,14 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const refusal = refused?.sessionId === sessionId ? refused.problem : null;
   // Gone once the chat is left, as a group's: the page stays for each chat opened, and said it again hours later.
   useEffect(() => { if (!visible) setRefused(null); }, [visible]);
+  // So is one the engine answers once the chat was left: nobody saw it asked, and it came back with the chat.
+  const onScreen = useRef(visible);
+  onScreen.current = visible;
   const sayRefusal = (call: Promise<{ error?: string | null }>) => {
     const about = sessionId;
     setRefused(null);
-    void call.then(result => { if (result.error) throw new Error(result.error); }).catch(e => setRefused({ sessionId: about, problem: problemText(e, t) }));
+    void call.then(result => { if (result.error) throw new Error(result.error); })
+      .catch(e => { if (onScreen.current) setRefused({ sessionId: about, problem: problemText(e, t) }); });
   };
   // Reactions (WISP 400 § Reactions): the engine keeps them and tells the contact; a failure leaves the chips as they were.
   const react = useHandler((messageId: string, emoji: string) => {
@@ -958,6 +976,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
   const saveRow = useHandler((messageId: string) => {
     if (chatLink?.id) void setSaved(chatLink.id, messageId, savedHere.has(messageId)).catch(() => {});
   });
+  // Why a Block contact or an Unblock did not go through (`setBlocked` below).
+  const { toast: blockWhy, show: showBlockWhy, dismiss: dismissBlockWhy } = useToast();
 
   if (!params) {
     // A chat still on a call has nowhere better to be; only the one on screen leaves.
@@ -994,7 +1014,9 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     if (!blockKey) return;
     // Blocked during a call (⋮, or the ringing card's Block contact): it ends at once, before the engine says so.
     if (blocked) endCallOfBlocked();
-    void engine.call("setContactBlocked", { peerPubKeyZ32: blockKey, blocked }).catch(() => {});
+    // One the device could not save (no room left) is not kept: the engine left it as it was, so the menu offers it again.
+    void engine.call("setContactBlocked", { peerPubKeyZ32: blockKey, blocked })
+      .catch((e: unknown) => showBlockWhy(problemLine(e, t), { title: t(blocked ? "chat.block.failed" : "chat.block.unblockFailed") }));
   };
 
   const statusLabel = contactStatus(deliveryPeer, paired, status);
@@ -1024,7 +1046,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     <div role="status" data-testid="wake-call" data-state={wakeCall.waking ? "waking" : "gave-up"}
       className="top-notice flex items-center gap-3 rounded-lg border border-border bg-panel-header px-4 py-2 text-sm text-text-primary shadow-xl">
       <span>{fillNames(t(wakeCall.waking ? "calls.waking" : "calls.wakeGaveUp"), { name: shownName })}</span>
-      {wakeCall.waking && <button type="button" onClick={cancelWake} data-testid="wake-call-cancel" className="text-accent hover:text-accent-hover cursor-pointer">{t("common.cancel")}</button>}
+      {wakeCall.waking && <button type="button" onClick={cancelWake} data-testid="wake-call-cancel" className="tap-target text-accent hover:text-accent-hover cursor-pointer">{t("common.cancel")}</button>}
     </div>
   );
   // A call could not use the microphone or camera (refused, or none there), or "Hide my IP from contacts" kept it from
@@ -1089,9 +1111,10 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       {/* Chat Header. On a phone held upright (`phoneHeader`) it is the back button, the avatar, the name with the room
           it needs, the connection, a voice call and ⋮, and one quiet line under the name; the video call, a bot's Tasks
           and the contact's identities are in the ⋮ menu; so in a column as narrow on a touch screen (most phones on their
-          side, a tablet upright, a tablet on its side with a mini-app docked). Wider (a Pro Max on its side), or with a
-          mouse (a Desktop window at its default 900x700, a 479 px column), every button is
-          in the row, a little narrower than on a desktop. On the narrowest phone (320px) the back button gives 8px to
+          side, a tablet upright, a tablet on its side with a mini-app docked), and with a mouse in a column of 20 rem or
+          less (a 768-880 px window at a 24 px browser font). Wider (a Pro Max on its side), or with a mouse in a wider
+          column (a Desktop window at its default 900x700, a 479 px column at 16 px), every button is in the row, a
+          little narrower than on a desktop. On the narrowest phone (320px) the back button gives 8px to
           the name, so "Cérebro (Mac)" and a bot's status under it still fit beside three buttons; its tap still lands on
           44 × 44 px (`.tap-target`). Its buttons and the avatar are sized in px, as the name is: in rem they grew with the
           browser's text size and left the name 33px at 150%. */}
@@ -1099,7 +1122,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         <div className="flex items-center gap-3 max-md:gap-1 min-w-0">
           <button
             onClick={nav.up}
-            className={`md:hidden ${phoneHeader ? "w-[44px] max-[340px]:w-[36px] h-[44px] tap-target" : "w-9 h-11"} flex items-center justify-center text-text-secondary rounded-full active:bg-surface-hover cursor-pointer shrink-0`}
+            className={`md:hidden ${phoneHeader ? "w-[44px] max-[340px]:w-[36px] h-[44px] tap-target" : "w-[44px] h-[44px]"} flex items-center justify-center text-text-secondary rounded-full active:bg-surface-hover cursor-pointer shrink-0`}
             title={t("common.back")}
             data-testid="chat-back"
           >
@@ -1213,13 +1236,14 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
           <CallButtons audioRef={callButtonRef} phone={phoneHeader} blocked={callBlocked} busy={callBusy} onCall={startCall} />
           {/* Only while a bot's card is here (WISP 405 · Status Cards). */}
           <TasksButton rows={cardRows} open={tasksOpen} onOpenChange={setTasksOpen} returnFocus={phoneHeader ? optionsRef : undefined} />
-          {/* Options dropdown */}
+          {/* Options dropdown. With every button in the row, a thumb's 44 px on a touch screen (`touch:`: a phone on its
+              side, a tablet). */}
           <div className="relative" ref={menuRef}>
             <button
               ref={optionsRef}
               onClick={() => setMenuOpen(!menuOpen)}
               onKeyDown={openOnArrow(() => setMenuOpen(true))}
-              className={`relative ${phoneHeader ? "w-[44px] h-[44px] flex items-center justify-center" : "p-2 max-md:px-1.5 max-md:py-2.5"} text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer`}
+              className={`relative ${phoneHeader ? "w-[44px] h-[44px] flex items-center justify-center" : "p-2 touch:p-0 touch:w-[44px] touch:h-[44px] touch:flex touch:items-center touch:justify-center"} text-text-secondary hover:text-accent rounded-full hover:bg-surface-hover transition-colors cursor-pointer`}
               title={t("chat.options")}
               aria-haspopup="true"
               aria-expanded={menuOpen}
@@ -1343,7 +1367,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       )}
       <ChatSearchBar search={search} nameOf={m => nameOf(m.sender === "me" ? "me" : "peer") ?? shownName} appCards={appCards} />
       {appHere && <ChatAppResumeSlot linkId={appHere} />}
-      <PinnedBar pin={pin} index={quoteIndex} onUnpin={() => pinMessage(undefined, true)} returnFocus={optionsRef} appCards={appCards} installed={installed} />
+      <PinnedBar pin={pin} index={quoteIndex} onUnpin={() => pinMessage(undefined, true)} returnFocus={optionsRef} appCards={appCards} installed={installed}
+        giveWayTo={editing ? `edit:${editing.id}` : replyingTo ? `reply:${replyingTo.id}` : undefined} />
       {refusal && <div role="status" data-testid="chat-notice" className="px-4 py-2 text-xs bg-surface-alt text-text-secondary border-b border-border">
         <Notice problem={refusal} className="text-xs" />
       </div>}
@@ -1526,8 +1551,11 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         <IncomingCallNotification
           peerName={shownName}
           hasVideo={incomingHasVideo}
-          onAcceptAudio={() => { webrtc.acceptCall(false); if (!visible) nav.conversation(chatPath(sessionId)); }}
-          onAcceptVideo={() => { webrtc.acceptCall(true); if (!visible) nav.conversation(chatPath(sessionId)); }}
+          // Answered over a dialog left open, the page it was opened from stays under it: a question asked in the chat on
+          // screen (Delete chat?, Forward) would be left open in a page now hidden. The call's own window, pinned, is
+          // there once the dialog is closed.
+          onAcceptAudio={(overDialog) => { webrtc.acceptCall(false); if (!visible && !overDialog) nav.conversation(chatPath(sessionId)); }}
+          onAcceptVideo={(overDialog) => { webrtc.acceptCall(true); if (!visible && !overDialog) nav.conversation(chatPath(sessionId)); }}
           onReject={webrtc.rejectCall}
           // On a call in another chat: End and answer ends it first (useWebRTC), or Decline. Never two calls at once.
           onCall={webrtc.otherCallOn}
@@ -1580,10 +1608,8 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
       )}
 
       {showApps && appsOn && chatLink && params && (
-        <Suspense fallback={null}>
-          <ChatAppsDialog linkId={chatLink.id} name={shownName} blocked={!!chatLink.blocked} error={appsError} onClose={() => { setShowApps(false); setAppsError(null); }} onCovered={sayAppWhy}
-            waiting={appsComposerHint(platform?.getPeer(params.peerPubKeyB64), shownName, t)} />
-        </Suspense>
+        <ChatAppsDialog linkId={chatLink.id} name={shownName} blocked={appsStopped} error={appsError} onClose={() => { setShowApps(false); setAppsError(null); }} onCovered={sayAppWhy}
+          waiting={appsComposerHint(platform?.getPeer(params.peerPubKeyB64), shownName, t)} />
       )}
       {showEscrowStudio && paired && chatLink && (
         <Suspense fallback={<StudioLoading onClose={() => setShowEscrowStudio(false)} />}>
@@ -1603,7 +1629,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
         <ChatHoldDialog peer={chatPeer} name={shownName} onClose={() => setShowHold(false)}
           onSave={(enabled) => platform.setChatHold(params.peerPubKeyB64, enabled)} />
       )}
-      {confirmDelete && <DeleteChatDialog name={`${shownName} · ${truncatedPeerKey}`} onClose={()=>setConfirmDelete(false)} onConfirm={handleDelete} callOn={callHoldsChat} />}
+      {confirmDelete && <DeleteChatDialog name={`${shownName} · ${truncatedPeerKey}`} onClose={()=>setConfirmDelete(false)} onConfirm={handleDelete} callOn={callHoldsChat} peerKey={params.peerPubKeyB64} />}
       {confirmBlock && blockKey && <DeleteChatDialog name={shownName} title={t("chat.block.title", { name: isolate(shownName) })} body={t("chat.block.body")}
         confirm={t("chat.block.confirm")} onClose={() => setConfirmBlock(false)} onConfirm={() => setBlocked(true)} returnFocus={optionsRef} />}
       {showTechInfo && techInfo && (
@@ -1648,6 +1674,7 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     )}
     {/* Why an app did not open here, over the app that covers the chat: over the whole window, above its panel. */}
     <Toast toast={appWhy} onDismiss={dismissAppWhy} testId="chat-app-why" />
+    <Toast toast={blockWhy} onDismiss={dismissBlockWhy} testId="chat-block-why" />
     {showIdentities && params && (
       <ContactIdentitiesPanel key={identityCard ? `${identityCard.side}:${identityCard.id}` : "panel"} peerKey={params.peerPubKeyB64} name={shownName}
         card={identityCard} onClose={() => setShowIdentities(false)} />
@@ -1668,10 +1695,12 @@ function TechInfoDialog({ onClose, returnFocus, children }: { onClose: () => voi
   const dialog = useRef<HTMLDivElement>(null);
   useDialogFocus(dialog, onClose, () => true, returnFocus);
   const backdrop = useBackdropDismiss(onClose);
+  // Padded clear of the notch, the home bar and the sides, as Set status is (StatusPicker.tsx), and no taller than that
+  // leaves: 80% of a small phone's height reached under its notch.
   return (
-    <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 animate-fade-in" {...backdrop}>
+    <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] [[data-keyboard=true]_&]:pb-2 animate-fade-in" {...backdrop}>
       <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="chat-tech-info-title"
-        className="focus:outline-none bg-surface-alt rounded-xl max-w-md w-full max-h-[80vh] overflow-y-auto shadow-2xl animate-fade-in"
+        className="focus:outline-none bg-surface-alt rounded-xl max-w-md w-full max-h-[min(80vh,100%)] overflow-y-auto shadow-2xl animate-fade-in"
         onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between p-4 border-b border-border">
           <h2 id="chat-tech-info-title" className="text-lg font-semibold text-text-primary">{t("chat.menu.techInfo")}</h2>
@@ -1717,7 +1746,7 @@ function ForwardSecrecyRow({ state }: { state: "on" | "starting" | "unsupported"
       <div className="flex justify-between items-center gap-3">
         <span className="text-text-muted shrink-0 flex items-center gap-1.5">{t("chat.tech.forwardSecrecy")}
           <InfoButton open={open} onToggle={() => setOpen(!open)} controls={id} testId="tech-forward-secrecy-info" className="-my-1" /></span>
-        <span className={state === "on" ? "text-success" : "text-text-secondary"}>{t(state === "on" ? "chat.tech.forwardSecrecyOn" : "chat.tech.forwardSecrecyOff")}</span>
+        <span className={state === "on" ? "text-text-primary" : "text-text-secondary"}>{t(state === "on" ? "chat.tech.forwardSecrecyOn" : "chat.tech.forwardSecrecyOff")}</span>
       </div>
       {open && <p id={id} className="mt-1.5 text-text-secondary leading-relaxed">{t(why)} {t("chat.tech.forwardSecrecyLive")}</p>}
     </div>

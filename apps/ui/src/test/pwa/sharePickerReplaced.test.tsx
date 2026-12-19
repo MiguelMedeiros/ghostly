@@ -18,9 +18,17 @@ describe("SharePicker when a waiting share or notice is replaced", () => {
     return <p data-testid="where">{useLocation().pathname}</p>;
   }
   const picker = () => renderApp(<Routes><Route path="/shared" element={<SharePicker />} /><Route path="*" element={<Where />} /></Routes>, { route: "/shared" });
-  const settled = () => vi.setSystemTime(Date.now() + SEARCH_STATUS_SETTLE_MS);
+  // The picker counts its settle on performance.now (a clock that only goes forward): moved with the wall clock.
+  let ahead = 0;
+  const settled = () => {
+    vi.setSystemTime(Date.now() + SEARCH_STATUS_SETTLE_MS);
+    ahead += SEARCH_STATUS_SETTLE_MS;
+  };
 
   beforeEach(() => {
+    ahead = 0;
+    const realPerf = performance.now.bind(performance);
+    vi.spyOn(performance, "now").mockImplementation(() => realPerf() + ahead);
     resetIncomingShare();
     saveSession({ id: "chat1", mySeedB64: "s", peerPubKeyB64: "peerkey", encKeyB64: "e", nick: "Ana", createdAt: 1, messages: [] } as unknown as ChatSession);
     fakeEngine.setState(engineState({ groups: [groupView({ id: "g1", name: "Friends" })] }));

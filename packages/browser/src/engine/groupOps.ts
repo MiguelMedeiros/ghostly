@@ -14,7 +14,7 @@ import { fetchGroupCallOccupancy, fetchGroupCallToken, groupCallSfu, groupCallSt
 import type { GroupP2PCallPresence, GroupP2PCallSignal, MessageFile, Settings, StoredLink, StoredMessage } from "../shared/types";
 import { withoutFrame } from "../shared/messageChanges";
 import { patchRemoval, removalRow, withRemoval } from "./removals";
-import { Groups, otherEndSeen, pinKey, reactionKey } from "./groups";
+import { GROUP_BOOT_WINDOW, Groups, otherEndSeen, pinKey, reactionKey } from "./groups";
 import { GroupPayments, paymentsMembership } from "./groupPayments";
 import { groupReactionsToResend, latestReaction, type ReactionOutcome } from "./reactions";
 import { GroupEdits } from "./groupEdits";
@@ -81,7 +81,7 @@ export class GroupOps {
       live.link.sendGroupFrame(frame);
     },
     linkReady: (linkId, version = 1) => !!this.node.links.get(linkId)?.link?.supportsGroupVersion(version),
-    linkHandled: linkId => this.node.links.get(linkId)?.link?.handled() ?? Promise.resolve(false),
+    linkHandled: linkId => this.node.links.get(linkId)?.link?.handled?.() ?? Promise.resolve(false),
     linkWaiting: linkId => this.node.links.get(linkId)?.link?.framesWaiting() ?? 0,
     linkOpen: linkId => !!this.node.links.get(linkId)?.link?.isDataLinkOpen,
     loaded: async (groupId, history, partial) => {
@@ -222,7 +222,7 @@ export class GroupOps {
   readonly groupEdits = new GroupEdits({
     // My removals on their way read as rows of mine with the removal as their edit (`engine/removals.ts`).
     messages: async chat => [...await this.node.storage.getMessages(chat), ...this.groupRemovalRows(chat)],
-    history: async chat => [...await this.edgeOpenHistory(chat), ...this.groupRemovalRows(chat)],
+    history: async chat => [...await this.edgeOpenRows(chat), ...this.groupRemovalRows(chat)],
     // A removal of mine first: its row is gone from the store, and a flush reads each one that waits, every time.
     message: async (chat, id) => this.groupRemovalRow(chat, id) ?? await this.node.storage.getMessage(chat, id),
     patch: async (chat, id, change) => {
@@ -231,15 +231,18 @@ export class GroupOps {
         const updated = await this.node.storage.patchMessage(chat, id, change);
         if (updated?.sender === "peer") {
           if (updated.card?.kind === "escrow") {
-            void this.node.escrowOps.onPeerCardObserved(chat, updated.card).catch(() => {});
+            void this.node.escrowOps.onPeerCardObserved(updated, updated.card).catch(() => {});
           }
           if (typeof updated.text === "string" && updated.text.includes("```pls-escrow-card")) {
-            void this.node.escrowOps.onPeerTextCardEdited(chat, updated.text).catch(() => {});
+            void this.node.escrowOps.onPeerTextCardEdited(updated).catch(() => {});
           }
         }
         return updated;
       }
+      const before = this.groups.removalsPending(groupId);
       await this.groups.setRemovals(groupId, patched.list);
+      // Said to the group, and taken: its view's count of removals on their way goes down (`GroupView.removalsPending`).
+      if (this.groups.removalsPending(groupId) !== before) this.node.groupChanged(groupId);
       return patched.row;
     },
     changed: (chat, id) => this.node.messagesChanged(chat, [id]),
@@ -249,11 +252,16 @@ export class GroupOps {
     },
     // Removed, say: an edit or a removal is refused with the reason the group shows, as a reaction or a pin is.
     notMember: groupId => this.groups.view(groupId)?.statusReason,
+    mentionsEveryone: (groupId, messageId) => this.groups.editMentionsEveryone(groupId, messageId),
     send: (groupId, edit, to) => this.groups.sendEdit(groupId, edit, to),
+    keptPending: groupId => this.groups.pendingEdits(groupId),
+    newest: async chat => [...(await this.node.storage.getMessagePage(chat, { limit: GROUP_BOOT_WINDOW })).messages, ...this.groupRemovalRows(chat)],
+    keepPending: (groupId, ids) => this.groups.keepPendingEdits(groupId, ids),
     remove: (chat, id) => this.node.forgetGroupMessage(chat, id),
     removeMine: async (chat, message, removal) => {
       const groupId = chat.slice("group:".length);
-      await this.groups.setRemovals(groupId, withRemoval(this.groups.removals(groupId), removal));
+      // Not reached until an edge takes it (`Groups.frameTaken`): said with nobody online, it is still counted.
+      await this.groups.setRemovals(groupId, withRemoval(this.groups.removals(groupId), { ...removal, reached: false }));
       await this.node.forgetGroupMessage(chat, message.id, message);
     },
     // The group's "@" in the list as it is without the mention, as a removal's (`forgetGroupMessage`): the row stays.
@@ -343,7 +351,8 @@ export class GroupOps {
       if (!link) throw new Error("You are offline");
       link.sendGroupFrame(frame);
     },
-    messages: groupId => this.node.storage.getMessages(`group:${groupId}`),
+    // Read first when an edge opens, as my reactions there are: one read of the whole history for both.
+    messages: groupId => this.edgeOpenHistory(`group:${groupId}`),
     putMessage: async message => {
       // A note is written again as its payment moves on: it keeps the place it took when it first came here, and a
       // member's takes that place as any received row does, never the time the member's clock said.
@@ -425,7 +434,11 @@ export class GroupOps {
   }
 
   inviteToGroup({ groupId, linkId }: { groupId: string; linkId: string }): Promise<void> {
-    if (!this.node.links.get(linkId)?.stored.profile || this.node.links.get(linkId)?.stored.group) throw new Error("Invite a paired contact");
+    const live = this.node.links.get(linkId);
+    if (!live?.stored.profile || live.stored.group) throw new Error("Invite a paired contact");
+    // A chat stopped on a key change: nothing goes to that contact until the person acts, an invitation neither.
+    const stop = this.node.chatOps.chatStopped(live);
+    if (stop) throw new Error(stop);
     return this.groups.invite(groupId, linkId);
   }
 
@@ -448,6 +461,12 @@ export class GroupOps {
   async enableGroupLink({ groupId, reset }: { groupId: string; reset?: boolean }): Promise<{ link: string }> { return { link: await this.groups.enableLink(groupId, reset === true) }; }
 
   disableGroupLink({ groupId }: { groupId: string }): Promise<void> { return this.groups.disableLink(groupId); }
+
+  /**
+   * How many edges took the community's new link (or the link turned off) made here in this run, or null when none was
+   * made (or the group is private): what `group link --reset` and `--off` wait for.
+   */
+  groupLinkTaken({ groupId }: { groupId: string }): number | null { return this.groups.linkTaken(groupId); }
 
   async joinGroupByLink({ link }: { link: string }): Promise<{ groupId: string }> {
     if (typeof link !== "string") throw new Error("This is not a link to a group");
@@ -518,6 +537,8 @@ export class GroupOps {
   groupTaken({ groupId, messageId, edit, reaction, pin }: { groupId: string; messageId: string; edit?: number; reaction?: number; pin?: number }): number {
     return this.groups.taken(groupId, messageId, edit, reaction, pin);
   }
+  /** How many edges took my newest change of a private group (`meta`: its name, as `renameGroup` said it): what a one-shot `group rename` waits for. */
+  groupChangeTaken({ groupId, change }: { groupId: string; change: "meta" }): number { return this.groups.changeTaken(groupId, change); }
 
 
   /**
@@ -546,22 +567,19 @@ export class GroupOps {
   }
 
 
-  /** A group's history read in flight for edges that opened, by chat: its callers of the moment share it. */
-  readonly edgeOpenReads = new Map<string, Promise<StoredMessage[]>>();
+  /**
+   * A group's whole history, for what an edge that opens hears again: the edges that open together, a member back in a
+   * group of 8 opening 7, read it once, not twice each (`EdgeOpenRows.history`).
+   */
+  edgeOpenHistory(chat: string): Promise<StoredMessage[]> { return this.node.edgeOpenRows.history(chat); }
 
 
   /**
-   * A group's whole history, for what an edge that opens hears again (my latest edits and reactions): the edges that
-   * open together, a member back in a group of 8 opening 7, read it once, not twice each. Ended, the next one reads anew.
+   * A group's rows an edge that opens hears again from (my latest edits and reactions, my "You joined" lines): taken
+   * from one read of its whole history and kept as this device writes its rows (`EdgeOpenRows.rows`). Edges that open
+   * one after another read nothing more.
    */
-  edgeOpenHistory(chat: string): Promise<StoredMessage[]> {
-    let read = this.edgeOpenReads.get(chat);
-    if (!read) {
-      read = this.node.storage.getMessages(chat).finally(() => this.edgeOpenReads.delete(chat));
-      this.edgeOpenReads.set(chat, read);
-    }
-    return read;
-  }
+  edgeOpenRows(chat: string): Promise<StoredMessage[]> { return this.node.edgeOpenRows.rows(chat); }
 
 
   /**
@@ -572,7 +590,7 @@ export class GroupOps {
   async resendGroupReactions(groupId: string, linkId: string): Promise<void> {
     if (this.outsideEdge(linkId)) return;
     // Newest first: what the member is likeliest to have missed lands before anything else of mine in its window.
-    const mine = groupReactionsToResend(await this.edgeOpenHistory(`group:${groupId}`), REACTION_LIMITS.pending);
+    const mine = groupReactionsToResend(await this.edgeOpenRows(`group:${groupId}`), REACTION_LIMITS.pending);
     const link = this.node.links.get(linkId)?.link;
     const say = (batch: WireReaction[]) => {
       for (const reaction of batch) if (!this.sayGroupReaction(groupId, link, { t: GROUP_REACTION_FRAME, g: groupId, ...reaction, ...this.groups.signReaction(groupId, reaction) })) return;
@@ -744,8 +762,10 @@ export class GroupOps {
   groupCallToken(params: { groupId: string }): Promise<GroupCallPass> { return runGroupCallToken(this.node, params); }
   groupCallModerate(params: { groupId: string; act: GroupCallModerationAct; target?: string; src?: GroupCallSource[] }): Promise<GroupCallModerationResult> { return runGroupCallModerate(this.node, params); }
 
-  stopTimers(): void {
-    this.groupEdits.stop();
+  /** Resolves once the card updates still waiting for their pace are shown. */
+  stopTimers(): Promise<void> {
+    const cards = this.groupEdits.stop();
     this.groups.files?.stopSweeps();
+    return cards;
   }
 }

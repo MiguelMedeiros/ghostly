@@ -1,7 +1,11 @@
 import { existsSync, readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { createIdentity } from "@ghostly/core";
+import type { StoredLink } from "@ghostly/browser/shared/types";
 import { callApi, type ApiContext } from "../src/api";
 import { CliError } from "../src/errors";
+import { profilePaths } from "../src/profiles";
+import { openPersistentIndexedDb } from "../src/runtime/storage";
 import { error, ghostly, home, ok } from "./support/cli";
 // covers: headless.cli
 
@@ -70,6 +74,31 @@ describe("settings set", () => {
     expect(ok(await ghostly(["--home", dir, "settings", "set", "escrowAutoApproveSats", "2100000000000000"])).escrowAutoApproveSats).toBe(2_100_000_000_000_000);
   });
 
+  it("refuses an escrowOwnerChat that names no 1:1 contact here, and keeps the one set before", { timeout: 60_000 }, async () => {
+    // A typo or a short id prefix was taken with exit 0, and every escrow fund, release, refund, sweep and arbitrate
+    // was refused after that: "ownerChat must resolve to an existing non-group 1:1 contact".
+    const dir = home("settings-escrow-owner-chat");
+    ok(await ghostly(["--home", dir, "status"]));
+    const store = await openPersistentIndexedDb(profilePaths(dir, "default").db);
+    const { db } = await import("@ghostly/browser/engine/db");
+    const owner = createIdentity().pubKeyZ32;
+    await db.putLink({ id: "chat-owner", profile: "paired-chat/1", createdAt: 1, label: "Owner", seedB64: createIdentity().seedB64,
+      encKeyB64: createIdentity().seedB64, peerPubKeyZ32: owner, participationSeed: createIdentity().seedB64,
+      pairedPeerKey: owner, peerTrust: { version: 1 } } as StoredLink);
+    await store.close();
+    const set = (value: string) => ghostly(["--home", dir, "settings", "set", "escrowOwnerChat", value]);
+    expect(ok(await set("Owner")).escrowOwnerChat).toBe("Owner");
+    for (const bad of ["Ownr", "chat-ow", "nobody"]) {
+      const { message } = error(await set(bad), "bad_request", 1);
+      expect(message).toBe(`escrowOwnerChat "${bad}" names no 1:1 contact here: ownerChat must resolve to an existing non-group 1:1 contact. Give the chat's id, the contact's key or the name you gave the contact (ghostly chat list)`);
+    }
+    expect(ok(await ghostly(["--home", dir, "settings", "get"])).escrowOwnerChat).toBe("Owner");
+    // The chat's id and the contact's key are taken too, and "" still clears it.
+    expect(ok(await set("chat-owner")).escrowOwnerChat).toBe("chat-owner");
+    expect(ok(await set(owner)).escrowOwnerChat).toBe(owner);
+    expect(ok(await set('""')).escrowOwnerChat).toBe("");
+  });
+
   it("says a TURN server the CLI does not use on stderr: stdout holds the settings alone", { timeout: 60_000 }, async () => {
     // The warning was a `warning` key of the settings JSON, with nothing on stderr.
     const dir = home("settings-ice-warning");
@@ -89,10 +118,10 @@ describe("settings set", () => {
 
   it("refuses a HyperDHT relay with a login or a token, which every contact would be told, and keeps none", { timeout: 60_000 }, async () => {
     const dir = home("settings-hyperdht-relay");
-    for (const bad of ["wss://alice:hunter2@relay.example", "wss://relay.example/?token=s3cr3t", "wss://relay.example/#s3cr3t"]) {
+    for (const [bad, words] of [["wss://alice:hunter2@relay.example", "leave the user and password out of the address"], ["wss://relay.example/?token=s3cr3t", "not a relay address"], ["wss://relay.example/#s3cr3t", "not a relay address"]]) {
       // The refusal names the relay without its login, password, query or fragment.
       const { message } = error(await ghostly(["--home", dir, "settings", "set", "hyperdhtRelay", bad]), "bad_request", 1);
-      expect(message).toMatch(/^hyperdhtRelay: not a relay address: wss:\/\/relay\.example\/?$/);
+      expect(message).toMatch(new RegExp(`^hyperdhtRelay: ${words}: wss://relay\\.example/?$`));
       expect(message).not.toMatch(/alice|hunter2|s3cr3t/);
     }
     // None kept: the default (none) is what `settings get` shows.
@@ -115,6 +144,28 @@ describe("settings set", () => {
     // Each on its own, they are taken.
     const both = ["https://a.example/", "https://b.example/"];
     expect(ok(await ghostly(["--home", dir, "settings", "set", "irohRelays", JSON.stringify(both)])).irohRelays).toEqual(both);
+  });
+
+  it("`engine updateSettings` refuses a relay or TURN address without saying its login, token or a key in it", { timeout: 60_000 }, async () => {
+    // The engine's refusal comes back as it is: it quoted the address whole, the user and password with it.
+    const dir = home("engine-relay-refusal");
+    const hex = "5ec7e75ec7e7".repeat(6).slice(0, 64);
+    const refusals: [Record<string, unknown>, string][] = [
+      [{ irohRelays: ["https://alice:hunter2@iroh.example/?token=s3cr3t"] }, "Not a relay address: https://iroh.example/"],
+      [{ irohRelays: ["wss://alice:hunter2@iroh.example/"] }, "Use an https:// relay address: wss://iroh.example/"],
+      [{ irohRelays: [`wss://${hex}`] }, "Use an https:// relay address: wss://…"],
+      [{ hyperdhtRelay: "wss://alice:hunter2@relay.example/#s3cr3t" }, "Not a relay address: wss://relay.example/"],
+      [{ pushRelay: "ftp://push.example/?token=s3cr3t" }, "Use an https:// relay address: ftp://push.example/"],
+      [{ pushRelay: "https://push,lan/?token=s3cr3t" }, "Not a relay address: https://push,lan/"],
+      [{ nostr: { relays: [`wss://alice:${"hunter2".repeat(6)}@relay example`] } }, "Not a relay address: wss://relay example"],
+      [{ nostr: { relays: [`nsec1${"hunter2".repeat(8)}`] } }, "Not a relay address: (hidden)"],
+      [{ iceServers: [{ urls: "turn:alice:hunter2@turn.example/x" }] }, "“turn:turn.example/x” is not a TURN or STUN address (turn:host:port)"],
+    ];
+    for (const [settings, said] of refusals) {
+      const result = await ghostly(["--home", dir, "engine", "updateSettings", JSON.stringify({ settings })]);
+      expect(error(result, "engine", 1).message, JSON.stringify(settings)).toBe(said);
+      expect(result.stdout + result.stderr).not.toMatch(/alice|hunter2|s3cr3t|5ec7e7/);
+    }
   });
 
   it("says on stderr that the CLI's own HyperDHT does not dial through the HyperDHT relay it keeps", { timeout: 60_000 }, async () => {

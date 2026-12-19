@@ -44,6 +44,11 @@ export type TransportDescriptors = Partial<Record<NativeTransport, unknown>>;
  * in both, the form the relay settings accept. What does not parse comes back untouched, for the caller's own check.
  */
 export type IrohRelaySpelling = "dotted" | "plain";
+/**
+ * The most Iroh relays an endpoint homes on: the browser's wasm refuses more (`native/transports/iroh-web`), as does the
+ * Desktop. Settings takes that many, so the device record's copy and an enrollment's grant hold that many too.
+ */
+export const MAX_IROH_RELAYS = 5;
 export function irohRelayUrl(value: string, spelling: IrohRelaySpelling = "dotted"): string {
   let url: URL;
   try { url = new URL(value); } catch { return value; }

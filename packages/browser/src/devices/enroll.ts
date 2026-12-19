@@ -10,7 +10,8 @@ import { distinctDeviceName } from "./rename";
 import { DeviceSetError, deviceIdentity, firstTurn, openTurnKeeper } from "./setup";
 import { createDeviceSigningKey, type DeviceSigningKey } from "./signingKey";
 import { MAX_DEVICES, MAX_UNFINISHED_GRANTS, type DeviceRecord, type DeviceSlot, type UnfinishedGrant } from "./state";
-import { amendDevice, enrollDevice, readDeviceRecord } from "./store";
+import { grantedNetwork } from "./network";
+import { amendDevice, enrollDevice, forgetDevice, readDeviceRecord } from "./store";
 import { adoptedSet, deviceSetOf, type TurnKeeper } from "./turn";
 
 /*
@@ -307,10 +308,13 @@ export class EnrollInviter extends Enrollment {
   /** Makes the code and opens the one-time link. Throws when this device cannot add one now; nothing is written. */
   async start(): Promise<EnrollView> {
     const { profile, network } = this.options;
+    // Cancelled while it starts (the person closed the dialog): it opens nothing, and stays as the cancel left it.
     this.record = await readDeviceRecord(profile);
+    if (this.over) return this.view;
     if (this.record && this.record.state !== "active") throw new Error("Only the active device adds a device");
     if (this.record) {
       const identity = await deviceIdentity(profile, { record: this.record });
+      if (this.over) return this.view;
       if (!identity) throw new DeviceSetError("no device set");
       this.key = identity.key;
       this.d = identity.d;
@@ -318,9 +322,11 @@ export class EnrollInviter extends Enrollment {
     } else {
       this.key = await createDeviceSigningKey(profile, { forceSeed: this.options.forceSeed });
       this.d = firstDeviceSetSecret(await this.options.didSeed());
+      if (this.over) return this.view;
       // A profile that gets its first device set: nothing may be at its turn address yet. A record there means
       // another copy of this profile (a restored backup) made a device set this one does not hold.
       const read = await readAt(network, this.d, this.key.publicKey, 0);
+      if (this.over) return this.view;
       if (!read.good) throw new EnrollRefusal("unreachable");
       if (read.result !== "none") throw new EnrollRefusal("elsewhere");
     }
@@ -388,6 +394,8 @@ export class EnrollInviter extends Enrollment {
     const joiner = this.joiner;
     let slots: EnrollSlot[], ownSlot: number, turn: number, rev: number;
     const note: UnfinishedGrant = { key: toBase64Url(joiner.key), name: joiner.name, at: this.now() };
+    /** The record noted a grant to this key already, one that went out: that note stays whatever this one does. */
+    let notedBefore = false;
     if (!this.record) {
       ownSlot = 0;
       const own = { key: this.key.publicKey, name: turnName(this.options.name) || "Device" };
@@ -403,6 +411,7 @@ export class EnrollInviter extends Enrollment {
     } else {
       // The record may have changed since the code was made (a rename, a turn read): read it again.
       this.record = await readDeviceRecord(this.options.profile);
+      if (this.over) return this.view;
       if (!this.record || this.record.state !== "active" || this.record.ownSlot === undefined) { await this.fail("replaced", "failed", joiner.name); return this.view; }
       ownSlot = this.record.ownSlot;
       const set = Array.from({ length: MAX_DEVICES }, (_, i) => this.record!.deviceSet[i] ?? null);
@@ -419,7 +428,21 @@ export class EnrollInviter extends Enrollment {
       if (!place) { await this.fail("failed", "failed", joiner.name); return this.view; }
       ({ turn, rev } = place);
       const kept = (this.record.unfinishedGrants ?? []).filter((grant) => grant.key !== note.key);
+      notedBefore = kept.length !== (this.record.unfinishedGrants ?? []).length;
       this.record = await amendDevice(this.options.profile, { unfinishedGrants: [...kept, note].slice(-MAX_UNFINISHED_GRANTS) });
+    }
+    // Ended while the record was read or written (the other device cancelled or went away, the ten minutes ran out): no
+    // grant goes out, and the failure stays on the screen, which would otherwise wait on "Adding" with × and Escape off.
+    // Nor does the note stay: no device got `D`, and a note would list it as "Not finished" and move the set to a new
+    // `D` for nothing (`rotate.ts`). A write that fails leaves the note, and that move, which is safe.
+    if (this.over) {
+      if (!notedBefore) {
+        await amendDevice(this.options.profile, (current) => {
+          const left = (current.unfinishedGrants ?? []).filter((grant) => grant.key !== note.key);
+          return left.length === (current.unfinishedGrants ?? []).length ? null : { unfinishedGrants: left };
+        }).catch(() => {});
+      }
+      return this.view;
     }
     this.crash("inviter:noted");
     this.granted = { slots, ownSlot, turn, rev };
@@ -537,8 +560,12 @@ export class EnrollJoiner extends Enrollment {
     if (!reading.ok) throw new EnrollCodeError(reading.reason);
     this.invite = reading;
     this.readAt = performance.now();
-    if (await readDeviceRecord(this.options.profile)) throw new EnrollCodeError("set");
+    const record = await readDeviceRecord(this.options.profile);
+    // Cancelled while it starts: no key is made and no link opens, and it stays as the cancel left it.
+    if (this.over) return this.view;
+    if (record) throw new EnrollCodeError("set");
     this.key = await createDeviceSigningKey(this.options.profile, { forceSeed: this.options.forceSeed });
+    if (this.over) return this.view;
     this.crash("joiner:key-made");
     const inviterKey = reading.invite.inviterKey;
     this.show({ role: "joiner", step: "connecting" });
@@ -591,8 +618,17 @@ export class EnrollJoiner extends Enrollment {
       // network settings as the active device has them.
       await enrollDevice(this.options.profile, "standby", {
         d: toBase64Url(grant.d), deviceSet: recordSlots(grant.set), ownSlot: grant.ownSlot, activeSlot: grant.inviterSlot,
-        turn: grant.turn, rev: grant.rev, signingKey: this.key.kind, ...(grant.network ? { network: grant.network } : {}),
+        turn: grant.turn, rev: grant.rev, signingKey: this.key.kind, ...(grant.network ? { network: grantedNetwork(grant.network) } : {}),
       });
+      // Ended while the grant was written (either device cancelled, the link dropped, the wait ran out): no done goes out,
+      // so the other device never lists this one and moves its set to a new `D`. The grant just stored holds nothing
+      // usable and goes, as "Not finished" with Remove takes it; the failure stays on the screen, which would otherwise
+      // wait on "Finishing…" with × and Escape off.
+      if (this.over) {
+        const stored = await readDeviceRecord(this.options.profile);
+        if (enrollmentUnfinished(stored) && stored?.d === toBase64Url(grant.d)) await forgetDevice(this.options.profile);
+        return;
+      }
       this.committed = true;
       this.crash("joiner:after-write");
       // A grant from a build that carries no network settings: this app's own go in.

@@ -3,13 +3,12 @@ import { engine } from "@ghostly/browser/platform/engine";
 import type { DeviceSetView } from "@ghostly/browser/devices/links";
 import { MAX_DEVICES } from "@ghostly/browser/devices/state";
 import { useI18n } from "../../contexts/I18nContext";
-import { DEVICE_SET_EVERY_MS, listNamesFor, openJoinAnother, removeErrorKey, useConnectionCheck, useDeviceSet } from "../../lib/devices";
+import { DEVICE_SET_EVERY_MS, listNamesFor, openAddDevice, openJoinAnother, removeErrorKey, useConnectionCheck, useDeviceSet } from "../../lib/devices";
 import { usePlatformValue } from "../../hooks/useServicesPlatform";
 import { servicesPlatform } from "../../lib/platform";
 import { Button, Notice, Row, Section, Switch } from "../wallet/ui";
 import { Menu, MenuItem, MenuSeparator } from "../Menu";
 import { hasStandby, keepAwakeForDevices, useKeepAwakeSetting } from "../../lib/keepAwake";
-import { AddDeviceDialog } from "./AddDeviceDialog";
 import { DeviceGlyph } from "./DeviceGlyph";
 import { HandoffProgress, MoveDialog } from "./Handoff";
 import { LostChecklist, RemoveDeviceDialog } from "./RemoveDeviceDialog";
@@ -22,8 +21,13 @@ import { useFocusKept } from "../../hooks/useFocusKept";
 
 /** The refusals that come from this device's wallets (WISP 06 § Wallets). */
 const WALLET_REFUSALS = new Set<string>(["wallet", "loading", "mainnet", "expiry", "call"]);
-/** A move that stopped on the way, with the profile still here: Try again moves it. */
-const STOPPED = new Set<string>(["stalled", "dropped", "damaged"]);
+/** A move that stopped on the way, with the profile still here: Try again moves it (not a cancelled one). */
+const STOPPED = new Set<string>(["stalled", "dropped", "damaged", "failed", "cancelled"]);
+/**
+ * Cancelled on either device (Cancel here, Not now or Cancel there): said the same, as the engine view does not say which
+ * side, with no Try again: the device's row offers Move to.
+ */
+const CANCELLED = "cancelled";
 /**
  * A row's mark, gone when the page is under 10rem wide (a phone at 200 % text): it left the text a column narrower than
  * one word of the link's state ("● Connected"), which does not wrap and ran past the card. The name says the kind.
@@ -46,7 +50,6 @@ export function DevicesSection() {
   // Drawn again when that changes, not on every engine state.
   const canSwitch = usePlatformValue(profilesHere);
   const [keepAwake, setKeepAwake] = useKeepAwakeSetting();
-  const [adding, setAdding] = useState(false);
   const [moving, setMoving] = useState<{ key: string; name: string } | null>(null);
   const [removing, setRemoving] = useState<{ key: string; name: string } | null>(null);
   const [removed, setRemoved] = useState<string | null>(null);
@@ -109,8 +112,9 @@ export function DevicesSection() {
     const at = document.activeElement;
     if (!at || at === document.body || !at.isConnected) runningBox.current?.focus({ preventScroll: true });
   }, [moveClosed, running, idle]);
-  // Those steps gone because the move stopped on its way (not a Cancel here): the stop is said, and a keyboard focus they
-  // had (their Cancel) goes to its row with Try again, not to the page. Not a move already stopped when the section opens.
+  // Those steps gone because the move stopped on its way: the stop is said, and a keyboard focus they had (their Cancel)
+  // goes to its row, not to the page. A Cancel here is said too, but its focus already went to the device's Move to (the
+  // row's effect runs first). Not a move already stopped when the section opens.
   const halted = thisActive && handoff?.role === "giver" && handoff.step === "failed" && !!handoff.failure && STOPPED.has(handoff.failure);
   const isRunning = !!running;
   const wasRunning = useRef(false);
@@ -139,6 +143,9 @@ export function DevicesSection() {
   // The device a takeover stopped, while it is still in the set: what "Remove <device>" after the offer removes. Found by
   // its key: two devices may have the same name.
   const stopped = view?.secretOffer?.key ? devices.find((device) => !device.self && device.key === view.secretOffer!.key) : undefined;
+  // A Remove here moved the set to a new secret, which answers the takeover's offer: it goes with the removed row, not at
+  // the next read, so "New device secret" never starts a second move.
+  const offer = gone ? undefined : view?.secretOffer;
   const waiting = listNamesFor(view?.waiting?.map((w) => w.name) ?? [], language);
   // Not now or a new secret on the takeover's offer: its row goes at the next read, with the button that had the keyboard
   // focus. Once it is gone, the focus goes to the stopped device's row (Move to, else its ⋮), else to Add a device.
@@ -168,7 +175,8 @@ export function DevicesSection() {
           disabled button would drop it to the page. */}
       <Row testId={full ? "device-add-full" : undefined} label={t("devices.section.lead")} hint={full ? <span id={fullWhy}>{t("devices.section.full")}</span> : t("devices.section.leadHint")}
         info={full ? t("devices.section.fullInfo") : t("devices.section.info")}>
-        <Button ref={addButton} data-testid="device-add-open" onClick={() => { if (!running && !full) setAdding(true); }} disabled={!view}
+        {/* The dialog opens outside the pages (`AddDeviceHost`): a move to another page while it runs does not end it. */}
+        <Button ref={addButton} data-testid="device-add-open" onClick={() => { if (!running && !full) openAddDevice(); }} disabled={!view}
           {...notDuringMove} {...(full ? { "aria-disabled": true, "aria-describedby": fullWhy, className: "aria-disabled:opacity-40 aria-disabled:cursor-not-allowed" } as const : {})}>{t("devices.add.button")}</Button>
       </Row>
       {/* The other way round: this device, with a profile from another device. Offered while this profile has no other device. */}
@@ -200,16 +208,16 @@ export function DevicesSection() {
       )}
       {view?.waiting?.length ? <Row testId="device-waiting" label={fillNames(t("devices.section.waiting", { devices: waiting[0] }), waiting[1])} /> : null}
       {view?.foreignSet && <Row testId="device-foreign-set" label={t("devices.section.foreign")} />}
-      {thisActive && view?.secretOffer && (
+      {thisActive && offer && (
         <Row testId="device-secret-offer" label={stopped ? fillNames(t("devices.secret.offer"), { device: stopped.name }) : t("devices.secret.offerUnnamed")} info={t("devices.secret.info")}>
-          {view.secretOffer.lost && <Button data-testid="device-secret-offer-lost" onClick={() => setLost(true)}>{t("devices.remove.lost")}</Button>}
+          {offer.lost &&<Button data-testid="device-secret-offer-lost" onClick={() => setLost(true)}>{t("devices.remove.lost")}</Button>}
           {stopped
             ? <Button variant="primary" data-testid="device-secret-offer-remove" onClick={() => setRemoving({ key: stopped.key, name: stopped.name })}>{fillNames(t("devices.secret.removeOffer"), { device: stopped.name })}</Button>
             : <Button variant="primary" data-testid="device-secret-offer-new" disabled={secret.busy} onClick={() => void newSecret(true)}>{t("devices.secret.button")}</Button>}
           <Button data-testid="device-secret-offer-dismiss" onClick={() => ask("dismiss", engine.call("deviceSecretOfferDismiss").then(() => setAnswered({ key: stopped?.key })))}>{t("devices.secret.notNow")}</Button>
         </Row>
       )}
-      {thisActive && view?.secretOffer && refused.dismiss && <div className="px-4 py-3"><Notice problem={refused.dismiss} testId="device-secret-offer-error" /></div>}
+      {thisActive && offer && refused.dismiss && <div className="px-4 py-3"><Notice problem={refused.dismiss} testId="device-secret-offer-error" /></div>}
       {/* On a Desktop with a standby device (WISP 06 § User experience): this device's own switch, never the profile's. Not on Android, where it would hold nothing. */}
       {keepAwakeForDevices() && hasStandby(view) && (
         <Row label={t("devices.section.keepAwake")} info={t("devices.section.keepAwakeHint")} testId="device-keep-awake">
@@ -239,7 +247,7 @@ export function DevicesSection() {
       {halted && haltedLabel && (
         <div ref={stoppedBox} tabIndex={-1} data-testid="handoff-stopped" className="focus:outline-none">
           <Row label={haltedLabel} hint={fillNames(nextOf(FAILURES[handoff.failure!], t), { device: haltedDevice })}>
-            <Button data-testid="handoff-try-again" onClick={() => setMoving({ key: handoff.key, name: haltedDevice })}>{t("devices.handoff.tryAgain")}</Button>
+            {handoff.failure !== CANCELLED && <Button data-testid="handoff-try-again" onClick={() => setMoving({ key: handoff.key, name: haltedDevice })}>{t("devices.handoff.tryAgain")}</Button>}
           </Row>
         </div>
       )}
@@ -248,7 +256,6 @@ export function DevicesSection() {
         <Row testId="handoff-wallet-refusal" label={t(FAILURES[handoff.failure], { device: handoffDevice, wallet: walletNameOf(handoff.wallet) })}
           hint={handoff.expiresAt !== undefined ? t("devices.handoff.staysExpires", { wallet: walletNameOf(handoff.wallet), date: dayText(handoff.expiresAt, language) }) : nextOf(FAILURES[handoff.failure], t)} />
       )}
-      {adding && <AddDeviceDialog onClose={() => setAdding(false)} />}
       {moving && <MoveDialog device={moving.name} deviceKey={moving.key} onClose={() => { setMoving(null); setMoveClosed(true); }} />}
       {removing && <RemoveDeviceDialog device={removing.name} deviceKey={removing.key} later={view?.devices.find((device) => device.key === removing.key)?.later} onClose={() => setRemoving(null)} onRemoved={() => { setGone(removing.key); setRemoved(removing.name); setFocusRemoved(true); }} />}
       {lost && <LostChecklist device={stopped?.name} onClose={() => setLost(false)} onRemove={stopped ? () => { setLost(false); setRemoving({ key: stopped.key, name: stopped.name }); } : undefined} />}
@@ -319,7 +326,7 @@ function DeviceRow({ device, thisActive, busy, checked, focus, onFocused, onMove
       {(canCheck || canRename || canRemove) && (
         <div ref={anchor} className="relative">
           <button ref={menu} type="button" data-testid={device.self ? "device-menu-self" : "device-menu"} aria-haspopup="true" aria-expanded={open} aria-label={menuLabel} title={menuLabel} onClick={() => setOpen((was) => !was)}
-            className="grid h-10 w-10 max-md:h-[44px] max-md:w-[44px] cursor-pointer place-items-center rounded-lg text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+            className="grid h-10 w-10 touch:h-[44px] touch:w-[44px] cursor-pointer place-items-center rounded-lg text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="12" cy="19" r="2" /></svg>
           </button>
           <Menu open={open} onClose={() => setOpen(false)} anchorRef={anchor} testId="device-menu-items" label={menuLabel} focusFirst>

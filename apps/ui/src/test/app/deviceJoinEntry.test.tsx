@@ -22,7 +22,7 @@ import { askNameIn, nameStepPending } from "../../lib/nameStep";
 import { hashPassword } from "../../lib/settings";
 import { listSessions } from "../../lib/storage";
 import { appLinkOrigin } from "../../lib/url";
-import { fakeEngine } from "../fakeEngine";
+import { fakeEngine, groupView } from "../fakeEngine";
 import { renderApp } from "../render";
 
 // covers: devices.enroll
@@ -58,7 +58,7 @@ function catchReload() {
   return reload;
 }
 
-const phone = () => vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: query === "(max-width: 767px)", media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false }));
+const phone = () => vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: query === "(width < 768px)", media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false }));
 const asPixel = () => Object.defineProperty(navigator, "userAgent", { configurable: true, value: PIXEL });
 
 /** The one screen, once it shows. */
@@ -90,6 +90,17 @@ describe("I already use Ghostly", () => {
     expect(screen.queryByTestId("sidebar-already")).toBeNull();
     await user.click(screen.getByTestId("home-already"));
     expect(screen.getByTestId("device-join-restore")).toHaveTextContent("Restore a backup");
+  });
+
+  it("the home pane leaves it out in a profile whose only chats are groups or communities, and while its groups load", () => {
+    fakeEngine.update({ groupsLoaded: undefined, groups: [] });
+    renderApp(<Providers><Home /></Providers>);
+    expect(screen.queryByTestId("home-already")).toBeNull();
+    act(() => fakeEngine.update({ groupsLoaded: true, groups: [groupView({ id: "g1", status: "active" })] }));
+    expect(screen.queryByTestId("home-already")).toBeNull();
+    // Loaded with none: a fresh profile again.
+    act(() => fakeEngine.update({ groups: [] }));
+    expect(screen.getByTestId("home-already")).toBeInTheDocument();
   });
 
   it("the scanner reads the link, and the one screen names the profile, with the device's name and one button; a fresh profile joins here", async () => {
@@ -612,6 +623,78 @@ describe("a profile made for a code", () => {
       await user.click(screen.getByRole("button", { name: "Close" }));
       await waitFor(() => expect(reload).toHaveBeenCalled());
     } finally { Reflect.deleteProperty(navigator, "storage"); }
+  });
+
+  it("a second code while it finishes (the camera opens the link again) does not take its place: the end is said, and the standby screen opens", async () => {
+    const reload = catchReload();
+    sessionStorage.setItem(JOIN_REQUEST, JSON.stringify({ id: activeProfileId(), code: code(), start: "go", name: "Pixel" }));
+    fakeEngine.on("deviceEnrollJoin", () => ({ role: "joiner", step: "connecting" }));
+    fakeEngine.on("deviceEnrollCancel", () => undefined);
+    fakeEngine.on("deviceEnrollReady", () => "set");
+    let view: EnrollView = { role: "joiner", step: "finishing", device: "MacBook" };
+    fakeEngine.on("deviceEnrollView", () => view);
+    Object.defineProperty(navigator, "storage", { configurable: true, value: { persisted: async () => true, persist: async () => true } });
+    try {
+      renderApp(<JoinHost />);
+      await screen.findByText("Finishing…", {}, { timeout: 3_000 });
+      act(() => offerDeviceLink(code()));
+      expect(screen.getByText("Finishing…")).toBeInTheDocument();
+      expect(screen.queryByTestId("device-join-confirm")).toBeNull();
+      expect(fakeEngine.callsTo("deviceEnrollCancel")).toEqual([]);
+      view = { role: "joiner", step: "done", device: "MacBook" };
+      expect(await screen.findByTestId("device-join-done", {}, { timeout: 3_000 })).toHaveAttribute("data-step", "done");
+      // Its end too: a code read now waits, and the reload into the gate still comes.
+      act(() => offerDeviceLink(code()));
+      expect(screen.getByTestId("device-join-done")).toBeInTheDocument();
+      await waitFor(() => expect(reload).toHaveBeenCalled(), { timeout: 4_000 });
+      expect(screen.queryByTestId("device-join-confirm")).toBeNull();
+      expect(fakeEngine.callsTo("deviceEnrollCancel")).toEqual([]);
+    } finally { Reflect.deleteProperty(navigator, "storage"); }
+  });
+
+  it("a second code at Not finished waits too, and Continue still opens the standby screen", async () => {
+    const reload = catchReload();
+    sessionStorage.setItem(JOIN_REQUEST, JSON.stringify({ id: activeProfileId(), code: code(), start: "go", name: "Pixel" }));
+    fakeEngine.on("deviceEnrollJoin", () => ({ role: "joiner", step: "connecting" }));
+    fakeEngine.on("deviceEnrollView", () => ({ role: "joiner", step: "unfinished", device: "MacBook" }));
+    Object.defineProperty(navigator, "storage", { configurable: true, value: { persisted: async () => true, persist: async () => true } });
+    try {
+      const { user } = renderApp(<JoinHost />);
+      expect(await screen.findByTestId("device-join-done", {}, { timeout: 3_000 })).toHaveAttribute("data-step", "unfinished");
+      act(() => offerDeviceLink(code()));
+      expect(screen.getByTestId("device-join-done")).toBeInTheDocument();
+      expect(screen.queryByTestId("device-join-confirm")).toBeNull();
+      await user.click(screen.getByTestId("device-join-continue"));
+      await waitFor(() => expect(reload).toHaveBeenCalled());
+    } finally { Reflect.deleteProperty(navigator, "storage"); }
+  });
+
+  it("the code that waited opens once the join lets go without the page going away", async () => {
+    sessionStorage.setItem(JOIN_REQUEST, JSON.stringify({ id: activeProfileId(), code: code(), start: "go", name: "Pixel" }));
+    fakeEngine.on("deviceEnrollJoin", () => ({ role: "joiner", step: "connecting" }));
+    fakeEngine.on("deviceEnrollReady", () => "set");
+    let view: EnrollView = { role: "joiner", step: "finishing", device: "MacBook" };
+    fakeEngine.on("deviceEnrollView", () => view);
+    renderApp(<JoinHost />);
+    await screen.findByText("Finishing…", {}, { timeout: 3_000 });
+    act(() => offerDeviceLink(deviceLink(code(), appLinkOrigin(), "Miguel")));
+    expect(screen.queryByTestId("device-join-confirm")).toBeNull();
+    view = { role: "joiner", step: "failed", reason: "failed" };
+    expect(await oneScreen()).toHaveAttribute("data-profile", "Miguel");
+  });
+
+  it("a second code before it finishes takes its place, as it always did: the join on screen is cancelled", async () => {
+    sessionStorage.setItem(JOIN_REQUEST, JSON.stringify({ id: activeProfileId(), code: code(), start: "go", name: "Pixel" }));
+    fakeEngine.on("deviceEnrollJoin", () => ({ role: "joiner", step: "connecting" }));
+    fakeEngine.on("deviceEnrollCancel", () => undefined);
+    fakeEngine.on("deviceEnrollReady", () => "set");
+    fakeEngine.on("deviceEnrollView", () => ({ role: "joiner", step: "confirm", digits: "482913" }));
+    renderApp(<JoinHost />);
+    await screen.findByTestId("device-join-digits", {}, { timeout: 3_000 });
+    act(() => offerDeviceLink(code()));
+    expect(await oneScreen()).toBeInTheDocument();
+    expect(screen.queryByTestId("device-join-digits")).toBeNull();
+    await waitFor(() => expect(fakeEngine.callsTo("deviceEnrollCancel")).toHaveLength(1));
   });
 
   it("closed while its join is asked: the enrollment the engine then starts is cancelled, not left running unseen", async () => {

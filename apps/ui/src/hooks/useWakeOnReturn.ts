@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { sinceRepeat } from "@ghostly/core";
 import { engine } from "@ghostly/browser/platform/engine";
 
 /** How often the page checks that its own clock did not jump (a sleep stops every timer). */
@@ -15,6 +16,9 @@ export const SLEPT_LATE_MS = 30_000;
 export function useWakeOnReturn(): void {
   useEffect(() => {
     let last = 0;
+    // A last wake dated after now (the clock set back since) counts as long ago: the clock would hold the next one
+    // for the whole step.
+    const sinceLast = () => sinceRepeat(last, Date.now());
     let wasHidden = document.visibilityState === "hidden";
     const wakeReturned = () => {
       wasHidden = false;
@@ -24,7 +28,7 @@ export function useWakeOnReturn(): void {
     const wake = () => {
       if (document.visibilityState !== "visible") return;
       if (wasHidden) { wakeReturned(); return; }
-      if (Date.now() - last < 5_000) return;
+      if (sinceLast() < 5_000) return;
       last = Date.now();
       void engine.call("wake").catch(() => {});
     };
@@ -35,7 +39,7 @@ export function useWakeOnReturn(): void {
     const pageHide = () => { wasHidden = true; };
     const pageShow = (e: PageTransitionEvent) => {
       if (document.visibilityState !== "visible") return;
-      if (wasHidden || (e.persisted && Date.now() - last >= 1_000)) { wakeReturned(); return; }
+      if (wasHidden || (e.persisted && sinceLast() >= 1_000)) { wakeReturned(); return; }
       wake();
     };
     // Back online (another network, a VPN up or down): discovery forgets the relays that failed on the old one.
@@ -43,7 +47,7 @@ export function useWakeOnReturn(): void {
     let ticked = Date.now();
     const tick = setInterval(() => {
       const now = Date.now();
-      if (now - ticked > WAKE_TICK_MS + SLEPT_LATE_MS && document.visibilityState === "visible" && now - last >= 5_000) wakeReturned();
+      if (now - ticked > WAKE_TICK_MS + SLEPT_LATE_MS && document.visibilityState === "visible" && sinceLast() >= 5_000) wakeReturned();
       ticked = now;
     }, WAKE_TICK_MS);
     document.addEventListener("visibilitychange", visibility);

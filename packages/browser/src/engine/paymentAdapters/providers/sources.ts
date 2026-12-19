@@ -116,6 +116,13 @@ export const SUSTAINED_MS = 30_000;
 export const REFRESH_SLOW_MS = 30 * 60_000;
 const REFRESH_MS = 15_000;
 
+/** What a source's errors must not show: its secrets as typed, and what it hands on in their place. */
+function concealed(descriptor: ProviderDescriptor<unknown> | undefined, settings: ProviderSettings, mode: WalletMode): Record<string, string> {
+  let hidden: string[] = [];
+  try { hidden = descriptor?.hidden?.(settings, mode) ?? []; } catch { /* the typed secrets still are */ }
+  return Object.fromEntries([...Object.values(settings.secrets), ...hidden].entries());
+}
+
 /**
  * Gives up on a connection when its signal aborts (a change of settings interrupts an attempt), even if the
  * provider does not listen to it; what still arrives afterwards is closed.
@@ -149,7 +156,10 @@ export class ProviderSources<P extends Connectable> {
   private connecting?: Promise<void>;
   private timer?: ReturnType<typeof setTimeout>;
   private retry?: ReturnType<typeof setTimeout>;
-  /** Failed attempts in a row, and since when: what makes a failure sustained. */
+  /**
+   * Failed attempts in a row, and since when (`performance.now()`): what makes a failure sustained. On the wall clock,
+   * one set back kept a source that is down "Connecting…" until the clock caught up, its error never said.
+   */
   private failures = 0;
   private failingSince?: number;
   private seen?: SeenBalance;
@@ -299,11 +309,12 @@ export class ProviderSources<P extends Connectable> {
       if (this.stopped || error instanceof ModeChanged || signal.aborted) return;
       const now = Date.now();
       this.failures++;
-      this.failingSince ??= now;
+      const elapsed = performance.now();
+      this.failingSince ??= elapsed;
       const problem = sourceProblem(error);
-      const sustained = problem === "config" || (this.failures >= SUSTAINED_FAILURES && now - this.failingSince >= SUSTAINED_MS);
+      const sustained = problem === "config" || (this.failures >= SUSTAINED_FAILURES && elapsed - this.failingSince >= SUSTAINED_MS);
       const delay = (this.options.backoff ?? retryDelay)(this.failures);
-      this.view = { ...this.idle(), status: sustained ? "error" : "connecting", error: `Could not connect to ${descriptor.label}: ${redact(error, secrets)}`, problem, failures: this.failures, retryAt: now + delay };
+      this.view = { ...this.idle(), status: sustained ? "error" : "connecting", error: `Could not connect to ${descriptor.label}: ${redact(error, concealed(descriptor, { config: this.stored?.config ?? {}, secrets }, this.mode))}`, problem, failures: this.failures, retryAt: now + delay };
       this.options.changed();
       this.retry = setTimeout(() => void this.ensureReady(), delay);
     }
@@ -424,7 +435,7 @@ export class ProviderSources<P extends Connectable> {
     // Its own signal: closing the source it replaces aborts that one's, not this one's.
     const controller = new AbortController();
     try { opened = await this.open(descriptor, settings, controller); }
-    catch (error) { throw error instanceof ModeChanged ? error : new Error(`Could not connect to ${descriptor.label}: ${redact(error, settings.secrets)}`); }
+    catch (error) { throw error instanceof ModeChanged ? error : new Error(`Could not connect to ${descriptor.label}: ${redact(error, concealed(descriptor, settings, this.mode))}`); }
     const deviceKey = newDeviceKey();
     const stored: StoredSource = { providerId, config: settings.config, savedAt: Date.now(),
       ...(Object.keys(settings.secrets).length ? { secrets: await sealSeed(JSON.stringify(settings.secrets), deviceKey), deviceKey } : {}) };
@@ -518,7 +529,7 @@ export class ProviderSources<P extends Connectable> {
     } catch (error) {
       if (provider !== this.provider) return;
       // Its error stays shown until a read answers.
-      this.view = { ...this.view, error: `Could not read the balance: ${redact(error, this.secrets)}` };
+      this.view = { ...this.view, error: `Could not read the balance: ${redact(error, concealed(this.descriptor, { config: this.stored?.config ?? {}, secrets: this.secrets }, this.mode))}` };
       wait = this.reads.missed("balance", Date.now());
       // The source answered another call while this read was under way (it may have started before the source was
       // back): the next read comes soon, once, and the wait goes on doubling from where it was.

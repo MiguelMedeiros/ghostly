@@ -1,9 +1,10 @@
 import { DEFAULT_RELAYS, HoldKeys, beaconKeys, communityHasFrame, currentRelays, emptyRatchetState, isDiscoveryBudgetError, normalizeRelayUrl, peekDhtMailbox, readBeaconHead, type PkarrTransport } from "@ghostly/core";
 import { databaseExists } from "../backup/database";
-import { STORES, databaseName } from "../shared/idb";
+import { GROUP_LIVE_RANGE, STORES, databaseName, groupLiveKey } from "../shared/idb";
 import { runsEngine } from "../devices/state";
 import { deviceStateOf } from "../devices/store";
-import type { Settings, StoredGroup, StoredLink } from "../shared/types";
+import type { GroupLive, Settings, StoredGroup, StoredLink } from "../shared/types";
+import { withRows } from "./groupRows";
 
 /*
  * Checking other profiles for new messages (WISP 04 § Checking other profiles). Only the running profile is online;
@@ -75,7 +76,7 @@ const PROFILE_DB = /^ghostly(_[A-Za-z0-9_-]{1,80})?$/;
 const request = <T>(r: IDBRequest<T>) => new Promise<T>((resolve, reject) => { r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
 
 /** Another profile's chats and settings, read in one read-only transaction; null when it has no database. */
-export async function readProfileStore(dbName: string): Promise<{ links: StoredLink[]; groups?: StoredGroup[]; settings?: Partial<Settings> } | null> {
+export async function readProfileStore(dbName: string): Promise<{ links: StoredLink[]; groups?: StoredGroup[]; groupLive?: Map<string, GroupLive>; settings?: Partial<Settings> } | null> {
   if (!(await databaseExists(dbName))) return null;
   // No version: an existing database opens as it is, never upgraded from here.
   const db = await request(indexedDB.open(dbName));
@@ -88,7 +89,11 @@ export async function readProfileStore(dbName: string): Promise<{ links: StoredL
     const links = await request(tx.objectStore(STORES.links).getAll()) as StoredLink[];
     const groups = names.includes(STORES.groups) ? await request(tx.objectStore(STORES.groups).getAll()) as StoredGroup[] : [];
     const settings = names.includes(STORES.settings) ? await request(tx.objectStore(STORES.settings).get("settings")) as Partial<Settings> | undefined : undefined;
-    return { links, groups, settings };
+    // The groups' small rows (`engine/groupRows.ts`): a community's record says what it took as of its last whole write.
+    const keys = names.includes(STORES.settings) ? await request(tx.objectStore(STORES.settings).getAllKeys(GROUP_LIVE_RANGE())) : [];
+    const rows = keys.length ? await request(tx.objectStore(STORES.settings).getAll(GROUP_LIVE_RANGE())) as GroupLive[] : [];
+    const groupLive = new Map(keys.map((key, i) => [String(key).slice(groupLiveKey("").length), rows[i]]));
+    return { links, groups, ...(groupLive.size ? { groupLive } : {}), settings };
   } finally { db.close(); }
 }
 
@@ -130,6 +135,9 @@ export class ProfilePeek {
     const stored = await (this.host.read ?? readProfileStore)(dbName);
     if (!stored) return { status: "missing", reads: 0, chats: [] };
     if (readPathOf(stored.settings, this.host.direct) !== this.host.readPath()) return { status: "path", reads: 0, chats: [] };
+    // What a community took since its record was last written whole is in its small row: without it, a frame that
+    // profile already took would look new.
+    if (stored.groups?.length && stored.groupLive) await withRows(stored.groups, stored.groupLive);
     const chats: Peekable[] = [...stored.links.filter(peekable).map((link) => ({ id: link.id, link })),
       ...(stored.groups ?? []).filter(communityPeekable).map((group) => ({ id: `group:${group.id}`, group }))].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     const out: PeekChat[] = [];

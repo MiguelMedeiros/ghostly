@@ -1,0 +1,1 @@
+The note on where group calls, files and voice messages are specified leaves the list of open decisions for a sentence of its own, so it no longer reads as part of "member key updates". No rule changes.
