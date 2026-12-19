@@ -95,7 +95,7 @@ const CreateEscrowModal = lazyPart(async () => {
 import { OfflineBanner } from "../components/OfflineBanner";
 import { ReconnectingBanner } from "../components/ReconnectingBanner";
 import { MessageAnnouncer } from "../components/chat/MessageAnnouncer";
-import { GROUP_MESSAGE_ID, canEditInGroup, canRemove } from "@ghostly/browser/shared/edits";
+import { GROUP_MESSAGE_ID, canEditInGroup, canRemove, keptFromBefore } from "@ghostly/browser/shared/edits";
 import { groupMemberOfLink, groupPayCaption, groupPayTwin } from "@ghostly/browser/shared/groupPayNotes";
 import { replyRef } from "@ghostly/browser/shared/replies";
 import { problemLine, problemText, type Problem } from "../lib/problemText";
@@ -843,8 +843,12 @@ export function GroupChat() {
   const quoteOf = (m: StoredMessage): QuoteView | undefined => m.replyTo && quoteFor(m.replyTo, quoteIndex, nameOf, t);
   const canPin = group.canSend && !!group.myKey && mayPin(group.profile, group.myKey, group.members.find(m => m.role === "admin")?.key);
   // A group knows my lines by the member key I wrote them under: removed and invited back (or let back into a community
-  // by a replaced link), I hold a new one, and the group refuses an edit or a deletion of what I wrote before.
+  // by a replaced link), I hold a new one, and the group refuses an edit or a deletion of what I wrote before. My own
+  // messages a private group kept from before (`keptFromBefore`) are all under such a key.
   const underMyKey = (m: StoredMessage) => !group.myKey || m.id.startsWith(`${group.myKey}:`);
+  // Anyone's message kept from before I was invited back: the members' edits and deletions of it never reach me, so it
+  // takes no pin here either (the engine shows such a pin as none: its deletion would leave it pinned on my side alone).
+  const fromBefore = (m: StoredMessage) => keptFromBefore(m.id, group.keptBefore);
   // So does a reaction of mine from before (it stays under the old key): one row with it takes no other of mine.
   // A community's, only when it let me back in under a new key (`myKeySince`): under the same, the old one is still mine.
   let rejoinedAt = group.myKeySince ?? 0;
@@ -882,8 +886,18 @@ export function GroupChat() {
   const peerOf = (paymentId: string) => paymentPeers[paymentId] ?? "";
   // A row of the timeline: an event, a payment's note, or a message. A name of one long word (a member's, the group's)
   // breaks inside the line: unbroken, the centred line ran off both sides of a phone.
+  const eventRow = (m: StoredMessage, key?: string) => <div key={key} data-testid="group-event" className="flex justify-center mb-3.5 px-6"><span className="min-w-0 rounded-lg bg-surface-alt/90 px-3 py-1.5 text-center chat-text-system text-text-muted [overflow-wrap:anywhere]">{eventLine(m, group, t, mine)}</span></div>;
+  // Back in the group (invited again, or let in again through a community's link): what I kept from before stays as I
+  // had it, and the line of my return says so under it. A private group's members' edits and deletions of it never
+  // reach me; a community's made while I was away do not either (only epochs I was in are caught up).
+  const keptNote = (m: StoredMessage) => m.event === "joined" && !m.member && m.text === "You joined again"
+    ? t(group.profile === "community" ? "group.event.keptBeforeCommunity" : "group.event.keptBefore") : undefined;
+  const eventRows = (m: StoredMessage) => {
+    const note = keptNote(m);
+    return note ? <div key={m.id}>{eventRow(m)}<p data-testid="group-kept-note" className="-mt-2 mb-3.5 mx-auto max-w-md px-6 text-center text-xs text-text-muted [overflow-wrap:anywhere]">{note}</p></div> : eventRow(m, m.id);
+  };
   const row = (m: StoredMessage, inStack?: MessageAuthor) => m.event
-    ? <div key={m.id} data-testid="group-event" className="flex justify-center mb-3.5 px-6"><span className="min-w-0 rounded-lg bg-surface-alt/90 px-3 py-1.5 text-center chat-text-system text-text-muted [overflow-wrap:anywhere]">{eventLine(m, group, t, mine)}</span></div>
+    ? eventRows(m)
     // A note about a payment this device is part of is shown under its own bubble instead.
     : m.groupPay ? (ownNotes.has(m.groupPay.id) ? null : <GroupPaymentNote key={m.id} note={m.groupPay} group={group} mine={mine} />)
     : m.paymentId ? <div key={m.id} data-testid="group-payment">
@@ -898,7 +912,7 @@ export function GroupChat() {
       // Mine, as the group carried it (a text, a card, a file): taken off every member's device (WISP 400 § Delete for everyone).
       onDeleteForEveryone={m.sender === "me" && GROUP_MESSAGE_ID.test(m.id) && canRemove(m) && underMyKey(m) && group.canSend ? () => removeRow(m) : undefined}
       onReact={replyTarget(m, true) && !reactedBefore(m) && group.canSend ? emoji => react(m.id, emoji) : undefined} reactionName={reactionName}
-      onPin={canPin && replyTarget(m, true) ? () => pinRow(m) : undefined} pinned={!!group.pin && replyTarget(m, true) === group.pin.id}
+      onPin={canPin && replyTarget(m, true) && !fromBefore(m) ? () => pinRow(m) : undefined} pinned={!!group.pin && replyTarget(m, true) === group.pin.id}
       onSave={m.event ? undefined : () => saveRow(m.id)} saved={savedHere.has(m.id)} />;
   // A first join through a link has the page to itself (the card). Someone removed from a community who opened its link
   // again still has the group as it was kept here: its history stays in the page, and the wait is a line above it.
