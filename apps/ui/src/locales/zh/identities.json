@@ -912,6 +912,7 @@
     "rejected": "联系人未能验证",
     "stopping": "正在停止…"
   },
+  "signInWindowOpen": "登录窗口仍然开着：请关闭它。现在在那里登录不会有任何作用。",
   "status": {
     "expired": "已过期",
     "previousKey": "来自之前的密钥",

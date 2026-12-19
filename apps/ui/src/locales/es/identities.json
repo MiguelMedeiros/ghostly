@@ -914,6 +914,7 @@
     "rejected": "No verificada por tu contacto",
     "stopping": "Deteniendo…"
   },
+  "signInWindowOpen": "La ventana de inicio de sesión sigue abierta: ciérrala. Iniciar sesión ahí ahora no hace nada.",
   "status": {
     "expired": "Caducada",
     "previousKey": "De una clave anterior",

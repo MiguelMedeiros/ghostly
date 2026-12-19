@@ -305,8 +305,12 @@
     "contactAwayNext": "Convide quando ele estiver online.",
     "currentLink": "Para entrar neste grupo, use o link atual dele",
     "editEmpty": "Uma edição não pode ficar vazia",
+    "editEmptyNext": "Apague a mensagem em vez disso.",
     "editEveryoneBeforeAdmin": "Uma edição não pode mencionar todos numa mensagem enviada antes de você ser o admin",
     "editEveryoneBeforeAdminNext": "Envie uma nova mensagem para mencionar todos.",
+    "editJoinNotice": "Uma edição não pode parecer um aviso de entrada",
+    "editJoinNoticeNext": "Mude as primeiras palavras.",
+    "editOldKey": "Esta mensagem não pode mais ser editada",
     "editOwnOnly": "Só dá para editar as suas próprias mensagens",
     "editTooLong": "Longa demais para editar neste grupo",
     "editTooMany": "Esta mensagem foi editada vezes demais",
@@ -360,12 +364,15 @@
     "nothingToSend": "Nada para enviar",
     "offline": "Você está offline",
     "offlineNext": "Fique online em Serviços e tente de novo.",
+    "oldKeyNext": "Ela foi enviada antes de removerem e convidarem você de novo.",
     "outKeptNext": "Apague-o deste dispositivo e abra o link de novo.",
     "paymentsOff": "Os pagamentos estão desligados neste grupo",
     "picture": "Esta foto não pode ser usada",
     "pictureNext": "Tente outra foto.",
     "privateNotCommunity": "Este link é de um dos seus grupos privados",
     "privateNotCommunityNext": "Abra pela lista de conversas.",
+    "removeOldKey": "Esta mensagem não pode mais ser apagada para todos",
+    "removeOwnOnly": "Só dá para apagar para todos as suas próprias mensagens",
     "removed": "Removeram você deste grupo",
     "shareLinkInstead": "Compartilhe o link do grupo com a pessoa: quem abrir o link entra",
     "tooLong": "A mensagem passa de 16 KiB"
@@ -1007,7 +1014,8 @@
   "turn": {
     "enterAddress": "Informe o endereço do servidor TURN",
     "needsLogin": "Um servidor TURN precisa do usuário e da credencial",
-    "notAddress": "“{{address}}” não é um endereço TURN ou STUN (turn:host:port)"
+    "notAddress": "“{{address}}” não é um endereço TURN ou STUN (turn:host:port)",
+    "useShorter": "Use um endereço de servidor TURN mais curto"
   },
   "verify": {
     "closed": "A conexão foi fechada",

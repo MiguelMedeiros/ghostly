@@ -67,7 +67,7 @@ describe("PLS Escrow Studio i18n, RTL bidi isolation, plurals, and phone file in
   it("formats evidence file sizes in the active locale, isolates filenames in RTL errors, and enforces 44px phone height on file input", async () => {
     renderApp(<PlsEscrowStudio initialTab="evidence" onClose={() => {}} />, { language: "fr" });
     const fileInput = screen.getByTestId("pls-evidence-file-input");
-    expect(fileInput).toHaveClass("max-md:min-h-[44px]", "max-md:file:min-h-[44px]");
+    expect(fileInput).toHaveClass("touch:min-h-[44px]", "touch:file:min-h-[44px]");
 
     const twoKb = new File([new Uint8Array(2048).fill(7)], "rapport.txt", { type: "text/plain" });
     fireEvent.change(fileInput, { target: { files: [twoKb] } });

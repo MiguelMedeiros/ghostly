@@ -556,10 +556,10 @@ describe("richer task cards on the board", () => {
     const card = screen.getByTestId("tasks-board").querySelector<HTMLElement>('[data-testid="board-card"][data-card-id="b"]')!;
     // An 18 px pill in a transparent 3 px border on each side: the box is 24 px, the colour stays on the pill.
     for (const target of [within(card).getByTestId("board-card-tag"), within(card).getByTestId("board-card-pr")]) {
-      expect(target).toHaveClass("max-md:border-y-[3px]", "border-transparent", "bg-clip-padding");
+      expect(target).toHaveClass("touch:border-y-[3px]", "border-transparent", "bg-clip-padding");
       expect(target).not.toHaveClass("border-none");
     }
-    expect(within(card).getByTestId("board-card-stack-toggle")).toHaveClass("min-h-6", "max-md:min-h-8");
+    expect(within(card).getByTestId("board-card-stack-toggle")).toHaveClass("min-h-6", "touch:min-h-8");
   });
 
   it("stacks a task's parts under it with how many are done; a part opens its own message", async () => {
@@ -740,7 +740,10 @@ describe("the Tasks board on a phone", () => {
       screen.getByTestId("tasks-clear-finished"),
     ];
     // At least 44 × 44 where a tap lands, a short word ("Bot", "web") included; in px, as phoneTargetsPx pins (#8056).
-    for (const target of targets) expect(target, target.textContent!).toHaveClass("max-md:min-h-[44px]", "max-md:min-w-[44px]");
+    for (const target of targets) {
+      expect(target, target.textContent!).toHaveClass("touch:min-h-[44px]", "touch:min-w-[44px]");
+      expect(target.className, target.textContent!).not.toContain("max-md:");
+    }
     // The tabs are drawn 36 px tall, to leave a phone on its side room for a card: a tap lands on 44 px of them.
     for (const tab of screen.getAllByTestId("tasks-tab")) expect(tab, tab.textContent!).toHaveClass("tap-target", "min-h-9");
   });

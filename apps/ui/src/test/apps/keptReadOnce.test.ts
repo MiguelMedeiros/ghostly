@@ -38,6 +38,28 @@ describe("kept reads each item once", () => {
     expect(compared).toEqual(next);
   });
 
+  it("a store read again with the very lists held (the engine in the page hands them back as it holds them) turns none of them into JSON", () => {
+    let jsons = 0;
+    const apps = Array.from({ length: 3 }, (_, i) => ({ ref: `app-${i}`, toJSON() { jsons++; return { ref: `app-${i}` }; } }));
+    const removed: { ref: string }[] = [];
+    const same = (store: Store & { removed: unknown[] }) => ({ ...store, fetchedAt: store.fetchedAt !== undefined });
+    const read = (at: number) => [{ key: "one", fetchedAt: at, apps, removed }];
+    let held = kept(null, read(1), storeKey, same);
+    held = kept(held, read(2), storeKey, same);
+    jsons = 0;
+    expect(kept(held, read(3), storeKey, same)).toBe(held);
+    expect(kept(held, read(4), storeKey, same)).toBe(held);
+    expect(jsons).toBe(0);
+
+    // Lists read anew are still compared by what they hold: the same listings keep the store held, one more draws it anew.
+    expect(kept(held, [{ key: "one", fetchedAt: 5, apps: [...apps], removed: [] }], storeKey, same)).toBe(held);
+    const more = [{ key: "one", fetchedAt: 6, apps: [...apps, { ref: "app-3", toJSON: () => ({ ref: "app-3" }) }], removed }];
+    expect(kept(held, more, storeKey, same)[0]).toBe(more[0]);
+    // A field that comes or goes is a change too.
+    const named = [{ key: "one", fetchedAt: 7, apps, removed, name: "Store" }];
+    expect(kept(held, named, storeKey, same)[0]).toBe(named[0]);
+  });
+
   it("items that are not objects are still compared by value", () => {
     expect(kept(["a", "b"], ["a", "b"], (item) => item)).toEqual(["a", "b"]);
     const held = ["a", "b"];

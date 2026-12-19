@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import { afterEach, expect, it, vi } from "vitest";
 import { toBase64Url } from "@ghostly/core";
 import { FileDesk, type FileDeskDeps } from "../src/engine/fileDesk";
-import { resetFileBytes } from "../src/shared/fileBytes";
+import { fileBytesOf, resetFileBytes } from "../src/shared/fileBytes";
 import { fileStore } from "../src/shared/idb";
 import { endedFileTransfer } from "../src/shared/storedFiles";
 import type { FileTransferView } from "../src/shared/types";
@@ -90,4 +90,32 @@ it("a small file the disk had no room for at its check ends as no room, its send
   expect(transfers.get(id)?.error).toMatch(/^Could not store the file: QuotaExceededError\b/);
   expect(sent).toContainEqual({ t: "pf-refuse", id: "wFullSmall1", why: "no-room" });
   expect(sent).not.toContainEqual(expect.objectContaining({ t: "pf-refuse", why: "damaged" }));
+});
+
+/**
+ * The check closes the file before it reads its digest back: a close the storage refuses (no room left for what it
+ * writes then) ended the file "arrived damaged" with its sender told to send it again, which failed the same way.
+ */
+it("a received file whose storage refuses its close at the check ends as no room, its sender told no-room, not damaged", async () => {
+  resetFileBytes(["idb"]);
+  const backend = (await fileBytesOf("idb"))!;
+  const close = vi.spyOn(backend, "close").mockRejectedValue(quota());
+  const transfers = new Map<string, FileTransferView>(), sent: Record<string, unknown>[] = [];
+  const receiver = desk(transfers, sent);
+  receiver.session("chat", true);
+  const size = 100_000, chunk = 16 * 1024, bytes = new Uint8Array(size).fill(5);
+  await receiver.handle("chat", { t: "pf-offer", id: "wFullClose1", name: "close.bin", mime: "application/octet-stream", size, ts: 1_700_000_000_000 });
+  await settle(100);
+  const [id] = [...transfers.keys()];
+  for (let offset = 0; offset < size; offset += chunk) {
+    await receiver.handle("chat", { t: "pf-data", id: "wFullClose1", offset, data: toBase64Url(bytes.subarray(offset, offset + chunk)) });
+  }
+  const digest = toBase64Url(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+  await receiver.handle("chat", { t: "pf-sum", id: "wFullClose1", size, digest });
+  await vi.waitFor(() => expect(transfers.get(id)?.state).toBe("failed"));
+  expect(close).toHaveBeenCalled();
+  expect(transfers.get(id)?.error).toMatch(/^Could not store the file: QuotaExceededError\b/);
+  expect(sent).toContainEqual({ t: "pf-refuse", id: "wFullClose1", why: "no-room" });
+  expect(sent).not.toContainEqual(expect.objectContaining({ t: "pf-refuse", why: "damaged" }));
+  close.mockRestore();
 });
