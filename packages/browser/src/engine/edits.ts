@@ -60,8 +60,8 @@ export class EditQueue {
   private readonly origin: { wall: number; monotonic: number; boot?: number };
   /** Per message: when its pending edit (by `at`) is given up, in this session's time (`givenUp`). */
   private readonly deadlines = new Map<string, { at: number; until: number }>();
-  /** Per message: this session's time and the wall clock when it was last told (`edited`), so `givenUp` counts from there. */
-  private readonly told = new Map<string, { session: number; wall: number }>();
+  /** Per message: an edit told in this session (`edited` with its `at`), and this session's time when it was made. */
+  private readonly told = new Map<string, { at: number; session: number }>();
   /** Per message: the edit number last sent, when, and how many times that number went. */
   private sent = new Map<string, { seq: number; at: number; attempts: number; receiptMs: number }>();
   /** When a card that goes again last went (`CARD_RESTORE_GAP_MS`). */
@@ -96,19 +96,19 @@ export class EditQueue {
   }
 
   /**
-   * Past the resend window: a window from when the edit was made, then counted on the session's own time. An edit told
-   * in this session (`edited`) was made when it was told, less its age on the wall clock then (none for a fresh one);
-   * one first seen in storage is read off this session's clock (the wall clock as the queue began plus the time that
-   * passed). A clock set forward gave an edit up before it ever went, and one set back kept it pending for the window
-   * plus the step, or, read off this session's clock, gave up an edit made after the step early.
+   * Past the resend window: a window from when the edit was made, then counted on the session's own time. An edit
+   * written in this session (`edited` with its `at`) was made when it was told, less its age on the wall clock then
+   * (none for a fresh one); one first seen in storage is read off this session's clock (the wall clock as the queue
+   * began plus the time that passed). Telling the queue again of an edit it holds (a delete here, a card look) keeps
+   * its deadline. A clock set forward gave an edit up before it ever went, and one set back kept it pending for the
+   * window plus the step, or, read off this session's clock, gave up an edit made after the step early.
    */
   private givenUp(message: StoredMessage): boolean {
     const at = message.edit!.at, now = this.session(), window = this.policy.windowMs;
     let held = this.deadlines.get(message.id);
     if (held?.at !== at) {
       const told = this.told.get(message.id);
-      this.told.delete(message.id);
-      held = { at, until: told ? told.session - Math.max(0, Math.min(window, told.wall - at)) + window : now + Math.max(0, Math.min(window, at + window - now)) };
+      held = { at, until: told?.at === at ? told.session + window : now + Math.max(0, Math.min(window, at + window - now)) };
       this.deadlines.set(message.id, held);
     }
     return held.until <= now;
@@ -154,12 +154,10 @@ export class EditQueue {
     this.learnt = true;
   }
 
-  /** This row has an edit to send (it was just written so): the next look reads it. */
-  edited(id: string): void {
+  /** This row has an edit to send: the next look reads it. `at`: a new edit just written with that stamp (none: the same edit told again). */
+  edited(id: string, at?: number): void {
     this.known.set(id, ++this.tick);
-    this.told.set(id, { session: this.session(), wall: this.now() });
-    this.deadlines.delete(id);
-  }
+    if (at !== undefined) this.told.set(id, { at, session: this.session() - Math.max(0, Math.min(this.policy.windowMs, this.now() - at)) });  }
 
   /**
    * My rows with an edit on its way, by time. `all`: the chat's whole history, when it was read for them (no `row` to

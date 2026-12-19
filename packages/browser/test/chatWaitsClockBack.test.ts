@@ -165,7 +165,7 @@ describe("an edit not confirmed within the resend window", () => {
         vi.setSystemTime(Date.now() - back);
         await vi.advanceTimersByTimeAsync(HOUR);
         Object.assign(message, row(Date.now()));
-        queue.edited(message.id);
+        queue.edited(message.id, message.edit!.at);
         ready.now = true;
         await queue.flush();
         expect([sent.length, settled]).toEqual([1, []]);
@@ -176,6 +176,32 @@ describe("an edit not confirmed within the resend window", () => {
         expect(settled).toEqual([]);
         ready.now = false;
         await vi.advanceTimersByTimeAsync(60_000);
+        ready.now = true;
+        await queue.flush();
+        queue.stop();
+        expect(settled).toEqual(["me_1"]);
+      });
+    });
+  }
+
+  for (const [name, step] of [["jumped a window and a day ahead", WINDOW + DAY], ["set back 3 days", -3 * DAY]] as const) {
+    it(`told again (a delete here, a card look) after the clock ${name}, is still given up a window after it was made`, async () => {
+      await scenario(0, async () => {
+        const message = row(), { queue, sent, settled, ready } = edits(message);
+        queue.edited(message.id, message.edit!.at);
+        await vi.advanceTimersByTimeAsync(DAY);
+        vi.setSystemTime(Date.now() + step);
+        queue.edited(message.id);
+        ready.now = true;
+        await queue.flush();
+        expect([sent.length, settled]).toEqual([1, []]);
+        ready.now = false;
+        await vi.advanceTimersByTimeAsync(WINDOW - DAY - 60_000);
+        ready.now = true;
+        await queue.flush();
+        expect(settled).toEqual([]);
+        ready.now = false;
+        await vi.advanceTimersByTimeAsync(2 * 60_000);
         ready.now = true;
         await queue.flush();
         queue.stop();
