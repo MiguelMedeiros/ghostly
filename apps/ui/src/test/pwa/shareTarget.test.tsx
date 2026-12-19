@@ -756,11 +756,18 @@ describe("a share into the app", () => {
       return <p data-testid="where">{useLocation().pathname}</p>;
     }
     const picker = () => renderApp(<Routes><Route path="/shared" element={<SharePicker />} /><Route path="*" element={<Where />} /></Routes>, { route: "/shared" });
-    /** A share shown is said before a press acts on it: the clock moved past that. */
-    const settled = () => vi.setSystemTime(Date.now() + SEARCH_STATUS_SETTLE_MS);
+    /** A share shown is said before a press acts on it: the clock moved past that (the picker counts it on performance.now). */
+    let ahead = 0;
+    const settled = () => {
+      vi.setSystemTime(Date.now() + SEARCH_STATUS_SETTLE_MS);
+      ahead += SEARCH_STATUS_SETTLE_MS;
+    };
     afterEach(() => vi.useRealTimers());
 
     beforeEach(() => {
+      ahead = 0;
+      const realPerf = performance.now.bind(performance);
+      vi.spyOn(performance, "now").mockImplementation(() => realPerf() + ahead);
       saveSession({ id: "chat1", mySeedB64: "s", peerPubKeyB64: "peerkey", encKeyB64: "e", nick: "Ana", createdAt: 1, messages: [] } as unknown as ChatSession);
       fakeEngine.setState(engineState({ groups: [groupView({ id: "g1", name: "Friends" })] }));
     });

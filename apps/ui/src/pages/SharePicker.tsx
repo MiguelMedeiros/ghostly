@@ -63,10 +63,11 @@ export function SharePicker() {
   // put aside): said, and not acted on before it is. A notice or dropped count joining the same share leaves it in place.
   const [said, setSaid] = useState("");
   const [turn, setTurn] = useState(0);
-  const shownAt = useRef(0);
+  // On a clock that only goes forward: one set back as a share comes in would hold every press for the whole step.
+  const shownAt = useRef(-Infinity);
   const shownShare = useRef<IncomingShare | null>(null);
   const replaced = useRef(false);
-  const settling = () => Date.now() - shownAt.current < SEARCH_STATUS_SETTLE_MS;
+  const settling = () => performance.now() - shownAt.current < SEARCH_STATUS_SETTLE_MS;
   const say = (shown: IncomingShare) => isEmptyShare(shown) ? "" : [t("pwa.shareFrom"), shown.files.length ? filesName(shown) : "", sharePreview(shown)].filter(Boolean).join(" ");
   const sameShown = (a: IncomingShare | null, b: IncomingShare) =>
     !!a && a.files === b.files && a.text === b.text && a.url === b.url && a.title === b.title;
@@ -75,7 +76,7 @@ export function SharePicker() {
   } else if (!sameShown(shownShare.current, share)) {
     const hadBefore = shownShare.current !== null;
     shownShare.current = share;
-    shownAt.current = Date.now();
+    shownAt.current = performance.now();
     setSaid(say(share));
     setTurn((n) => n + 1);
     if (hadBefore) {
@@ -97,7 +98,7 @@ export function SharePicker() {
    */
   const showNext = (next: IncomingShare) => {
     shownShare.current = next;
-    shownAt.current = Date.now();
+    shownAt.current = performance.now();
     // The next share may be for another chat: the whole list again.
     setQuery("");
     setSaid(say(next));
