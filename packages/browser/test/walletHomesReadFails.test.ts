@@ -73,7 +73,7 @@ function engine(options: { limited?: boolean } = {}) {
 /** What `start()` does for the wallets (node.ts): their stored state loaded, then opened. */
 async function start(node: InstanceType<typeof GhostlyNode>) {
   await node.startWallets();
-  node.openStartedWallets(false);
+  node.openStartedWallets();
 }
 
 /** A few turns of the event loop: whatever the open started has run. */

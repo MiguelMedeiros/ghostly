@@ -419,12 +419,12 @@
     "creating": "正在创建…",
     "networks": "Testnet：测试币，没有价值，用于试用。Mainnet：真实资金。",
     "openMade": "打开已创建的钱包",
-    "orNew": "或者通过 {{new}} 选择任意类型的钱包：Ark、Lightning、Bitcoin、Fedimint 等。",
+    "orNew": "或者通过 {{new}} 选择其他类型的钱包：Lightning、Bitcoin、Fedimint 等。",
     "progress": "正在创建钱包并检查其服务器…",
     "retry": "重试 {{wallet}}",
     "startMainnet": "在 Mainnet 上开始",
     "startTestnet": "在 Testnet 上开始",
-    "text": "每个钱包都有自己的网络。先从 Cashu（通过 Lightning 付款和收款）和 USDT 开始：在你选择的网络上一键完成。",
+    "text": "每个钱包都有自己的网络。先从无需设置的钱包开始：{{wallets}}。在你选择的网络上一键完成。",
     "title": "创建你的第一个钱包"
   },
   "lightning": {
