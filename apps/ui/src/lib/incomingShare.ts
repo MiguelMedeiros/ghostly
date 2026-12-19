@@ -59,6 +59,11 @@ export interface IncomingShare {
    * (the Android app's copies stay until that chat's composer reads them, or the page goes).
    */
   sent?: () => void;
+  /**
+   * Told when the share is put aside in the picker (Cancel): nothing of it is taken, so the Android app's copies go
+   * now, not at the app's next start.
+   */
+  putAside?: () => void;
 }
 
 /** A share's files as Files, read now where they were not yet. */
@@ -136,8 +141,9 @@ export function incomingShare(): IncomingShare | null {
   return pending;
 }
 
-/** The share was put aside (Cancel): it is gone, and the next one behind it, if any, is shown. */
+/** The share was put aside (Cancel): it is gone, its copies with it, and the next one behind it, if any, is shown. */
 export function dropIncomingShare(): void {
+  try { pending?.putAside?.(); } catch { /* the share goes all the same */ }
   pending = behind.shift() ?? null;
   emit();
 }
