@@ -1893,6 +1893,13 @@ describe("settings", () => {
     // was asked without them. Refused as the app's Settings refuses it, and named without them.
     await expect(callApi(ctx, "settings.set", { relays: ["https://relay.example.org", "https://alice:s3cret@relay.lan"] })).rejects.toMatchObject({ code: "bad_request", message: "relays: leave the user and password out of the address: https://relay.lan" });
     expect(node.updateSettings).not.toHaveBeenCalled();
+    // One with a query or a fragment: kept without it, unsaid (exit 0), as the app's Settings no longer does. Named
+    // without it, where a relay's token rides.
+    for (const relay of ["https://relay.lan/?token=s3cret", "https://relay.lan/#s3cret", " https://relay.lan/pkarr?key=s3cret "]) {
+      await expect(callApi(ctx, "settings.set", { relays: ["https://relay.example.org", relay] })).rejects.toMatchObject({ code: "bad_request", message: expect.stringMatching(/^relays: leave the \?query and #fragment out of the address: https:\/\/relay\.lan\/(pkarr)?$/) });
+      await expect(callApi(ctx, "settings.set", { relays: [relay] })).rejects.not.toMatchObject({ message: expect.stringContaining("s3cret") });
+    }
+    expect(node.updateSettings).not.toHaveBeenCalled();
     await callApi(ctx, "settings.set", { relays: ["https://relay.example.org", " "] });
     expect(node.updateSettings).toHaveBeenLastCalledWith({ settings: { relays: ["https://relay.example.org", " "] } });
   });
