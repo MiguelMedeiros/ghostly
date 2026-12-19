@@ -3,7 +3,7 @@ import {
   signDidDhtPacket, toBase64Url, toZ32, type DidDhtDocument,
 } from "@ghostly/core";
 import { STORES, store, wrap, committed } from "../shared/idb";
-import type { ProfileDidView } from "../shared/types";
+import { DID_KEPT_MS, type ProfileDidView } from "../shared/types";
 import { openSecret, sealSecret, whenDataKeyDropped } from "./dataKey";
 import type { SealedProofKey } from "./identities";
 
@@ -46,8 +46,8 @@ export interface ProfileDidHost {
 
 const KEY = "profileDid";
 const SEED_AT = { store: STORES.settings, key: KEY, field: "did.seed" };
-/** Mainline keeps a mutable item about two hours: the same packet goes out again every hour. */
-export const DID_REPUBLISH_MS = 60 * 60_000;
+/** Mainline keeps a mutable item about two hours (DID_KEPT_MS): the same packet goes out again every hour. */
+export const DID_REPUBLISH_MS = DID_KEPT_MS / 2;
 /** After start, once the chats had their first go at the relays. */
 const FIRST_PUBLISH_MS = 15_000;
 /** A few switches flipped in a row make one publish. */

@@ -210,7 +210,7 @@ ghostly typing alice --kind thinking --status "Transcribing your audio" --for 12
 ghostly file send alice ./answer.ogg --voice --reply <message id>   # a voice note: length and waveform from the file
 ghostly file send alice ./note.m4a --voice 4200      # or its length given in ms (AAC needs ffmpeg for the waveform)
 ghostly file send alice ./report.pdf                 # a file (no daemon: stays until alice has all of it)
-ghostly file wait <file id> --timeout 120            # exit 0 when done, 1 when it failed, 4 on timeout, 5 when it waits for file accept
+ghostly file wait <file id> --timeout 120            # exit 0 when done, 1 when it failed (no room here: unavailable, details.reason no_space), 4 on timeout, 5 when it waits for file accept
 ghostly file accept <file id>                        # a file over 25 MiB waits for this (file.offered event)
 ```
 
@@ -420,7 +420,7 @@ needs a person who holds the key: leave that to the owner.
 ## Rules the CLI enforces
 
 - Output is JSON. A failure is `{"error":{"code","message"}}` with exit 1 (failed), 2 (usage), 3 (not found),
-  4 (timed out), 5 (needs `--force`, `--yes` or `--confirm-real`) or 130 (stopped with Ctrl-C, `interrupted`).
+  4 (timed out), 5 (needs `--force`, `--yes`, `--confirm-real`, `--grant` or `--copy`) or 130 (stopped with Ctrl-C, `interrupted`).
 - `send` (and `ghostly engine sendMessage` and the other sends through `engine`) refuses text that looks like a recovery
   phrase, a private key or a Cashu token unless `--force`; so does every other text that leaves the device: a payment's
   memo or comment, a group's name, the name contacts see, a file's `--name`, an app revocation's `--reason`.

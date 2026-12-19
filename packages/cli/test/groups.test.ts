@@ -45,6 +45,7 @@ function fake(messages: StoredMessage[] = []) {
     removeGroupMember: vi.fn(async () => undefined),
     rotateGroup: vi.fn(async () => undefined),
     renameGroup: vi.fn(async () => undefined),
+    removalsPending: vi.fn(() => []),
   };
   const ctx = { runtime: { server: { node }, paths: { name: "default" } }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, groupAuto: { get: () => ({ on: false, from: [] }) }, mode: "daemon", version: "test" } as unknown as ApiContext;
   return { ctx, node };
