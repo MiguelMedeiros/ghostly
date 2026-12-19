@@ -31,6 +31,9 @@ describe("a community's message keeps the frame it came in", { timeout: 240_000 
   it("on its row, on the author's side too, and the record stays small", async () => {
     const { world, peers, id } = await communityOf(["alice", "bob"]);
     const [alice, bob] = peers;
+    // What joining changed is written first (the members' name records): written whole along with the first message, the
+    // record would keep that message's frame, saved before its row.
+    for (const peer of peers) await peer.groups.communities.session(id)!.flush();
     const sizes: number[] = [];
     // The record, or the small row that a message writes alone (`GroupRows`).
     const put = bob.store.putGroup.bind(bob.store), putLive = bob.store.putGroupLive!.bind(bob.store);

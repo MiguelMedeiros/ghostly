@@ -160,6 +160,35 @@ describe("turning encryption on", () => {
     expect(await rawDump()).toBe(before);
   });
 
+  it("seals a wallet whose record does not say its chain, bound to its own key, and the walk back opens it", async () => {
+    const UNBOUND = { ark: "abandon bare ark phrase secret0019", spark: "abandon bare spark phrase secret0020", apiKey: "BAREBREEZsecret0021" };
+    const arkKey = newDeviceKey(), sparkKey = newDeviceKey();
+    const SEALED = { ark: await sealSeed(UNBOUND.ark, arkKey), spark: await sealSeed(UNBOUND.spark, sparkKey), apiKey: await sealSeed(UNBOUND.apiKey, sparkKey) };
+    await transact([STORES.settings], (s) => {
+      // A bare key the network move left where it was (`unreadable`), and a Spark record with no `network`.
+      s[STORES.settings].put({ config: {}, seed: SEALED.ark, deviceKey: arkKey }, "arkWallet");
+      s[STORES.settings].put({ seed: SEALED.spark, apiKey: SEALED.apiKey, deviceKey: sparkKey, createdAt: 1 }, "sparkWallet-retired-7");
+    });
+    const unbound = async () => { const dump = await rawDump(); return Object.values(UNBOUND).filter((secret) => dump.includes(secret)); };
+    const home = memoryHome();
+    await encryptProfile(home, PASSPHRASE, "");
+    expect(await unbound()).toEqual([]);
+    // No device key left beside them: a version 1 seed would open without the passphrase.
+    expect(await settingsOf("arkWallet")).not.toHaveProperty("deviceKey");
+    expect(await settingsOf("sparkWallet-retired-7")).not.toHaveProperty("deviceKey");
+    const ark = await settingsOf("arkWallet"), spark = await settingsOf("sparkWallet-retired-7");
+    expect(await openRecordSecret(ark.seed as EncryptedSeed, undefined, at("arkWallet", "ark.seed"))).toBe(UNBOUND.ark);
+    expect(await openRecordSecret(spark.apiKey as EncryptedSeed, undefined, at("sparkWallet-retired-7", "spark.apiKey"))).toBe(UNBOUND.apiKey);
+
+    dropDataKey();
+    await decryptProfile(home, PASSPHRASE, "");
+    const back = await settingsOf("sparkWallet-retired-7");
+    expect(typeof back.deviceKey).toBe("string");
+    expect(await openRecordSecret(back.seed as EncryptedSeed, back.deviceKey as string, at("sparkWallet-retired-7", "spark.seed"))).toBe(UNBOUND.spark);
+    const arkBack = await settingsOf("arkWallet");
+    expect(await openRecordSecret(arkBack.seed as EncryptedSeed, arkBack.deviceKey as string, at("arkWallet", "ark.seed"))).toBe(UNBOUND.ark);
+  });
+
   it("refuses a profile that is already encrypted, and a short passphrase, before anything is written", async () => {
     const home = memoryHome();
     const before = await rawDump();
@@ -245,6 +274,19 @@ describe("turning it off, and the passphrase", () => {
     expect(hasDataKey()).toBe(false);
     await expectPlainLayout();
     await expectReadBack();
+  });
+
+  it("a plain start of an encrypted profile takes sealed values only: a version 1 seed written into it is refused", async () => {
+    const home = memoryHome();
+    await encryptProfile(home, PASSPHRASE, "");
+    dropDataKey();
+    expect(await unlockProfile(home, PASSPHRASE, "")).toBe(true);
+    expect(takesUnsealed(), "no mark: nothing left to migrate, so nothing unsealed is taken").toBe(false);
+    // A copy that can write the profile but not read it puts a seed of its own beside a device key.
+    const deviceKey = newDeviceKey(), seed = await sealSeed("abandon planted phrase", deviceKey);
+    await transact([STORES.settings], (s) => { s[STORES.settings].put({ config: { network: "bitcoin" }, seed, deviceKey }, "arkWallet-mode-mainnet"); });
+    const planted = await settingsOf("arkWallet-mode-mainnet");
+    await expect(openRecordSecret(planted.seed as EncryptedSeed, planted.deviceKey as string, at("arkWallet-mode-mainnet", "ark.seed"))).rejects.toThrow("was not sealed with its key");
   });
 
   it("a wrong passphrase at the start reads nothing and fills no slot", async () => {
