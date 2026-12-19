@@ -128,7 +128,7 @@ export function TestCoins({ rail, network, wallet, state }: { rail: WalletRail; 
       </> : (
         <Row label={label} hint={faucetHint(t, faucet)}>
           <a data-testid="test-coins-open" {...externalLinkProps(faucet.url)}
-            className="px-4 py-2 min-h-10 max-md:min-h-11 inline-flex items-center whitespace-nowrap rounded-lg text-sm bg-surface-alt text-text-primary hover:bg-surface-hover border border-border">{t("wallet.testCoins.open")}</a>
+            className="px-4 py-2 min-h-10 touch:min-h-11 inline-flex items-center whitespace-nowrap rounded-lg text-sm bg-surface-alt text-text-primary hover:bg-surface-hover border border-border">{t("wallet.testCoins.open")}</a>
         </Row>
       )}
     </Section>
