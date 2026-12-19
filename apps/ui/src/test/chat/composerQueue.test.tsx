@@ -120,6 +120,20 @@ describe("one Enter, one message", () => {
     expect(onSend).toHaveBeenLastCalledWith("@Bob look\n@Bob hi", [{ k: "bobkey", o: 0, l: 4 }, { k: "bobkey", o: 10, l: 4 }]);
     await finish();
   });
+
+  it("a seed sent anyway that fails after the chat is left is not written to its draft, as no draft holding one is", async () => {
+    const SEED = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+    const { user, unmount } = composer();
+    await user.click(field());
+    await user.paste(`hi ${SEED}`);
+    await user.keyboard("{Enter}");
+    await user.click(screen.getByTestId("secret-guard-send"));
+    expect(sent()).toEqual([`hi ${SEED}`]);
+    unmount();
+    await finish("Too many messages");
+    expect(getSessionDraft("queue")).toBe("");
+    expect(Object.values({ ...localStorage }).some((value) => String(value).includes("legal winner"))).toBe(false);
+  });
 });
 
 /** A keydown as the browser sends it, with the time it came at. */

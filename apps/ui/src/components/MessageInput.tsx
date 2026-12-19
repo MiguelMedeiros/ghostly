@@ -522,9 +522,10 @@ export function MessageInput({
   /**
    * What could not go comes back to the field, before what is typed there now: the failed words, then those that waited
    * behind them. Nothing is dropped. With the chat left meanwhile, the composer it was opened again in gets them, or
-   * else its draft. With an edit open, the field holds the edit: they go to the draft set aside (and to storage, as the
-   * chat may be left before the edit ends). The members each named come back with them, in their places, and so do
-   * those picked in what is there now.
+   * else its draft, unless they hold a seed or a key (ecash stays): no draft holding one is written to storage. With an
+   * edit open, the field holds the edit: they go to the draft set aside (and to storage, as the chat may be left before
+   * the edit ends). The members each named come back with them, in their places, and so do those picked in what is
+   * there now.
    */
   const giveBack = (failed: Failed) => {
     const back = (now: string, kept: ChosenMention[]) => {
@@ -560,7 +561,8 @@ export function MessageInput({
     const taker = takers.get(id)?.slice(-1)[0];
     if (taker) { taker(failed); return; }
     const { text: words, picks } = back(getSessionDraft(id), getSessionDraftMentions(id));
-    setSessionDraft(id, words, picks);
+    const found = findSecret(words);
+    setSessionDraft(id, found && found.kind !== "cashu" ? "" : words, picks);
   };
   const giveBackRef = useRef(giveBack); giveBackRef.current = giveBack;
   useEffect(() => {
