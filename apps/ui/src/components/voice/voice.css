@@ -122,13 +122,18 @@
 }
 @keyframes voice-blink { 50% { opacity: 0.2; } }
 
+/*
+ * Slid towards the bars, it covers them rather than mixing with them: the bar's own background, never faded. Only as
+ * tall as its line, with round ends: a full-height block slid over the field's edge and cut it, and its square corners
+ * stood out past the field's rounded end.
+ */
 .voice-slide {
   margin-inline-start: auto;
-  /* Slid towards the bars, it covers them rather than mixing with them: the bar's own background, never faded. */
+  min-width: 0;
   position: relative;
-  padding-inline-start: 6px;
+  padding: 2px 6px;
+  border-radius: 999px;
   background: inherit;
-  align-self: stretch;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -136,16 +141,37 @@
   color: var(--color-text-secondary);
   white-space: nowrap;
 }
-.voice-slide-fade { display: flex; align-items: center; gap: 4px; transition: opacity 80ms linear; }
+.voice-slide-fade { display: flex; align-items: center; gap: 4px; min-width: 0; transition: opacity 80ms linear; }
+.voice-slide-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.voice-slide svg { flex: none; }
 .voice-slide-arrow { animation: voice-nudge 1.2s ease-in-out infinite; }
 @keyframes voice-nudge { 50% { transform: translateX(-4px); } }
 :dir(rtl) .voice-slide-arrow { transform: scaleX(-1); animation: none; }
+/* Past the cancel line: "Release to cancel" in red, and the bin where the dot was (its lid open until let go). */
+.voice-slide-armed { color: var(--color-danger); animation: fade-in 120ms ease-out; }
+.voice-bar-bin {
+  width: 10px;
+  flex: none;
+  display: flex;
+  justify-content: center;
+  color: var(--color-danger);
+  animation: fade-in 120ms ease-out;
+}
+.voice-bar-bin svg { flex: none; }
+.voice-bar-bin .voice-bin-lid { transform-box: fill-box; transform-origin: 0% 100%; transform: rotate(-35deg); }
 
+/* Held, the mic grows and follows the finger sideways (--voice-drag); it glides back only once let go. */
 .voice-record-button[data-mode="hold"] {
-  transform: scale(1.45);
+  transform: translateX(var(--voice-drag, 0px)) scale(1.45);
   transition: transform 120ms ease-out;
   z-index: 20;
   box-shadow: 0 0 0 6px color-mix(in srgb, var(--color-accent) 25%, transparent);
+}
+.voice-record-button[data-dragging] { transition: none; }
+.voice-record-button[data-cancel] {
+  background: var(--color-danger-fill);
+  color: #fff;
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--color-danger) 25%, transparent);
 }
 
 .voice-lock {
@@ -300,7 +326,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .voice-bar-dot, .voice-slide-arrow, .voice-binned .voice-bin-lid, .voice-record-button[data-mode="locked"] .voice-button-icon { animation: none; }
+  .voice-bar-dot, .voice-slide-arrow, .voice-slide-armed, .voice-bar-bin, .voice-binned .voice-bin-lid, .voice-record-button[data-mode="locked"] .voice-button-icon { animation: none; }
   .voice-binned { animation: none; opacity: 0.8; }
   .voice-record-button[data-mode="hold"] { transition: none; }
 }
