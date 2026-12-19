@@ -40,6 +40,7 @@
     "stopped": "Detenido"
   },
   "targetLabel": "Dirección local",
+  "webCookies": "En la web, las apps que necesitan leer sus propias cookies (algunos inicios de sesión y formularios) pueden no funcionar. Ábrelas en la app de escritorio de Ghostly.",
   "window": {
     "blocked": "Este navegador bloquea lo que {{app}} necesita para abrirse aquí: almacenamiento para un sitio dentro de otro. Permítelo para este sitio, o abre {{app}} en la app de escritorio de Ghostly o en la extensión.",
     "busy": "{{app}} está cargando demasiadas páginas a la vez en la máquina de tu contacto. Vuelve a intentarlo en un momento.",
