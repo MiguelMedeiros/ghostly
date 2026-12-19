@@ -1035,8 +1035,10 @@ html[data-standalone="true"] {
     padding-top: 0;
   }
 
+  /* The home indicator's inset already keeps the composer clear of it: the inset alone, not 10px more on top of it (an
+     iPhone showed a 44px empty band under the field). Without an inset (Android, a browser tab) the 10px stay. */
   .composer-safe {
-    padding-bottom: calc(0.625rem + env(safe-area-inset-bottom));
+    padding-bottom: max(0.625rem, env(safe-area-inset-bottom));
   }
 
   html[data-keyboard="true"] .composer-safe {
