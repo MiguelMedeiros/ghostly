@@ -5,9 +5,9 @@ import { bech32m } from "@scure/base";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { describe, expect, it } from "vitest";
 import {
-  DEVICE_INVITE_BYTES, DEVICE_INVITE_LIFETIME_S, createChatInvite, createDeviceInvite, deviceInviteJoinerKeyZ32, deviceInviteJoinerParams, encodeDeviceInvite,
-  enrollCancelFrame, enrollCancelReason, enrollDigits, enrollGrantFrame, enrollHelloFrame, enrollMessage, enrollProofFrame, formatEnrollDigits, fromBase64Url,
-  identityFromSeed, identityFromSeedB64, readDeviceInvite, readEnrollGrant, readEnrollHello, readInviteCode, seedSigner, toBase64Url, toZ32, utf8Encode,
+  DEVICE_INVITE_BYTES, DEVICE_INVITE_LIFETIME_S, createChatInvite, createDeviceInvite, deviceInviteExpired, deviceInviteJoinerKeyZ32, deviceInviteJoinerParams, encodeDeviceInvite,
+  enrollCancelFrame, enrollCancelReason, enrollDigits, enrollGrantFrame, enrollHelloFrame, enrollMessage, enrollProofFrame, fromBase64Url,
+  identityFromSeed, identityFromSeedB64, MAX_ICE_SERVERS, MAX_PKARR_RELAYS, readDeviceInvite, readEnrollGrant, readEnrollHello, readInviteCode, seedSigner, toBase64Url, toZ32, utf8Encode,
   verifyEnrollProof, type DeviceInvite,
 } from "../src/index";
 import { readInviteCode as readInviteCode102 } from "./fixtures/invite-1.0.2";
@@ -115,9 +115,28 @@ describe("device invite refusals", () => {
     expect(readDeviceInvite(createChatInvite().inviteCode, NOW)).toEqual({ ok: false, reason: "chat" });
   });
 
-  it("refuses a code past its time", () => {
-    expect(readDeviceInvite(encodeDeviceInvite(fixedInvite(NOW)), NOW)).toEqual({ ok: false, reason: "expired" });
-    expect(readDeviceInvite(encodeDeviceInvite(fixedInvite(NOW - 1)), NOW)).toEqual({ ok: false, reason: "expired" });
+  // The bound is a day (DEVICE_INVITE_READ_SLACK_S), written out here so a change to it is a change to this test.
+  const DAY = 86_400;
+
+  it("takes the inviter's word: a fresh code read on a clock that runs ahead of the inviter's is good", () => {
+    // Minutes ahead (no time sync), hours ahead (a wrong time zone set as local time), up to a day.
+    for (const ahead of [0, 599, 600, 660, 3_600, 14 * 3_600, DAY]) {
+      const side = createDeviceInvite(inviter.publicKey, NOW);
+      expect(readDeviceInvite(side.code, NOW + ahead), `${ahead} s ahead`).toMatchObject({ ok: true, invite: { expires: NOW + DEVICE_INVITE_LIFETIME_S } });
+    }
+  });
+
+  it("refuses a code only a day past its time by this clock: old by any likely clock", () => {
+    expect(readDeviceInvite(encodeDeviceInvite(fixedInvite(NOW)), NOW)).toMatchObject({ ok: true });
+    expect(readDeviceInvite(encodeDeviceInvite(fixedInvite(NOW - DAY + 1)), NOW)).toMatchObject({ ok: true });
+    expect(readDeviceInvite(encodeDeviceInvite(fixedInvite(NOW - DAY)), NOW)).toEqual({ ok: false, reason: "expired" });
+    // A code made a day and its ten minutes ago, read on a clock that agrees with the inviter's, or one an hour behind it.
+    const old = createDeviceInvite(inviter.publicKey, NOW - DAY - DEVICE_INVITE_LIFETIME_S).code;
+    expect(readDeviceInvite(old, NOW)).toEqual({ ok: false, reason: "expired" });
+    expect(readDeviceInvite(createDeviceInvite(inviter.publicKey, NOW - 2 * DAY).code, NOW - 3_600)).toEqual({ ok: false, reason: "expired" });
+    // The one rule the reader and the join dialogs share.
+    expect(deviceInviteExpired(NOW - DAY, NOW)).toBe(true);
+    expect(deviceInviteExpired(NOW - DAY + 1, NOW)).toBe(false);
   });
 
   it("a version above every one it knows is a newer Ghostly's, never a device code nor a chat invite", () => {
@@ -181,7 +200,6 @@ describe("enroll/1", () => {
   it("the digits are six, the same on both ends, and change with the session and with either key", () => {
     const digits = enrollDigits(HASH, inviter.publicKey, joiner.publicKey);
     expect(digits).toMatch(/^\d{6}$/);
-    expect(formatEnrollDigits("482913")).toBe("482 913");
     expect(enrollDigits(bytesToHex(seed("another transcript")), inviter.publicKey, joiner.publicKey)).not.toBe(digits);
     expect(enrollDigits(HASH, seedSigner(seed("impostor")).publicKey, joiner.publicKey)).not.toBe(digits);
     expect(enrollDigits(HASH, inviter.publicKey, seedSigner(seed("impostor")).publicKey)).not.toBe(digits);
@@ -219,12 +237,15 @@ describe("enroll/1", () => {
   });
 
   it("a grant carries the person's network settings, checked as the device record checks them", () => {
-    const network = { off: true, relays: ["https://r.example"], readRelays: true, irohRelays: ["https://i.example"], hyperdhtRelay: "wss://h.example", iceServers: [{ urls: "turn:t.example", username: "u", credential: "c" }] };
+    const network = { off: true, relays: ["https://r.example"], readRelays: true, irohRelays: ["https://i.example"], hyperdhtRelay: "wss://h.example", iceServers: [{ urls: "turn:t.example", username: "u", credential: "c" }], pushRelay: "https://push.example", relayOnly: true };
     const frame = enrollGrantFrame({ d: seed("D"), set: [{ key: inviter.publicKey, name: "A" }, { key: joiner.publicKey, name: "B" }], turn: 5, rev: 0, network });
     expect(readEnrollGrant(frame, inviter.publicKey, joiner.publicKey)?.network).toEqual(network);
     // Without one, none; a malformed one refuses the grant.
     expect(readEnrollGrant({ ...frame, net: undefined }, inviter.publicKey, joiner.publicKey)?.network).toBeUndefined();
-    for (const net of [{ relays: "x" }, { relays: Array(17).fill("x") }, { off: "yes" }, { hyperdhtRelay: 7 }, { iceServers: [{ urls: 3 }] }, [1]]) {
+    // As many Iroh relays as Settings takes (five: n0's four and Ghostly's own), not one more.
+    const five = { irohRelays: Array.from({ length: 5 }, (_, i) => `https://i${i}.example`) };
+    expect(readEnrollGrant({ ...frame, net: five }, inviter.publicKey, joiner.publicKey)?.network).toEqual(five);
+    for (const net of [{ relays: "x" }, { relays: Array(17).fill("x") }, { irohRelays: Array(6).fill("x") }, { off: "yes" }, { hyperdhtRelay: 7 }, { iceServers: [{ urls: 3 }] }, { pushRelay: 7 }, { pushRelay: "x".repeat(2049) }, { relayOnly: "yes" }, [1]]) {
       expect(readEnrollGrant({ ...frame, net }, inviter.publicKey, joiner.publicKey)).toBeNull();
     }
   });
@@ -233,5 +254,14 @@ describe("enroll/1", () => {
     expect(enrollCancelReason(enrollCancelFrame("digits"))).toBe("digits");
     expect(enrollCancelReason({ t: "enroll-cancel", why: "boredom" })).toBe("failed");
     expect(enrollCancelReason({ t: "enroll-done" })).toBeNull();
+  });
+
+  it("a grant holds as many Pkarr relays and ICE servers as Settings takes, and refuses one more", () => {
+    const relays = Array.from({ length: MAX_PKARR_RELAYS }, (_, i) => `https://r${i}.example`);
+    const iceServers = Array.from({ length: MAX_ICE_SERVERS }, (_, i) => ({ urls: `turn:t${i}.example:3478`, username: "u", credential: "c" }));
+    const grant = (network: Parameters<typeof enrollGrantFrame>[0]["network"]) => enrollGrantFrame({ d: seed("D"), set: [{ key: inviter.publicKey, name: "A" }, { key: joiner.publicKey, name: "B" }], turn: 5, rev: 0, network });
+    expect(readEnrollGrant(grant({ relays, iceServers }), inviter.publicKey, joiner.publicKey)?.network).toEqual({ relays, iceServers });
+    expect(readEnrollGrant(grant({ relays: [...relays, "https://more.example"] }), inviter.publicKey, joiner.publicKey)).toBeNull();
+    expect(readEnrollGrant(grant({ iceServers: [...iceServers, { urls: "turn:more.example:3478" }] }), inviter.publicKey, joiner.publicKey)).toBeNull();
   });
 });

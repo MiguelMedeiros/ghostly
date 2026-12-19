@@ -110,13 +110,23 @@ describe("an app's or a store's own description", () => {
     expect(more).toHaveAttribute("aria-expanded", "false");
     expect(more).toHaveAttribute("aria-controls", text.id);
     // A 44 px target on a phone (phone-touch-targets.spec.ts measures where a tap lands).
-    expect(more).toHaveClass("max-md:min-h-11", "max-md:min-w-11");
+    expect(more).toHaveClass("touch:min-h-11", "touch:min-w-11");
+    expect(more.className).not.toContain("max-md:");
     await user.click(more);
     expect(text).not.toHaveClass("line-clamp-4");
     expect(more).toHaveAttribute("aria-expanded", "true");
     expect(more).toHaveTextContent("Show less");
     await user.click(more);
     expect(text).toHaveClass("line-clamp-4");
+  });
+
+  it("reads each of its lines in that line's own direction, at the caption's side", () => {
+    // A bilingual description: with `dir="auto"` alone the Arabic line took the English line's direction, its "!" at its
+    // start (apps-description-direction.spec.ts measures it in Chromium).
+    renderApp(<InstalledAppDialog app={installed({ description: "Chess for two.\nشطرنج لاثنين!" })} onClose={() => {}} onOpen={() => {}} />);
+    const text = within(screen.getByTestId("app-description")).getByText((_, el) => el?.tagName === "P" && el.hasAttribute("dir"));
+    expect(text).toHaveAttribute("dir", "auto");
+    expect(text).toHaveClass("[unicode-bidi:plaintext]", "text-match-parent");
   });
 
   it("has no More when it all shows", () => {

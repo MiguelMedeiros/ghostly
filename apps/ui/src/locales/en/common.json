@@ -15,8 +15,10 @@
   "delete": "Delete",
   "deleteChatCallOn": "A call is on in this chat. End it first, then delete the chat.",
   "deleteChatLocal": "This deletes the chat and its history from this device. Your contact’s copy is not deleted.",
+  "deleteChatRemovalPending": "A message you deleted for everyone hasn’t reached your contact yet: delete the chat now and they keep it.",
   "deleteChatTitle": "Delete chat?",
   "goHome": "Go home",
+  "labelValue": "{{label}}: {{value}}",
   "loading": "Loading...",
   "moreInfo": "More info",
   "needsYou": {
@@ -27,6 +29,7 @@
   "notCopied": "Not copied",
   "quotedName": "“{{name}}”",
   "save": "Save",
+  "sentences": "{{first}}. {{second}}",
   "size": {
     "b": "{{n}} B",
     "gb": "{{n}} GB",

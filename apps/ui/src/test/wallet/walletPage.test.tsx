@@ -234,6 +234,62 @@ describe("the first-run wallet setup's Try again and Skip, from the keyboard", (
   });
 });
 
+// covers: wallet.instances.first-run
+describe("the first-run wallet setup's rows while it goes on with other kinds", () => {
+  /*
+   * A default wallet that could not be made gets its row at once, and the setup goes on with the next kinds (Bark last,
+   * which takes up to a minute and a half to give up on a server out of reach). "Creating…" is said only on the row
+   * whose wallet is being made: a row the run has passed keeps "Try … again", disabled until the run ends.
+   */
+  const offers = (): WalletOffer[] => (["cashu", "bark"] as const).flatMap((type) => (["mainnet", "testnet"] as const).map((network) => ({ type, network, available: true })));
+  const failed = (...types: ("cashu" | "bark")[]): WalletSetupView["failed"] =>
+    types.map((type) => ({ type, network: "mainnet", reason: `Could not reach ${type === "cashu" ? "mint.example" : "ark.example"}` }));
+
+  function setup(view: WalletSetupView) {
+    const rendered = renderApp(<Wallet />);
+    const show = (next: WalletSetupView) => act(() => { rendered.engine.update({ wallet: walletView({ offers: offers(), setup: next }) }); });
+    show(view);
+    return { ...rendered, show };
+  }
+
+  it("a failed Cashu row keeps Try Mainnet Cashu again, disabled, while the setup makes Bark", async () => {
+    setup({ running: true, failed: failed("cashu"), making: "bark" });
+    const retry = await screen.findByTestId("wallet-setup-retry-cashu");
+    expect(retry).toHaveTextContent("Try Mainnet Cashu again");
+    expect(retry).not.toHaveTextContent("Creating");
+    expect(retry).toBeDisabled();
+    expect(screen.getByTestId("wallet-setup-skip-cashu")).toBeDisabled();
+  });
+
+  it("says Creating on the row the setup is making again, and on that one alone", async () => {
+    const { show } = setup({ running: true, failed: failed("cashu", "bark"), making: "cashu" });
+    expect(await screen.findByTestId("wallet-setup-retry-cashu")).toHaveTextContent("Creating…");
+    expect(screen.getByTestId("wallet-setup-retry-bark")).not.toHaveTextContent("Creating");
+    // On to Bark: Cashu's row has its words back, Bark's is the one being made.
+    show({ running: true, failed: failed("cashu", "bark"), making: "bark" });
+    await waitFor(() => expect(screen.getByTestId("wallet-setup-retry-cashu")).not.toHaveTextContent("Creating"));
+    expect(screen.getByTestId("wallet-setup-retry-bark")).toHaveTextContent("Creating…");
+    // Between two kinds, nothing is being made.
+    show({ running: true, failed: failed("cashu", "bark") });
+    await waitFor(() => expect(screen.getByTestId("wallet-setup-retry-bark")).not.toHaveTextContent("Creating"));
+    expect(screen.getByTestId("wallet-setup-retry-cashu")).not.toHaveTextContent("Creating");
+  });
+
+  it("a pressed Try again says Creating on its own row while the engine makes it, not on the other rows", async () => {
+    let done: () => void = () => {};
+    const { user, engine, show } = setup({ running: false, failed: failed("cashu", "bark") });
+    engine.on("walletSetupRetry", () => new Promise<void>((resolve) => { done = resolve; }));
+    await user.click(await screen.findByTestId("wallet-setup-retry-cashu"));
+    show({ running: true, failed: failed("cashu", "bark"), making: "cashu" });
+    await waitFor(() => expect(screen.getByTestId("wallet-setup-retry-cashu")).toHaveTextContent("Creating…"));
+    expect(screen.getByTestId("wallet-setup-retry-bark")).toHaveTextContent(/^Try .* again$/);
+    expect(screen.getByTestId("wallet-setup-retry-bark")).toBeDisabled();
+    show({ running: false, failed: failed("cashu", "bark") });
+    await act(async () => done());
+    expect(screen.getByTestId("wallet-setup-retry-cashu")).toHaveTextContent("Try Mainnet Cashu again");
+  });
+});
+
 // covers: wallet.deck
 describe("the Wallets page on an engine state", () => {
   /**
@@ -271,6 +327,17 @@ describe("the Wallets page on an engine state", () => {
     sentAgain({ wallet: walletView(everyWallet({ mints: [mint(REAL_MINT, 2_500)], balance: 2_500 })) });
     expect(await screen.findByTestId("wallet-panel")).toHaveTextContent("2,500");
     expect(commits() - before).toBeGreaterThanOrEqual(1);
+  });
+
+  it("tells the engine it is open and which card it shows, and that it closed: a quiet default wallet is read only meanwhile", async () => {
+    fakeEngine.setState({ wallet: walletView(everyWallet()) });
+    const { unmount } = renderApp(<Routes><Route path="/wallet" element={<Wallet />} /></Routes>, { route: "/wallet" });
+    expect(await screen.findByTestId("wallet-panel")).toBeInTheDocument();
+    await waitFor(() => expect(fakeEngine.callsTo("walletPage")).toContainEqual({ open: true, wallet: expect.stringMatching(/^[a-z]+:(mainnet|testnet)/) }));
+    expect(fakeEngine.callsTo("walletPage")[0]).toEqual({ open: true });
+    unmount();
+    await waitFor(() => expect(fakeEngine.callsTo("walletPage").slice(-1)).toEqual([{ open: false }]));
+    expect(fakeEngine.callsTo("walletPage").filter((c) => !c.open)).toHaveLength(1);
   });
 });
 
@@ -751,6 +818,37 @@ describe("Remove, in a wallet's details", () => {
     expect(await screen.findByTestId("wallet-card-cashu-testnet")).toHaveAttribute("aria-selected", "true");
   });
 
+  it("by the keyboard, the focus goes to the card shown next, not to the page", async () => {
+    const { user, engine, dialog } = await removing(walletView({ mints: [mint(TEST_MINT, 0)], ark: arkReady({ balance: 0 }) }), "arkade-testnet");
+    engine.on("walletRemove", () => { engine.update({ wallet: walletView({ mints: [mint(TEST_MINT, 0)] }) }); });
+    expect(within(dialog).getByTestId("wallet-remove-cancel")).toHaveFocus();
+    await user.keyboard("{Tab}");
+    expect(within(dialog).getByTestId("wallet-remove-confirm")).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByTestId("wallet-remove-dialog")).not.toBeInTheDocument());
+    const next = await screen.findByTestId("wallet-card-cashu-testnet");
+    await waitFor(() => expect(next).toHaveFocus());
+    expect(next).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("the last wallet of the tab chosen gone, the focus goes to that tab's New", async () => {
+    const { user, engine } = renderApp(<Wallet />);
+    engine.update({ wallet: walletView({ mints: [mint(TEST_MINT, 0)], ark: arkReady({ network: "bitcoin", balance: 0 }) }) });
+    await user.click(await screen.findByTestId("wallet-network-mainnet"));
+    await user.click(await screen.findByTestId("wallet-remove"));
+    engine.on("walletRemove", () => { engine.update({ wallet: walletView({ mints: [mint(TEST_MINT, 0)] }) }); });
+    await user.click(within(screen.getByTestId("wallet-remove-dialog")).getByTestId("wallet-remove-confirm"));
+    await waitFor(() => expect(screen.getByTestId("wallet-network-mainnet-new")).toHaveFocus());
+  });
+
+  it("the page's network left with no wallet shows the other: the focus goes to its card", async () => {
+    const { user, engine, dialog } = await removing(walletView({ mints: [mint(TEST_MINT, 0)], ark: arkReady({ network: "bitcoin", balance: 0 }) }), "arkade-mainnet");
+    engine.on("walletRemove", () => { engine.update({ wallet: walletView({ mints: [mint(TEST_MINT, 0)] }) }); });
+    await user.click(within(dialog).getByTestId("wallet-remove-confirm"));
+    const shown = await screen.findByTestId("wallet-card-cashu-testnet");
+    await waitFor(() => expect(shown).toHaveFocus());
+  });
+
   it("a funded Mainnet wallet says how much, offers its backup, and asks in words that the money becomes unreachable", async () => {
     const { user, engine, dialog } = await removing(walletView({ mints: [mint(REAL_MINT, 21_000)], balance: 21_000 }), "cashu-mainnet");
     expect(within(dialog).getByTestId("wallet-remove-network")).toHaveTextContent("Real money");
@@ -799,6 +897,11 @@ describe("Remove, in a wallet's details", () => {
     engine.on("walletRemove", () => undefined);
     await user.click(within(dialog).getByTestId("wallet-remove-confirm"));
     expect(engine.callsTo("walletRemove")).toEqual([{ type: "lightning", network: "testnet" }]);
+  });
+
+  it("a source without a name of its own is named in the app's language: the money stays in Nó LND", async () => {
+    const { dialog } = await removing(walletView({ mints: [mint(TEST_MINT, 0)], lightning: lightningSource({ mode: "testnet", providerId: "lnd", label: "LND node", balance: 800, status: "ready" }) }), "lightning-testnet", "pt");
+    expect(within(dialog).getByTestId("wallet-remove-held")).toHaveTextContent("Seu dinheiro fica em Nó LND: o Ghostly só esquece como alcançá-lo.");
   });
 
   it("Lightning through the mints comes with Cashu: it points there instead of removing on its own", async () => {
@@ -938,6 +1041,107 @@ describe("Remove, on a mint of the Cashu wallet", () => {
     await user.click(within(dialog).getByTestId("wallet-remove-confirm"));
     expect(engine.callsTo("walletRemoveMint")).toEqual([]);
     expect(engine.callsTo("walletRemove")).toEqual([{ type: "cashu", network: "mainnet" }]);
+  });
+
+  it("the last mint gone with its wallet, the focus goes to the card shown next, as from the wallet's own Remove", async () => {
+    const { user, engine } = renderApp(<Wallet />);
+    engine.update({ wallet: walletView({ mints: [mint(REAL_MINT, 0)], ark: arkReady({ network: "bitcoin", balance: 0 }) }) });
+    await user.click(await screen.findByTestId("wallet-card-cashu-mainnet"));
+    engine.on("walletRemove", () => { engine.update({ wallet: walletView({ ark: arkReady({ network: "bitcoin", balance: 0 }) }) }); });
+    screen.getByTestId("mint-remove").focus();
+    await user.keyboard("{Enter}");
+    const dialog = screen.getByTestId("wallet-remove-dialog");
+    expect(within(dialog).getByTestId("wallet-remove-cancel")).toHaveFocus();
+    await user.keyboard("{Tab}{Enter}");
+    expect(engine.callsTo("walletRemove")).toEqual([{ type: "cashu", network: "mainnet" }]);
+    await waitFor(() => expect(screen.queryByTestId("wallet-remove-dialog")).not.toBeInTheDocument());
+    const next = await screen.findByTestId("wallet-card-arkade-mainnet");
+    await waitFor(() => expect(next).toHaveFocus());
+    expect(next).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("Cancel on the last mint's removal keeps the wallet: its card stays shown and the focus goes back to the mint's Remove", async () => {
+    const { user, engine } = await cashuWith([mint(REAL_MINT, 0)]);
+    screen.getByTestId("mint-remove").focus();
+    await user.keyboard("{Enter}");
+    await user.click(within(screen.getByTestId("wallet-remove-dialog")).getByTestId("wallet-remove-cancel"));
+    expect(screen.queryByTestId("wallet-remove-dialog")).not.toBeInTheDocument();
+    expect(screen.getByTestId("mint-remove")).toHaveFocus();
+    expect(screen.getByTestId("wallet-card-cashu-mainnet")).toHaveAttribute("aria-selected", "true");
+    expect(engine.callsTo("walletRemove")).toEqual([]);
+  });
+
+  it("a mint removed while another stays keeps the wallet's card shown, and the focus goes to the field that adds one", async () => {
+    const { user, engine, row } = await cashuWith([mint(REAL_MINT, 0), mint(OTHER, 0)]);
+    engine.on("walletRemoveMint", () => { engine.update({ wallet: walletView({ mints: [mint(REAL_MINT, 0)] }) }); });
+    await user.click(within(row(OTHER)).getByTestId("mint-remove"));
+    await user.click(within(screen.getByTestId("mint-remove-confirm")).getByTestId("mint-remove-yes"));
+    await waitFor(() => expect(screen.getAllByTestId("mint-row")).toHaveLength(1));
+    expect(screen.getByTestId("wallet-mint-url")).toHaveFocus();
+    expect(screen.getByTestId("wallet-card-cashu-mainnet")).toHaveAttribute("aria-selected", "true");
+    expect(engine.callsTo("walletRemove")).toEqual([]);
+  });
+});
+
+// covers: wallet.cashu.mint.manage
+describe("Make primary, on a mint of the Cashu wallet", () => {
+  /**
+   * Make primary is shown only on a mint that is not first: once the engine moves that mint to the top, the button the
+   * keys were on is gone. The keys go to that mint's Remove, which stays, as a closed removal's question does; a
+   * refusal keeps them on Make primary, still there.
+   */
+  const OTHER = "https://other.example";
+  async function cashuWith(mints: MintView[]) {
+    const app = renderApp(<Wallet />);
+    app.engine.update({ wallet: walletView({ mints }) });
+    await app.user.click(await screen.findByTestId("wallet-card-cashu-mainnet"));
+    const row = (url: string) => screen.getAllByTestId("mint-row").find((r) => r.textContent?.includes(url.replace(/^https?:\/\//, "")))!;
+    return { ...app, row };
+  }
+
+  it("from the keyboard, the keys go to the mint's Remove once it is first", async () => {
+    const { user, engine, row } = await cashuWith([mint(REAL_MINT, 0), mint(OTHER, 0)]);
+    engine.on("walletSetPrimaryMint", () => { engine.update({ wallet: walletView({ mints: [mint(OTHER, 0), mint(REAL_MINT, 0)] }) }); });
+    within(row(OTHER)).getByRole("button", { name: "Make primary" }).focus();
+    await user.keyboard("{Enter}");
+    expect(engine.callsTo("walletSetPrimaryMint")).toEqual([{ url: OTHER }]);
+    await waitFor(() => expect(screen.getAllByTestId("mint-row")[0]).toBe(row(OTHER)));
+    await waitFor(() => expect(within(row(OTHER)).getByTestId("mint-remove")).toHaveFocus());
+    expect(within(row(OTHER)).queryByRole("button", { name: "Make primary" })).not.toBeInTheDocument();
+  });
+
+  it("the order said after the engine answered: the keys still go to the mint's Remove", async () => {
+    const { user, engine, row } = await cashuWith([mint(REAL_MINT, 0), mint(OTHER, 0)]);
+    engine.on("walletSetPrimaryMint", () => { setTimeout(() => engine.update({ wallet: walletView({ mints: [mint(OTHER, 0), mint(REAL_MINT, 0)] }) }), 20); });
+    const makePrimary = within(row(OTHER)).getByRole("button", { name: "Make primary" });
+    makePrimary.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.getAllByTestId("mint-row")[0]).toBe(row(OTHER)));
+    await waitFor(() => expect(within(row(OTHER)).getByTestId("mint-remove")).toHaveFocus());
+  });
+
+  it("refused, the keys stay on Make primary and the order stays", async () => {
+    const { user, engine, row } = await cashuWith([mint(REAL_MINT, 0), mint(OTHER, 0)]);
+    engine.on("walletSetPrimaryMint", () => { throw new Error("The mint did not answer"); });
+    const makePrimary = within(row(OTHER)).getByRole("button", { name: "Make primary" });
+    makePrimary.focus();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByTestId("wallet-error")).toBeInTheDocument();
+    expect(makePrimary).toHaveFocus();
+    expect(screen.getAllByTestId("mint-row")[0]).toBe(row(REAL_MINT));
+  });
+
+  it("the focus somewhere else when the order changes stays where it is", async () => {
+    const { user, engine, row } = await cashuWith([mint(REAL_MINT, 0), mint(OTHER, 0)]);
+    let answer!: () => void;
+    engine.on("walletSetPrimaryMint", () => new Promise<void>((resolve) => { answer = () => { engine.update({ wallet: walletView({ mints: [mint(OTHER, 0), mint(REAL_MINT, 0)] }) }); resolve(); }; }));
+    within(row(OTHER)).getByRole("button", { name: "Make primary" }).focus();
+    await user.keyboard("{Enter}");
+    const field = screen.getByTestId("wallet-mint-url");
+    field.focus();
+    act(() => answer());
+    await waitFor(() => expect(screen.getAllByTestId("mint-row")[0]).toBe(row(OTHER)));
+    expect(field).toHaveFocus();
   });
 });
 

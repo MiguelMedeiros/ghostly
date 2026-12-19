@@ -162,7 +162,9 @@ test("a payment the contact refuses comes back, and is never shown as paid", { t
   await review.getByRole("button", { name: "Approve payment" }).click();
 
   // Bob's side says why, once, as the app's own line (test sats: the mint is on this machine), and has no payment.
-  await expect(chat(bob).getByTestId("refused-line").getByText(/Could not receive 21 test sats: Ecash from 127\.0\.0\.1 is not accepted/)).toBeVisible();
+  // The line names what the ecash holds, not what the pay frame says: the 21 sats plus the fee Alice's wallet adds
+  // for Bob's swap.
+  await expect(chat(bob).getByTestId("refused-line").getByText(/Could not receive 2\d test sats: Ecash from 127\.0\.0\.1 is not accepted/)).toBeVisible();
   await expect(chat(bob).getByTestId("payment-bubble")).toHaveCount(0);
   // Alice's payment comes back to her: taken back, with the reason, and the review closed as failed.
   const sent = bubble(alice, "You sent");
@@ -310,9 +312,10 @@ test("ecash paid to a request and taken back leaves the request to be paid again
   await sent.getByRole("button", { name: "Take it back" }).click();
   await expect(sent.getByTestId("payment-state")).toHaveText(/^Taken back/);
 
-  // The review says what happened, never "settled", and stays so after the engine asked the mint again.
+  // The review says what happened, never "settled", and stays so after the engine asked the mint again. A Testnet
+  // wallet's review says its sats are test sats.
   const review = request.getByTestId("payment-review");
-  await expect(review).toContainText("This payment was taken back. The sats are in your wallet.");
+  await expect(review).toContainText("This payment was taken back. The test sats are in your wallet.");
   await alice.page.waitForTimeout(12_000);
   await expect(review.getByTestId("review-status")).toHaveText("failed");
   await expect(request.getByTestId("payment-state")).toHaveText(/Waiting for payment/);

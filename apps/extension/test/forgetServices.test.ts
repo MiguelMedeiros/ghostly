@@ -7,16 +7,22 @@ import { OTHER_PEER, OTHER_TAG, PEER, SERVICE, TAG, bootExtension, useProfile } 
 
 // covers: services.open
 
+// Each viewer tag a page hashes, counted.
+const hashed = vi.hoisted(() => ({ count: 0 }));
+vi.mock("@ghostly/core", async (original) => {
+  const core = await original<typeof import("@ghostly/core")>();
+  return { ...core, viewerTag: (key: string) => (hashed.count++, core.viewerTag(key)) };
+});
 vi.mock("@ghostly/browser/engine/server", async () => (await import("./fakeEngine")).engineServerModule);
 // The chats the page's peer sends it, with the apps each contact lists.
 const pageEngine = vi.hoisted(() => {
   const listeners = new Set<() => void>();
   type Link = { myPubKeyZ32: string; peerPubKeyZ32: string; peerServices: { id: string; type: string }[] | null };
   return {
-    state: null as null | { links: Link[]; edges?: Link[] },
+    state: null as null | { links: Link[]; edges?: Link[]; transfersRestored?: boolean },
     subscribe(listener: () => void) { listeners.add(listener); return () => listeners.delete(listener); },
     linkByPeer: () => undefined,
-    send(links: Link[], edges?: Link[]) { pageEngine.state = { links, edges }; for (const listener of [...listeners]) listener(); },
+    send(links: Link[], edges?: Link[], transfersRestored?: boolean) { pageEngine.state = { links, edges, transfersRestored }; for (const listener of [...listeners]) listener(); },
     reset() { pageEngine.state = null; listeners.clear(); },
   };
 });
@@ -113,6 +119,22 @@ describe("what a contact's app kept in its viewer tab", () => {
     expect(removed()).toHaveLength(40);
   });
 
+  it("hashes no chat's viewer tag again for a state that lists only apps already noted", async () => {
+    await page();
+    const key = (n: number) => toZ32(new Uint8Array(32).fill(n));
+    const links = Array.from({ length: 20 }, (_, i) => ({ myPubKeyZ32: key(i + 1), peerPubKeyZ32: key(i + 101), peerServices: [{ id: SERVICE, type: "http" }, { id: "notes", type: "http" }] }));
+    const edges = links.map((link, i) => ({ ...link, peerPubKeyZ32: key(i + 201) }));
+    pageEngine.send(links, edges);
+    hashed.count = 0;
+    // Every message, mark and presence change sends the same lists again, and a file moving four times a second.
+    for (let i = 0; i < 10; i++) pageEngine.send(links, edges);
+    expect(hashed.count).toBe(0);
+
+    // A new app on one chat: that chat's tag only.
+    pageEngine.send([{ ...links[0], peerServices: [{ id: "chess", type: "http" }] }, ...links.slice(1)], edges);
+    expect(hashed.count).toBe(1);
+  });
+
   it("notes only the web apps a chat lists, and no more of them than one list holds, however many new ones its contact lists", async () => {
     const { extensionHost, forgetServicesOf } = await page();
     const me = OTHER_PEER;
@@ -142,6 +164,19 @@ describe("what a contact's app kept in its viewer tab", () => {
     pageEngine.send([], [{ myPubKeyZ32: me, peerPubKeyZ32: PEER, peerServices: [{ id: SERVICE, type: "http" }] }]);
     await forgetServicesOf({ tag: viewerTag(me) });
     expect(removed()).toEqual([[{ origins: [origin(PEER, viewerTag(me))] }, KEPT]]);
+  });
+
+  it("goes at the next start with a chat or group gone while no page saw it go (the peer runs with none open)", async () => {
+    const { extensionHost } = await page();
+    const [kept, gone] = [PEER, OTHER_PEER];
+    await extensionHost.openService(OTHER_PEER, SERVICE, viewerTag(kept), false);
+    await extensionHost.openService(PEER, SERVICE, viewerTag(gone), false);
+    pageEngine.send([{ myPubKeyZ32: kept, peerPubKeyZ32: OTHER_PEER, peerServices: null }]);
+    await settle();
+    expect(removed(), "not before every chat is loaded").toEqual([]);
+    pageEngine.send([{ myPubKeyZ32: kept, peerPubKeyZ32: OTHER_PEER, peerServices: null }], [], true);
+    await vi.waitFor(() => expect(removed()).toEqual([[{ origins: [origin(PEER, viewerTag(gone))] }, KEPT]]));
+    expect([...world.tabs.values()].map((tab) => tab.url)).toEqual([`${origin(OTHER_PEER, viewerTag(kept))}/`]);
   });
 
   it("a viewer tab whose debugger was cancelled still closes before its origin is cleared", async () => {

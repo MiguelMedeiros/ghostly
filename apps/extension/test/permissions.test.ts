@@ -81,12 +81,20 @@ describe("what the extension may do, as the manifest declares it", () => {
 describe("the host the app page runs on", () => {
   const load = () => world.load("page", () => import("../src/host.ts"));
 
-  it("asks Chrome for one local origin, and reports what the person chose", async () => {
+  it("asks Chrome for a local origin's host, with the other loopback names in the same prompt, and reports what the person chose", async () => {
     const { extensionHost } = await load();
     expect(await extensionHost.requestLocalAccess!("http://127.0.0.1/*", "http://127.0.0.1:3400")).toBe(true);
     world.permissionsGranted = false;
-    expect(await extensionHost.requestLocalAccess!("http://localhost/*", "http://localhost:3400")).toBe(false);
-    expect(world.callsTo("permissions.request")).toEqual([[{ origins: ["http://127.0.0.1/*"] }], [{ origins: ["http://localhost/*"] }]]);
+    expect(await extensionHost.requestLocalAccess!("https://localhost/*", "https://localhost:3400")).toBe(false);
+    // The app at localhost may redirect to its own base URL on 127.0.0.1: the peer's fetch follows it only with that host too.
+    expect(world.callsTo("permissions.request")).toEqual([
+      [{ origins: ["http://localhost/*", "http://127.0.0.1/*", "http://[::1]/*"] }],
+      [{ origins: ["https://localhost/*", "https://127.0.0.1/*", "https://[::1]/*"] }],
+    ]);
+    // Every one of them is in the manifest's optional host permissions: Chrome refuses the whole request otherwise.
+    for (const [{ origins }] of world.callsTo("permissions.request") as [{ origins: string[] }][]) {
+      for (const origin of origins) expect(world.manifest.optional_host_permissions).toContain(origin);
+    }
   });
 
   it("says what went wrong when the worker refuses a payment link or a service", async () => {
@@ -178,6 +186,54 @@ describe("sign-in for an identity proof", () => {
 
     world.webAuthFlow = async () => undefined;
     await expect(session.authorize("https://accounts.example/", new AbortController().signal)).rejects.toThrow("Sign-in was cancelled.");
+  });
+
+  it("tells the page Chrome's window is still open after a cancel, until Chrome answers or the person closes it", async () => {
+    const oidc = await load();
+    const { extensionAtproto } = await world.load("page", () => import("../src/atproto.ts"));
+    const { signInWindowOpen } = await world.load("page", () => import("../src/webAuthWindow.ts"));
+    const { extensionHost } = await world.load("page", () => import("../src/host.ts"));
+    expect(extensionHost.signInWindowOpen).toBe(signInWindowOpen);
+    const answer: ((url: string | undefined) => void)[] = [], shut: ((e: Error) => void)[] = [];
+    world.webAuthFlow = () => new Promise((resolve, reject) => { answer.push(resolve); shut.push(reject); });
+    expect(signInWindowOpen()).toBe(false);
+
+    // Answered: the window is gone with the answer.
+    const session = await oidc.open();
+    const answered = session.authorize("https://accounts.example/", new AbortController().signal);
+    await settle();
+    expect(signInWindowOpen()).toBe(true);
+    answer[0](`${session.redirectUri}#id_token=t&state=s`);
+    expect(await answered).toBe(`${session.redirectUri}#id_token=t&state=s`);
+    expect(signInWindowOpen()).toBe(false);
+
+    // Cancelled in Ghostly: the wait ends at once, but close() cannot close Chrome's window. Finishing there then
+    // reaches nothing, and the window is gone.
+    const stop = new AbortController();
+    const cancelled = session.authorize("https://accounts.example/", stop.signal);
+    await settle();
+    stop.abort();
+    await expect(cancelled).rejects.toThrow("Sign-in cancelled");
+    session.close();
+    expect(signInWindowOpen()).toBe(true);
+    answer[1](`${session.redirectUri}#id_token=late&state=s`);
+    await settle();
+    expect(signInWindowOpen()).toBe(false);
+
+    // The same for an AT Protocol server's sign-in, closed by the person this time.
+    const server = await extensionAtproto.open();
+    const stopServer = new AbortController();
+    const waiting = server.authorize("https://pds.example/oauth/authorize", "s", stopServer.signal);
+    await settle();
+    expect(signInWindowOpen()).toBe(true);
+    stopServer.abort();
+    await expect(waiting).rejects.toThrow("Sign-in cancelled");
+    server.close();
+    expect(signInWindowOpen()).toBe(true);
+    shut[2](new Error("The user did not approve access."));
+    await settle();
+    expect(signInWindowOpen()).toBe(false);
+    expect(world.callsTo("identity.launchWebAuthFlow")).toHaveLength(3);
   });
 });
 

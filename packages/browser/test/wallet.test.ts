@@ -89,10 +89,17 @@ describe("Lightning in: mint quotes", () => {
   });
 
   it("drops an expired quote only once the mint says it is unpaid", async () => {
-    seed("quotes", [quote(), quote({ quote: "fresh", expiresAt: Date.now() + 60_000 })]);
+    const hour = 3_600_000, now = Date.now();
+    seed("quotes", [
+      quote({ createdAt: now - 72 * hour, expiresAt: now - 71 * hour }),
+      quote({ quote: "fresh", expiresAt: now + 60_000 }),
+      // From an earlier run, its hour gone by the wall clock only lately: that clock may have stepped forward while the
+      // app was closed, so its hour starts again in this run.
+      quote({ quote: "lately", createdAt: now - 2 * hour, expiresAt: now - hour }),
+    ]);
     mint.checkMintQuoteBolt11.mockResolvedValue({ state: "UNPAID" });
-    await setup().wallet["pollQuotes"]();
-    expect(rows<StoredQuote>("quotes").map((q) => q.quote)).toEqual(["fresh"]);
+    await setup().wallet["pollQuotes"](true);
+    expect(rows<StoredQuote>("quotes").map((q) => q.quote).sort()).toEqual(["fresh", "lately"]);
   });
 
   it("keeps an expired quote when the mint cannot be asked", async () => {
@@ -226,6 +233,22 @@ describe("Lightning out: melts", () => {
     mint.checkMeltQuoteBolt11.mockResolvedValue(meltQuote("UNPAID"));
     mint.checkProofsStates.mockResolvedValue([{ state: "UNSPENT" }, { state: "UNSPENT" }, { state: "UNSPENT" }]);
     await pollWhenOverdue(wallet);
+
+    expect(balance()).toBe(108);
+    expect(rows("melts")).toHaveLength(0);
+    expect(events.onMeltResolved).toHaveBeenCalledWith(expect.objectContaining({ quote: "m1" }), false);
+  });
+
+  it("gives the proofs of a payment the mint answered pending back at the next round once it fails, with no wait", async () => {
+    mint.checkMeltQuoteBolt11.mockResolvedValue(meltQuote("PENDING"));
+    mint.completeMelt.mockResolvedValue({ quote: meltQuote("PENDING"), change: [], outputData: [] });
+    const { wallet, events } = setup();
+    expect(await pay(wallet)).toBe(false);
+
+    // The mint answered the request itself: no other request of it can land, so its UNPAID is final at once.
+    mint.checkMeltQuoteBolt11.mockResolvedValue(meltQuote("UNPAID"));
+    mint.checkProofsStates.mockResolvedValue([{ state: "UNSPENT" }, { state: "UNSPENT" }, { state: "UNSPENT" }]);
+    await wallet["pollMelts"]();
 
     expect(balance()).toBe(108);
     expect(rows("melts")).toHaveLength(0);
@@ -397,8 +420,10 @@ describe("Lightning out: melts", () => {
     await pollWhenOverdue(wallet);
 
     expect(balance()).toBe(106);
-    expect(rows<WalletTx>("walletTx")).toMatchObject([{ kind: "fee", amount: 0, fee: 2 }]);
-    expect(events.onMeltResolved).toHaveBeenCalledWith(expect.objectContaining({ quote: "m1" }), false);
+    // Its melt quote: the screen that left it pending reads from it how the payment ended.
+    expect(rows<WalletTx>("walletTx")).toMatchObject([{ kind: "fee", amount: 0, fee: 2, quote: "m1" }]);
+    // The fee goes with the news: a Lightning card through the mints says it, as the Cashu card does from that row.
+    expect(events.onMeltResolved).toHaveBeenCalledWith(expect.objectContaining({ quote: "m1" }), false, 2);
   });
 
   it("refuses to pay an invoice that is already in flight", async () => {

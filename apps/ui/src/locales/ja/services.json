@@ -1,11 +1,14 @@
 {
   "added": "{{app}} を追加しました。開ける人を「相手」で選んでください。",
+  "allowNamed": "{{app}} を許可",
+  "allowNext": "「許可」はブラウザに {{host}} のすべてのポートへのアクセスを求めます。{{host}} のアプリをすべて削除すると、このアクセスは返されます。",
   "fromContacts": "連絡先から",
   "fromContactsEmpty": "連絡先が共有したアプリがここに表示されます。",
   "ghostlyOnline": "Ghostly オンライン",
   "goOffline": "オフラインにする：共有中のものに届かなくなります",
   "goOnline": "オンラインにする",
   "letReach": "{{contact}} に {{app}} へのアクセスを許可",
+  "nameLabel": "名前",
   "namePlaceholder": "名前（Atlas）",
   "needsApp": "ローカルの Web アプリを共有するには、Ghostly のブラウザ拡張機能かデスクトップアプリが必要です。",
   "noContacts": "連絡先はまだありません。",
@@ -29,12 +32,14 @@
   "shareLocal": "ローカルサービスを共有",
   "shareNamed": "{{app}} を共有",
   "status": {
+    "needsAccess": "このブラウザではまだ許可されていません：連絡先は {{app}} を開けません",
     "notShared": "まだ誰とも共有していません",
     "offline": "オフラインの間は届きません",
     "sharedCount": "{{count}} 人の連絡先と共有中",
     "sharedOne": "1 人の連絡先と共有中",
     "stopped": "停止中"
   },
+  "targetLabel": "ローカルアドレス",
   "window": {
     "blocked": "このブラウザーは、{{app}} をここで開くのに必要なもの（別のサイト内にあるサイトのストレージ）をブロックしています。このサイトで許可するか、Ghostly のデスクトップアプリか拡張機能で {{app}} を開いてください。",
     "busy": "連絡先のマシンで {{app}} が同時に読み込んでいるページが多すぎます。少し待ってからもう一度お試しください。",

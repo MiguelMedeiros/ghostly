@@ -32,8 +32,10 @@ describe("a community's message keeps the frame it came in", { timeout: 240_000 
     const { world, peers, id } = await communityOf(["alice", "bob"]);
     const [alice, bob] = peers;
     const sizes: number[] = [];
-    const put = bob.store.putGroup.bind(bob.store);
-    bob.store.putGroup = async group => { if (group.id === id) sizes.push(JSON.stringify(group).length); await put(group); };
+    // The record, or the small row that a message writes alone (`GroupRows`).
+    const put = bob.store.putGroup.bind(bob.store), putLive = bob.store.putGroupLive!.bind(bob.store);
+    bob.store.putGroup = async (group, live) => { if (group.id === id) sizes.push(JSON.stringify(group).length); await put(group, live); };
+    bob.store.putGroupLive = async (groupId, live) => { if (groupId === id) sizes.push(JSON.stringify(live).length); await putLive(groupId, live); };
     for (let i = 0; i < 50; i++) { await alice.groups.send(id, `line ${i} ${"x".repeat(200)}`); await world.run(2_000); await bob.groups.communities.session(id)!.flush(); }
     await alice.groups.communities.session(id)!.flush();
     expect(said(bob, id).filter(m => m.frame)).toHaveLength(50);
@@ -44,6 +46,35 @@ describe("a community's message keeps the frame it came in", { timeout: 240_000 
     // Fifty frames of some 700 bytes were 35 KB in the record, written again for each message.
     expect(sizes.length).toBeGreaterThanOrEqual(50);
     expect(Math.max(...sizes) - Math.min(...sizes)).toBeLessThan(4_000);
+  });
+
+  it("a message received with its author's name writes the small row, not the record, and the name's time is there after a restart", async () => {
+    const { world, peers, id } = await communityOf(["alice", "bob"]);
+    const [alice, bob] = peers;
+    await bob.groups.communities.session(id)!.flush();
+    let wholes = 0;
+    const put = bob.store.putGroup.bind(bob.store);
+    bob.store.putGroup = async (group, live) => { if (group.id === id) wholes++; await put(group, live); };
+    for (let i = 0; i < 20; i++) { await alice.groups.send(id, `line ${i}`); await world.run(2_000); await bob.groups.communities.session(id)!.flush(); }
+    expect(said(bob, id).filter(m => m.text.startsWith("line "))).toHaveLength(20);
+    // The time of the frame the name came from (`nickAt`) changes with each: it was in the record, written whole each time.
+    expect(wholes, "the whole record").toBeLessThanOrEqual(1);
+    const aliceKey = world.view(alice, id)!.myKey!;
+    const at = bob.groups.communities.session(id)!.state.nickAt![aliceKey];
+    expect(at).toBeGreaterThan(0);
+    bob.store.putGroup = put;
+    await world.restart(bob);
+    expect(bob.groups.communities.session(id)!.state.nickAt![aliceKey]).toBe(at);
+
+    // A small row of a build from before holds no `nickAt`, and the record does: the record's counts.
+    const row = (await bob.store.getGroupLive!()).get(id)!;
+    delete (row.state as { nickAt?: unknown }).nickAt;
+    await bob.store.putGroupLive!(id, row);
+    const record = (await bob.store.getGroups()).find(g => g.id === id)!;
+    record.community!.nickAt = { [aliceKey]: at - 1 };
+    await bob.store.putGroup(record);
+    await world.restart(bob);
+    expect(bob.groups.communities.session(id)!.state.nickAt![aliceKey]).toBe(at - 1);
   });
 
   it("only on the newest rows: past the store, the oldest row gives its own up, after a restart too", async () => {
@@ -99,5 +130,23 @@ describe("a community's message keeps the frame it came in", { timeout: 240_000 
     await world.until(() => world.texts(dave, id).includes("keep this"), 5 * 60_000);
     await world.run(10_000);
     expect(world.texts(dave, id)).not.toContain("take this back");
+  });
+
+  it("keeps row frames out of StoredGroup.community.store after a restart when the group record is saved", async () => {
+    const { world, peers, id } = await communityOf(["alice", "bob"]);
+    const [alice, bob] = peers;
+    for (let i = 0; i < 20; i++) {
+      await alice.groups.send(id, `after-restartCheck ${i} ${"y".repeat(120)}`);
+      await world.run(500);
+    }
+    await world.run(5_000);
+    await bob.groups.flush();
+    expect((await bob.store.getGroups()).find(g => g.id === id)!.community!.store).toEqual([]);
+
+    await world.restart(bob);
+    await bob.groups.setPin(id, { id: said(bob, id)[0]!.id, by: world.view(alice, id)!.myKey!, at: world.now, n: 1 });
+    bob.groups.saveGroupLight(id);
+    await bob.groups.flush();
+    expect((await bob.store.getGroups()).find(g => g.id === id)!.community!.store).toEqual([]);
   });
 });

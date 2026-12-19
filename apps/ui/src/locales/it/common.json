@@ -15,8 +15,10 @@
   "delete": "Elimina",
   "deleteChatCallOn": "C’è una chiamata in questa chat. Chiudila prima, poi elimina la chat.",
   "deleteChatLocal": "La chat e la cronologia saranno eliminate da questo dispositivo, non da quello del contatto.",
+  "deleteChatRemovalPending": "Un messaggio che hai eliminato per tutti non è ancora arrivato al tuo contatto: se elimini la chat ora, il contatto lo conserva.",
   "deleteChatTitle": "Eliminare la chat?",
   "goHome": "Vai all'inizio",
+  "labelValue": "{{label}}: {{value}}",
   "loading": "Caricamento...",
   "moreInfo": "Maggiori informazioni",
   "needsYou": {
@@ -27,6 +29,7 @@
   "notCopied": "Non copiato",
   "quotedName": "«{{name}}»",
   "save": "Salva",
+  "sentences": "{{first}}. {{second}}",
   "size": {
     "b": "{{n}} B",
     "gb": "{{n}} GB",

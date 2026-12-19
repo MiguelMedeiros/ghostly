@@ -3,6 +3,7 @@ import {
   CHUNK_KIND,
   FileTransfers,
   LIMITS,
+  boundFileName,
   concatBytes,
   decodeChunk,
   decodeControl,
@@ -172,6 +173,18 @@ describe("file transfer", () => {
     expect(sanitizeFileName(`${"r".repeat(196)}.pdf`)).toBe(`${"r".repeat(196)}.pdf`);
   });
 
+  // A 10 MiB name was cleaned whole to keep 200 characters of it: 2 s of the CLI's daemon, answering no one else. Read
+  // only as far as its start and its end, it shows as before, and the extension at its end is still the one it shows.
+  it("reads a name far past its bound only at its start and its end", () => {
+    const started = performance.now();
+    expect(sanitizeFileName(`${"hello there ".repeat(900_000)}x.txt`)).toBe(`${"hello there ".repeat(16)}hell.txt`);
+    expect(sanitizeFileName(`Invoice.pdf${"⠀".repeat(10 * 1024 * 1024)}.exe`)).toBe("Invoice.pdf.exe");
+    expect(performance.now() - started).toBeLessThan(250);
+    // Never half of an emoji where the middle goes.
+    expect(boundFileName(`x${"😀".repeat(10_000)}y`)).toBe(`x${"😀".repeat(6271)}${"😀".repeat(127)}y`);
+    expect(boundFileName("a".repeat(12_800))).toBe("a".repeat(12_800));
+  });
+
   it("renames a Windows device name, in any case and with any extension", () => {
     for (const name of ["CON", "con.txt", "Nul .txt", "aux", "PRN.tar.gz", "COM1", "com9.log", "LPT1.txt", "lpt9", "COM¹.txt", "CONIN$", "conout$.txt"]) {
       expect(sanitizeFileName(name)).toBe("_" + name);
@@ -188,6 +201,18 @@ describe("file transfer", () => {
     expect(sanitizeFileName(" . .profile ")).toBe("profile");
     expect(sanitizeFileName("\t..ssh")).toBe("ssh");
     expect(sanitizeFileName("  report.pdf  ")).toBe("report.pdf");
+  });
+
+  it("drops the dots and spaces a name ends in, as Windows does when it names the file", () => {
+    expect(sanitizeFileName("a.exe.")).toBe("a.exe");
+    expect(sanitizeFileName("a.exe . .")).toBe("a.exe");
+    expect(sanitizeFileName(`a.exe${String.fromCodePoint(0x200b)}.`)).toBe("a.exe");
+    // A name made of nothing else keeps the fallback; a device name still gets its _.
+    expect(sanitizeFileName("...")).toBe("file");
+    expect(sanitizeFileName(". . .")).toBe("file");
+    expect(sanitizeFileName("CON.")).toBe("_CON");
+    // A cut that leaves a dot at the end loses it too.
+    expect(sanitizeFileName(`${"r".repeat(199)}.${"x".repeat(20)}`)).toBe("r".repeat(199));
   });
 
   it("removes invisible and direction-changing characters", () => {

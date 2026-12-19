@@ -4,7 +4,7 @@ import { DhtDelivery, DiscoveryBudgetError, HoldKeys, RatchetBox, createIdentity
   type DhtDeliveryState, type PairingCredentials, type PkarrTransport, type SignedPacket } from "@ghostly/core";
 import { PEEK_LIMITS, ProfilePeek, readPathOf, readProfileStore, type ProfilePeekHost } from "../src/engine/profilePeek";
 import { databaseExists } from "../src/backup/database";
-import { STORES, wrap } from "../src/shared/idb";
+import { STORES, groupLiveKey, wrap } from "../src/shared/idb";
 import type { StoredGroup, StoredLink } from "../src/shared/types";
 import { CommunityWorld } from "./communityWorld";
 // covers: profiles.peek, groups.community.head
@@ -216,6 +216,19 @@ it("reads another profile's database without creating, upgrading or changing it"
   again.close();
 });
 
+it("reads another profile's groups' small rows with them", async () => {
+  const open = indexedDB.open("ghostly_rows", 3);
+  open.onupgradeneeded = () => {
+    open.result.createObjectStore(STORES.links, { keyPath: "id" });
+    open.result.createObjectStore(STORES.groups, { keyPath: "id" }).put({ id: "g1" });
+    const settings = open.result.createObjectStore(STORES.settings);
+    settings.put({ relays: [] }, "settings");
+    settings.put({ top: "t", state: { seq: 3 } }, groupLiveKey("g1"));
+  };
+  (await wrap(open)).close();
+  expect(await readProfileStore("ghostly_rows")).toEqual({ links: [], groups: [{ id: "g1" }], groupLive: new Map([["g1", { top: "t", state: { seq: 3 } }]]), settings: { relays: [] } });
+});
+
 it("sees a community group's new frame from its beacon's head, and nothing once that profile took it", { timeout: 120_000 }, async () => {
   const world = new CommunityWorld();
   const alice = world.add("alice"), bob = world.add("bob"), carol = world.add("carol");
@@ -228,7 +241,7 @@ it("sees a community group's new frame from its beacon's head, and nothing once 
   bob.online = false;
   const transport: PkarrTransport = { resolve: async (key) => { const records = world.pkarr.get(key); return records ? { pubKeyZ32: key, records, timestamp: 0n } as unknown as SignedPacket : null; },
     publish: vi.fn(async () => { throw new Error("no"); }), describe: () => ({ protocol: "world", relays: [] }) };
-  const bobStored = async () => ({ links: [], groups: await bob.store.getGroups(), settings: {} });
+  const bobStored = async () => ({ links: [], groups: await bob.store.getGroups(), groupLive: await bob.store.getGroupLive!(), settings: {} });
   const peek = new ProfilePeek(host(transport, () => [], { read: bobStored, now: () => world.now }));
   const quiet = await peek.peek("bob", "ghostly_bob");
   expect(quiet.chats).toEqual([expect.objectContaining({ linkId: `group:${id}`, text: null })]);

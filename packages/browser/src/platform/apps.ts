@@ -9,7 +9,7 @@ import { engine } from "./engine";
  */
 const peers = new Map<string, { version: string }>();
 const peerKey = (linkId: string, app: string) => `${linkId} ${app}`;
-engine.onAppFrame((linkId, frame) => {
+engine.onAppFrame?.((linkId, frame) => {
   if ("d" in frame) return;
   if (frame.o === "open") peers.set(peerKey(linkId, frame.app), { version: frame.v });
   else peers.delete(peerKey(linkId, frame.app));
@@ -25,6 +25,7 @@ export function engineApps(runnerUrl: string, netRunnerUrl?: string, runnerServe
     ...(runnerServed ? { runnerServed: true } : {}),
     entry: (ref, runAnyway) => engine.call("appEntry", { ref, ...(runAnyway ? { runAnyway } : {}) }),
     running: (of) => engineApps(runnerUrl, netRunnerUrl, runnerServed, of),
+    runnable: (ref) => engine.call("appRunnable", { ref, ...runs }),
     file: (ref, path) => engine.call("appFile", { ref, path, ...runs }),
     fileAt: (ref, path) => engine.call("appFileAt", { ref, path, ...runs }),
     storage: {

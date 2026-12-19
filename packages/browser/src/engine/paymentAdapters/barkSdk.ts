@@ -78,7 +78,11 @@ const NETWORK = { bitcoin: "Bitcoin", signet: "Signet", regtest: "Regtest" } as 
 export const MAINNET_REFRESH_THRESHOLD = 264;
 let loading: Promise<BarkSdk> | undefined;
 
-/** Loads the WebAssembly once, on first use: profiles that never open a Bark wallet never fetch its 7.7 MB. */
+/**
+ * Loads the WebAssembly once, on first use: as a Bark wallet is made, restored or opened. Every profile has a default
+ * Bark wallet, but one that is quiet (empty, never opened: `StoredBark.quiet`) is not opened at start, so a profile
+ * that never uses it fetches its 7.7 MB only as the setup makes it (its server key is read through it), not at each start.
+ */
 export function loadBarkSdk(): Promise<BarkSdk> {
   return loading ??= (async () => {
     const [bark, wasm] = await Promise.all([import("@secondts/bark/web"), import("@secondts/bark/web/bark_ffi_wasm_bg.wasm?url")]);

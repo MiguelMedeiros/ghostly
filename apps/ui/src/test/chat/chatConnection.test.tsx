@@ -1,9 +1,11 @@
-import { act, screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi, afterEach } from "vitest";
 import type { LinkView } from "@ghostly/browser/shared/types";
-import { ChatConnection, MOVE_QUIET_MS } from "../../components/ChatConnection";
+import { ChatConnection } from "../../components/ChatConnection";
+import { SAID_QUIET_MS } from "../../hooks/useSaidSettled";
 import { connectionSummary, liveAttemptText, transportLineDetails, transportLineText, transportOptions, type TransportEntry, transportEventText, transportWaitText, type TransportEvent } from "../../lib/transportEvents";
 import { linkView, type StatePatch } from "../fakeEngine";
+import { plainSpaces } from "../timeSpaces";
 import { renderApp } from "../render";
 import { clockOffAmount } from "../../lib/clockOff";
 import { NetworkSettings } from "../../components/NetworkSettings";
@@ -31,10 +33,12 @@ function header() {
   const dot = within(trigger).queryByTestId("connection-dot");
   return {
     kind: trigger.dataset.state,
-    name: trigger.getAttribute("aria-label")!.replace("Connection options: ", ""),
+    // "Reconnect: " where a press dials, "Connection options: " where it opens the panel.
+    name: trigger.getAttribute("aria-label")!.replace(/^(Connection options|Reconnect): /, ""),
     popover: screen.getByTestId("connection-state").textContent,
-    // The label (and a failure), without the live connection's detail line.
-    tooltip: screen.getByTestId("connection-tooltip").textContent!.replace(screen.queryByTestId("connection-tooltip-detail")?.textContent ?? "", ""),
+    // The label (and a failure), without the live connection's detail line nor what a press does.
+    tooltip: screen.getByTestId("connection-tooltip").textContent!.replace(screen.queryByTestId("connection-tooltip-detail")?.textContent ?? "", "")
+      .replace(screen.queryByTestId("connection-tooltip-press")?.textContent ?? "", ""),
     dot: dot ? [...dot.classList].find(c => c.startsWith("bg-")) : null,
     pulse: !!dot?.classList.contains("motion-safe:animate-pulse"),
   };
@@ -101,6 +105,9 @@ describe("ChatConnection: what the header says", () => {
     expect(screen.queryByText(/Pkarr|relay/)).not.toBeInTheDocument();
     // Ghostly's own switch is on: the transport stays a choice to make for when the network is back.
     expect(screen.getByRole("radio", { name: "Automatic" })).toBeEnabled();
+    // No row is "In use · N ms" beside Offline, not even while the session is still open.
+    expect(screen.getByTestId("transport-options").querySelector("[data-in-use]")).toBeNull();
+    expect(screen.queryByText(/In use/)).not.toBeInTheDocument();
   });
 
   // The contact chose DHT only: its app closes the live link, and this side learns the choice from its DHT envelope, one
@@ -202,9 +209,11 @@ describe("ChatConnection: what the header says", () => {
     const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
     banner({ pairing: ready() });
     expect(header()).toMatchObject({ kind: "offline", name: "Offline" });
+    expect(screen.getByRole("radio", { name: "WebRTC" })).not.toHaveAttribute("data-in-use");
     onLine.mockReturnValue(true);
     act(() => { window.dispatchEvent(new Event("online")); });
     expect(header()).toMatchObject({ kind: "connected", name: "Connected · WebRTC" });
+    expect(screen.getByRole("radio", { name: "WebRTC" })).toHaveAttribute("data-in-use", "");
   });
 
   it("ignores a discovery error once the chat is connected", () => {
@@ -246,6 +255,25 @@ describe("ChatConnection: what the header says", () => {
     expect(iroh).toHaveTextContent(/^IrohIn use · 333 ms$/);
     expect(iroh).toHaveAttribute("data-in-use", "");
     expect(within(screen.getByTestId("connection-summary")).getByText("Why").nextSibling).toHaveTextContent("You chose WebRTC for this chat; it is not available now, so the chat uses Iroh.");
+  });
+
+  // On a phone at a large text size the name was cut to "…RTC" (Arabic) or "WebR…" (French) beside its mark. jsdom has
+  // no layout, so this pins the classes that keep the name whole; the browser check is in the e2e spec.
+  it("keeps the in-use transport's name whole and lets its mark go under it rather than squeeze beside it", () => {
+    banner({ pairing: ready(), transportRttMs: 13 });
+    const row = screen.getByTestId("connection-option-webrtc");
+    const name = within(row).getByText("WebRTC"), mark = within(row).getByTestId("connection-option-webrtc-mark");
+    expect(mark).toHaveTextContent(/^In use · 13 ms$/);
+    // The name's column never shrinks (only down to the row's width, truncated past that).
+    expect(name).toHaveClass("truncate");
+    expect(name.parentElement).toHaveClass("shrink-0", "max-w-full", "min-w-0");
+    expect(name.parentElement).not.toHaveClass("flex-[0_1_auto]");
+    // Name and mark share a wrapping line; the mark's floor is its longest word, so it goes under when that doesn't fit.
+    expect(mark.parentElement).toBe(name.parentElement!.parentElement);
+    expect(mark.parentElement).toHaveClass("flex-wrap", "min-w-0", "flex-1");
+    expect(mark).toHaveClass("flex-1");
+    expect(mark).not.toHaveClass("min-w-0");
+    expect(mark).not.toHaveClass("basis-0");
   });
 
   it("keeps the rest under Details, closed: the keys, trust, the live path and the history", () => {
@@ -575,6 +603,41 @@ describe("ChatConnection: what the panel does", () => {
     expect(engine.callsTo("setTransportPreference")).toEqual([{ linkId: "link-1", preferred: "iroh/1", fallback: false }]);
   });
 
+  it("turns Fallback on while the chosen Iroh's listener is down, with no connection issue", async () => {
+    // "On DHT · waiting for Iroh": Iroh runs here but its relay is out of reach. The engine takes the switch now
+    // (it refused it, "Transport unavailable"); the fake answers as it does.
+    const waiting = { textDelivery: "dht", dataLink: "idle", pairing: { status: "connecting" } as Pairing, availableTransports: ["webrtc/1"],
+      runnableTransports: ["webrtc/1", "iroh/1"], preferredTransport: "iroh/1", transportAutomatic: false, transportFallback: false } as Partial<LinkView>;
+    const { user, engine } = banner(waiting);
+    engine.on("connect", () => undefined);
+    engine.on("setTransportPreference", ({ fallback }) => {
+      engine.update({ links: [linkView({ ...waiting, transportFallback: fallback })] });
+    });
+    await user.click(screen.getByTestId("connection-options"));
+    await user.click(screen.getByTestId("connection-options"));
+    const fallback = screen.getByRole("switch", { name: "Fallback" });
+    expect(fallback).toBeEnabled();
+    expect(fallback).not.toBeChecked();
+    await user.click(fallback);
+    expect(engine.callsTo("setTransportPreference")).toEqual([{ linkId: "link-1", preferred: "iroh/1", fallback: true }]);
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Fallback" })).toBeChecked());
+    expect(screen.queryByTestId("connection-failure")).not.toBeInTheDocument();
+    expect(header().kind).not.toBe("failure");
+  });
+
+  it.each(["Transport unavailable", "Transport unavailable in this runtime"])("says a Fallback switch the engine refuses in the app's words, and leaves it as it was (%s)", async raw => {
+    // Iroh picked out of DHT only, its listener not up yet: the switch reads enabled, and the engine refuses it.
+    const { user, engine } = banner({ textDelivery: "dht", dataLink: "idle", pairing: { status: "connecting" } as Pairing, availableTransports: ["webrtc/1"],
+      runnableTransports: ["webrtc/1", "iroh/1"], preferredTransport: "iroh/1", transportAutomatic: false, transportFallback: false });
+    engine.on("setTransportPreference", () => { throw new Error(raw); });
+    await user.click(screen.getByTestId("connection-options"));
+    await user.click(screen.getByRole("switch", { name: "Fallback" }));
+    const failure = await screen.findByTestId("connection-failure");
+    expect(failure).toHaveTextContent("This transport isn't available right now");
+    expect(failure).not.toHaveTextContent(raw);
+    expect(screen.getByRole("switch", { name: "Fallback" })).not.toBeChecked();
+  });
+
   it("shows what the engine refused, as a connection issue, and stays open", async () => {
     const { user, engine } = banner({ pairing: ready() });
     engine.on("setChatTransport", () => { throw new Error("The contact's app cannot do DHT-only"); });
@@ -644,15 +707,30 @@ describe("ChatConnection: what the panel does", () => {
     expect(screen.queryByTestId("connection-failure")).not.toBeInTheDocument();
   });
 
+  it("forgets a failed Reconnect as soon as a new attempt starts, before the chat is live", async () => {
+    const away = { dataLink: "idle", peerOnline: false, peerParticipationKey: "saved" } as Partial<LinkView>;
+    const { user, engine } = banner(away);
+    engine.on("connect", () => { throw new Error("Could not connect to the peer"); });
+    await user.click(screen.getByRole("button", { name: "Reconnect" }));
+    expect(await screen.findByTestId("connection-failure")).toHaveTextContent("Could not connect to the peer");
+    expect(header()).toMatchObject({ kind: "failure", name: "Connection issue" });
+    act(() => engine.update({ links: [linkView({ availableTransports: all, ...away, dataLink: "offering", peerOnline: true, pairing: { status: "connecting", peerKey: "peer" } as Pairing })] }));
+    expect(header()).toMatchObject({ kind: "waiting", name: "Connecting…" });
+    expect(screen.queryByTestId("connection-failure")).not.toBeInTheDocument();
+  });
+
   // The engine's dial waits up to 90 s for an away contact: Reconnect held the whole panel off for that long (DHT only,
   // Fallback, Reconnect), said nothing, and dropped the focus to the page. Measured on a web build: 90 s.
   it("leaves the panel usable while Reconnect waits for the contact, and a choice meanwhile takes over", async () => {
     const away = { dataLink: "idle", peerOnline: false, peerParticipationKey: "saved" } as Partial<LinkView>;
     const { user, engine } = banner(away);
     let refuse: (e: Error) => void = () => {};
-    engine.on("connect", () => new Promise<void>((_, reject) => { refuse = reject; }));
+    engine.on("connect", () => undefined);
     engine.on("setChatTransport", () => undefined);
+    // First click triggers 1-click reconnect; second opens the panel, where Reconnect can be pressed directly too.
     await user.click(screen.getByTestId("connection-options"));
+    await user.click(screen.getByTestId("connection-options"));
+    engine.on("connect", () => new Promise<void>((_, reject) => { refuse = reject; }));
     const button = screen.getByRole("button", { name: "Reconnect" });
     await user.click(button);
     const dhtOnly = screen.getByRole("radio", { name: "DHT only" });
@@ -662,7 +740,7 @@ describe("ChatConnection: what the panel does", () => {
     expect(button).toHaveTextContent("Reconnecting…");
     expect(button).toHaveAttribute("aria-disabled", "true");
     await user.click(button);
-    expect(engine.callsTo("connect")).toHaveLength(1);
+    expect(engine.callsTo("connect")).toHaveLength(2);
     await user.click(dhtOnly);
     expect(engine.callsTo("setChatTransport")).toEqual([{ linkId: "link-1", transport: "dht" }]);
     // DHT only closed the dial: its refusal is not the chat's connection issue.
@@ -787,6 +865,41 @@ describe("ChatConnection: the connection history", () => {
     expect(screen.getAllByTestId("connection-history-event")).toHaveLength(25);
   });
 
+  it("Show all hands the focus to the first entry it shows, so Escape still closes the panel", async () => {
+    const many = Array.from({ length: 25 }, (_, i) => ({ at: t0 + i * 1_000, kind: i % 2 ? "down" as const : "live" as const, transport: "webrtc/1" as const }));
+    const { user } = banner({ pairing: ready(), transportHistory: many });
+    const menu = screen.getByTestId("connection-menu") as HTMLDetailsElement;
+    await user.click(screen.getByTestId("connection-options"));
+    await user.click(screen.getByText("Connection history (25)"));
+    screen.getByTestId("connection-history-more").focus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByTestId("connection-history-more")).toBeNull();
+    const entry = screen.getAllByTestId("connection-history-event")[20];
+    expect(entry).toHaveFocus();
+    expect(entry).toHaveAttribute("tabindex", "-1");
+    await user.keyboard("{Escape}");
+    expect(menu.open).toBe(false);
+    expect(screen.getByTestId("connection-options")).toHaveFocus();
+  });
+
+  it("keeps the focus on the entry Show all showed when a new event comes in", async () => {
+    const many = Array.from({ length: 25 }, (_, i) => ({ at: t0 + i * 1_000, kind: i % 2 ? "down" as const : "live" as const, transport: "webrtc/1" as const }));
+    const view = banner({ pairing: ready(), transportHistory: many });
+    const menu = screen.getByTestId("connection-menu") as HTMLDetailsElement;
+    await view.user.click(screen.getByTestId("connection-options"));
+    await view.user.click(screen.getByText("Connection history (25)"));
+    screen.getByTestId("connection-history-more").focus();
+    await view.user.keyboard("{Enter}");
+    const entry = screen.getAllByTestId("connection-history-event")[20];
+    expect(entry).toHaveFocus();
+    act(() => view.engine.update({ links: [linkView({ availableTransports: all, pairing: ready(),
+      transportHistory: [...many, { at: t0 + 25_000, kind: "live", transport: "webrtc/1" }] })] }));
+    expect(screen.getAllByTestId("connection-history-event")).toHaveLength(26);
+    expect(entry).toHaveFocus();
+    await view.user.keyboard("{Escape}");
+    expect(menu.open).toBe(false);
+  });
+
   it("is not there before the chat has any", () => {
     banner({ pairing: ready() });
     expect(screen.queryByTestId("connection-history")).toBeNull();
@@ -804,8 +917,8 @@ describe("ChatConnection: how contacts are found", () => {
     const block = screen.getByTestId("connection-discovery");
     expect(screen.getByTestId("connection-details")).toContainElement(block);
     expect(screen.getByTestId("connection-discovery-path")).toHaveTextContent("DHT direct");
-    const time = new Date(until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    expect(within(block).getAllByTestId("connection-relay").map(r => [r.dataset.state, r.textContent, r.title])).toEqual([
+    const time = plainSpaces(new Date(until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+    expect(within(block).getAllByTestId("connection-relay").map(r => [r.dataset.state, plainSpaces(r.textContent!), r.title])).toEqual([
       ["ok", "pkarr.pubky.org ok", ""],
       ["throttled", `pkarr.pubky.app throttled until ${time}`, "rate limited (429)"],
       ["failing", `relay.pkarr.org failing until ${time}`, "no answer"],
@@ -1043,6 +1156,45 @@ describe("the connection panel, while a choice or button works", () => {
     expect(confirm).toHaveFocus();
   });
 
+  it("Verify hands the focus to The codes match, which took its place", async () => {
+    const { user, engine } = renderApp(<ChatConnection peerKey="peer" />);
+    act(() => engine.update({ links: [linkView({ availableTransports: all, peerParticipationKey: "saved", pairing: { status: "ready", transport: "webrtc/1", code: "4821 0937", peerKey: "peer" } as Pairing })] }));
+    await user.click(screen.getByTestId("connection-options"));
+    screen.getByTestId("pair-verify").focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("pair-verify-confirm")).toHaveFocus();
+  });
+
+  it("The codes match, accepted, hands the focus to the line that now says the contact is verified", async () => {
+    const { user, engine } = renderApp(<ChatConnection peerKey="peer" />);
+    const view = (peerVerified: boolean) => linkView({ availableTransports: all, peerParticipationKey: "saved", peerVerified, pairing: { status: "ready", transport: "webrtc/1", code: "4821 0937", peerKey: "peer" } as Pairing });
+    act(() => engine.update({ links: [view(false)] }));
+    engine.on("confirmPair", () => { engine.update({ links: [view(true)] }); });
+    await user.click(screen.getByTestId("connection-options"));
+    await user.click(screen.getByTestId("pair-verify"));
+    screen.getByTestId("pair-verify-confirm").focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByTestId("pair-verify-confirm")).toBeNull());
+    expect(screen.getByTestId("pair-verified")).toHaveFocus();
+    expect(screen.getByTestId("connection-menu")).toHaveProperty("open", true);
+  });
+
+  it("The codes match, accepted after the focus moved on in the panel, leaves it there", async () => {
+    const { user, engine } = renderApp(<ChatConnection peerKey="peer" />);
+    const view = (peerVerified: boolean) => linkView({ availableTransports: all, peerParticipationKey: "saved", peerVerified, pairing: { status: "ready", transport: "webrtc/1", code: "4821 0937", peerKey: "peer" } as Pairing });
+    act(() => engine.update({ links: [view(false)] }));
+    const finish = held(engine, "confirmPair");
+    await user.click(screen.getByTestId("connection-options"));
+    await user.click(screen.getByTestId("pair-verify"));
+    await user.click(screen.getByTestId("pair-verify-confirm"));
+    const elsewhere = screen.getByTestId("connection-options");
+    elsewhere.focus();
+    act(() => engine.update({ links: [view(true)] }));
+    await finish();
+    expect(screen.queryByTestId("pair-verify-confirm")).toBeNull();
+    expect(elsewhere).toHaveFocus();
+  });
+
   it("leaves the focus where the person moved it meanwhile", async () => {
     const { user, engine } = renderApp(<ChatConnection peerKey="peer" />);
     act(() => engine.update({ links: [linkView({ availableTransports: all, transportAutomatic: false, preferredTransport: "webrtc/1", pairing: { status: "ready", transport: "webrtc/1" } as Pairing, dataLink: "open" })] }));
@@ -1073,7 +1225,9 @@ describe("the connection panel, when the chat goes live under Reconnect", () => 
   /** The chat with a contact who is away, its connection panel open. */
   async function openAway(outside = false) {
     const view = renderApp(<><ChatConnection peerKey="peer" />{outside && <button type="button">Elsewhere</button>}</>);
+    view.engine.on("connect", () => undefined);
     act(() => view.engine.update({ links: [linkView({ availableTransports: all, ...away })] }));
+    await view.user.click(screen.getByTestId("connection-options"));
     await view.user.click(screen.getByTestId("connection-options"));
     return { ...view, goLive: () => act(() => view.engine.update({ links: [linkView({ availableTransports: all, ...live })] })) };
   }
@@ -1236,7 +1390,7 @@ describe("a chat that is not live", () => {
     it("says under Details why it is not live, from this side's last attempt", () => {
       panel({ liveDialer: "you", liveAttempt: { at: Date.UTC(2026, 8, 25, 19, 58), side: "dialled", retryAt: Date.now() + 60_000,
         failed: [{ transport: "webrtc/1", error: "The offer was not answered" }, { transport: "iroh/1", error: "The contact has no Iroh relay" }] } });
-      expect(screen.getByTestId("connection-options")).toHaveAttribute("aria-label", "Connection options: On DHT · retrying live");
+      expect(screen.getByTestId("connection-options")).toHaveAttribute("aria-label", "Reconnect: On DHT · retrying live");
       const block = screen.getByTestId("connection-not-live");
       expect(screen.getByTestId("connection-details")).toContainElement(block);
       expect(block).toHaveAttribute("data-side", "dialled");
@@ -1307,7 +1461,7 @@ describe("a chat back on Automatic over Iroh's relay, on its way to WebRTC", () 
     act(() => engine.update({ links: [onIroh] }));
     await act(async () => { vi.advanceTimersByTime(250); await flush(); });
     act(() => engine.update({ links: [onWebrtc] }));
-    await act(async () => { vi.advanceTimersByTime(MOVE_QUIET_MS); await flush(); });
+    await act(async () => { vi.advanceTimersByTime(SAID_QUIET_MS); await flush(); });
     ear.stop();
     expect(ear.said).toEqual(["Connected · WebRTC"]);
   });
@@ -1318,27 +1472,32 @@ describe("a chat back on Automatic over Iroh's relay, on its way to WebRTC", () 
     act(() => engine.update({ links: [onDht] }));
     const ear = listen();
     act(() => engine.update({ links: [onIroh] }));
-    await act(async () => { vi.advanceTimersByTime(MOVE_QUIET_MS); await flush(); });
+    await act(async () => { vi.advanceTimersByTime(SAID_QUIET_MS); await flush(); });
     ear.stop();
     expect(ear.said).toEqual(["Connected · Iroh (relayed)"]);
   });
 
-  it("says it at once where no move is due: Iroh chosen, or no direct transport both apps run", () => {
-    for (const link of [linkView({ ...onIroh, transportAutomatic: false, preferredTransport: "iroh/1" }), linkView({ ...onIroh, availableTransports: ["iroh/1"] })]) {
+  // No move due (Iroh chosen, no direct transport both apps run, a network that blocks direct connections): the relay
+  // is where it lands, said once it held, as any change is (hooks/useSaidSettled).
+  it("says it once it held where no move is due: Iroh chosen, no direct transport both apps run, direct connections blocked", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const transport = { protocol: "Pkarr relays (HTTP) → Mainline DHT (BEP44)", relays: ["https://pkarr.pubky.org"], directBlocked: true as const };
+    const cases: [LinkView, StatePatch][] = [
+      [linkView({ ...onIroh, transportAutomatic: false, preferredTransport: "iroh/1" }), {}],
+      [linkView({ ...onIroh, availableTransports: ["iroh/1"] }), {}],
+      [onIroh, { transport }],
+    ];
+    for (const [link, state] of cases) {
       const { engine, unmount } = renderApp(<ChatConnection peerKey="peer" />);
-      act(() => engine.update({ links: [onDht] }));
-      act(() => engine.update({ links: [link] }));
-      expect(document.querySelector(".sr-only[aria-live=polite]")).toHaveTextContent("Connected · Iroh (relayed)");
+      act(() => engine.update({ ...state, links: [onDht] }));
+      await act(async () => { vi.advanceTimersByTime(SAID_QUIET_MS); await flush(); });
+      const ear = listen();
+      act(() => engine.update({ ...state, links: [link] }));
+      await act(async () => { vi.advanceTimersByTime(SAID_QUIET_MS); await flush(); });
+      ear.stop();
+      expect(ear.said).toEqual(["Connected · Iroh (relayed)"]);
       unmount();
     }
-  });
-
-  it("says it at once on a network that blocks direct connections: no move to WebRTC comes there", () => {
-    const { engine } = renderApp(<ChatConnection peerKey="peer" />);
-    const transport = { protocol: "Pkarr relays (HTTP) → Mainline DHT (BEP44)", relays: ["https://pkarr.pubky.org"], directBlocked: true as const };
-    act(() => engine.update({ transport, links: [onDht] }));
-    act(() => engine.update({ transport, links: [onIroh] }));
-    expect(document.querySelector(".sr-only[aria-live=polite]")).toHaveTextContent("Connected · Iroh (relayed)");
   });
 });
 
@@ -1388,6 +1547,17 @@ describe("a relayed transport", () => {
     expect(within(panel).getByTestId("connection-option-hyperdht")).toHaveTextContent("In use · relayed · 180 ms");
     expect(within(panel).getByTestId("connection-relayed")).toHaveTextContent("Relayed via relay.example");
     expect(within(panel).getByTestId("connection-summary")).toHaveTextContent("never what they say");
+  });
+
+  it.each([
+    ["ja", "relay.example、relay.two.example のリレー経由"],
+    ["ar", "عبر المرحّل relay.example وrelay.two.example"],
+  ] as const)("names its relays on the panel's Path as the language lists them, each host its own <bdi> (%s)", async (language, said) => {
+    const view = renderApp(<ChatConnection peerKey="peer" />, { language });
+    act(() => view.engine.update({ links: [linkView({ ...web, pairing: onHyperdht, dataLink: "open", transportRelayed: { relays: ["relay.example", "relay.two.example"] } })] }));
+    await view.user.click(screen.getByTestId("connection-options"));
+    expect(screen.getByTestId("connection-relayed").textContent).toBe(said);
+    expect([...screen.getByTestId("connection-relayed").querySelectorAll("bdi")].map((b) => b.textContent)).toEqual(["relay.example", "relay.two.example"]);
   });
 
   it("when not in use, says it goes through a relay", async () => {
@@ -1549,5 +1719,269 @@ describe("the connection Details of a contact with no name", () => {
   it("keeps the contact's name when there is one", () => {
     panel({ liveDialer: "contact", peerNick: "Bea" });
     expect(lines("connection-not-live").slice(1)).toEqual(["Bea's app connects to this one: this app answers.", "No attempt of Bea's has reached this app yet."]);
+  });
+
+  // A name given to the chat on this device is kept in the page's stored chat, not in the engine's link: the panel said
+  // "Your contact's app…" (or the contact's own "Bea's") while the header and the chat's lines said "Mom".
+  it("names the contact as the chat does, a name given on this device first", () => {
+    const view = renderApp(<ChatConnection peerKey="peer" contact="Mom" />);
+    act(() => view.engine.update({ links: [linkView({ availableTransports: ["webrtc/1", "iroh/1"], ...onDht, liveDialer: "contact", peerNick: "Bea",
+      transportWait: { transport: "iroh/1", by: "contact", reason: "starting", failures: 0 } as Wait,
+      transportHistory: [{ at: 1, kind: "chose", cause: "contact", target: "iroh/1" }] })] }));
+    expect(lines("connection-not-live").slice(1)).toEqual(["Mom's app connects to this one: this app answers.", "No attempt of Mom's has reached this app yet."]);
+    expect(screen.getByTestId("connection-waiting-why")).toHaveTextContent("Mom chose Iroh. Mom's Iroh is starting.");
+    expect(screen.getByTestId("connection-history-event")).toHaveTextContent("Mom chose Iroh");
+  });
+
+  // The chat's header quoted a contact named "You", the mini-app's did not: their choice read as mine, "You chose Iroh".
+  it.each([["the chat", "You", ""], ["the contact", undefined, "You"]])("quotes a contact %s names as the app calls me", (_, given, peerNick) => {
+    const view = renderApp(<ChatConnection peerKey="peer" contact={given} />);
+    act(() => view.engine.update({ links: [linkView({ availableTransports: ["webrtc/1", "iroh/1"], ...onDht, liveDialer: "contact", peerNick,
+      transportHistory: [{ at: 1, kind: "chose", cause: "contact", target: "iroh/1" }] })] }));
+    expect(screen.getByTestId("connection-history-event")).toHaveTextContent("“You” chose Iroh");
+    expect(lines("connection-not-live").slice(1)[0]).toBe("“You”'s app connects to this one: this app answers.");
+  });
+});
+
+// On a phone the panel's own buttons kept the desktop's 36 px (Details 53 × 36, Verify 40-44 × 36, Connection history
+// 127 × 36) and the keys 40 px, while its transport rows are 44 px. happy-dom lays nothing out, so these pin the phone
+// floors, in px as phoneTargetsPx wants (#8056); e2e/web/phone-touch-targets.spec.ts measures them in Chromium.
+describe("ChatConnection on a phone or tablet: every button of the panel is a 44 px target", () => {
+  const TALL = "touch:min-h-[44px]", WIDE = "touch:min-w-[44px]";
+
+  it("Reconnect", () => {
+    banner({ dataLink: "idle", peerOnline: false, peerParticipationKey: "saved" });
+    expect(screen.getByTestId("connection-reconnect")).toHaveClass(TALL);
+  });
+
+  it("Details and Connection history (and its Show all) are 44 px rows, and Details as wide in two characters (ja, zh)", async () => {
+    const many = Array.from({ length: 25 }, (_, i) => ({ at: Date.now() - (25 - i) * 1_000, kind: i % 2 ? "down" as const : "live" as const, transport: "webrtc/1" as const }));
+    const { user } = banner({ pairing: ready(), transportHistory: many });
+    // A <summary> is a block: the 12 px above and below keep its words in the middle of the 44.
+    expect(screen.getByTestId("connection-details-summary")).toHaveClass(TALL, WIDE, "touch:py-[12px]");
+    const history = screen.getByTestId("connection-history");
+    expect(history.querySelector("summary")).toHaveClass(TALL, "touch:py-[12px]");
+    await user.click(within(history).getByText("Connection history (25)"));
+    expect(screen.getByTestId("connection-history-more")).toHaveClass(TALL);
+  });
+
+  it("Details keeps 4 px from Reconnect above it and from a key or Verify first under it", () => {
+    // Touching 44 px targets at a fractional y: the browser gave Reconnect their shared pixel row, and Details measured
+    // 56 × 43 in Arabic (e2e/web/phone-touch-targets.spec.ts). A margin may grow with the text size: rem is fine.
+    banner({ dataLink: "idle", peerOnline: false, peerParticipationKey: "saved" });
+    expect(screen.getByTestId("connection-reconnect")).toBeInTheDocument();
+    expect(screen.getByTestId("connection-details-summary")).toHaveClass("touch:my-1");
+  });
+
+  it("Verify, 40 px wide in Arabic and 2 characters in ja/zh, then The codes match", async () => {
+    const { user } = banner({ peerParticipationKey: "saved", pairing: ready({ code: "4821 0937", peerKey: "peer" }) });
+    expect(screen.getByTestId("pair-verify")).toHaveClass(TALL, WIDE);
+    await user.click(screen.getByTestId("pair-verify"));
+    expect(screen.getByTestId("pair-verify-confirm")).toHaveClass(TALL);
+  });
+
+  it("Use Automatic, while the chat waits for a transport the contact's app lacks", () => {
+    banner({ pairing: ready({ transport: "iroh/1" }), preferredTransport: "hyperdht/1", transportAutomatic: false,
+      transportWait: { transport: "hyperdht/1", by: "you", reason: "contact-lacks", live: "iroh/1", failures: 0 } });
+    expect(screen.getByTestId("connection-waiting-automatic")).toHaveClass(TALL);
+  });
+
+  it("both keys, copied by a tap: 44 px tall, not the 40 px of their two lines, nor 24", () => {
+    banner({ pairing: ready() }, {}, { myKey: "mine" });
+    for (const id of ["connection-key-you", "connection-key-contact"]) {
+      expect(screen.getByTestId(id)).toHaveClass(TALL, WIDE);
+      expect(screen.getByTestId(id)).not.toHaveClass("max-md:min-h-6");
+    }
+  });
+});
+
+// covers: chat.paired.reconnect, chat.paired.status
+describe("ChatConnection: 1-click reconnect from the header", () => {
+  const away: Partial<LinkView> = { dataLink: "idle", peerOnline: false, peerParticipationKey: "saved" };
+  const live: Partial<LinkView> = { dataLink: "open", peerOnline: true, peerParticipationKey: "saved", pairing: ready({ transport: "iroh/1", peerKey: "peer" }) };
+
+  it("when connected, clicking the header button toggles the connection panel and never calls connect", async () => {
+    const { user, engine } = banner(live);
+    const menu = screen.getByTestId("connection-menu") as HTMLDetailsElement;
+    const trigger = screen.getByTestId("connection-options");
+
+    await user.click(trigger);
+    expect(menu.open).toBe(true);
+    expect(engine.callsTo("connect")).toEqual([]);
+
+    await user.click(trigger);
+    expect(menu.open).toBe(false);
+    expect(engine.callsTo("connect")).toEqual([]);
+  });
+
+  it.each<[string, Partial<LinkView>]>([
+    ["Waiting for contact", away],
+    ["On DHT · retrying live", { textDelivery: "dht", dataLink: "idle", peerParticipationKey: "saved", pairing: { status: "ready", peerKey: "peer" } as Pairing }],
+    ["On DHT · retrying live with a standing WebRTC offer", { textDelivery: "dht", dataLink: "offering", peerParticipationKey: "saved", pairing: { status: "connecting", peerKey: "peer" } as Pairing }],
+    ["Away · messages are held", { textDelivery: "hold", dataLink: "connecting", peerOnline: false, peerParticipationKey: "saved", pairing: { status: "connecting", peerKey: "peer" } as Pairing }],
+    ["Connection issue", { dataLink: "idle", peerParticipationKey: "saved", pairing: { status: "error", error: "Relay refused", peerKey: "peer" } as Pairing }],
+    ["answering side seen on DHT with idle link", { dataLink: "idle", peerOnline: true, peerParticipationKey: "saved", liveDialer: "contact", pairing: { status: "connecting", peerKey: "peer" } as Pairing }],
+  ])("when disconnected (%s), the first click immediately reconnects without opening the panel and shows reconnecting feedback", async (_, link) => {
+    let answer!: () => void;
+    const { user, engine } = renderApp(<ChatConnection peerKey="peer" />, { language: "pt" });
+    act(() => engine.update({ links: [linkView({ availableTransports: all, ...link })] }));
+    engine.on("connect", () => new Promise<void>(resolve => { answer = resolve; }));
+
+    const menu = screen.getByTestId("connection-menu") as HTMLDetailsElement;
+    const trigger = screen.getByTestId("connection-options");
+    await user.hover(trigger);
+    expect(screen.getByTestId("connection-tooltip")).toHaveClass("opacity-100");
+
+    await user.click(trigger);
+    expect(engine.callsTo("connect")).toEqual([{ linkId: "link-1" }]);
+    expect(menu.open).toBe(false);
+    expect(trigger).toHaveAttribute("data-reconnecting", "true");
+    expect(trigger).toHaveAttribute("data-busy", "true");
+    expect(trigger).toHaveAccessibleName("Opções de conexão: Reconectando…");
+    expect(screen.getByTestId("connection-tooltip")).toHaveClass("opacity-100");
+    expect(screen.getByTestId("connection-tooltip")).toHaveTextContent("Reconectando…");
+    expect(within(trigger).getByTestId("connection-dot")).toHaveClass("motion-safe:animate-pulse");
+
+    act(() => engine.update({ links: [linkView({ availableTransports: all, ...live })] }));
+    await act(async () => answer());
+    expect(trigger).not.toHaveAttribute("data-reconnecting");
+    expect(trigger).toHaveAccessibleName("Opções de conexão: Conectado · Iroh");
+    expect(menu.open).toBe(false);
+  });
+
+  // A press that dials said "Connection options: Waiting for contact" before it, in its name and tooltip: a screen
+  // reader heard a control for the panel, pressed it, and the panel never opened.
+  it.each(LANGUAGES)("names the press it reconnects with before it does, and the panel again once a press opens it (%s)", async language => {
+    const t = translateWith(LOCALES[language], language);
+    const { user, engine } = renderApp(<ChatConnection peerKey="peer" />, { language });
+    act(() => engine.update({ links: [linkView({ availableTransports: all, ...away })] }));
+    engine.on("connect", () => new Promise<void>(() => {}));
+    const trigger = screen.getByTestId("connection-options");
+    const tooltip = screen.getByTestId("connection-tooltip");
+    expect(trigger).toHaveAccessibleName(t("connection.panel.reconnectWith", { label: t("connection.state.waitingContact") }));
+    expect(tooltip).toHaveTextContent(t("connection.panel.pressToReconnect"));
+
+    await user.click(trigger);
+    expect(trigger).toHaveAccessibleName(t("connection.panel.titleWith", { label: t("connection.panel.reconnecting") }));
+    expect(tooltip).not.toHaveTextContent(t("connection.panel.pressToReconnect"));
+
+    act(() => engine.update({ links: [linkView({ availableTransports: all, ...live })] }));
+    expect(trigger.getAttribute("aria-label")).toMatch(new RegExp(`^${t("connection.panel.titleWith", { label: "" }).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    expect(tooltip).not.toHaveTextContent(t("connection.panel.pressToReconnect"));
+  });
+
+  it("re-clicking while already reconnecting opens the panel without firing duplicate connect calls", async () => {
+    let answer!: () => void;
+    const { user, engine } = banner(away);
+    engine.on("connect", () => new Promise<void>(resolve => { answer = resolve; }));
+
+    const menu = screen.getByTestId("connection-menu") as HTMLDetailsElement;
+    const trigger = screen.getByTestId("connection-options");
+
+    // 1st click: starts reconnect, keeps panel closed.
+    await user.click(trigger);
+    expect(engine.callsTo("connect")).toHaveLength(1);
+    expect(menu.open).toBe(false);
+
+    // 2nd click while dialing: opens panel to inspect status/Details, does NOT spam a 2nd connect call.
+    await user.click(trigger);
+    expect(engine.callsTo("connect")).toHaveLength(1);
+    expect(menu.open).toBe(true);
+    expect(screen.getByTestId("connection-state")).toHaveTextContent("Reconnecting…");
+
+    // 3rd & 4th clicks while still dialing: close and re-open panel without firing duplicate connect calls.
+    await user.click(trigger);
+    expect(menu.open).toBe(false);
+    await user.click(trigger);
+    expect(menu.open).toBe(true);
+    expect(engine.callsTo("connect")).toHaveLength(1);
+
+    await act(async () => answer());
+  });
+
+  it("guards against synchronous rapid double-clicks before React flushes", async () => {
+    const { engine } = banner(away);
+    engine.on("connect", () => new Promise<void>(() => {}));
+    const trigger = screen.getByTestId("connection-options");
+
+    await act(async () => {
+      trigger.click();
+      trigger.click();
+    });
+    expect(engine.callsTo("connect")).toHaveLength(1);
+  });
+
+  it("does not call connect when an engine dial is already in flight, and opens the panel directly", async () => {
+    const { user, engine } = banner({ dataLink: "connecting", pairing: { status: "connecting", peerKey: "peer" } as Pairing, peerParticipationKey: "saved" });
+    const menu = screen.getByTestId("connection-menu") as HTMLDetailsElement;
+
+    await user.click(screen.getByTestId("connection-options"));
+    expect(menu.open).toBe(true);
+    expect(engine.callsTo("connect")).toEqual([]);
+  });
+
+  it("opens the panel on the next click after a failed 1-click reconnect so the error can be read, and 1-click reconnects again once dismissed", async () => {
+    const { user, engine } = banner(away);
+    let fail = true;
+    engine.on("connect", () => { if (fail) throw new Error("Could not connect to the peer"); });
+
+    const menu = screen.getByTestId("connection-menu") as HTMLDetailsElement;
+    const trigger = screen.getByTestId("connection-options");
+
+    // 1st click: attempts reconnect, which fails.
+    await user.click(trigger);
+    expect(engine.callsTo("connect")).toHaveLength(1);
+    expect(menu.open).toBe(false);
+    expect(header()).toMatchObject({ kind: "failure", name: "Connection issue" });
+
+    // 2nd click: opens the panel so the user can inspect the failure notice instead of getting stuck in a retry loop.
+    await user.click(trigger);
+    expect(menu.open).toBe(true);
+    expect(engine.callsTo("connect")).toHaveLength(1);
+    expect(screen.getByTestId("connection-failure")).toHaveTextContent("Could not connect to the peer");
+
+    // Once live and disconnected again later, 1-click reconnect works again.
+    fail = false;
+    await user.keyboard("{Escape}");
+    expect(menu.open).toBe(false);
+    act(() => engine.update({ links: [linkView({ availableTransports: all, ...live })] }));
+    act(() => engine.update({ links: [linkView({ availableTransports: all, ...away })] }));
+    await user.click(trigger);
+    expect(engine.callsTo("connect")).toHaveLength(2);
+    expect(menu.open).toBe(false);
+  });
+
+  it.each([
+    ["Enter", "{Enter}"],
+    ["Space", " "],
+  ] as const)("supports keyboard %s: reconnects on 1st press when disconnected, opens panel on 2nd press, and toggles panel when connected", async (_, key) => {
+    let answer!: () => void;
+    const { user, engine } = banner(away);
+    engine.on("connect", () => new Promise<void>(resolve => { answer = resolve; }));
+
+    const menu = screen.getByTestId("connection-menu") as HTMLDetailsElement;
+    const trigger = screen.getByTestId("connection-options");
+    trigger.focus();
+
+    // 1st press while disconnected: triggers reconnect without opening the panel.
+    await user.keyboard(key);
+    expect(engine.callsTo("connect")).toHaveLength(1);
+    expect(menu.open).toBe(false);
+    expect(trigger).toHaveAttribute("data-reconnecting", "true");
+
+    // 2nd press while reconnecting: opens the panel without a 2nd connect call.
+    await user.keyboard(key);
+    expect(engine.callsTo("connect")).toHaveLength(1);
+    expect(menu.open).toBe(true);
+
+    // Connected: toggles closed and open without calling connect.
+    act(() => engine.update({ links: [linkView({ availableTransports: all, ...live })] }));
+    await act(async () => answer());
+    trigger.focus();
+    await user.keyboard(key);
+    expect(menu.open).toBe(false);
+    await user.keyboard(key);
+    expect(menu.open).toBe(true);
+    expect(engine.callsTo("connect")).toHaveLength(1);
   });
 });

@@ -267,6 +267,16 @@ describe("the chat list's search", () => {
     expect(box).toBe(screen.getByPlaceholderText("Search chats..."));
   });
 
+  it("takes a tap anywhere on its drawn box, the magnifier too, and is 44 px tall on a touch screen", async () => {
+    // The box is the frame around the field: a tap on its magnifier or padding missed the field inside (31 px tall).
+    const { user } = renderApp(<UpdateProvider><Sidebar /></UpdateProvider>);
+    const box = screen.getByRole("searchbox", { name: "Search chats" });
+    const frame = box.parentElement!;
+    await user.click(frame.querySelector("svg")!);
+    expect(box).toHaveFocus();
+    expect(frame.className.split(" ")).toContain("touch:min-h-11");
+  });
+
   it("says politely how many chats it found, and that it found none", async () => {
     const { user } = renderApp(<UpdateProvider><Sidebar /></UpdateProvider>);
     const status = screen.getByTestId("chat-list-search-status");
@@ -328,6 +338,31 @@ describe("The chat list as the app starts", () => {
     act(() => fakeEngine.update({ groups: [groupView({ id: "g1", status: "active" })], groupsLoaded: true }));
     expect(rows()).toEqual(["g1", "Ana"]);
     expect(screen.getByTestId("chat-list")).not.toHaveAttribute("aria-busy");
+  });
+
+  it("shows rows' shapes and says the chats are loading until they are read, never an empty list, then the rows alone", () => {
+    saveSession(chat("a", "Ana"));
+    fakeEngine.update({ groups: [], groupsLoaded: undefined });
+    renderApp(<UpdateProvider><Sidebar /></UpdateProvider>);
+    const loading = within(screen.getByTestId("chat-list")).getByTestId("chat-list-loading");
+    expect(loading).toHaveRole("status");
+    expect(loading).toHaveTextContent("Loading your chats…");
+    expect(screen.queryByText("It's quiet here...")).not.toBeInTheDocument();
+
+    act(() => fakeEngine.update({ groups: [], groupsLoaded: true }));
+    expect(rows()).toEqual(["Ana"]);
+    expect(screen.queryByTestId("chat-list-loading")).not.toBeInTheDocument();
+  });
+
+  it("goes from loading to the empty list's words when there is no chat at all", () => {
+    fakeEngine.update({ groups: [], groupsLoaded: undefined });
+    renderApp(<UpdateProvider><Sidebar /></UpdateProvider>);
+    expect(screen.getByTestId("chat-list-loading")).toBeInTheDocument();
+    expect(screen.queryByText("It's quiet here...")).not.toBeInTheDocument();
+
+    act(() => fakeEngine.update({ groups: [], groupsLoaded: true }));
+    expect(screen.queryByTestId("chat-list-loading")).not.toBeInTheDocument();
+    expect(screen.getByText("It's quiet here...")).toBeInTheDocument();
   });
 
   it("keeps the place of the way to the Tasks board from the last start, before the cards are read", async () => {

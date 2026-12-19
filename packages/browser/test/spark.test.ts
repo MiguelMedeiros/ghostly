@@ -233,6 +233,27 @@ describe("the Spark wallet", () => {
     await again.stop();
   });
 
+  it("uses the build key only for Mainnet and picks up a rotation without changing the backup", async () => {
+    vi.stubEnv("VITE_BREEZ_API_KEY", "build-one");
+    const wallet = make("mainnet"), again = make("mainnet"), test = make();
+    try {
+      await wallet.start();
+      expect(wallet.view.needsKey).toBeFalsy();
+      await wallet.create({ network: "bitcoin" });
+      expect(net.connects.at(-1)?.apiKey).toBe("build-one");
+      expect((await wallet.backup()).apiKey).toBeUndefined();
+      await wallet.stop();
+      vi.stubEnv("VITE_BREEZ_API_KEY", "build-two");
+      await again.start(); await again.ensureReady();
+      expect(net.connects.at(-1)?.apiKey).toBe("build-two");
+      await test.start(); await test.ensureReady(true);
+      expect(net.connects.at(-1)).toMatchObject({ network: "regtest", apiKey: undefined });
+    } finally {
+      vi.unstubAllEnvs();
+      await wallet.stop(); await again.stop(); await test.stop();
+    }
+  });
+
   it("Mainnet opens a wallet only with a Breez API key, sealed beside the phrase", async () => {
     const wallet = make("mainnet");
     await wallet.start();

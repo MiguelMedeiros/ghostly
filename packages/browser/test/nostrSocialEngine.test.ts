@@ -148,6 +148,22 @@ describe("the Nostr social layer in the engine", () => {
     expect(relay.requests.length).toBe(before + 1); // fresh: not asked again
   });
 
+  it("a profile loaded before the device clock was set back is stale, and auto-load fetches it again at once", async () => {
+    const clock = { t: Date.now() };
+    const { engine, contacts } = bobsEngine(relay, { settings: { autoLoadProfiles: true }, clock: () => clock.t });
+    await engine.ledgerChanged("chat");
+    const before = relay.requests.length;
+    const loadedAt = contacts.chat[A].profile!.fetchedAt;
+    // The clock ran a day ahead and was set right: the cached profile reads as loaded tomorrow.
+    clock.t -= 24 * 3600_000;
+    expect(engine.linkView("chat")![0].profile!.stale).toBe(true);
+    await engine.ledgerChanged("chat");
+    expect(relay.requests.length).toBe(before + 1);
+    expect(contacts.chat[A].profile!.fetchedAt).toBeLessThan(loadedAt);
+    await engine.ledgerChanged("chat");
+    expect(relay.requests.length).toBe(before + 1); // fresh on the clock as it is now: not asked again
+  });
+
   it("publication is off by default, then a draft is confirmed and signed outside and checked against exactly what was drafted", async () => {
     const { engine, state } = bobsEngine(relay);
     await engine.load();
