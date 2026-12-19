@@ -5,6 +5,7 @@ import { useIsLocked } from "../contexts/LockScreenContext";
 import { NAME, withName } from "./apps/aroundName";
 import { openAppSettings } from "../desktop/androidCameraRefusal";
 import { useMediaDevices } from "../hooks/useMediaDevices";
+import { useMediaRef } from "../hooks/useMediaRef";
 import { applySpeaker, canPickSpeaker, captureCamera, chooseDevice, deviceSource, isMediaDenied, mediaDeniedText, resolveDevice, type DeviceKind, type DeviceList } from "../lib/mediaDevices";
 import { soundUrl } from "../lib/sounds";
 import { mediaDeniedOnAndroid } from "../desktop/androidMediaDenied";
@@ -204,10 +205,11 @@ function MicrophoneTest({ id, fail }: { id: string | undefined; fail: (failure: 
   </>;
 }
 
-/** The chosen camera's picture, while it is shown. */
+/** The chosen camera's picture, while it is shown. Stopped, the <video> gives its stream back (`useMediaRef`). */
 function CameraPreview({ id, fail }: { id: string | undefined; fail: (failure: Failure) => void }) {
   const { t } = useI18n();
   const video = useRef<HTMLVideoElement>(null);
+  const media = useMediaRef(video);
   const failRef = useRef(fail);
   failRef.current = fail;
 
@@ -227,7 +229,7 @@ function CameraPreview({ id, fail }: { id: string | undefined; fail: (failure: F
   }, [id]);
 
   return (
-    <video ref={video} muted playsInline aria-label={t("settings.media.previewLabel")} data-testid="settings-camera-video"
+    <video ref={media} muted playsInline aria-label={t("settings.media.previewLabel")} data-testid="settings-camera-video"
       className="w-full max-w-sm aspect-video rounded-lg bg-black object-cover -scale-x-100" />
   );
 }
