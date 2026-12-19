@@ -366,7 +366,7 @@ test("voice messages: on a phone the recorder's hint stays on the screen in a lo
   });
   const hint = page.getByTestId("voice-hint");
   await expect(hint).toHaveText("Mantén pulsado para grabar, suelta para enviar");
-  // Its longest line, in the same box: a hold between 300 and 400 ms, which shows it, is too fine a timing to ask for.
+  // Its longest line, in the same box: a hold between 300 and 500 ms, which shows it, is too fine a timing to ask for.
   const edges = await hint.evaluate((element) => {
     element.textContent = "Demasiado corto. Mantén pulsado para grabar, suelta para enviar";
     const box = element.getBoundingClientRect();
@@ -374,6 +374,56 @@ test("voice messages: on a phone the recorder's hint stays on the screen in a lo
   });
   expect(edges.left).toBeGreaterThanOrEqual(0);
   expect(edges.right).toBeLessThanOrEqual(edges.width);
+});
+
+test("voice messages: on a phone a slide past the line and let go throws it away; slid back, it sends", { tag: ["@feature:files.voice.record", "@feature:app.mobile-layout"] }, async ({ peer }) => {
+  // A slide meant to cancel went out as ~3 s of silence, and the hint slid over the field's edge as a block.
+  const [alice, bob] = await Promise.all([peer("voice-slide-alice", { mobile: true }), peer("voice-slide-bob")]);
+  await pair(alice, bob);
+  const page = alice.page;
+  const cdp = await alice.context.newCDPSession(page);
+  const touch = (type: "touchStart" | "touchMove" | "touchEnd", at?: { x: number; y: number }) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: at ? [{ x: at.x, y: at.y }] : [] });
+  const slide = async (from: { x: number; y: number }, dx: number) => {
+    for (let step = 1; step <= 8; step++) await touch("touchMove", { x: from.x + (dx * step) / 8, y: from.y });
+  };
+  const bar = page.getByTestId("voice-bar");
+  const box = (await mic(page).boundingBox())!;
+  const start = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+
+  // Past the line: still recording, the bin shows and the mic went with the finger; let go there, nothing is sent.
+  await touch("touchStart", start);
+  await expect(bar).toHaveAttribute("data-phase", "recording");
+  await page.waitForTimeout(1_200);
+  await slide(start, -60);
+  await expect(bar).not.toHaveAttribute("data-cancel");
+  await expect(page.getByTestId("voice-slide")).toHaveText("Slide to cancel");
+  await slide(start, -150);
+  await expect(bar).toHaveAttribute("data-cancel", "armed");
+  await expect(page.getByTestId("voice-slide")).toHaveText("Release to cancel");
+  const moved = (await mic(page).boundingBox())!;
+  expect(start.x - (moved.x + moved.width / 2)).toBeGreaterThan(90);
+  // The hint is a line inside the field, not a block over its edge.
+  const [field, hint] = await Promise.all([bar.boundingBox(), page.getByTestId("voice-slide").boundingBox()]);
+  expect(hint!.y).toBeGreaterThan(field!.y + 4);
+  expect(hint!.y + hint!.height).toBeLessThan(field!.y + field!.height - 4);
+  await touch("touchEnd");
+  await expect(bar).toHaveCount(0);
+  await expect(page.getByTestId("voice-binned")).toBeVisible();
+  await page.waitForTimeout(1_000);
+  await expect(voices(alice)).toHaveCount(0);
+
+  // Past the line and back, let go: it sends.
+  await touch("touchStart", start);
+  await expect(bar).toHaveAttribute("data-phase", "recording");
+  await page.waitForTimeout(1_200);
+  await slide(start, -150);
+  await expect(bar).toHaveAttribute("data-cancel", "armed");
+  await slide({ x: start.x - 150, y: start.y }, 140);
+  await expect(bar).not.toHaveAttribute("data-cancel");
+  await touch("touchEnd");
+  await expect(voices(alice)).toHaveCount(1);
+  await expect(voices(bob)).toHaveCount(1, { timeout: 30_000 });
+  await cdp.detach();
 });
 
 test("voice messages: on a phone a long status reads whole under the time, not cut with …", { tag: ["@feature:files.voice.play", "@feature:app.mobile-layout", "@feature:app.i18n"] }, async ({ peer }) => {

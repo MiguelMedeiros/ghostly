@@ -54,6 +54,7 @@ class FakeMediaRecorder extends EventTarget {
 
 class FakeAudioContext {
   closed = false;
+  state: AudioContextState = media.contextState;
   createAnalyser() {
     return { fftSize: 1024, getFloatTimeDomainData: (samples: Float32Array) => samples.fill(media.level) };
   }
@@ -64,6 +65,8 @@ class FakeAudioContext {
 export const media = {
   /** What the microphone "hears": each sample, so the RMS too. */
   level: 0.1,
+  /** The state each new AudioContext starts in: iOS leaves one made outside a tap `suspended`, reading silence. */
+  contextState: "running" as AudioContextState,
   tracks: [] as FakeTrack[],
   recorders: [] as FakeMediaRecorder[],
   getUserMedia: vi.fn<(constraints: MediaStreamConstraints) => Promise<MediaStream>>(),
@@ -77,6 +80,7 @@ export const media = {
 
 export function installFakeMedia() {
   media.level = 0.1;
+  media.contextState = "running";
   media.tracks = [];
   media.recorders = [];
   FakeMediaRecorder.supported = new Set(["audio/webm;codecs=opus", "audio/webm"]);
