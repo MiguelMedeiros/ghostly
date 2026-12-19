@@ -155,6 +155,10 @@ export class GroupOps {
     },
     edgeNick: linkId => this.node.links.get(linkId)?.presence.nick || undefined,
     storeMessage: (message, live, place) => this.node.storeNewMessage(message, live, place),
+    notSent: async (linkId, ids, error) => {
+      const changed = await this.node.storage.patchMessages(linkId, ids, stored => stored.sender === "me" && !stored.delivery ? { delivery: "failed", deliveryError: error } : null);
+      if (changed.length) await this.node.messagesChanged(linkId, changed.map(m => m.id));
+    },
     isEscrowProtocol: (linkId, id) => this.node.escrowOps.isAcceptedProtocolMessage(linkId, id),
     completeMessage: message => this.node.completeGroupMessage(message),
     // A row of its own, small: written with no disk sync of its own (the frame is a copy others hold too).

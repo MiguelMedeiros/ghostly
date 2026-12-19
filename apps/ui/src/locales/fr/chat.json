@@ -61,6 +61,7 @@
     "hint": {
       "delivered": "L'app de votre contact l'a reçu.",
       "failed": "Non envoyé. Touchez pour renvoyer.",
+      "failedRemoved": "Non envoyé : vous ne faisiez déjà plus partie du groupe. Personne ne l'a reçu.",
       "held": "Gardé pour votre contact jusqu'à ce qu'il soit en ligne.",
       "offline": "Part tout seul quand vous êtes de nouveau en ligne.",
       "queued": "Pas encore d'accusé. Renvoyé automatiquement.",

@@ -61,6 +61,7 @@
     "hint": {
       "delivered": "L'app del tuo contatto l'ha ricevuto.",
       "failed": "Non inviato. Tocca per inviarlo di nuovo.",
+      "failedRemoved": "Non inviato: ti avevano già rimosso dal gruppo. Nessuno l'ha ricevuto.",
       "held": "Conservato per il tuo contatto finché non è online.",
       "offline": "Parte da solo quando torni online.",
       "queued": "Ancora nessuna conferma. Si reinvia da solo.",
