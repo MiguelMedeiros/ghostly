@@ -159,6 +159,21 @@ describe("a profile's default Mainnet wallets, made by themselves", () => {
     expect(node["settings"].walletSetup).toEqual({ version: WALLET_SETUP_VERSION, left: ["bark"], failed: { bark: expect.any(String) } });
   });
 
+  it("the Ark and Bark wallets the setup makes are quiet (read on demand); the ones New makes are not", async () => {
+    const { node } = peer({ defaultWallets: true });
+    await node.start();
+    await vi.waitFor(() => expect(node["settings"].walletSetup).toEqual({ version: WALLET_SETUP_VERSION, left: [] }));
+    const ops = node["walletOps"] as unknown as { arkWallets: Record<"mainnet", ArkLike>; barkWallets: Record<"mainnet", ArkLike> };
+    expect(vi.mocked(ops.arkWallets.mainnet.createDefaultNow).mock.calls).toEqual([[true]]);
+    expect(vi.mocked(ops.barkWallets.mainnet.createDefaultNow).mock.calls).toEqual([[true]]);
+
+    const cli = peer();
+    await cli.node.start();
+    await cli.node.walletCreate({ type: "bark", network: "mainnet" });
+    const made = (cli.node["walletOps"] as unknown as { barkWallets: Record<"mainnet", ArkLike> }).barkWallets.mainnet;
+    expect(vi.mocked(made.createDefaultNow).mock.calls).toEqual([[false]]);
+  });
+
   it("the record is the engine's: a settings patch cannot write it", async () => {
     const { node } = peer();
     await node.start();

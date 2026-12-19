@@ -18,10 +18,16 @@ import { ALWAYS_PACE, type WalletPace, type WalletTick } from "./walletPace";
 export interface ArkWalletView { configured:boolean; locked:boolean; read?:true; automatic?:boolean; network?:ArkConfig["network"]; provider?:string; address?:string; boardingAddress?:string; incoming?:number; balance:number; recoverable?:number; sweeping?:number; small?:number;
   /** When the first coin still spendable expires (ms), unless it is renewed first; absent with no coin or no expiry known (WISP 06 § Wallets that stay home). */
   expiresAt?:number; error?:string }
-/** A wallet with a device key opens by itself; one sealed with a password (older profiles) waits for it. */
-interface StoredArk {config:ArkConfig;seed:EncryptedSeed;deviceKey?:string}
+/**
+ * A wallet with a device key opens by itself; one sealed with a password (older profiles) waits for it. `quiet`: a
+ * default wallet the setup made that has held nothing and was never opened (see `ArkWallet.shown`).
+ */
+interface StoredArk {config:ArkConfig;seed:EncryptedSeed;deviceKey?:string;quiet?:true}
 export interface ArkCreate {network:ArkConfig["network"];provider:string;explorer:string;password?:string;mnemonic?:string}
-/** The Ark SDK, a large part of the app: loaded once an Ark wallet is made, opened or restored, not with the engine. */
+/**
+ * The Ark SDK, a large part of the app: loaded as a saved Ark wallet opens at start (every profile's default one too),
+ * or once one is made or restored, not with the engine.
+ */
 const loadArkade=()=>import("./arkade");
 export { RETIRE_READ_MS, arkMode };
 /** Every new profile starts with this wallet: nothing to set up before receiving. */
@@ -29,7 +35,11 @@ export const DEFAULT_ARK = {network:"bitcoin",provider:"https://arkade.computer"
 const checkProviders=(network:ArkConfig["network"],...urls:string[])=>{for(const provider of urls)validatePaymentTarget({method:"arkade",network,provider,asset:"BTC",unit:"sat",address:`${arkAddressPrefix(network)}configuration`,expiresAt:Date.now()+60000});};
 /** A Testnet Ark wallet starts on Mutinynet: a public test network with its own Ark server. */
 export const TESTNET_ARK = {network:"mutinynet",provider:"https://mutinynet.arkade.sh",explorer:"https://mutinynet.com/api"} as const satisfies Omit<ArkCreate,"password"|"mnemonic">;
-/** The wallet is read every 10 s while its server answers; one that could not connect tries again after 30 s. */
+/**
+ * The wallet is read every 10 s while its server answers; one that could not connect tries again after 30 s. A quiet
+ * one (`StoredArk.quiet`) is read once as it opens, then only while the Wallet page is open, when a coin arrives (the
+ * SDK's watcher says so) or when a payment needs it.
+ */
 const READ_MS=10_000,CONNECT_MS=30_000;
 /**
  * A server that does not answer (down, the device offline) is asked twice as late after each failed refresh or
@@ -56,6 +66,10 @@ export class ArkWallet {
   private stopped=false;
   private queue:Promise<unknown>=Promise.resolve();
   private gate=new ModeGate();
+  /** The Wallet page is open (`shown`). */
+  private pageOpen=false;
+  /** Stops listening for coins arriving (a quiet wallet's, `hear`). */
+  private stopHearing?:()=>void;
   adapter?:ArkadeAdapter;
   view:ArkWalletView={configured:false,locked:true,balance:0};
   /** `changed(false)`: a balance read that found nothing new; the receipts are checked, the wallet view stays. */
@@ -91,14 +105,17 @@ export class ArkWallet {
     }
   }
   private createDefault() {return this.serial(async()=>{if(!this.saved)await this.createNow({...arkDefaults(this.network)});});}
-  /** A wallet of this network with its default Ark server, made now: it answers first, or nothing is saved. */
-  createDefaultNow() {return this.serial(async()=>{if(this.saved)throw new Error(`There is already a ${networkLabel(this.network)} Ark wallet`);await this.createNow({...arkDefaults(this.network)});});}
+  /**
+   * A wallet of this network with its default Ark server, made now: it answers first, or nothing is saved. `quiet`:
+   * made by the setup, it is read on demand until it holds something or is opened (`StoredArk.quiet`).
+   */
+  createDefaultNow(quiet=false) {return this.serial(async()=>{if(this.saved)throw new Error(`There is already a ${networkLabel(this.network)} Ark wallet`);await this.createNow({...arkDefaults(this.network)},quiet);});}
   get configured() {return !!this.saved;}
   /** A creation waiting on its server gives up now, saving nothing. */
   cutShort() {this.gate.interrupt();}
   resume() {this.gate.resume();}
   create(params:ArkCreate) {return this.serial(()=>this.createNow(params));}
-  private async createNow(params:ArkCreate) {
+  private async createNow(params:ArkCreate,quiet=false) {
     // At home on another device (WISP 06 § Wallets that stay home): never made again, unlocked or restored over here.
     refuseAway(`arkade:${this.network}`, "Ark");
     const [{ARK_NETWORKS,ArkadeAdapter},{RestArkProvider}]=await Promise.all([loadArkade(),import("@arkade-os/sdk")]);
@@ -113,11 +130,11 @@ export class ArkWallet {
     if(info.network!==params.network)throw new Error(`That Ark provider runs on ${info.network}, not ${params.network}`);
     const config:ArkConfig={network:params.network,provider:params.provider.replace(/\/$/,""),explorer:params.explorer.replace(/\/$/,""),serverKey:info.signerPubkey,walletId:crypto.randomUUID()};
     const replaced=this.saved && await this.retirable("This Ark wallet already has funds or payments; it will not be replaced");
-    const saved:StoredArk={config,seed,deviceKey};
+    const saved:StoredArk={config,seed,deviceKey,...(quiet?{quiet}:{})};
     let adapter:ArkadeAdapter|undefined;
     try {adapter=await this.gate.within(ArkadeAdapter.connect(config,mnemonic),a=>a.dispose());await this.save(saved,replaced||undefined);}
     catch(error){await adapter?.dispose();if(replaced)void this.ensureReady();throw error;}
-    this.saved=saved;this.adapter=adapter;this.view={configured:true,locked:false,automatic:!!deviceKey,balance:0,network:config.network,provider:config.provider};this.changed();
+    this.saved=saved;this.adapter=adapter;this.hear(adapter);this.view={configured:true,locked:false,automatic:!!deviceKey,balance:0,network:config.network,provider:config.provider};this.changed();
     // Made: its addresses and balance come in the background. A slow explorer must not hold up the creation.
     void this.refresh().catch(error=>console.warn("Ark refresh:",error instanceof Error?error.message:error));
   }
@@ -130,7 +147,34 @@ export class ArkWallet {
     if(!key)throw new Error("Enter the Ark wallet password");
     const mnemonic=await unsealSeed(this.saved.seed,key);
     const {ArkadeAdapter}=await loadArkade();
-    this.adapter=await this.gate.within(ArkadeAdapter.connect(this.saved.config,mnemonic),a=>a.dispose());await this.refresh();
+    this.adapter=await this.gate.within(ArkadeAdapter.connect(this.saved.config,mnemonic),a=>a.dispose());this.hear(this.adapter);await this.refresh();
+  }
+  /** A quiet wallet reads again when the SDK's own watcher hears a coin arrive: the read that follows sees it held. */
+  private hear(adapter:ArkadeAdapter) {
+    if(!this.saved?.quiet)return;
+    void Promise.resolve().then(()=>adapter.onReceived(()=>{if(this.adapter===adapter)void this.refresh().catch(()=>{});}))
+      .then(stop=>{if(this.adapter===adapter)this.stopHearing=stop;else stop();},()=>{});
+  }
+  /** A quiet wallet held something, was opened or made a payment target: from now on it keeps the usual pace. */
+  private warm():Promise<void> {
+    return this.serial(async()=>{
+      const saved=this.saved;
+      if(!saved?.quiet)return;
+      const {quiet:_quiet,...rest}=saved;
+      await transact([STORES.settings],s=>{s[STORES.settings].put(rest,this.key);});
+      this.saved=rest;
+    });
+  }
+  /**
+   * The Wallet page opened (`open`) or closed, `chosen`: with this wallet's card the one shown. A quiet wallet is read
+   * at the usual pace while the page is open, and no more once it closes; one whose card is shown is no longer quiet.
+   */
+  shown(open:boolean,chosen=false) {
+    const was=this.pageOpen;this.pageOpen=open;
+    if(chosen)void this.warm().catch(()=>{});
+    if(!this.saved?.quiet)return;
+    if(open&&!was)void this.refresh().catch(()=>{});
+    else if(!open)this.pace.cancel(this.timer);
   }
   /** Shutting down: nothing reconnects afterwards. */
   async stop() {this.stopped=true;this.gate.close();await this.serial(()=>this.lock());}
@@ -150,7 +194,7 @@ export class ArkWallet {
       this.view={configured:false,locked:true,balance:0};this.changed();
     }).finally(()=>this.gate.resume());
   }
-  async lock() {this.pace.cancel(this.timer);this.pace.cancel(this.retry);this.retrying=undefined;this.reads.forget("server");const adapter=this.adapter;this.adapter=undefined;this.view={...this.view,locked:true,address:undefined};this.changed();await adapter?.dispose();}
+  async lock() {this.pace.cancel(this.timer);this.pace.cancel(this.retry);this.stopHearing?.();this.stopHearing=undefined;this.retrying=undefined;this.reads.forget("server");const adapter=this.adapter;this.adapter=undefined;this.view={...this.view,locked:true,address:undefined};this.changed();await adapter?.dispose();}
   async backup(password?:string) {if(!this.saved)throw new Error("No Ark wallet to back up");return {mnemonic:await unsealSeed(this.saved.seed,this.saved.deviceKey??password??""),config:this.saved.config};}
   /** The backup file is always sealed with a password the person chooses, even for a wallet that opens by itself. */
   async exportBackup(password:string):Promise<string> {
@@ -212,6 +256,10 @@ export class ArkWallet {
     this.changed(viewNews(before,this.view));
     const wait=failed.length?this.reads.missed("server",Date.now()):READ_MS;
     if(!failed.length)this.reads.forget("server");
+    // A quiet wallet that holds something now is no longer quiet; one still quiet waits to be asked again.
+    const held=balance+(incoming??0)+(recoverable??0)+(sweeping??0)+(small??0)>0;
+    if(held)void this.warm().catch(()=>{});
+    if(this.saved?.quiet&&!held&&!this.pageOpen)return;
     if(this.adapter){this.pace.cancel(this.timer);this.timer=this.pace.after(()=>void this.refresh(),wait);}
   }
   /**
@@ -225,7 +273,8 @@ export class ArkWallet {
   }
   /** Swept outputs back into the balance (refused while expired ones wait for the sweep); the next refresh shows them. */
   async recover():Promise<string> {const txid=await this.require().recover();await this.refresh();return txid;}
-  async target():Promise<PaymentTarget> {const adapter=this.require();return {method:"arkade",network:adapter.config.network,provider:adapter.config.provider,asset:"BTC",unit:"sat",address:await adapter.requestAddress(),expiresAt:Date.now()+15*60*1000};}
+  /** A payment to this wallet will come: a quiet one is quiet no more, and goes back to the usual pace. */
+  async target():Promise<PaymentTarget> {const adapter=this.require();if(this.saved?.quiet){await this.warm().catch(()=>{});void this.refresh().catch(()=>{});}return {method:"arkade",network:adapter.config.network,provider:adapter.config.provider,asset:"BTC",unit:"sat",address:await adapter.requestAddress(),expiresAt:Date.now()+15*60*1000};}
   require() {if(!this.adapter)throw new Error("Unlock your Ark wallet or wait for it to connect");return this.adapter;}
   /**
    * The current wallet may make way for another network or a restore only while it has never paid or been paid
