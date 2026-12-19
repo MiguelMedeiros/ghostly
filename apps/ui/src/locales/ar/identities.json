@@ -354,6 +354,7 @@
     "pictureHost": "صورته على مضيف لا يجلب منه Ghostly.",
     "picturePlaceholder": "صورة \u2066https://…\u2069 (لا تتغير إن تُركت فارغة)",
     "post": "نشر ملاحظة",
+    "postLabel": "ملاحظة",
     "postPlaceholder": "بمَ تفكر؟ سيكون هذا علنيًا.",
     "preparing": "جارٍ التحضير…",
     "profileFrom": "الملف من {{relays}} {{time}}.",
