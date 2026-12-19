@@ -353,8 +353,9 @@ const MemberRow = memo(function MemberRow({ member: m, focused, out, viaHub, pho
       : <span role="img" aria-label={m.online ? t("group.members.reachable") : t("group.members.notReachable")} className={`h-2 w-2 shrink-0 rounded-full ${reachDot(m.edge || m.me ? edgeDot(m) : m.online ? "bg-accent" : "bg-text-muted")}`} />}
     {/* Quoted on another member's photo button and viewer too ("View photo of “You”"); their face keeps the name's first letter. */}
     <MemberAvatar src={photo} name={m.me ? myNick || memberName(m, t) : othersName(memberName(m, t), t)} initialOf={myNick || memberName(m, t)} />
-    {/* The name keeps room for about 16 characters: the badges and an admin's buttons go under it when the row is narrower (a phone, a long word in another language). */}
-    <span className="contact-row min-w-[8.5rem] flex-1">
+    {/* The name keeps room for about 16 characters: the badges and an admin's buttons go under it when the row is narrower (a phone, a long word in another language).
+        Never more than the row: in rem, that room was 272 px at 200 % text, wider than a phone's row, and the dialog scrolled sideways. */}
+    <span className="contact-row min-w-[min(8.5rem,100%)] flex-1">
       {/* Another member named "You" is quoted: beside my own "You" row it read as a second me. */}
       {/* The key is never cut: its start is what a contact with no name goes by, its end what the @ list and two members
           of one name are told apart by. It went from one end or the other (its start in Arabic) beside a long name: it
@@ -368,9 +369,10 @@ const MemberRow = memo(function MemberRow({ member: m, focused, out, viaHub, pho
     {m.role === "admin" && <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-accent">{t("group.members.admin")}</span>}
     {m.hub && <span data-testid="group-member-hub" className="rounded-full bg-surface-alt px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-text-secondary">{t("group.hubs.badge")}</span>}
     {/* As wide as the row at most, and wrapping: side by side, Hand over admin and Remove were wider than a phone's row at
-        a large text size, and the list cut Remove at its edge (past the screen at 200 %). */}
+        a large text size, and the list cut Remove at its edge (past the screen at 200 %). The hub choice's label wraps too:
+        cut, it read "Hub if alw…" there. */}
     {tools && <span data-testid="group-member-actions" className="ms-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1 touch:gap-2">
-      {tools === "hubs" && <Select size="sm" fit aria-label={t("group.hubs.choiceFor", { name: whose })} data-testid="group-member-hub-role" busy={busy}
+      {tools === "hubs" && <Select size="sm" fit wrap aria-label={t("group.hubs.choiceFor", { name: whose })} data-testid="group-member-hub-role" busy={busy}
         value={m.hubRole ?? "auto"} options={HUB_ROLES.map(value => ({ value, label: hubLabels[value] }))} onChange={role => onHub(m.key, role)} />}
       <button disabled={busy} onClick={() => onPromote(m)} data-testid="group-make-admin" aria-label={t("group.members.makeAdminLabel", { name: whose })}
         className="rounded px-2 py-1 text-xs text-text-secondary hover:bg-surface-alt hover:text-text-primary disabled:opacity-40 touch:min-h-11 touch:px-3">{t("group.members.makeAdmin")}</button>

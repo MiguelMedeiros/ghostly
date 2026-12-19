@@ -689,6 +689,17 @@ describe("a call answered on the lock screen before the first unlock, handed to 
     expect(takeHandedCall("chat-1", a)).toBeUndefined();
   });
 
+  it("is still answered when the device's clock is set forward while the password is typed", () => {
+    vi.useFakeTimers();
+    const a = offer(Date.now());
+    handOverCall("chat-1", a, true);
+    // The app just started (before the first unlock): the system sets its time, 90 s ahead, a few seconds later. The
+    // offer itself is still young enough to ring (CALL_SIGNAL_MAX_AGE_MS); the ring's own minute had gone by on the clock.
+    vi.advanceTimersByTime(5_000);
+    vi.setSystemTime(Date.now() + 90_000);
+    expect(takeHandedCall("chat-1", a)).toBe(true);
+  });
+
   it("answers only the offer it was pressed for: another call ringing in that chat just rings", () => {
     const now = Date.now();
     handOverCall("chat-1", offer(now - 5_000), true);

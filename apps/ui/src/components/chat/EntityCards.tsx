@@ -22,7 +22,7 @@ export function EntityCards({ text, mine, forwarded = false, from, peerPubKey }:
           case "invite": return <InviteEntityCard key={key} code={e.code} mine={mine} from={from} />;
           case "group": return <GroupEntityCard key={key} link={e.link} community={e.community} groupId={e.groupId} mine={mine} from={from} />;
           case "nostr": return <NostrEntityCard key={key} code={e.code} pointer={e.pointer} />;
-          case "identity": return <IdentityEntityCard key={key} provider={e.provider} subject={e.subject} peerPubKey={peerPubKey} othersChoice={!mine || forwarded} />;
+          case "identity": return <IdentityEntityCard key={key} provider={e.provider} subject={e.subject} peerPubKey={peerPubKey} othersChoice={!mine || forwarded} mine={mine} />;
         }
       })}
     </div>
