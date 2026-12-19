@@ -1334,6 +1334,25 @@ describe("files/3 between two chats", { timeout: 30_000 }, () => {
     expect(disk.discarded).toBe(true);
   });
 
+  it("a file whose storage fails at close during the checksum check ends as no room, not damaged", async () => {
+    const id = "close-01";
+    const w = wire();
+    // The app's check closes the file before it reads its digest back (`FileDesk`): a close the storage has no room for
+    // is a write that fails, as the flush before it, not bytes that came damaged.
+    const disk = new Disk(false);
+    const open = disk.target.bind(disk);
+    disk.target = () => ({ ...open(), verify: async () => { throw Object.assign(new Error("The quota has been exceeded."), { name: "QuotaExceededError" }); } });
+    w.b.disks.set(id, disk);
+    w.attach();
+    send(w, file(id, 100_000));
+    await until(() => state(w.a, "out", id) === "failed");
+    expect(w.b.records.get(`in:${id}`)?.error).toBe("Could not store the file: QuotaExceededError: The quota has been exceeded.");
+    expect(w.b.sent).toContainEqual({ t: "pf-refuse", id, why: "no-room" });
+    expect(w.b.sent).not.toContainEqual({ t: "pf-refuse", id, why: "damaged" });
+    expect(w.a.records.get(`out:${id}`)?.error).toBe("Not enough space on your contact's device");
+    expect(disk.discarded).toBe(true);
+  });
+
   it("at most three files arrive at once from one contact; the others wait their turn", async () => {
     const w = wire();
     w.attach();
