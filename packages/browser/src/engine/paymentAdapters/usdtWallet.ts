@@ -11,6 +11,7 @@ import { STORES, store, transact, wrap } from '../../shared/idb';
 import type { UsdtAdapter, UsdtConfig } from './usdt';
 import { intentRepository, newDeviceKey, sealSeed, unsealSeed, type EncryptedSeed } from './persistence';
 import type { SavedIntent } from './coordinator';
+import { ALWAYS_PACE, type WalletPace, type WalletTick } from './walletPace';
 
 export interface UsdtWalletView {
   /** `read`: the balances were read once since this wallet opened (until then they say nothing). */
@@ -43,8 +44,8 @@ export class UsdtWallet {
   private readonly key:string;
   private saved?:SavedWallet;
   private epoch = 0;
-  private timer?:ReturnType<typeof setTimeout>;
-  private retry?:ReturnType<typeof setTimeout>;
+  private timer?:WalletTick;
+  private retry?:WalletTick;
   /** What the waiting retry makes when it runs (`ready`'s `create`); undefined while none waits. */
   private retrying?:boolean;
   private readonly reads=new AskBackoff(READ_MS,USDT_SLOW_MS);
@@ -56,7 +57,8 @@ export class UsdtWallet {
   adapter?:UsdtAdapter;
   view:UsdtWalletView={configured:false,locked:true,balance:'0',gasBalance:'0'};
   /** `changed(false)`: a balance read that found nothing new; the receipts are checked, the wallet view stays. */
-  constructor(readonly network:WalletNetwork,private changed:(viewChanged?:boolean)=>void) {this.key=walletKey('usdtWallet',network);}
+  /** `pace`: when its own timers may ask the RPC (walletPace.ts). */
+  constructor(readonly network:WalletNetwork,private changed:(viewChanged?:boolean)=>void,private pace:WalletPace=ALWAYS_PACE) {this.key=walletKey('usdtWallet',network);}
   /** Creating, replacing and restoring never interleave: two of them could each think the profile is empty. */
   private serial<T>(run:()=>Promise<T>):Promise<T> {const next=this.queue.then(run,run);this.queue=next.catch(()=>{});return next;}
   async start() {this.saved=await wrap<SavedWallet|undefined>((await store(STORES.settings,'readonly')).get(this.key));this.view={...this.view,configured:!!this.saved,automatic:!!this.saved?.deviceKey,...this.saved?.config,locked:true};}
@@ -73,7 +75,7 @@ export class UsdtWallet {
   private startReady(create:boolean):Promise<void> {return this.readying??=this.ready(create).finally(()=>{this.readying=undefined;});}
   private needsReady(create:boolean) {return !this.stopped&&(this.saved?!!this.saved.deviceKey&&!this.adapter:create);}
   private async ready(create:boolean) {
-    clearTimeout(this.retry);this.retrying=undefined;
+    this.pace.cancel(this.retry);this.retrying=undefined;
     try {
       if(!this.saved){if(create)await this.createDefault();}
       else if(this.saved.deviceKey && !this.adapter)await this.serial(()=>this.stopped?Promise.resolve():this.unlock());
@@ -81,7 +83,7 @@ export class UsdtWallet {
     } catch(error) {
       if(this.stopped||error instanceof ModeChanged)return;
       this.view={...this.view,error:`Connecting to Ethereum… ${error instanceof Error?error.message:''}`.trim()};this.changed();
-      this.retrying=create;this.retry=setTimeout(()=>void this.ensureReady(create),this.connects.missed('rpc',Date.now()));
+      this.retrying=create;this.retry=this.pace.after(()=>void this.ensureReady(create),this.connects.missed('rpc',Date.now()));
     }
   }
   private createDefault() {return this.serial(async()=>{if(!this.saved)await this.createNow({...usdtDefaults(this.network)});});}
@@ -138,22 +140,22 @@ export class UsdtWallet {
       this.view={configured:false,locked:true,balance:'0',gasBalance:'0'};this.changed();
     }).finally(()=>this.gate.resume());
   }
-  async lock() {++this.epoch;clearTimeout(this.timer);clearTimeout(this.retry);this.retrying=undefined;this.reads.forget('rpc');this.connects.forget('rpc');const adapter=this.adapter;this.adapter=undefined;this.view={...this.view,locked:true};this.changed();await adapter?.dispose();}
+  async lock() {++this.epoch;this.pace.cancel(this.timer);this.pace.cancel(this.retry);this.retrying=undefined;this.reads.forget('rpc');this.connects.forget('rpc');const adapter=this.adapter;this.adapter=undefined;this.view={...this.view,locked:true};this.changed();await adapter?.dispose();}
   /** Stopping ends it where it is: a wallet shutting down needs no balance. */
   async refresh() {
-    clearTimeout(this.timer);const adapter=this.adapter;if(!adapter)return;
+    this.pace.cancel(this.timer);const adapter=this.adapter;if(!adapter)return;
     const before=this.view;let wait=READ_MS;
     try {const address=await this.gate.within(adapter.address()),balances=await this.gate.within(adapter.balances());if(adapter!==this.adapter)return;this.view={configured:true,locked:false,read:true,automatic:!!this.saved?.deviceKey,...adapter.config,address,...balances};this.reads.forget('rpc');}
     catch(error) {if(error instanceof ModeChanged||adapter!==this.adapter)return;this.view={...this.view,error:'RPC unavailable. Balance may be stale.'};wait=this.reads.missed('rpc',Date.now());}
     // Every 8 s: a read that says what the view already did is no news for the wallet view (`changed(false)`).
-    this.changed(viewNews(before,this.view));if(this.adapter){clearTimeout(this.timer);this.timer=setTimeout(()=>void this.refresh(),wait);}
+    this.changed(viewNews(before,this.view));if(this.adapter){this.pace.cancel(this.timer);this.timer=this.pace.after(()=>void this.refresh(),wait);}
   }
   /**
    * The app is back (in front, online, the computer woke): a wallet whose last read or connect failed tries now, not
-   * at the end of its wait. One that reads fine keeps its pace.
+   * at the end of its wait. One that reads fine keeps its pace. Nothing while the wallets may not ask (walletPace.ts).
    */
   wake() {
-    if(this.stopped)return;
+    if(this.stopped||!this.pace.allowed())return;
     if(this.adapter){if(this.view.error){this.reads.forget('rpc');void this.refresh();}return;}
     if(this.retrying!==undefined&&!this.readying){const create=this.retrying;this.connects.forget('rpc');void this.ensureReady(create);}
   }

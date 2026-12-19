@@ -33,7 +33,9 @@
     "blocked": "Hai bloccato questo contatto",
     "body": "Non potrà più chiamarti né inviarti nulla, e niente glielo dice. La chat resta. Sbloccalo da questo menu o in Opzioni → Privacy e sicurezza.",
     "confirm": "Blocca",
-    "title": "Bloccare {{name}}?"
+    "failed": "Contatto non bloccato",
+    "title": "Bloccare {{name}}?",
+    "unblockFailed": "Contatto non sbloccato"
   },
   "compat": {
     "burned": "La chat è stata distrutta",
@@ -160,6 +162,8 @@
     "askingMember": "Lo chiedo a un membro che ce l'ha…",
     "askingThem": "In attesa che {{name}} accetti · {{size}}",
     "askingYou": "{{size}} · in attesa della tua risposta",
+    "blocked": "Hai bloccato questo contatto. Sbloccalo per riceverlo · {{progress}}",
+    "blockedNext": "Sbloccalo per riceverlo",
     "busyDone": "Occupato, nuovo tentativo a breve · {{done}} completato",
     "busySize": "Occupato, nuovo tentativo a breve · {{size}}",
     "cancelled": "Annullato",
@@ -191,7 +195,6 @@
     "pausedBy": "In pausa da {{name}}",
     "preparing": "Preparazione… {{progress}}",
     "queuedHere": "In attesa del suo turno · {{done}} completato",
-    "queuedThere": "In coda da {{name}} · {{done}} completato",
     "rate": "{{size}}/s",
     "resendHint": "Lo offre di nuovo. Riprende da ciò che il tuo contatto ha già.",
     "restoring": "Caricamento… · {{size}}",
@@ -436,6 +439,7 @@
     "count": "{{current}} di {{total}}",
     "found": "{{position}}: {{name}}, {{text}}",
     "info": "Cerca nei messaggi e nei nomi dei file salvati su questo dispositivo. Non esce nulla.",
+    "keys": "Invio: risultato più vecchio. Maiusc+Invio: più recente. {{alt}}Invio: va al messaggio trovato.",
     "newer": "Risultato più recente (Maiusc+Invio)",
     "none": "Nessun risultato",
     "older": "Risultato più vecchio (Invio)",

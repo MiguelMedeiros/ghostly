@@ -1,10 +1,11 @@
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { chatOnly, newGroupOnly, oneChatOnly, oneGroupOnly, readsNoHistory } from "../src/main";
-import { ghostly, home, hyperdhtTestnet, ok, Running } from "./support/cli";
+import { chatOnly, groupFileOnly, newGroupOnly, oneChatOnly, oneGroupOnly, readsNoHistory } from "../src/main";
+import { error, ghostly, home, hyperdhtTestnet, ok, Running } from "./support/cli";
 // covers: headless.one-shot, headless.groups
 
 /** Pkarr relays on loopback that keep one store between them: each keeps the key each request that came to it named. */
@@ -166,10 +167,12 @@ describe("a one-shot about one chat", { timeout: 180_000 }, () => {
       "identity.providers", "saved.list"]) expect(readsNoHistory(method), method).toBe(true);
     // `events` reads the event journal: its start read every 1:1 chat whole, 0.6 to 1.1 s instead of 0.42 s at 50,000 messages.
     expect(readsNoHistory("events.replay")).toBe(true);
-    // `call auto` and `group auto` with no on|off say what is kept in the profile.
+    // `call auto` and `group auto` with or without on|off: what is kept in the profile, read or written. `--from` finds
+    // its chats in the chat list, where an unstarted chat is too (autoSettingsOneShot.test.ts).
     for (const method of ["call.auto", "group.auto"]) {
       expect(readsNoHistory(method, {}), method).toBe(true);
-      expect(readsNoHistory(method, { on: true, from: ["carol"] }), method).toBe(false);
+      expect(readsNoHistory(method, { on: true, from: ["carol"] }), method).toBe(true);
+      expect(readsNoHistory(method, { on: false }), method).toBe(true);
     }
     // The escrow engine reads its blocks from the store itself: the start read every 1:1 chat whole before it did. Not
     // `escrow status --refresh`, which goes online.
@@ -312,6 +315,88 @@ describe("a one-shot about one group", { timeout: 300_000 }, () => {
     expect(forget.keys).toBeLessThan(6);
   });
 
+  it("group accept, decline, invite, remove and admin start nothing to be refused", async () => {
+    // A group of Dave's own, nobody else in it: made by a one-shot, which starts no saved chat or group.
+    const own = ok(await ghostly(["--home", dave, "group", "create", "Desk", "--mesh"], { env: daveEnv })).group as string;
+    const refusals = [
+      [["group", "accept", "nosuchgroup"], "not_found", 3],
+      [["group", "decline", "nosuchgroup"], "not_found", 3],
+      [["group", "accept", group], "refused", 1],
+      [["group", "invite", own, "nosuchchat"], "not_found", 3],
+      // A chat nobody joined: no contact to send it to, whatever starts.
+      [["group", "invite", own, "unused0"], "unavailable", 1],
+      [["group", "remove", own, "nosuchmember"], "not_found", 3],
+      [["group", "admin", own, "nosuchmember"], "not_found", 3],
+      // Erin's group, where Dave is no admin: refused for that first, as a run with its chats started says, and the
+      // member it names is never looked up.
+      [["group", "remove", group, "nosuchmember"], "refused", 1],
+      [["group", "admin", group, "nosuchmember"], "refused", 1],
+    ] as const;
+    for (const [args, code, exit] of refusals) {
+      const refused = await counted([...args]);
+      error(refused.result, code, exit);
+      // 13 chats and seven groups' edges started asked the relay about 33 keys before each was refused.
+      expect(refused.keys, args.join(" ")).toBeLessThan(6);
+    }
+  });
+
+  it("group leave and group link start the group they name only, and a group that is none starts nothing", async () => {
+    const { groups } = ok(await ghostly(["--home", dave, "group", "list"], { env: daveEnv })) as { groups: { id: string; name: string }[] };
+    const left = groups.find((g) => g.name === "Five")!.id;
+    const leave = await counted(["group", "leave", left, "--yes"]);
+    expect(ok(leave.result)).toMatchObject({ left });
+    // A link is the admin's to share: a group of Dave's own.
+    const own = ok(await ghostly(["--home", dave, "group", "create", "Links", "--mesh"], { env: daveEnv })).group as string;
+    const link = await counted(["group", "link", own]);
+    expect(ok(link.result)).toMatchObject({ group: own, link: expect.stringMatching(/^group1\//) });
+    const off = await counted(["group", "link", own, "--off"]);
+    expect(ok(off.result)).toMatchObject({ group: own, link: null });
+    const unknown = await counted(["group", "leave", "nosuchgroup", "--yes"]);
+    expect(unknown.result.code).toBe(3);
+    // 13 chats and the groups' edges started asked the relay about 33 keys, a refusal too; the group alone about 2.
+    for (const [name, keys] of [["group leave", leave.keys], ["group link", link.keys], ["group link --off", off.keys], ["group leave of no group", unknown.keys]] as const) expect(keys, name).toBeLessThan(6);
+  });
+
+  it("file wait and file save given a group's file's id alone start that group only", async () => {
+    // A file Dave sent to the group, then named by its id alone, as `file wait <file>` takes it.
+    const path = join(dave, "crew.txt");
+    writeFileSync(path, "a file for the crew\n");
+    const sent = ok(await ghostly(["--home", dave, "file", "send", group, path], { env: daveEnv })) as { file: { id: string } };
+    expect(sent.file.id.startsWith(`group-${group}-out-`)).toBe(true);
+    const wait = await counted(["file", "wait", sent.file.id, "--timeout", "60"]);
+    const save = await counted(["file", "save", sent.file.id, "--path", join(dave, "crew-saved.txt")]);
+    expect(ok(wait.result)).toMatchObject({ group, file: sent.file.id, state: "done" });
+    expect(ok(save.result)).toMatchObject({ file: sent.file.id, size: 20 });
+    // Read as about no chat or group, each started the 13 saved chats and the seven groups' edges: some 33 keys.
+    for (const [name, keys] of [["file wait", wait.keys], ["file save", save.keys]] as const) expect(keys, name).toBeLessThan(6);
+  });
+
+  it("a member's one-shot fetches a group's file it received, named by its id alone, over that group only", async () => {
+    // Dave's own sent file above is done once sent, with no edge needed: this one comes from Erin over the group's edges,
+    // so it arrives only if the one-shot started that group. On dev the relay minute went to the saved chats first, and
+    // `save --wait` timed out.
+    ok(await ghostly(["--home", dave, "settings", "set", "autoDownloads", "false"], { env: daveEnv }));
+    const bytes = randomBytes(200_000);
+    const path = join(erin, "from-erin.bin");
+    writeFileSync(path, bytes);
+    const sent = ok(await ghostly(["--home", erin, "file", "send", group, path], { env: erinEnv })) as { messageId: string };
+    type Listed = { messageId: string; file: { id: string } };
+    let incoming: Listed | undefined;
+    for (let i = 0; i < 15 && !incoming; i++) {
+      ok(await ghostly(["--home", dave, "group", "send", group, `ping ${i}`, "--wait", "sent"], { env: daveEnv }));
+      incoming = (ok(await ghostly(["--home", dave, "file", "list", group], { env: daveEnv })).files as Listed[]).find((f) => f.messageId === sent.messageId);
+    }
+    const id = incoming!.file.id;
+    expect(id.startsWith(`group-${group}-in-`)).toBe(true);
+    const accept = await counted(["file", "accept", id]);
+    const save = await counted(["file", "save", id, "--path", join(dave, "from-erin-saved.bin"), "--wait", "--timeout", "90"]);
+    ok(accept.result);
+    ok(save.result);
+    const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
+    expect(sha(readFileSync(join(dave, "from-erin-saved.bin")))).toBe(sha(bytes));
+    for (const [name, keys] of [["file accept", accept.keys], ["file save --wait", save.keys]] as const) expect(keys, name).toBeLessThan(6);
+  });
+
   it("group join and group create start no saved chat or group, and the new group's link opens", async () => {
     // Joined by its link: the knock goes on the link's entry, not on a saved chat or another group's edges.
     const made = ok(await ghostly(["--home", erin, "group", "create", "Seven", "--mesh"], { env: erinEnv })).group as string;
@@ -342,10 +427,19 @@ describe("a one-shot about one group", { timeout: 300_000 }, () => {
     for (const method of ["group.rename", "group.picture", "group.call", "group.hub", "group.rotate"]) expect(oneGroupOnly(method), method).toBe(true);
     // A group forgotten: its leave goes over its edges, and what a 1:1 chat carries for it is said on that chat's next session.
     expect(oneGroupOnly("group.forget")).toBe(true);
+    // So does a leave (the same leave `group forget` says), and the group's link, kept in the group's own row.
+    for (const method of ["group.leave", "group.link"]) expect(oneGroupOnly(method), method).toBe(true);
     // An invitation goes over the contact's 1:1 chat, and an answer to one over the chat it came by. A removal tells the
     // one removed over the chat that invited them, and a new admin takes back the invitations still out, over theirs.
     for (const method of ["group.invite", "group.accept", "group.decline", "group.join", "group.remove", "group.admin", "chat.send"]) expect(oneGroupOnly(method), method).toBe(false);
     // A group made or joined by its link needs no saved chat or group; an answer to an invitation, the chat it came by.
+    // A group's file named by its id alone comes over that group's edges only; with the group named, `oneChatOnly` says so.
+    for (const method of ["file.wait", "file.save", "file.action"]) {
+      expect(groupFileOnly(method, { file: "group-g1-in-abc" }), method).toBe(true);
+      expect(groupFileOnly(method, { file: "chat1-in-abc" }), method).toBe(false);
+      expect(groupFileOnly(method, { chat: "Crew", file: "group-g1-in-abc" }), method).toBe(false);
+    }
+    expect(groupFileOnly("file.send", { chat: "Crew", path: "group-a.txt" })).toBe(false);
     for (const method of ["group.create", "group.join"]) expect(newGroupOnly(method), method).toBe(true);
     for (const method of ["group.accept", "group.decline", "group.forget", "invite.join"]) expect(newGroupOnly(method), method).toBe(false);
   });

@@ -94,7 +94,7 @@ describe("Join and an invite this profile made or joined", () => {
   async function submit(value: string, language?: "pt") {
     const onJoin = vi.fn(), onOpenChat = vi.fn(), onClose = vi.fn();
     const notices: JoinNoticeKey[] = [];
-    onJoinNotice((key) => notices.push(key));
+    onJoinNotice(({ key }) => notices.push(key));
     const { user, engine } = renderApp(<JoinDialog onJoin={onJoin} onOpenChat={onOpenChat} onClose={onClose} />, { language });
     engine.readClipboardText = vi.fn(async () => value);
     await user.click(screen.getByRole("button", { name: language === "pt" ? "Colar da área de transferência" : "Paste from clipboard" }));
@@ -146,6 +146,24 @@ describe("Join and an invite this profile made or joined", () => {
       expect(screen.queryByTestId("join-own-invite")).toBeNull();
       expect(onJoin).toHaveBeenCalledTimes(1);
       expect(onJoin.mock.calls[0][0]).toMatchObject({ seedB64: theirs.invite.seedB64 });
+    });
+
+    // The field and its Join go as the notice comes: the keys on that Join went to the page.
+    it("typed in the field and joined from the keys, the focus goes to its Open that chat", async () => {
+      const { id, inviteCode } = ownChat();
+      const { user, onOpenChat } = await submit("hello");
+      const field = await screen.findByRole("textbox", { name: "Invite code" });
+      await user.clear(field);
+      await user.type(field, inviteCode);
+      await user.tab();
+      await user.tab();
+      expect(screen.getByRole("button", { name: "Join chat" })).toHaveFocus();
+      await user.keyboard("{Enter}");
+      expect(await screen.findByRole("alert")).toHaveTextContent("This is your own invite.");
+      expect(screen.queryByRole("textbox", { name: "Invite code" })).toBeNull();
+      expect(screen.getByTestId("join-open-chat")).toHaveFocus();
+      await user.keyboard("{Enter}");
+      expect(onOpenChat).toHaveBeenCalledWith(id);
     });
   });
 
@@ -398,6 +416,29 @@ describe("Join keeps a refused paste in the field", () => {
     expect(field).toHaveFocus();
   });
 
+  it("a second paste of a group link refused asynchronously still takes focus back to the field and describes only the refusal text", async () => {
+    const groupLink = encodeGroupEntryLink({ g: "AbCdEfGhIjKlMnOpQrStUv", host: createIdentity().pubKeyZ32 });
+    // Refused a while after the paste's own task ends, as a host that drops the connection does.
+    const onJoinGroup = vi.fn(async () => { await new Promise(resolve => setTimeout(resolve, 50)); throw new Error("Connection reset by peer at 127.0.0.1:9999"); });
+    const { user, engine } = renderApp(<JoinDialog onJoin={() => {}} onJoinGroup={onJoinGroup} onClose={() => {}} />);
+    engine.readClipboardText = vi.fn(async () => "hello there");
+    const paste = screen.getByRole("button", { name: "Paste from clipboard" });
+    await user.click(paste);
+    await screen.findByRole("alert");
+
+    engine.readClipboardText = vi.fn(async () => groupLink);
+    await user.click(paste);
+    await waitFor(() => expect(onJoinGroup).toHaveBeenCalledTimes(1));
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Invite code" });
+    await waitFor(() => expect(field).toHaveFocus());
+    expect(field).toHaveValue(groupLink);
+    expect([field.selectionStart, field.selectionEnd]).toEqual([groupLink.length, groupLink.length]);
+    // Notice carries an ⓘ button for raw engine errors: the field's accessible description must not include "More info".
+    expect(screen.getByRole("button", { name: "More info" })).toBeInTheDocument();
+    expect(field.getAttribute("aria-describedby")).toBeTruthy();
+    expect(document.getElementById(field.getAttribute("aria-describedby")!)?.querySelector("button")).toBeNull();
+  });
+
   it("an unreadable clipboard leaves the field empty, described by the error but not marked invalid", async () => {
     const { user, engine } = renderApp(<JoinDialog onJoin={() => {}} onClose={() => {}} />);
     engine.readClipboardText = async () => { throw new Error("Not allowed from this window"); };
@@ -444,6 +485,29 @@ describe("Join's Scan and Cancel by keyboard", () => {
     await user.keyboard("{Enter}");
     await waitFor(() => expect(screen.getByRole("button", { name: "Scan QR", hidden: true })).toHaveFocus());
     expect(track.stop).toHaveBeenCalled();
+  });
+
+  it("clicking Scan without focusing it first (WebKit pointer click) still hands focus to Cancel and back to Scan, and traps Linux Shift+Tab", async () => {
+    vi.stubGlobal("navigator", { ...navigator, mediaDevices: { getUserMedia: vi.fn(() => new Promise(() => {})) } });
+    renderApp(<JoinDialog onJoin={() => {}} onClose={() => {}} />);
+    // Join opens with Paste focused; in WebKit a pointer click on Scan leaves activeElement on Paste before Scan unmounts it.
+    expect(screen.getByRole("button", { name: "Paste from clipboard", hidden: true })).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "Scan QR", hidden: true }));
+    const cancel = await screen.findByRole("button", { name: "Cancel", hidden: true });
+    await waitFor(() => expect(cancel).toHaveFocus());
+    // A pointer click on Cancel after the focus left it (WebKit does not focus a clicked button).
+    act(() => cancel.blur());
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.click(cancel);
+    const scan = await screen.findByRole("button", { name: "Scan QR", hidden: true });
+    await waitFor(() => expect(scan).toHaveFocus());
+
+    // WebKitGTK's ISO_Left_Tab sends key "Unidentified" with code "Tab" and shiftKey true from the dialog's first stop. A
+    // guard of the shared trap only: React names keyCode 9 "Tab", so the dialog's own handler before it wrapped this too.
+    const close = screen.getByRole("button", { name: "Close join", hidden: true });
+    close.focus();
+    expect(fireEvent.keyDown(close, { key: "Unidentified", code: "Tab", keyCode: 9, shiftKey: true })).toBe(false);
+    expect(screen.getByLabelText("Open image")).toHaveFocus();
   });
 });
 
@@ -525,6 +589,76 @@ describe("Join's camera scan when the camera ends", () => {
     const after = qr.calls;
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(qr.calls).toBe(after);
+  });
+
+  // The camera read this profile's own invite and kept reading: a later frame's refused code then showed its error
+  // beside "This is your own invite", with a stale Open that chat and both Cancels on screen.
+  describe("reading this profile's own invite", () => {
+    function ownInvite() {
+      const { mine, inviteCode } = createChatInvite();
+      ensureSession({ seedB64: mine.seedB64, peerPubKeyB64: mine.peerPubKeyZ32, encKeyB64: mine.encKeyB64, profile: "paired-chat/1", participationSeedB64: mine.participationSeedB64 }, { inviteCode });
+      const typo = inviteCode.slice(0, 50) + (inviteCode[50] === "q" ? "p" : "q") + inviteCode.slice(51);
+      return { inviteCode, typo };
+    }
+    const typoAlert = "This code has a typo";
+
+    it("stops the camera as a join does, reads no further frame, and gives the keys on its Cancel to Scan", async () => {
+      const { inviteCode, typo } = ownInvite();
+      const { user } = renderApp(<JoinDialog onJoin={() => {}} onOpenChat={() => {}} onClose={() => {}} />);
+      qr.data = inviteCode;
+      act(() => screen.getByRole("button", { name: "Scan QR" }).focus());
+      await user.keyboard("{Enter}");
+      expect(await screen.findByTestId("join-own-invite")).toBeInTheDocument();
+      expect(track.readyState).toBe("ended");
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+      await waitFor(() => expect(screen.getByRole("button", { name: "Scan QR" })).toHaveFocus());
+      // A broken code in view next is never read: the notice stays alone.
+      const after = qr.calls;
+      qr.data = typo;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(qr.calls).toBe(after);
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+      expect(screen.getByRole("alert")).toHaveTextContent("This is your own invite");
+      // A later scan of it takes the notice's place.
+      track.readyState = "live";
+      await user.click(screen.getByRole("button", { name: "Scan QR" }));
+      await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(typoAlert));
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+      expect(screen.queryByTestId("join-own-invite")).toBeNull();
+      expect(document.activeElement).not.toBe(document.body);
+    });
+
+    it("read while the focus is off Cancel (WebKit pointer click), the keys still land on Scan", async () => {
+      const { inviteCode } = ownInvite();
+      renderApp(<JoinDialog onJoin={() => {}} onOpenChat={() => {}} onClose={() => {}} />);
+      fireEvent.click(screen.getByRole("button", { name: "Scan QR" }));
+      await waitFor(() => expect(qr.calls).toBeGreaterThan(0));
+      act(() => (document.activeElement as HTMLElement | null)?.blur());
+      expect(document.activeElement).toBe(document.body);
+      qr.data = inviteCode;
+      expect(await screen.findByTestId("join-own-invite")).toBeInTheDocument();
+      expect(track.readyState).toBe("ended");
+      await waitFor(() => expect(screen.getByRole("button", { name: "Scan QR" })).toHaveFocus());
+    });
+
+    it("a refused code read after it takes the notice's place, and the focus on Open that chat goes to the field", async () => {
+      const { inviteCode, typo } = ownInvite();
+      renderApp(<JoinDialog onJoin={() => {}} onOpenChat={() => {}} onClose={() => {}} />);
+      qr.data = inviteCode;
+      fireEvent.click(screen.getByRole("button", { name: "Scan QR" }));
+      const openChat = await screen.findByTestId("join-open-chat");
+      act(() => openChat.focus());
+      // A screenshot of a broken copy of the code, pasted on the dialog.
+      vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 400, height: 400, close() {} })));
+      const PNG = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 1, 144, 0, 0, 1, 144, 8, 6, 0, 0, 0];
+      const file = new File([new Uint8Array(PNG)], "Screenshot.png", { type: "image/png" });
+      qr.data = typo;
+      fireEvent.paste(screen.getByRole("dialog"), { clipboardData: { files: [file], types: ["Files"], items: [{ kind: "file", type: file.type, getAsFile: () => file }], getData: () => "" } });
+      await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(typoAlert));
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+      expect(screen.queryByTestId("join-own-invite")).toBeNull();
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Invite code" })).toHaveFocus());
+    });
   });
 });
 
@@ -620,6 +754,42 @@ describe("A QR screenshot pasted or dropped on Join", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("No QR found. Try a clearer image.");
   });
 
+  // As a second paste or Scan does: "This is your own invite" and its Open that chat are about the last code read, not
+  // this picture's.
+  it.each([
+    ["a picture opened", "No QR found. Try a clearer image.", (_: HTMLElement, user: ReturnType<typeof renderApp>["user"]) => user.upload(screen.getByLabelText<HTMLInputElement>("Open image"), png())],
+    ["a picture pasted", "No QR found. Try a clearer image.", (on: HTMLElement) => { fireEvent.paste(on, { clipboardData: transfer({ files: [png()] }) }); }],
+    ["a picture dropped", "No QR found. Try a clearer image.", (on: HTMLElement) => { fireEvent.drop(on, { dataTransfer: transfer({ files: [png()] }) }); }],
+    ["a file that is no picture dropped", "Could not read the image. Try PNG or JPEG.", (on: HTMLElement) => { fireEvent.drop(on, { dataTransfer: transfer({ files: [new File(["%PDF"], "a.pdf", { type: "application/pdf" })] }) }); }],
+  ])("%s after this profile's own invite takes its place", async (_, said, give) => {
+    const { mine, inviteCode } = createChatInvite();
+    ensureSession({ seedB64: mine.seedB64, peerPubKeyB64: mine.peerPubKeyZ32, encKeyB64: mine.encKeyB64, profile: "paired-chat/1", participationSeedB64: mine.participationSeedB64 }, { inviteCode });
+    const { user, engine } = renderApp(<JoinDialog onJoin={() => {}} onOpenChat={() => {}} onClose={() => {}} />);
+    engine.readClipboardText = vi.fn(async () => inviteCode);
+    await user.click(screen.getByRole("button", { name: "Paste from clipboard" }));
+    expect(await screen.findByTestId("join-own-invite")).toBeInTheDocument();
+    await give(dialog(), user);
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(said));
+    expect(screen.queryByTestId("join-own-invite")).toBeNull();
+  });
+
+  // Its Open that chat had the keys: they go to Paste as the notice goes, not to the page under the dialog.
+  it.each([
+    ["pasted", (on: HTMLElement) => { fireEvent.paste(on, { clipboardData: transfer({ files: [png()] }) }); }],
+    ["dropped", (on: HTMLElement) => { fireEvent.drop(on, { dataTransfer: transfer({ files: [new File(["%PDF"], "a.pdf", { type: "application/pdf" })] }) }); }],
+  ])("a picture or file %s while the own invite's Open that chat has the focus leaves it on Paste", async (_, give) => {
+    const { mine, inviteCode } = createChatInvite();
+    ensureSession({ seedB64: mine.seedB64, peerPubKeyB64: mine.peerPubKeyZ32, encKeyB64: mine.encKeyB64, profile: "paired-chat/1", participationSeedB64: mine.participationSeedB64 }, { inviteCode });
+    const { user, engine } = renderApp(<JoinDialog onJoin={() => {}} onOpenChat={() => {}} onClose={() => {}} />);
+    engine.readClipboardText = vi.fn(async () => inviteCode);
+    await user.click(screen.getByRole("button", { name: "Paste from clipboard" }));
+    const openChat = await screen.findByTestId("join-open-chat");
+    act(() => openChat.focus());
+    give(openChat);
+    await waitFor(() => expect(screen.queryByTestId("join-own-invite")).toBeNull());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Paste from clipboard" })).toHaveFocus());
+  });
+
   it("text, and a rich copy with a picture of itself, are left to the field", async () => {
     renderApp(<JoinDialog onJoin={() => {}} onClose={() => {}} />);
     expect(fireEvent.paste(dialog(), { clipboardData: transfer({ text: "ghostly1…" }) })).toBe(true);
@@ -682,6 +852,19 @@ describe("A QR screenshot pasted or dropped on Join", () => {
       await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Choose an image smaller than 12 MB."));
       expect(huge.read).not.toHaveBeenCalled();
       expect(huge.done).toHaveBeenCalledTimes(1);
+    });
+
+    it("a picture the app holds, refused unread after this profile's own invite, takes that notice's place", async () => {
+      const { mine, inviteCode } = createChatInvite();
+      ensureSession({ seedB64: mine.seedB64, peerPubKeyB64: mine.peerPubKeyZ32, encKeyB64: mine.encKeyB64, profile: "paired-chat/1", participationSeedB64: mine.participationSeedB64 }, { inviteCode });
+      const { user, engine } = renderApp(<JoinDialog onJoin={() => {}} onOpenChat={() => {}} onClose={() => {}} />);
+      engine.readClipboardText = vi.fn(async () => inviteCode);
+      await user.click(screen.getByRole("button", { name: "Paste from clipboard" }));
+      expect(await screen.findByTestId("join-own-invite")).toBeInTheDocument();
+      fakeEngine.readClipboardFiles = vi.fn(async () => [held("photo.png", 12 * 1024 * 1024 + 1)]);
+      fireEvent.paste(dialog(), { clipboardData: transfer({}) });
+      await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Choose an image smaller than 12 MB."));
+      expect(screen.queryByTestId("join-own-invite")).toBeNull();
     });
 
     it("a picture the app made a PNG of is judged by its pixels, not by how many bytes its PNG came to", async () => {

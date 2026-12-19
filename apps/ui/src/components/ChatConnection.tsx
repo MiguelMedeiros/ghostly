@@ -123,6 +123,23 @@ export function ChatConnection({ peerKey, contact: shownName, paired = true, myK
   // never as the chat's connection failure.
   const [verifyError, setVerifyError] = useState("");
   const [busy, setBusy] = useState(false), [comparing, setComparing] = useState(false);
+  // A Reconnect waits for the contact's app, up to the engine's 90 s: it is not the panel's `busy`, which held every
+  // choice, Fallback and Reconnect itself off for that long, the focus dropped to the page. A choice made meanwhile
+  // takes over (`dial` moves on), and the dial it ended is not said as a connection issue.
+  const [dialing, setDialing] = useState(false);
+  const [dialedFromHeader, setDialedFromHeader] = useState(false);
+  const [trackedPeer, setTrackedPeer] = useState(peerKey);
+  const dial = useRef(0), dialingRef = useRef(false);
+  if (trackedPeer !== peerKey) {
+    setTrackedPeer(peerKey);
+    setDialing(false);
+    setDialedFromHeader(false);
+    setError("");
+  }
+  useLayoutEffect(() => {
+    dial.current++;
+    dialingRef.current = false;
+  }, [peerKey]);
   const root = useRef<HTMLDetailsElement>(null), trigger = useRef<HTMLElement>(null), panel = useRef<HTMLDivElement>(null);
   usePanelRoom(panel, menuOpen);
   // Offline either way: Ghostly's own switch, or a device with no network. The banner says the second; what the relays
@@ -132,6 +149,7 @@ export function ChatConnection({ peerKey, contact: shownName, paired = true, myK
   // failed. The chat is said to be on its way until the peer is back, and its connection says what it is then.
   const peerLost = useEngineReconnecting();
   const dht = link?.deliveryMode === "dht", textDht = link?.textDelivery === "dht", ready = online && !peerLost && pair?.status === "ready" && link?.dataLink === "open" && !!pair.transport;
+  if (dialedFromHeader && (ready || !online)) setDialedFromHeader(false);
   // Messages held for the contact (WISP 404): they take the DHT's place for text while nothing is live.
   const holding = !ready && !peerLost && link?.textDelivery === "hold";
   // A failed Reconnect (the contact's app was down) is over once the chat is live again by itself, or dials anew.
@@ -139,8 +157,8 @@ export function ChatConnection({ peerKey, contact: shownName, paired = true, myK
   const recovering = ready || (link?.dataLink !== undefined && link.dataLink !== "idle");
   const [wasRecovering, setWasRecovering] = useState(recovering);
   if (recovering !== wasRecovering) { setWasRecovering(recovering); if (recovering) setError(""); }
-  const connectionFailure = error || (online && !peerLost ? pair?.transitionError || (pair?.status === "error" ? pair.error : "") || ((dht || textDht) ? link?.dhtDelivery?.error : "") : "");
-  const discoveryFailure = !ready && online && !peerLost ? link?.discoveryError : "";
+  const connectionFailure = error || (!dialing && online && !peerLost ? pair?.transitionError || (pair?.status === "error" ? pair.error : "") || ((dht || textDht) ? link?.dhtDelivery?.error : "") : "");
+  const discoveryFailure = !ready && !dialing && online && !peerLost ? link?.discoveryError : "";
   const failure = connectionFailure || discoveryFailure;
   const { t, language } = useI18n();
   // The failure in a few words (lib/problemText.ts): the engine's English, relay addresses and codes go behind an ⓘ.
@@ -241,12 +259,13 @@ export function ChatConnection({ peerKey, contact: shownName, paired = true, myK
       case "connecting": return t("connection.state.connectingDots");
     }
   })();
+  const shownLabel = dialing && !ready && online && !peerLost ? t("connection.panel.reconnecting") : label;
   // What the live region says: where the connection settles, once it held for SAID_QUIET_MS. Said at every change, a
   // link that flapped read each drop and each return ("On DHT", "Connected · WebRTC", ten times in 20 s), and every
   // reload read "Connected · Iroh (relayed)" before the move to WebRTC a moment later. A trouble of its own (offline, a
   // connection issue, the relays) is said at once, and so is anything while the region is muted for the scene.
   const muted = scene && !SAID_BESIDE_SCENE.has(labelState);
-  const spoken = useSaidSettled(label, muted || SAID_BESIDE_SCENE.has(labelState));
+  const spoken = useSaidSettled(shownLabel, muted || SAID_BESIDE_SCENE.has(labelState));
   const kind: ConnectionKind = !paired ? (/^Connected/.test(rawStatus) ? "connected" : /issue|unavailable|mismatch/.test(rawStatus) ? "failure" : rawStatus === "Offline" ? "offline" : "waiting")
     : !online ? "offline" : peerLost ? "waiting" : failing ? "failure" : failure ? "waiting" : labelState === "pairing" ? (pairingFailed ? "failure" : "waiting") : waitOff && (pair?.transitionTarget || !textDht) ? "waiting" : dht || textDht || labelState === "onDht" || labelState === "dhtByContact" ? "dht" : ready && !pair?.transitionTarget ? "connected" : "waiting";
   const connecting = kind === "waiting" && (labelState === "connecting" || !!pair?.transitionTarget);
@@ -264,7 +283,14 @@ export function ChatConnection({ peerKey, contact: shownName, paired = true, myK
   const rtt = liveOn && !failure && !pair?.transitionTarget ? link?.transportRttMs : undefined;
   const keyOfMine = myKey || link?.myPubKeyZ32;
   const [tip, setTip] = useState(false);
-  const close = () => { if (root.current?.open) { root.current.open = false; trigger.current?.focus(); } };
+  const close = () => {
+    if (root.current?.open) {
+      root.current.open = false;
+      setMenuOpen(false);
+      if (!dialingRef.current) setDialedFromHeader(false);
+      trigger.current?.focus();
+    }
+  };
   useOutsideDismiss(root, menuOpen, close);
   // Focus gone to a control outside (a Tab past its end): it closes and leaves the focus there. On a phone the panel
   // covers the messages, and the control would be under it. A press on its text (a click, a drag to select a relay)
@@ -272,23 +298,36 @@ export function ChatConnection({ peerKey, contact: shownName, paired = true, myK
   const focusLeft = (e: FocusEvent<HTMLElement>) => {
     if (!root.current?.open || !(e.relatedTarget instanceof Node) || root.current.contains(e.relatedTarget) || e.relatedTarget.contains(root.current)) return;
     root.current.open = false; setMenuOpen(false);
+    if (!dialingRef.current) setDialedFromHeader(false);
   };
   // The choice or button pressed is disabled while its work runs, which drops the focus to the page: it gets it back.
   const focusBack = useFocusBack(busy);
   // The error as it came: the failure line says it in a few words, its English behind the ⓘ.
   const said = (e: unknown) => e instanceof Error ? rawError(e) || t("connection.panel.updateFailed") : t("connection.panel.updateFailed");
-  // A Reconnect waits for the contact's app, up to the engine's 90 s: it is not the panel's `busy`, which held every
-  // choice, Fallback and Reconnect itself off for that long, the focus dropped to the page. A choice made meanwhile
-  // takes over (`dial` moves on), and the dial it ended is not said as a connection issue.
-  const [dialing, setDialing] = useState(false);
-  const dial = useRef(0);
+  const canReconnect = !dht && !peerLost && link?.dhtDelivery?.peerMode !== "dht"
+    && labelState !== "heldPlain" && !liveOff && !ready && !awaitingJoin
+    && !(pairingFailed && progress?.retryable === false)
+    && !pair?.keyMismatch && pair?.status !== "confirm"
+    && online && !!link;
+  const engineConnecting = (labelState === "connecting" && link?.dataLink !== undefined && link.dataLink !== "idle" && pair?.status !== "error") || !!pair?.transitionTarget;
+  const activeDial = dialing || engineConnecting || pairingOn || busy;
   async function reconnect(linkId: string) {
-    if (dialing) return;
+    if (dialingRef.current) return;
     const round = ++dial.current;
+    dialingRef.current = true;
     setDialing(true); setError("");
     try { await engine.call("connect", { linkId }); } catch (e) { if (dial.current === round) setError(said(e)); }
-    finally { if (dial.current === round) setDialing(false); }
+    finally { if (dial.current === round) { dialingRef.current = false; setDialing(false); } }
   }
+  // A press on the header dials instead of opening the panel: its name and tooltip say so before the press. They said
+  // "Connection options: Waiting for contact", and a screen reader's press opened nothing.
+  const pressReconnects = !menuOpen && canReconnect && !activeDial && !dialedFromHeader && !error;
+  const tryHeaderReconnect = () => {
+    if (root.current?.open || !canReconnect || activeDial || dialingRef.current || dialedFromHeader || error || !link) return false;
+    setDialedFromHeader(true);
+    void reconnect(link.id);
+    return true;
+  };
   // Reconnect is there only while the chat is not live: when the contact comes back with the focus on it (pressed or
   // tabbed to), it goes from under the focus, which fell to the page. The state line, which then says the chat is
   // live, takes it. Its ref is let go before it leaves the page, the focus still on it then; a focus elsewhere stays.
@@ -314,7 +353,7 @@ export function ChatConnection({ peerKey, contact: shownName, paired = true, myK
   });
   async function run(action: () => Promise<unknown>, fail = setError) {
     focusBack();
-    dial.current++; setDialing(false);
+    dial.current++; dialingRef.current = false; setDialing(false);
     setBusy(true); fail("");
     try { await action(); } catch (e) { fail(said(e)); }
     finally { setBusy(false); }
@@ -322,22 +361,36 @@ export function ChatConnection({ peerKey, contact: shownName, paired = true, myK
   // The header shows only the icon: the label is in its tooltip, its accessible name and the panel.
   // `toggle` is queued, and React can take a while to handle it: the click and Escape act at once instead.
   return <div className="relative shrink-0">
-  <details ref={root} onToggle={e => setMenuOpen(e.currentTarget.open)} onBlur={focusLeft} onKeyDown={e => {
+  <details ref={root} onToggle={e => { const open = e.currentTarget.open; setMenuOpen(open); if (!open && !dialingRef.current) setDialedFromHeader(false); }} onBlur={focusLeft} onKeyDown={e => {
     if (e.key !== "Escape") return;
     if (root.current?.open) { e.stopPropagation(); close(); } else if (tip) { e.stopPropagation(); setTip(false); }
   }} className="relative" data-testid={`${testIdPrefix}connection-menu`}>
-    <summary ref={trigger} onClick={() => { setTip(false); setMenuOpen(!root.current?.open); }} data-testid={`${testIdPrefix}connection-options`} data-state={kind} data-transport={liveOn ?? (holding ? "hold" : undefined)} data-relayed={liveOn && link?.transportRelayed ? "" : undefined}
-      data-pairing={stage} data-status={status} data-busy={glyph || connecting || retrying || undefined} aria-label={t("connection.panel.titleWith", { label })} aria-describedby={`${id}-tip`}
+    <summary ref={trigger} onClickCapture={e => {
+      if (tryHeaderReconnect()) { e.preventDefault(); return; }
+      setTip(false); setMenuOpen(!root.current?.open);
+    }} onKeyDown={e => {
+      if (e.target !== e.currentTarget || e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.key !== "Enter" && e.key !== " ") return;
+      e.preventDefault();
+      if (tryHeaderReconnect()) return;
+      setTip(false);
+      const next = !root.current?.open;
+      if (root.current) root.current.open = next;
+      setMenuOpen(next);
+    }} onKeyUp={e => {
+      if (e.target === e.currentTarget && e.key === " ") e.preventDefault();
+    }} data-testid={`${testIdPrefix}connection-options`} data-state={kind} data-transport={liveOn ?? (holding ? "hold" : undefined)} data-relayed={liveOn && link?.transportRelayed ? "" : undefined}
+      data-pairing={stage} data-status={status} data-reconnecting={dialing || undefined} data-busy={glyph || connecting || retrying || dialing || undefined} aria-label={t(pressReconnects ? "connection.panel.reconnectWith" : "connection.panel.titleWith", { label: shownLabel })} aria-describedby={`${id}-tip`}
       onPointerEnter={e => { if (e.pointerType !== "touch") setTip(true); }} onPointerLeave={() => setTip(false)}
       onFocus={e => { if (e.currentTarget.matches(":focus-visible")) setTip(true); }} onBlur={() => setTip(false)}
       className={`relative flex cursor-pointer list-none items-center justify-center rounded-full transition-colors ${phone ? "h-[44px] w-[44px]" : "p-2 touch:h-[44px] touch:w-[44px] touch:p-0"} hover:bg-surface-hover [&::-webkit-details-marker]:hidden ${focus} ${kind === "failure" ? "text-danger" : kind === "offline" ? "text-text-muted hover:text-accent" : "text-text-secondary hover:text-accent"}`}>
-      {glyph ? <PairingGlyph stage={stage!} direction={direction} size={phone ? 20 : 18} /> : <ConnectionIcon kind={iconKind} transport={liveOn} holding={holding} size={phone ? 20 : 18} weight={2} />}
-      {!glyph && (dots[kind] || retrying) && <span aria-hidden="true" data-testid="connection-dot" className={`pointer-events-none absolute end-1 top-1 h-2 w-2 rounded-full ring-2 ring-panel-header ${phone ? "end-2 top-2" : "touch:end-2 touch:top-2"} ${dots[kind] ?? "bg-text-muted"} ${connecting || retrying ? "motion-safe:animate-pulse" : ""}`} />}
+      {glyph ? <PairingGlyph stage={stage!} direction={direction} size={phone ? 20 : 18} /> : <span className={`flex ${dialing ? "motion-safe:animate-pulse" : ""}`}><ConnectionIcon kind={iconKind} transport={liveOn} holding={holding} size={phone ? 20 : 18} weight={2} /></span>}
+      {!glyph && (dots[kind] || retrying || dialing) && <span aria-hidden="true" data-testid="connection-dot" className={`pointer-events-none absolute end-1 top-1 h-2 w-2 rounded-full ring-2 ring-panel-header ${phone ? "end-2 top-2" : "touch:end-2 touch:top-2"} ${dots[kind] ?? "bg-text-muted"} ${connecting || retrying || dialing ? "motion-safe:animate-pulse" : ""}`} />}
     </summary>
     <div ref={panel} role="dialog" aria-label={t("connection.panel.title")} className="absolute end-0 top-full max-md:fixed max-md:left-[max(0.5rem,env(safe-area-inset-left))] max-md:right-[max(0.5rem,env(safe-area-inset-right))] max-md:top-[calc(3.5rem_+_env(safe-area-inset-top))] max-md:w-auto z-40 mt-2 w-[min(20rem,calc(100vw-1rem))] max-h-[min(70dvh,var(--panel-room,calc(100dvh_-_4.5rem_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom))))] overflow-y-auto rounded-xl border border-border bg-panel-header p-3 text-xs leading-5 text-text-muted shadow-xl">
       <div ref={stateLine} tabIndex={-1} className={`flex items-center gap-2 rounded-md px-1 font-medium text-text-primary ${focus}`} data-testid="connection-state">
         {glyph ? <PairingGlyph stage={stage!} direction={direction} size={16} /> : <ConnectionIcon kind={iconKind} transport={liveOn} holding={holding} size={16} weight={1.7} />}
-        <span className="min-w-0 break-words">{label}{rtt !== undefined && <span className="font-normal text-text-secondary"> · <bdi data-testid="connection-rtt">{t("connection.ms", { ms: rtt })}</bdi></span>}{elapsed && <span className="font-normal tabular-nums text-text-secondary"> · {elapsed}</span>}</span>
+        <span className="min-w-0 break-words">{shownLabel}{rtt !== undefined && <span className="font-normal text-text-secondary"> · <bdi data-testid="connection-rtt">{t("connection.ms", { ms: rtt })}</bdi></span>}{elapsed && <span className="font-normal tabular-nums text-text-secondary"> · {elapsed}</span>}</span>
       </div>
       {liveOff && <p data-testid="connection-live-off" className="mt-1 px-1">{t("connection.option.relayOnlyHyperdht")}</p>}
       {progress && (pairingOn || pairingFailed || onDhtWhy) && <div data-testid="connection-pairing" data-stage={stage} className="mt-1 space-y-0.5 px-1">
@@ -367,7 +420,7 @@ export function ChatConnection({ peerKey, contact: shownName, paired = true, myK
             Not while the contact keeps the chat on DHT only either: the engine refuses the dial, and the refusal read as a connection issue.
             Nor in the seconds after a live link closed with messages held: the contact may have chosen it and not said so yet.
             Nor with no transport this app can run: no dial can connect. Nor while the tab lost its peer: nothing dials. */}
-        {!dht && !peerLost &&link?.dhtDelivery?.peerMode !== "dht" && labelState !== "heldPlain" && !liveOff && !ready && !awaitingJoin && online && link && <FocusSafeButton className={`-mx-1 min-h-9 rounded-md px-2 touch:min-h-[44px] text-accent hover:bg-surface-hover disabled:opacity-40 aria-disabled:opacity-40 ${focus}`} disabled={busy}
+        {canReconnect && link && <FocusSafeButton className={`-mx-1 min-h-9 rounded-md px-2 touch:min-h-[44px] text-accent hover:bg-surface-hover disabled:opacity-40 aria-disabled:opacity-40 ${focus}`} disabled={busy}
           ref={reconnectRef} aria-disabled={dialing || undefined} data-testid="connection-reconnect"
           onClick={() => void reconnect(link.id)}>{t(dialing ? "connection.panel.reconnecting" : "connection.panel.reconnect")}</FocusSafeButton>}
         {/* my-1 on a phone: Reconnect above and a key or Verify first in the open Details are 44 px too, and touching at
@@ -453,11 +506,12 @@ export function ChatConnection({ peerKey, contact: shownName, paired = true, myK
     </div>
   </details>
   <span role="tooltip" id={`${id}-tip`} data-testid="connection-tooltip" className={`pointer-events-none absolute end-0 top-full z-50 mt-1.5 w-max max-w-[min(16rem,55vw)] rounded-md border border-border bg-surface-alt px-2 py-1 text-[11px] leading-4 text-text-primary shadow-lg motion-safe:transition-opacity ${tip && !menuOpen ? "opacity-100" : "invisible opacity-0"}`}>
-    {label}{elapsed && ` · ${elapsed}`}{summary && !failure && <span data-testid="connection-tooltip-detail" className="mt-0.5 block text-text-secondary">{summary.detail}</span>}
+    {shownLabel}{elapsed && ` · ${elapsed}`}{summary && !failure && <span data-testid="connection-tooltip-detail" className="mt-0.5 block text-text-secondary">{summary.detail}</span>}
     {slow && <span className="mt-0.5 block text-text-secondary">{slow}</span>}
     {onDhtWhy && <span className="mt-0.5 block text-text-secondary">{onDhtWhy}</span>}
-    {problem && problem.title !== label && <span className={`mt-0.5 block break-words ${failing ? "text-danger" : "text-text-secondary"}`}>{problem.title}</span>}
+    {problem && problem.title !== shownLabel && <span className={`mt-0.5 block break-words ${failing ? "text-danger" : "text-text-secondary"}`}>{problem.title}</span>}
     {pairingReason && !failure && <span className="mt-0.5 block break-words text-danger">{pairingReason}</span>}
+    {pressReconnects && <span data-testid="connection-tooltip-press" className="mt-0.5 block text-text-secondary">{t("connection.panel.pressToReconnect")}</span>}
   </span>
   {/* Off, not emptied, while the scene speaks: the scene going away then says nothing new. A failure the scene does not
       tell (the relays, the connection, offline) is still said here. */}

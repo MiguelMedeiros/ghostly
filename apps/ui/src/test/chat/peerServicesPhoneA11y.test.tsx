@@ -26,19 +26,19 @@ describe("PeerServices on a phone and for screen readers", () => {
     renderApp(<PeerServices peerPubKey="peer" onManage={() => {}} />);
 
     const strip = await screen.findByTestId("peer-services");
-    expect(strip).toHaveClass("max-md:gap-x-3", "max-md:gap-y-3");
+    expect(strip).toHaveClass("touch:gap-x-3", "touch:gap-y-3");
     expect(strip).not.toHaveClass("overflow-hidden");
 
     const opens = screen.getAllByTestId("open-service");
     expect(opens).toHaveLength(2);
     for (const button of opens) {
-      expect(button).toHaveClass("tap-target", "max-md:min-h-8");
+      expect(button).toHaveClass("tap-target", "touch:min-h-8");
       expect(button).not.toHaveClass("overflow-hidden");
       expect(button).toHaveAttribute("type", "button");
     }
 
     const manage = screen.getByTestId("grant-services");
-    expect(manage).toHaveClass("tap-target", "max-md:min-h-8", "max-w-full");
+    expect(manage).toHaveClass("tap-target", "touch:min-h-8", "max-w-full");
     expect(manage).not.toHaveClass("overflow-hidden");
     expect(manage).toHaveAttribute("type", "button");
   });

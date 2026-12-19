@@ -18,10 +18,11 @@ import {
 } from "@ghostly/core";
 import { blobDigest, fileBytes, fileBytesOf } from "../shared/fileBytes";
 import { fileStore, type StoredFile } from "../shared/idb";
-import { FileAppender, readStored, removeStored } from "../shared/storedFiles";
+import { FileAppender, endedTransfer, readStored, removeStored } from "../shared/storedFiles";
 import type { FileTransferView, MessageFile, StoredMessage } from "../shared/types";
 import { receivedPairedReply } from "../shared/replies";
 import { fileWire } from "./messageDetails";
+import { PAYMENT_LINE_ID } from "./nodeTypes";
 
 /** What the desk needs from the peer: the chat's link and bookkeeping, its messages, and the views. */
 export interface FileDeskDeps {
@@ -70,7 +71,15 @@ export interface FileDeskDeps {
    * without asking only where it fits beside them too. Absent: none.
    */
   groupsComing?(): number;
+  /**
+   * A chat whose contact is blocked here (`setContactBlocked`): what it is sending stays where it stands, answered
+   * nothing (`send`), so its view says so (`FileTransferView.blocked`) and it holds no room (`stillComing`). Absent: none.
+   */
+  blocked?(linkId: string): boolean;
 }
+
+/** Why a file still coming from a contact blocked here is not asked for, resumed or taken (`FileDesk.act`). */
+export const BLOCKED_FILE = "You blocked this contact. Unblock them to receive it";
 
 interface Chat {
   files: ChatFiles;
@@ -162,8 +171,12 @@ const moveGap = (speed: Speed, gap: number) => { speed.gap = speed.gap ? speed.g
 /** A transfer's state the database refused is written again this often, until it goes (`FileDesk.save`). */
 const REWRITE_AFTER_MS = 5_000;
 
-/** The views of finished transfers the states carry, the newest (`FileDesk.finished`). */
-const DONE_VIEWS_KEPT = 16;
+/**
+ * The views of transfers that ended the states carry, the newest of each kind: finished, and ended otherwise (failed,
+ * declined, cancelled; `FileDesk.finished`). Enough for a burst (a multi-send the contact declines, a bot cancelling
+ * what it is offered) to read from its views while it is new; older ones read from their records.
+ */
+const ENDED_VIEWS_KEPT = 16;
 
 export type FileDeskAction = "accept" | "decline" | "pause" | "resume" | "cancel" | "retry" | "resend" | "request";
 
@@ -251,9 +264,10 @@ export class FileDesk {
   /**
    * At start: the chat's unfinished and finished files/3 transfers, as they were kept. One that ended before this run is
    * reported ended already, unless it finished and `unsettled` names it: a sent file whose message never got its
-   * receipt, which its next session gives (`unreported`).
+   * receipt, which its next session gives (`unreported`). `blocked`: its contact is blocked here (the chat is not among
+   * the node's yet, for `FileDeskDeps.blocked` to tell).
    */
-  restore(linkId: string, files: StoredFile[], unsettled: ReadonlySet<string> = new Set()): void {
+  restore(linkId: string, files: StoredFile[], unsettled: ReadonlySet<string> = new Set(), blocked = false): void {
     const records: FileTransferRecord[] = [];
     const chat = this.chat(linkId);
     for (const file of files) {
@@ -273,11 +287,14 @@ export class FileDesk {
         // goes now, one an older version kept or whose drop a quit cut off.
         if (file.wire3.direction === "out" && (file.wire3.state === "cancelled" || file.wire3.state === "declined") && file.bytes) this.dropStaged(chat, file.id);
       } else chat.unreported.set(file.id, { direction: file.wire3.direction, id: file.wire3.id });
-      // Finished: no transfer (a file with none reads as finished; its record says done). A view for each would go into
-      // every state the engine builds, so each state would cost more with every file the chat ever had.
-      if (file.wire3.state === "done") continue;
-      this.deps.transfers.set(file.id, this.view(chat, file.wire3, file.wire3.confirmed, transferStalled(file.wire3, elapsed(), this.restored.has(file.id), elapsed())));
+      // Ended (done, failed, declined, cancelled): no transfer. A file with none reads as finished, or as its record
+      // says it ended (`endedFileTransfer`). A view for each would go into every state the engine builds, so each state
+      // would cost more with every file the chat ever had: 5,000 ended files made each state 641 KB, 13.6 ms to copy.
+      if (transferEnded(file.wire3)) continue;
+      this.deps.transfers.set(file.id, this.view(linkId, chat, file.wire3, file.wire3.confirmed, transferStalled(file.wire3, elapsed(), this.restored.has(file.id), elapsed()), blocked));
     }
+    // Held for a blocked contact, what arrives does not run out its week (`holdIncoming`).
+    chat.files.holdIncoming(blocked);
     chat.files.restore(records);
   }
 
@@ -448,6 +465,7 @@ export class FileDesk {
     const record = wireId && chat.files.get(out ? "out" : "in", wireId);
     if (!wireId || !record) throw new Error("No such file transfer");
     const direction = out ? "out" : "in";
+    this.refuseBlocked(linkId, record, action);
     switch (action) {
       case "accept": if (!out) chat.files.accept(wireId); break;
       case "decline": if (!out) chat.files.decline(wireId); break;
@@ -472,6 +490,31 @@ export class FileDesk {
   }
 
   /**
+   * A file still coming from a contact blocked here is held where it stands (`FileTransferView.blocked`): asking for it,
+   * resuming or taking it is refused, as nothing of it would be said to the contact (`send`). Before, the action was
+   * taken and did nothing, and the file read as transferring for good.
+   */
+  private refuseBlocked(linkId: string, record: FileTransferRecord, action: FileDeskAction): void {
+    if (record.direction !== "in" || record.state === "verifying" || transferEnded(record) || !this.deps.blocked?.(linkId)) return;
+    if (action === "accept" || action === "resume" || action === "request") throw new Error(BLOCKED_FILE);
+  }
+
+  /**
+   * The chat's contact was blocked or unblocked here (`setContactBlocked`): its files are shown again (blocked, or as
+   * they stand), and the offers waiting show the room they leave or take again (`stillComing`).
+   */
+  blockChanged(linkId: string): void {
+    const chat = this.chats.get(linkId);
+    if (!chat) return;
+    // Held, its files' idle time stops counting, as with no session: a week of the block does not end them.
+    chat.files.holdIncoming(!!this.deps.blocked?.(linkId));
+    for (const record of chat.files.records()) this.show(linkId, chat, record, chat.files.transferred(record.direction, record.id));
+    void this.rooms();
+    if (this.deps.changedIn) this.deps.changedIn(linkId);
+    else this.deps.changed();
+  }
+
+  /**
    * The person takes a file offered here. The room this device has left is read again first, as an offer is decided
    * (`weigh`): the room an offer shows was read when it came, and files taken since may have used it. One that does not
    * fit now, beside what the files already taken still need, is not started: it keeps waiting, the offers waiting show
@@ -481,6 +524,8 @@ export class FileDesk {
   async accept(linkId: string, fileId: string): Promise<boolean> {
     const chat = this.chat(linkId);
     const wireId = fileId.startsWith(`${linkId}-out-`) ? undefined : wireIdOf(chat, fileId);
+    const offered = wireId && chat.files.get("in", wireId);
+    if (offered) this.refuseBlocked(linkId, offered, "accept");
     if (wireId && chat.files.get("in", wireId)?.state === "asking") {
       const room = await (await fileBytes()).room().catch(() => null);
       const record = chat.files.get("in", wireId);
@@ -625,6 +670,8 @@ export class FileDesk {
     if (!again && !said && used.has(file.id)) return { refuse: "invalid" };
     if (!again && !said && await this.deps.messageExists?.(linkId, `peer_${file.id}`)) return { refuse: "invalid" };
     if (!again && !said && await this.deps.namesMine?.(linkId, file.id)) return { refuse: "invalid" };
+    // An id a payment or request line takes: never a file's (`storeNewMessage`).
+    if (!again && PAYMENT_LINE_ID.test(file.id)) return { refuse: "invalid" };
     const room = await (await fileBytes()).room().catch(() => null);
     if (room !== null && file.size > room) return { refuse: "no-room", room };
     // Beside what the files already taken still need: one that fits only without them is asked about.
@@ -644,7 +691,8 @@ export class FileDesk {
    */
   private stillComing(own: object, room: number, groups = this.deps.groupsComing?.() ?? 0): number {
     let due = groups;
-    for (const chat of this.chats.values()) due += chat.files.stillToCome();
+    // A blocked contact's files hold no room: they stay where they stand until the contact is unblocked (`blocked`).
+    for (const [linkId, chat] of this.chats) if (!this.deps.blocked?.(linkId)) due += chat.files.stillToCome();
     const seen = new Set<string>();
     for (const held of this.deciding) {
       if (held === own) break;
@@ -875,7 +923,7 @@ export class FileDesk {
   private show(linkId: string, chat: Chat, record: FileTransferRecord, transferred: number, progress = false): void {
     const id = record.direction === "out" ? outgoingFileId(linkId, record.id) : chat.local.get(record.id);
     if (!id) return;
-    const view = this.view(chat, record, transferred, this.stalled(linkId, id, record, progress));
+    const view = this.view(linkId, chat, record, transferred, this.stalled(linkId, id, record, progress));
     if (view.state === "transferring" && !view.stage) {
       const now = elapsed(), last = this.speeds.get(id);
       // Its first sample counts from bytes that moved: a show while it waits (the stall check, a session saying where it
@@ -904,10 +952,11 @@ export class FileDesk {
     if (view.stage === "asking" && record.direction === "in") { this.asking.add(id); view.room = this.deps.transfers.get(id)?.room; void this.rooms(); }
     // Taken, asked about or not (first seen under way): the offers still waiting show the room it will use.
     else if ((this.asking.delete(id) || (record.direction === "in" && !this.underway.has(id))) && !transferEnded(record)) void this.rooms();
-    // One that finished before this run (a session opening walks them all) gets no view back (`restore`).
-    if (record.state !== "done" || this.underway.has(id) || this.deps.transfers.has(id)) {
+    // One that ended before this run (a session opening reports one not reported yet, `unreported`) gets no view back
+    // (`restore`).
+    if (!transferEnded(record) || this.underway.has(id) || this.deps.transfers.has(id)) {
       this.deps.transfers.set(id, view);
-      if (record.state === "done") this.finished(id);
+      if (transferEnded(record)) this.finished(id, record.state === "done" ? this.done : this.unfinished);
     }
     // Ended, then going again (sent again, taken again): its next end is reported too.
     if (!transferEnded(record)) { this.underway.add(id); this.ended.delete(id); }
@@ -998,20 +1047,24 @@ export class FileDesk {
   private readonly underway = new Set<string>();
   /** The views of the transfers that finished last in this run, oldest first (`finished`). */
   private readonly done = new Set<string>();
+  /** The same for the ones that ended failed, declined or cancelled (`finished`). */
+  private readonly unfinished = new Set<string>();
 
   /**
-   * A transfer finished: its view stays for the next states (its bubble, the CLI's `file.done`), then leaves them once
-   * newer ones finished. A file with no transfer reads as finished, so the bubble needs none; a view kept for each would
-   * go into every state the engine builds, so each would cost more with every file the chat had in this run.
+   * A transfer ended: its view stays for the next states (its bubble, the CLI's `file.done` or `file.failed`), then
+   * leaves them once newer ones ended the same way (`ENDED_VIEWS_KEPT` each). A file with no transfer reads as
+   * finished, or as its record says it ended (`endedFileTransfer`); a view kept for each would go into every state the
+   * engine builds, so each would cost more with every file the chat had in this run.
    */
-  private finished(id: string): void {
-    this.done.delete(id);
-    this.done.add(id);
-    for (const oldest of this.done) {
-      if (this.done.size <= DONE_VIEWS_KEPT) break;
-      this.done.delete(oldest);
-      // Gone already (its message deleted), or going again: not this one's to drop.
-      if (this.deps.transfers.get(oldest)?.state === "done") this.deps.transfers.delete(oldest);
+  private finished(id: string, kept: Set<string>): void {
+    kept.delete(id);
+    kept.add(id);
+    for (const oldest of kept) {
+      if (kept.size <= ENDED_VIEWS_KEPT) break;
+      kept.delete(oldest);
+      // Gone already (its message deleted), going again, or ended the other way since: not this one's to drop.
+      const view = this.deps.transfers.get(oldest);
+      if (view && view.state === (kept === this.done ? "done" : "failed")) this.deps.transfers.delete(oldest);
     }
   }
 
@@ -1041,19 +1094,22 @@ export class FileDesk {
     if (shown) this.deps.changed();
   }
 
-  private view(chat: Chat, record: FileTransferRecord, transferred: number, stalled = false): FileTransferView {
+  private view(linkId: string, chat: Chat, record: FileTransferRecord, transferred: number, stalled = false, blocked = this.deps.blocked?.(linkId)): FileTransferView {
     const base = { transferred, size: record.file.size, direction: record.direction, ...(stalled && { stalled: true }) };
-    switch (record.state) {
-      case "done": return { ...base, state: "done", transferred: record.file.size };
-      case "failed": return { ...base, state: "failed", error: record.error, retry: record.direction === "out" };
-      case "declined": case "cancelled": return { ...base, state: "failed", error: record.error };
+    if (record.state === "done") return { ...base, state: "done", transferred: record.file.size };
+    // Failed, declined or cancelled (never stalled, all it moved confirmed): as its record alone says, once this has gone.
+    if (transferEnded(record)) return endedTransfer(record)!;
+    // Still coming from a contact blocked here: held where it stands, with nothing to ask again (`refuseBlocked`). One
+    // whose bytes are all here is only checked, and ends here.
+    if (record.direction === "in" && record.state !== "verifying" && blocked) {
+      return { transferred, size: record.file.size, direction: "in", state: "transferring", stage: "paused", blocked: true };
     }
     const live = chat.files.live;
     if (record.state === "asking") return { ...base, state: "transferring", stage: record.waitingFor === "busy" ? "queued" : "asking" };
     if (record.state === "paused") return { ...base, state: "transferring", stage: "paused", pausedBy: record.pausedBy };
     if (!live) return { ...base, state: "transferring", stage: "waiting" };
     // Received: in line behind other files here. Sent: not offered yet, it waits for room in the contact's limit.
-    if (record.state === "queued") return { ...base, state: "transferring", stage: "queued" };
+    if (record.state === "queued") return { ...base, state: "transferring", stage: "queued", ...(record.direction === "out" && { unoffered: true }) };
     if (record.state === "verifying") return { ...base, state: "transferring", stage: "verifying" };
     return { ...base, state: "transferring" };
   }

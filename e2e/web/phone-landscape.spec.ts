@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { serveStore } from "../support/appStore";
 import { composerRow } from "../support/composer";
 import { chat, createWallet, expect, say, test, useFakeProviders } from "../support/fixtures";
+import { HeadlessBot } from "../support/headless";
 import { iosKeyboard, keyboard } from "../support/keyboard";
 import { pair } from "../support/paired";
 import { optionsOf } from "../support/select";
@@ -484,3 +485,139 @@ for (const language of ["en", "ar"] as const) {
     }
   });
 }
+
+test("a phone on its side with the keyboard up: a group's Protected Payment bar waits behind the keyboard so a reply keeps the message field in view", { tag: ["@feature:app.mobile-layout", "@feature:payments.escrow.card", "@feature:chat.replies"] }, async ({ peer, relay }) => {
+  test.setTimeout(5 * 60_000);
+  const relayUrl = await relay.listen();
+  const bot = new HeadlessBot();
+  try {
+    await bot.start(relayUrl, "GroupBot");
+    // Three members: a Protected Payment needs a buyer, a seller and an arbitrator.
+    const [alice, bob] = await Promise.all([
+      peer("side-escrow-a", { mobile: true, viewport: { width: 390, height: 844 }, offlineMainnet: true }),
+      peer("side-escrow-b", { offlineMainnet: true }),
+    ]);
+    const page = alice.page;
+    const created = await bot.run("group", "create", "Side Escrow Room", "--mesh");
+    const { link } = await bot.run("group", "link", created.group as string) as { link: string };
+    const code = link.includes("#/join/") ? link.slice(link.indexOf("#/join/") + "#/join/".length) : link;
+    await page.goto(`/#/join/${code}`);
+    await bob.page.goto(`/#/join/${code}`);
+    await expect(page.getByTestId("group-chat")).toHaveAttribute("data-status", "active", { timeout: 120_000 });
+    await expect(page.getByTestId("group-members")).toContainText("2 of 2 reachable", { timeout: 120_000 });
+    await iosKeyboard(page);
+
+    await say(alice, "From alice 0");
+    // Bob proposes it, so the phone still has a role to join, and the card its payout field.
+    await bob.page.getByTestId("composer-more").click();
+    await bob.page.getByTestId("composer-escrow").click();
+    const modal = bob.page.getByTestId("create-escrow-modal");
+    await modal.getByTestId("create-escrow-amount").fill("21000");
+    await modal.getByTestId("create-escrow-terms").fill("Logo milestone");
+    await modal.getByTestId("create-escrow-submit").click();
+    await expect(modal).toHaveCount(0);
+    const bar = page.getByTestId("active-escrow-bar");
+    await expect(bar).toBeVisible({ timeout: 60_000 });
+
+    const row = page.locator(".chat-wallpaper [data-message-row]").filter({ hasText: "From alice 0" }).last();
+    await row.hover();
+    await row.getByTestId("message-options").click({ force: true });
+    await page.getByTestId("message-reply").click();
+
+    // The bar, then minimized to its Restore pill: both are a line under the header.
+    for (const shown of ["active-escrow-bar", "active-escrow-minimized-row"]) {
+      if (shown === "active-escrow-minimized-row") {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await bar.getByTestId("active-escrow-minimize").click();
+      }
+      const line = page.getByTestId(shown);
+      await expect(line).toBeVisible();
+      for (const screen of [{ width: 667, height: 375, keyboard: 200 }, { ...LANDSCAPE, keyboard: 240 }]) {
+        const visible = screen.height - screen.keyboard;
+        await page.setViewportSize({ width: screen.width, height: screen.height });
+        const input = page.locator("[data-composer] textarea");
+        await input.focus();
+        await keyboard(page, screen.keyboard);
+        await expect(page.locator("html")).toHaveAttribute("data-keyboard", "true");
+
+        await expect(line, `${shown} ${screen.width}x${screen.height}`).toBeHidden();
+        await expect.poll(async () => {
+          const box = (await page.locator("[data-composer]").boundingBox())!;
+          return Math.round(box.y + box.height - visible);
+        }, { message: `field bottom past the keyboard's top, ${shown} ${screen.width}x${screen.height}` }).toBeLessThanOrEqual(1);
+        expect((await page.locator(".chat-wallpaper").boundingBox())!.height).toBeGreaterThan(0);
+
+        await keyboard(page, 0);
+        await input.blur();
+        await expect(line).toBeVisible();
+      }
+    }
+
+    // A field in the bar's open card keeps the bar while the keyboard is up for it.
+    await page.getByTestId("active-escrow-restore-pill").click();
+    await expect(bar).toBeVisible();
+    await bar.getByTestId("active-escrow-toggle").click();
+    await bar.getByTestId("escrow-custom-payout-toggle").click();
+    const payout = bar.getByTestId("escrow-join-payout");
+    await payout.focus();
+    await keyboard(page, 240);
+    await expect(page.locator("html")).toHaveAttribute("data-keyboard", "true");
+    await expect(bar).toBeVisible();
+    await expect(payout).toBeVisible();
+    await keyboard(page, 0);
+    await payout.blur();
+  } finally {
+    await bot.stop();
+  }
+});
+
+test("a small phone on its side with the keyboard up, text at 200 %: the chat's header keeps to one line and the last message shows", { tag: ["@feature:app.mobile-layout", "@feature:app.responsive"] }, async ({ peer }) => {
+  // The browser's text at 32px (Android Chrome's text scaling): the header's 3.5rem floor (112px) and the composer took
+  // all of the 175px the keyboard leaves at 667×375, and the message list was 0px tall: what came in was out of sight.
+  const screen = { width: 667, height: 375, keyboard: 200 };
+  const visible = screen.height - screen.keyboard;
+  const [alice, bob] = await Promise.all([peer("side-text-a"), peer("side-text-b", { mobile: true, viewport: { width: screen.width, height: screen.height } })]);
+  await pair(alice, bob);
+  for (let i = 0; i < 3; i++) { await say(alice, `From alice ${i}`); await say(bob, `From bob ${i}`); }
+  const page = bob.page;
+  const row = (text: string) => page.locator(".chat-wallpaper [data-message-row]").filter({ hasText: text }).last();
+  await expect(row("From bob 2")).toBeVisible();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Page.setFontSizes", { fontSizes: { standard: 32, fixed: 26 } });
+  await iosKeyboard(page);
+  await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).fontSize)).toBe("32px");
+  await expect(row("From bob 2")).toBeAttached();
+  const input = page.getByPlaceholder("Message…");
+  const header = page.getByTestId("chat-back").locator("xpath=ancestor::div[contains(@class, 'header-safe')]");
+  // The composer stands on the keyboard, and the words of the chat's last message are in the list, between the header
+  // and the composer.
+  const room = (last: string) => page.evaluate(([visible, last]) => {
+    const box = (element: Element | null | undefined) => element?.getBoundingClientRect();
+    const head = box(document.querySelector("[data-testid=chat-back]")?.closest(".header-safe")), list = box(document.querySelector("[data-message-list]"));
+    const composer = box(document.querySelector("[data-composer]"));
+    const words = [...document.querySelectorAll(".chat-wallpaper [data-message-row] [data-testid=message-text]")].at(-1);
+    if (!head || !list || !composer || !words) return "missing";
+    if (!words.textContent?.includes(last)) return `last message "${words.textContent}"`;
+    const text = box(words)!;
+    const out: string[] = [];
+    if (composer.bottom > visible + 1) out.push(`composer ${Math.round(composer.top)}-${Math.round(composer.bottom)} of ${visible}`);
+    if (list.height < 40) out.push(`list ${Math.round(list.height)}px (header ${Math.round(head.height)}px, composer ${Math.round(composer.height)}px)`);
+    else if (text.top < list.top - 1 || text.bottom > list.bottom + 1) out.push(`"${last}" at ${Math.round(text.top)}-${Math.round(text.bottom)}, the list ${Math.round(list.top)}-${Math.round(list.bottom)}`);
+    return out.length ? out.join(", ") : "fits";
+  }, [visible, last] as const);
+
+  await input.focus();
+  await keyboard(page, screen.keyboard);
+  await expect(page.locator("html")).toHaveAttribute("data-keyboard", "true");
+  await expect.poll(() => room("From bob 2")).toBe("fits");
+  await page.screenshot({ path: test.info().outputPath("keyboard-up.png") });
+  // What comes in shows too.
+  await say(alice, "From alice 3");
+  await expect.poll(() => room("From alice 3")).toBe("fits");
+  await page.screenshot({ path: test.info().outputPath("received.png") });
+  // Keyboard down: the header is its 3.5rem again.
+  await keyboard(page, 0);
+  await input.blur();
+  await expect(page.locator("html")).toHaveAttribute("data-keyboard", "false");
+  await expect.poll(async () => (await header.boundingBox())!.height).toBeGreaterThanOrEqual(3.5 * 32 - 1);
+});

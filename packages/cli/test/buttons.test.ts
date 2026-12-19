@@ -224,6 +224,21 @@ describe("button update", () => {
     expect(node.editMessage).toHaveBeenCalledWith(expect.objectContaining({ linkId: "group:g1", messageId: "me_2" }));
   });
 
+  // It answered `edges: 0` at once and said nothing more, as `group send` no longer does there.
+  it("says nobody gets an update or a press in a private group with nobody else in it", async () => {
+    const { ctx, node, theirs } = fake();
+    const crew = node.getState();
+    node.groupTaken.mockReturnValue(0);
+    await callApi(ctx, "group.send", { group: "Sala", text: "Deploy?", mentions: [], buttons: [{ id: "go", label: "Go" }] });
+    theirs("group:g1", "q1", "Ship?", { kind: "buttons", id: "q", buttons: [{ id: "yes", label: "Yes" }] });
+    node.getState = () => ({ ...crew, groups: [group({ members: [crew.groups[0]!.members[0]!] })] });
+    const nobody = (what: string) => `Nobody else is in this group: nobody gets ${what}, not even someone who joins later`;
+    expect(await callApi(ctx, "button.update", { chat: "Sala", message: "me_1", chosen: "go", wait: "sent", timeout: 1 })).toMatchObject({ edges: 0, note: nobody("this update") });
+    expect(await callApi(ctx, "button.press", { chat: "Sala", message: "q1", button: "yes", wait: "sent", timeout: 1 })).toMatchObject({ edges: 0, note: nobody("this press") });
+    node.getState = () => crew;
+    expect(await callApi(ctx, "button.update", { chat: "Sala", message: "me_1", chosen: "go" })).not.toHaveProperty("note");
+  });
+
   it("refuses a message not mine or not there, one without buttons, a button it lacks, and nothing to do", async () => {
     const { ctx, node } = fake();
     await callApi(ctx, "chat.send", { chat: "Alice", text: "plain" });
@@ -435,6 +450,35 @@ describe("presses in the stream", () => {
     expect(events[1]).not.toHaveProperty("message");
     expect(events.map((e) => toTurn(e)?.source ?? null)).toEqual([null, null, "group.mentioned"]);
     expect(toTurn(events[2]!)!.press).toEqual({ messageId: "gq", button: "go", label: "Go", by: "anakey" });
+  });
+
+  it("a group reply that pressed my button and is edited later to mention me is still one agent turn", async () => {
+    const { h, events } = await hub("press-then-mention");
+    h.baseline(state([], [group()]), new Map([["group:g1", []]]));
+    const pressed = row("group:g1", "gr1", { text: "Go", member: "anakey", replyTo: { id: "gq", snippet: "Deploy?", from: "me", button: "go", messageId: "gq" }, press: { messageId: "gq", button: "go", label: "Go" } });
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [pressed] });
+    // The member edits the reply to name me: the edit, and no mention after the turn its press made.
+    const edited = { ...pressed, text: "@me Go now", mentioned: true as const, mentions: [{ k: "me", o: 0, l: 3 }], edit: { seq: 1, at: 2, history: [] } };
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [edited] });
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [edited] });
+    expect(events.map((e) => e.id)).toEqual(["group.message:g1:gr1", "button.pressed:g1:gr1", "group.message.edited:g1:gr1:1"]);
+    expect(events.map((e) => toTurn(e)?.source ?? null)).toEqual(["group.message", null, null]);
+    // Restarted: the mention stays noted, so nothing is a turn again.
+    const again = await hub("press-then-mention");
+    again.h.baseline(state([], [group()]), new Map([["group:g1", [edited]]]));
+    expect(again.events).toEqual([]);
+  });
+
+  it("a group message that mentioned me and whose press of my button comes late is one agent turn: the mention's", async () => {
+    const { h, events } = await hub("mention-then-press");
+    h.baseline(state([], [group()]), new Map([["group:g1", []]]));
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [row("group:g1", "gr1", { text: "@me Go", member: "anakey", mentioned: true })] });
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [row("group:g1", "gr1", { text: "@me Go", member: "anakey", mentioned: true, replyTo: { id: "gq", snippet: "Deploy?", from: "me", button: "go", messageId: "gq" }, press: { messageId: "gq", button: "go", label: "Go" } })] });
+    // The press is said, without the reply, which already made its turn.
+    expect(events.map((e) => e.id)).toEqual(["group.message:g1:gr1", "button.pressed:g1:gr1"]);
+    expect(events[1]).toMatchObject({ messageId: "gq", button: "go", by: "anakey", replyId: "gr1" });
+    expect(events[1]).not.toHaveProperty("message");
+    expect(events.map((e) => toTurn(e)?.source ?? null)).toEqual(["group.message", null]);
   });
 
   it("an agent turn carries the press beside the untrusted text, and a plain turn none", () => {

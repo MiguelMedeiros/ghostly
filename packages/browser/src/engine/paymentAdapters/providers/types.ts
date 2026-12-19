@@ -102,6 +102,11 @@ export interface ProviderDescriptor<P> {
    * wallet, and the same balance. Absent: the same settings, byte for byte.
    */
   wallet?(settings: ProviderSettings): string;
+  /**
+   * What it hands on besides its secrets as typed (a phrase normalised, a key built into the app): blanked out of its
+   * errors as well.
+   */
+  hidden?(settings: ProviderSettings, mode: WalletMode): string[];
   /** Connects. The engine then asks `info()` and refuses a network of the other mode. */
   create(settings: ProviderSettings, host: ProviderHost): Promise<P>;
 }
@@ -148,7 +153,7 @@ export function providerDescriptorProblems(d: ProviderDescriptor<unknown>): stri
 }
 
 /** The serializable part of a descriptor, for the UI (a function cannot cross the extension's port). */
-export type ProviderDescriptorView = Omit<ProviderDescriptor<unknown>, "create" | "validate" | "wallet">;
+export type ProviderDescriptorView = Omit<ProviderDescriptor<unknown>, "create" | "validate" | "wallet" | "hidden">;
 /** Only these fields reach the UI, whatever else a provider module keeps on its descriptor. */
 export const describeProvider = ({ id, label, kind, description, networks, platforms, fields, custodial, experimental }: ProviderDescriptor<unknown>): ProviderDescriptorView =>
   ({ id, label, kind, description, networks, platforms, fields, custodial, experimental });

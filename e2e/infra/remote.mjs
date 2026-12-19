@@ -15,9 +15,13 @@
 //   - the support scripts' `docker exec` and `docker restart` (chain.mjs), run by the host's own docker CLI: ~0.15 s,
 //     where this machine's CLI through the socket takes ~1 s on a busy Mac.
 //
+// The connection stays after the command that started it (`use` and `up` leave it for this checkout's tests), but
+// not for good: it ends once nothing has gone through it for IDLE, and `full` closes the one it started as it ends.
+//
 // infra.mjs imports it first: in that process it reads --host, connects and sets the variables env.mjs reads at
 // load time. Anywhere else (the scripts and tests, with .env.e2e loaded) it only lends `docker`.
 import { execFileSync, spawnSync } from "node:child_process";
+import { closeSync, existsSync, openSync, rmSync } from "node:fs";
 import { basename } from "node:path";
 
 /** Short names for known hosts (the maintainer's test server): `--host one`. */
@@ -43,7 +47,15 @@ export const remote = Boolean(HOST);
 // Short paths in /tmp: a Unix socket path is limited to ~104 bytes on macOS.
 const slug = HOST.replace(/[^\w@.-]/g, "_");
 const CONTROL = `/tmp/ghostly-e2e-ssh-${slug}`;
+/** There while another command uses the connection this process started (another checkout's `use`, `up` or run). */
+const JOINED = `${CONTROL}.joined`;
 export const SOCKET = `/tmp/ghostly-e2e-docker-${slug}.sock`;
+/**
+ * How long the background connection stays with nothing going through it (no forwarded connection, no docker call)
+ * before it ends by itself, forwards and all: a run killed before it could close it, or one another checkout joined,
+ * then holds this machine's ports that long and no longer.
+ */
+export const IDLE = "10m";
 const BASE = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15"];
 const ssh = (args, options = {}) => spawnSync("ssh", [...BASE, ...args], { encoding: "utf8", ...options });
 const quote = (arg) => `'${String(arg).replaceAll("'", "'\\''")}'`;
@@ -61,7 +73,7 @@ export const connected = () => ssh(["-S", CONTROL, "-O", "check", HOST], { stdio
 /** The background connection, started unless it runs: the host's Docker socket forwarded to SOCKET. */
 export function connect() {
   if (connected()) return "running";
-  const started = ssh(["-f", "-N", "-M", "-S", CONTROL, "-o", "ControlPersist=yes", "-o", "ExitOnForwardFailure=yes",
+  const started = ssh(["-f", "-N", "-M", "-S", CONTROL, "-o", `ControlPersist=${IDLE}`, "-o", "ExitOnForwardFailure=yes",
     "-o", "StreamLocalBindUnlink=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4",
     "-L", `${SOCKET}:/var/run/docker.sock`, HOST]);
   if (started.status !== 0) throw new Error(`Could not connect to ${HOST}: ${(started.stderr ?? "").trim()}`);
@@ -102,8 +114,24 @@ export const LOCAL_DOCKER = { ...process.env };
 // `check` is read-only (`npm run test:affected -- --list` asks it): it uses the connection when one runs and never
 // opens one, nor forwards a port.
 const readOnly = main && process.argv[2] === "check";
+/** Whether this process started the background connection (none ran): only then may it close it (closeAtExit). */
+let opened = false;
+
+/**
+ * Closes the background connection, and with it every port forward, when this process ends however it ends (done,
+ * failed, a signal handled with process.exit, an uncaught error), if this process started it and no other command
+ * has used it since: those still need it, and IDLE ends it later. One that was running already is left as it is.
+ */
+export function closeAtExit() {
+  if (!opened) return;
+  process.once("exit", () => { if (!existsSync(JOINED)) disconnect(); });
+}
+
 if (remote && main && !readOnly) {
-  connect();
+  opened = connect() === "started";
+  // A new connection makes an old mark meaningless; one found running is marked as used by one more command.
+  if (opened) rmSync(JOINED, { force: true });
+  else { try { closeSync(openSync(JOINED, "wx")); } catch { /* marked already */ } }
   process.env.E2E_INFRA_HOST = HOST;
   process.env.E2E_INFRA_ADDRESS = address();
   process.env.DOCKER_HOST = `unix://${SOCKET}`;

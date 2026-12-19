@@ -1,5 +1,6 @@
 import { MAX_REMOVAL_NUMBER, REMOVED_TEXT } from "@ghostly/core";
 import type { StoredMessage } from "../shared/types";
+import { waitLeft } from "./clockWait";
 
 /*
  * My messages I deleted for everyone (WISP 400 § Delete for everyone), on their way. The message goes from this device at
@@ -20,6 +21,16 @@ export interface Removal {
   at: number;
   /** Not confirmed (a 1:1 chat) or not said to the group yet. */
   pending?: true;
+  /**
+   * A group's: no member (or hub) took it yet, as when it was said with nobody online. Dropped the first time an edge
+   * takes it; absent (also in a removal kept before this flag) counts as reached.
+   */
+  reached?: false;
+  /**
+   * A community's, not reached yet: the id of my frame that carries it (`Communities.sendEdit`). A member's catch-up
+   * after a restart takes that frame, and only this says which removal it carried.
+   */
+  frame?: string;
 }
 
 /** Removals a chat keeps: as many as the ids it remembers deleting. */
@@ -77,7 +88,7 @@ export class QuoteSweeps {
   private next(chat: string): void {
     const state = this.chats.get(chat);
     if (!state?.due.size || state.busy || state.timer) return;
-    const wait = state.at + quoteSweepTiming.ms - this.now();
+    const wait = waitLeft(state.at, quoteSweepTiming.ms, this.now());
     if (wait > 0) { state.timer = setTimeout(() => { state.timer = undefined; this.next(chat); }, wait); return; }
     const removed = state.due;
     state.due = new Map();

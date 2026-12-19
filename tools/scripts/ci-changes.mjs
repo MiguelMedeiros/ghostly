@@ -149,11 +149,18 @@ export const WEBSITE_INPUTS = [
   "packages/core/src/didDht.ts",
   "packages/core/src/pkarr.ts",
   // group-calls.test.mjs checks the site's text against the group header's call button, the Linux Desktop's refusal
-  // and the CLI's group commands, and the chat guide's group section with it.
+  // and the CLI's group commands, and the chat guide's group section and the features list with it.
   "apps/ui/src/pages/GroupChat.tsx",
   "apps/ui/src/desktop/groupCallSupport.ts",
   "packages/cli/src/commands/groups.ts",
   "docs/CHAT.md",
+  "docs/FEATURES.md",
+  // companion-sync.test.mjs checks WISP 07's header against the CLI's companion commands and Profile's section.
+  "packages/cli/src/commands/general.ts",
+  "apps/ui/src/pages/Profile.tsx",
+  // availability-apps.test.mjs checks /developers' Apps row against the feature flag and the app's platform rule.
+  "packages/browser/src/shared/features.ts",
+  "apps/ui/src/lib/apps/flag.ts",
   // The jobs themselves, and the Node setup both install with.
   ".github/workflows/ci.yml",
   ".github/actions/node-npm/",
@@ -164,6 +171,24 @@ export const WEBSITE_INPUTS = [
  * pull request that changes nothing else.
  */
 export const NOT_APP = /^(apps\/website|docs)\//;
+
+/**
+ * The rest of what the two Desktop jobs on a Mac cannot read either: they build apps/ui, the crates and the native
+ * runtime (`npm run desktop:macos:build`, a vite build with no type check), run e2e/desktop-macos/ against it with bots
+ * on the headless CLI (packages/cli, built from source, and its test support), and play the voice recordings with
+ * tools/scripts/voice-media/. tools/scripts/test/ci-changes.test.ts holds this to what those specs and scripts import.
+ * - a unit test file (`*.test.ts`, `*.test.tsx`, `*.test.mjs`) outside e2e/ and tools/scripts/voice-media/: no source
+ *   the build or the specs read imports one;
+ * - the other e2e suites (the web, the extension, the Linux Desktop);
+ * - the extension, but for the one file a macOS spec imports and the package.json `npm ci` checks;
+ * - a workflow other than ci.yml and desktop-macos.yml, the two that define these jobs.
+ */
+export const MAC_READS = ["apps/extension/test/atlas.mjs", "apps/extension/package.json", ".github/workflows/ci.yml", ".github/workflows/desktop-macos.yml"];
+export const notMac = (file) =>
+  !covers(MAC_READS, file) &&
+  ((/\.test\.(ts|tsx|mjs)$/.test(file) && !/^(e2e|tools\/scripts\/voice-media)\//.test(file)) ||
+    /^(e2e\/(web|extension|desktop)|apps\/extension)\//.test(file) ||
+    /^\.github\/workflows\/[^/]+$/.test(file));
 
 /**
  * The packages' unit tests (the packages shards) read, of the docs and the site, only what is below: they skip a
@@ -444,16 +469,19 @@ export async function changesWorkflow({ pull, api }) {
  * train's own rebase of a lone pull request (trainRebased), whoever is in line: the train sends one alone when the others
  * cannot board yet, and lands it only on its full run; planned fast, it was rebased again every 20 minutes and held the
  * line for good. That is also how one at the tip with no full run gets it, should the others leave the line first. And
- * so does one that changes a workflow (changesWorkflow): the train lands it only alone, on its own full run at the tip. Without `queue` (`queue:priority` alone too) it runs everything, as before, but one whose fast
- * tier is already green on this head (it left draft once that passed) first waits up to QUEUE_POLLS for the feeder's
- * `queue`: it stops waiting, and runs everything, as soon as it gets `queue:hold`, turns back into a draft or gets
- * another head.
+ * so does one that changes a workflow (changesWorkflow): the train lands it only alone, on its own full run at the tip.
+ * And one from a fork (its head in another repository than `repo`, or in one since deleted), wherever it is: the train
+ * never boards it, so it is landed by hand, on a full run. Without `queue` (`queue:priority` alone too) it runs
+ * everything, as before, but one whose fast tier is already green on this head (it left draft once that passed) first
+ * waits up to QUEUE_POLLS for the feeder's `queue`: it stops waiting, and runs everything, as soon as it gets
+ * `queue:hold`, turns back into a draft or gets another head.
  * @param {{ pull: number, sha: string, api: (path: string) => Promise<any>, run?: number, repo?: string, settle?: () => Promise<void>, polls?: number }} pr
  *   `pull` is the pull request's number, `run` this run's id; without `run` it does not wait
  * @returns {Promise<{ behind: number, line: number[] } | null>}
  */
 export async function queuedBehind({ pull, sha, api, run, repo, settle = () => new Promise((r) => setTimeout(r, SETTLE_MS)), polls = QUEUE_POLLS }) {
   let pr = await api(`pulls/${pull}`);
+  if (repo !== undefined && pr.head?.repo?.full_name !== repo) return null;
   const has = (name) => pr.labels?.some((l) => l.name === name);
   const waits = () => !has(HOLD) && !pr.draft && pr.head?.sha === sha;
   if (!has(QUEUE) && !(run && waits())) return null;
@@ -513,8 +541,13 @@ export function plan(files, { draft, queued = false, tested = false, superseded 
   // The path gates, as for a pull request that is ready.
   const site = any((f) => covers(WEBSITE_INPUTS, f));
   if (!site) why.push("Nothing the website reads changed: Website skipped");
-  const desktop = any((f) => !NOT_APP.test(f));
-  if (!desktop) why.push("Only apps/website/ and docs/ changed: the Desktop jobs on macOS skipped");
+  const desktop = any((f) => !NOT_APP.test(f) && !notMac(f));
+  if (!desktop)
+    why.push(
+      any((f) => !NOT_APP.test(f))
+        ? "Only unit tests, the other e2e suites, the extension or other workflows changed (and docs/, apps/website/): the Desktop jobs on macOS skipped"
+        : "Only apps/website/ and docs/ changed: the Desktop jobs on macOS skipped",
+    );
   const shards = any((f) => !NOT_APP.test(f) || covers(PACKAGES_READ_FROM_SITE, f));
   if (!shards) why.push("Nothing the packages' tests read changed: the packages shards skipped");
   // No file list runs Tauri Backend unless it is a draft.

@@ -25,7 +25,7 @@ import type { WalletNetwork } from "@ghostly/core";
 import type { PaymentView } from "../shared/types";
 import { fileStore } from "../shared/idb";
 import { SMALL_FILE_BYTES, blobDigest, fileBytes, fileBytesOf, removeFileBytes } from "../shared/fileBytes";
-import { removeStored, storedBlob, waitingGroupFile } from "../shared/storedFiles";
+import { endedFileTransfer, removeStored, storedBlob, waitingGroupFile } from "../shared/storedFiles";
 import type { FileTransferState } from "../../../../apps/ui/src/lib/platform";
 import { getPrefix } from "../../../../apps/ui/src/lib/storage";
 import { DEFAULT_HYPERDHT_RELAY } from "../shared/hyperdhtRelay";
@@ -331,6 +331,7 @@ function walletPlatform(network?: WalletNetwork, card?: string): WalletPlatform 
     watchInvoice: (invoice) => engine.call("walletWatchInvoice", { invoice, ...on }),
     quoteInvoice: (invoice, via, amount) => engine.call("walletQuoteInvoice", { invoice, via, amount, ...ln }),
     loadProviders: () => engine.call("loadWalletProviders"),
+    walletPage: (open, wallet) => engine.call("walletPage", { open, ...(wallet ? { wallet } : {}) }),
     lightningSetSource: (providerId, values) => engine.call("lightningSetSource", { providerId, values, ...ln }),
     lightningClearSource: () => engine.call("lightningClearSource", ln),
     lightningRetrySource: () => engine.call("lightningRetrySource", ln),
@@ -673,7 +674,12 @@ export const servicesPlatform: ServicesPlatform | null = {
     return preparing.get(fileId) ?? engine.state?.transfers[fileId] ?? unsentFiles()[fileId] ?? null;
   },
   transfersRestored: () => engine.state?.transfersRestored ?? false,
-  storedTransfer: async (fileId) => waitingGroupFile(await fileStore.get(fileId).catch(() => undefined)),
+  // What the engine keeps no view of in its states, read from the file's record: a group's file waiting for its
+  // Download, a 1:1 file that ended failed, declined or cancelled (`endedFileTransfer`).
+  storedTransfer: async (fileId) => {
+    const stored = await fileStore.get(fileId).catch(() => undefined);
+    return waitingGroupFile(stored) ?? endedFileTransfer(stored);
+  },
   async fileAction(fileId, action) {
     // A file's local id starts with its chat's.
     const linkId = engine.state?.links.find((link) => fileId.startsWith(`${link.id}-in-`) || fileId.startsWith(`${link.id}-out-`))?.id
@@ -722,6 +728,7 @@ export const servicesPlatform: ServicesPlatform | null = {
   getNetwork() {
     const state = engine.state;
     if (!state) return null;
+    const refusingOrigin = state.transport.discovery?.relays.filter((health) => health.refused === "origin").map((health) => health.relay) ?? [];
     return {
       protocol: state.transport.protocol,
       kind: state.transport.direct ? "direct" as const : "relays" as const,
@@ -732,6 +739,7 @@ export const servicesPlatform: ServicesPlatform | null = {
       hyperdhtRelay: state.settings.hyperdhtRelay ?? DEFAULT_HYPERDHT_RELAY,
       pushRelay: state.settings.pushRelay ?? "",
       ...(state.pushRelayRefused ? { pushRelayRefused: { http: state.pushRelayRefused.http, ...(state.pushRelayRefused.text !== undefined ? { text: state.pushRelayRefused.text } : {}) } } : {}),
+      ...(refusingOrigin.length ? { relaysRefusingOrigin: refusingOrigin } : {}),
       relayOnly: state.settings.relayOnly === true,
       ...(state.transport.direct ? { readRelays: state.settings.readRelays === true } : {}),
       ...(state.transport.directBlocked ? { directBlocked: true } : {}),

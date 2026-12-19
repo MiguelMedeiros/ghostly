@@ -21,9 +21,9 @@
 //
 // Every command takes --host <ssh target> (or E2E_INFRA_HOST) to run the environment on another machine's Docker
 // instead of this one's (remote.mjs): `--host one` is the maintainer's test server. There, `up` joins a stack that
-// is already up rather than seeding it again under other checkouts' tests, `full` never takes it down, and
-// `down` / `reset` want --host on the command line itself.
-import { HOST, HOST_FLAG, LOCAL_DOCKER, SOCKET, connected, disconnect, forward, remote } from "./remote.mjs";
+// is already up rather than seeding it again under other checkouts' tests, `full` never takes it down (it closes the
+// SSH connection it started, remote.mjs), and `down` / `reset` want --host on the command line itself.
+import { HOST, HOST_FLAG, LOCAL_DOCKER, SOCKET, closeAtExit, connected, disconnect, forward, remote } from "./remote.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
@@ -329,6 +329,8 @@ async function full(args) {
   const separator = args.indexOf("--");
   const playwrightArgs = separator >= 0 ? args.slice(separator + 1) : [];
   let cleaned = false, ours = false, notRun = null;
+  // Elsewhere, the SSH connection this run started goes with it (it holds this machine's e2e ports), unless --keep.
+  if (remote && !keep) closeAtExit();
   // A shared environment elsewhere stays: `full` joins it (or brings it up) and leaves it for the others. Here, only
   // once the stack is this run's own: while it waits for room, the stack up is another checkout's.
   const cleanup = () => { if (!cleaned && !keep && !remote && ours) { cleaned = true; down(); } };

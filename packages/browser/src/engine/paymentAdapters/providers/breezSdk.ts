@@ -1,3 +1,4 @@
+import { breezKey } from "../breezKey";
 import type { BreezSdk } from "@breeztech/breez-sdk-spark/web";
 import { breezDatabase, dropBreezDatabase } from "./breezDatabases";
 
@@ -71,7 +72,7 @@ export async function openBreez(
   const name = await storage(params.network, params.mnemonic);
   let entry = open.get(name);
   if (!entry) {
-    const wallet = sdk().then((module) => module.connect({ network: breezNetwork(params.network), mnemonic: params.mnemonic, apiKey: params.apiKey, storage: name }));
+    const wallet = sdk().then((module) => module.connect({ network: breezNetwork(params.network), mnemonic: params.mnemonic, apiKey: breezKey(params.network, params.apiKey), storage: name }));
     entry = { wallet, refs: 0 };
     open.set(name, entry);
     wallet.catch(() => { if (open.get(name) === entry) open.delete(name); });

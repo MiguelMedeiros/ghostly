@@ -84,11 +84,11 @@ export function InstallHint({ hasChats }: { hasChats: boolean }) {
       </div>
       <div className="ms-auto shrink-0 flex items-center gap-1">
         <button type="button" data-testid="install-hint-later" onClick={then(dismissInstallHint)}
-          className="min-h-9 max-md:min-h-11 max-md:min-w-[44px] max-md:px-3 px-2 rounded-lg text-xs whitespace-nowrap text-text-secondary hover:text-text-primary hover:bg-surface-hover transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+          className="min-h-9 touch:min-h-11 touch:min-w-[44px] touch:px-3 px-2 rounded-lg text-xs whitespace-nowrap text-text-secondary hover:text-text-primary hover:bg-surface-hover transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
           {t("pwa.notNow")}
         </button>
         <button type="button" data-testid="install-hint-install" onClick={then(startInstall)}
-          className="min-h-9 max-md:min-h-11 max-md:min-w-[44px] px-3 bg-accent hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] text-on-accent rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar-bg">
+          className="min-h-9 touch:min-h-11 touch:min-w-[44px] px-3 bg-accent hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] text-on-accent rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar-bg">
           {t("pwa.install")}
         </button>
       </div>
@@ -136,7 +136,9 @@ function StepsDialog({ kind }: { kind: "ios" | "dock" }) {
   return createPortal(
     <dialog ref={dialog} {...backdrop} data-testid="install-steps" data-kind={kind} aria-labelledby={`${id}-title`}
       onCancel={(e) => { e.preventDefault(); closeInstallSteps(); }}
-      className={`${phone ? "mt-auto mb-0 w-full max-w-none rounded-t-2xl border-t pb-[calc(1.25rem+env(safe-area-inset-bottom))]" : "m-auto w-[calc(100%_-_2rem)] max-w-sm rounded-2xl border"} border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60`}>
+      // Across the whole screen on a phone: on its side, the steps and Got it keep clear of the notch at either end
+      // (physical sides, as the insets are).
+      className={`${phone ? "mt-auto mb-0 w-full max-w-none rounded-t-2xl border-t pt-5 pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))] pb-[calc(1.25rem+env(safe-area-inset-bottom))]" : "m-auto w-[calc(100%_-_2rem)] max-w-sm rounded-2xl border p-5"} border-border bg-sidebar-bg text-text-primary shadow-2xl backdrop:bg-black/60`}>
       {phone && <div aria-hidden="true" className="mx-auto -mt-2 mb-3 h-1 w-9 rounded-full bg-border-bright" />}
       <div className="flex items-center gap-3">
         <span aria-hidden="true" className="grid place-items-center w-10 h-10 shrink-0 rounded-xl bg-accent/15 text-accent"><InstallIcon size={22} /></span>

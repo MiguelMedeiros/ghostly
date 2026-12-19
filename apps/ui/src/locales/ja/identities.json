@@ -158,6 +158,7 @@
     "published": "{{time}}に公開しました。アプリの実行中は1時間ごとに再公開します。",
     "publishing": "公開しています…",
     "qrTitle": "あなたのDIDのQRコード",
+    "refreshFailed": "{{time}}に公開しました。前回の再公開は届きませんでした。数分後に再試行します。",
     "showQr": "QRコードを表示",
     "title": "公開DID",
     "updating": "変更を公開しています…",
@@ -292,10 +293,12 @@
     "noticeNote": "このノートは Nostr で公開されます。{{relays}} に送られ、誰でも読むことができ、リレーは好きなだけ保存できます。あとで削除しても、それはリレーが無視できる依頼にすぎません。リレーにはあなたの IP アドレスが知られます。",
     "noticeProfile": "あなたのプロフィールは Nostr で公開されます。{{relays}} に送られ、誰でも読むことができ、リレーは好きなだけ保存できます。あとで削除しても、それはリレーが無視できる依頼にすぎません。リレーにはあなたの IP アドレスが知られます。",
     "olderNotes": "古いノート",
+    "ownKeyProblem": "{{key}}：{{error}}",
     "picture": "画像のアドレス",
     "pictureHost": "写真は Ghostly が取得しないホストにあります。",
     "picturePlaceholder": "画像 https://… (空なら変更なし)",
     "post": "ノートを投稿",
+    "postLabel": "ノート",
     "postPlaceholder": "いま何を考えていますか? これは公開されます。",
     "preparing": "準備中…",
     "profileFrom": "プロフィール: {{relays}} から {{time}}。",
@@ -910,6 +913,7 @@
     "rejected": "連絡先が確認できませんでした",
     "stopping": "停止中…"
   },
+  "signInWindowOpen": "サインインのウィンドウがまだ開いています。閉じてください。今そこでサインインしても何も起こりません。",
   "status": {
     "expired": "期限切れ",
     "previousKey": "以前の鍵によるもの",

@@ -71,7 +71,7 @@ describe("the state a change of one chat pushes", () => {
     const a = await addChat(node, "Alice"), b = await addChat(node, "Bob");
     node["emitState"]();
     const first = await next();
-    await node["storeMessage"]({ linkId: a.id, id: "peer_1", text: "hi", sender: "peer", timestamp: 1_000, via: "datalink" });
+    await node["storeMessage"]({ linkId: a.id, id: "peer_msg1", text: "hi", sender: "peer", timestamp: 1_000, via: "datalink" });
     const second = await next();
     expect(view(second, a.id).lastMessageAt).toBeGreaterThan(0);
     expect(view(second, b.id)).toBe(view(first, b.id));
@@ -215,7 +215,7 @@ describe("the state a change of one chat pushes", () => {
     const first = await next();
     built = 0;
     // A message, the contact typing, a delivery mark: nothing a group shows.
-    await node["storeMessage"]({ linkId: a.id, id: "peer_1", text: "hi", sender: "peer", timestamp: 1_000, via: "datalink" });
+    await node["storeMessage"]({ linkId: a.id, id: "peer_msg1", text: "hi", sender: "peer", timestamp: 1_000, via: "datalink" });
     const second = await next();
     expect(built).toBe(0);
     expect(second.groups[0]).toBe(first.groups[0]);
@@ -281,5 +281,25 @@ describe("the state a change of one chat pushes", () => {
     await next();
     node["links"].get(a.id)!.peerAck = 3;
     expect(view(node.getState(), a.id).peerAck).toBe(3);
+  });
+});
+
+describe("the state once the engine stopped", () => {
+  it("is not pushed for a change asked for before or after the stop", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    try {
+      const { node, events } = engine();
+      nodes.splice(nodes.indexOf(node), 1);
+      await addChat(node, "Alice");
+      node["emitState"](60_000);
+      await node.shutdown();
+      const pushed = events.onState.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      node["emitState"]();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(events.onState.mock.calls.length).toBe(pushed);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

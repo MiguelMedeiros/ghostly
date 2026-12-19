@@ -89,7 +89,8 @@ export class BreezLightning implements LightningProvider {
   /** Prepares the payment (nothing is sent) and keeps it for `payInvoice`: its fee is the one shown. */
   async estimateFee(invoice: string, amount: number) {
     const prepared = await this.prepare(invoice, amount);
-    this.quotes.set(decodeBolt11(invoice)?.invoice ?? invoice, { prepared, at: Date.now() });
+    // On the monotonic clock: a device clock set back does not keep an old quote fresh.
+    this.quotes.set(decodeBolt11(invoice)?.invoice ?? invoice, { prepared, at: performance.now() });
     return this.feeOf(prepared);
   }
 
@@ -108,7 +109,7 @@ export class BreezLightning implements LightningProvider {
       attempt = previous.length;
       const quote = this.quotes.get(key);
       this.quotes.delete(key);
-      prepared = quote && Date.now() - quote.at < QUOTE_MS ? quote.prepared : await this.prepare(decoded.invoice, amount);
+      prepared = quote && performance.now() - quote.at < QUOTE_MS ? quote.prepared : await this.prepare(decoded.invoice, amount);
       const fee = this.feeOf(prepared);
       if (fee > maxFee) throw new Error(`The Lightning fee (${fee} sats) is above your limit (${maxFee})`);
       const { balanceSats } = await this.wallet.getInfo({ ensureSynced: false });

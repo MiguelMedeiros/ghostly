@@ -85,6 +85,10 @@ function behindNames(text: string, t: Translate): string {
 const TRANSPORT_WORDS: Record<string, string> = { "webrtc/1": "WebRTC", "iroh/1": "Iroh", "hyperdht/1": "HyperDHT" };
 const transportWord = (transport: string) => TRANSPORT_WORDS[transport] ?? transport;
 
+/** How far a clock is off, as the engine words it ("6 minutes", "3 hours", "2 days"), in the app's durations. */
+const DURATIONS: Record<string, TranslationKey> = { minutes: "connection.duration.minutes", hours: "connection.duration.hours", days: "connection.duration.days" };
+const clockOff = ({ n, unit }: Record<string, string>, t: Translate): Params => ({ off: t(DURATIONS[unit]!, { n: Number(n) }) });
+
 /** A copy the app could not save where the person chose (Android's document picker, apps/desktop android.rs). */
 export const SAVE_REFUSED = /^(?:The file could not be saved there|Unreadable file path)$/;
 /**
@@ -177,6 +181,8 @@ const RULES: readonly Rule[] = [
   exact("Your contact has too many files waiting. Try again later.", "errors.files.refused.tooMany", "errors.files.refused.tryLater"),
   exact("The file arrived damaged and was deleted. Send it again.", "errors.files.refused.damaged", "errors.files.refused.sendAgain"),
   exact("Not accepted in time", "errors.files.refused.expired", "errors.files.refused.sendAgain"),
+  // One the contact had accepted that then got no byte there for a week: it was answered, it did not arrive.
+  exact("Not delivered in time. Send it again.", "errors.files.notDelivered", "errors.files.refused.sendAgain"),
   exact("Your contact could not take this file", "errors.files.refused.other", "errors.files.refused.sendAgain"),
   // A file that ended without arriving here, and a sent one never delivered (packages/core chatFiles.ts): why as the
   // status, the next step behind the ⓘ. The system's reason for a file not stored stays English, as the detail.
@@ -243,7 +249,8 @@ const RULES: readonly Rule[] = [
   exact("Native adapter could not start. Reopen this chat to retry.", "errors.transport.adapterFailed"),
   // A chat's or group's transport choice the engine refuses (packages/browser/src/engine/transportOps.ts): one this app
   // does not run, or one whose listener is not up (Iroh's relay out of reach). It showed in English in every language.
-  exact("Transport unavailable", "errors.transport.unavailable", "errors.transport.unavailableNext"),
+  // The chat's link refuses one in longer words (packages/core ghostlink.ts `setTransportPreference`): the same refusal.
+  { match: /^Transport unavailable(?: in this runtime)?$/, key: "errors.transport.unavailable", next: "errors.transport.unavailableNext" },
   // A chat's dial (packages/core ghostlink.ts), the connection panel's line: no transport in common, or none that
   // connected, or a contact whose app cannot switch. The engine's sentence stays behind the ⓘ.
   { match: /^No transport both apps allow is available yet$/, key: "errors.transport.noneInCommon", next: "errors.transport.allowAnotherNext", detail: true },
@@ -288,6 +295,8 @@ const RULES: readonly Rule[] = [
   exact("Calls are not available in this app", "calls.unavailableHere"),
   // engine/node.ts `viewOf`: a blocked contact's chat (`setContactBlocked`).
   exact("You blocked this contact. Unblock them to call", "calls.contactBlocked", "calls.contactBlockedNext"),
+  // engine/fileDesk.ts `BLOCKED_FILE`: Ask again, Resume or Accept on a file still coming from a blocked contact.
+  exact("You blocked this contact. Unblock them to receive it", "calls.contactBlocked", "chat.file.blockedNext"),
   // In a call: why a screen share failed (packages/react useWebRTC.ts `screenShareErrorMessage`), the call window's
   // alert, and why the share button is off (`screenShareUnavailable`; apps/ui/src/desktop/nativeCalls.ts on Linux).
   exact("Screen sharing is blocked. Allow screen recording for this app in your system's privacy settings.", "calls.share.blocked", "calls.share.blockedNext"),
@@ -532,6 +541,16 @@ const RULES: readonly Rule[] = [
   exact("This message is too old to edit: its epoch's key is gone", "errors.group.editTooOld"),
   exact("An edit cannot be empty", "errors.group.editEmpty"),
   exact("Too long to edit in this group", "errors.group.editTooLong"),
+  // An edit or a delete for everyone the engine refuses (engine/groupEdits.ts; a 1:1 chat's chatOps.ts says the same):
+  // a text that reads as a join notice, or a message deleted, or under a key held before a removal, while its edit or menu was open.
+  exact("Only your own text messages can be edited", "errors.group.editOwnOnly"),
+  exact("An edit cannot be empty. Delete the message instead.", "errors.group.editEmpty", "errors.group.editEmptyNext"),
+  exact("An edit cannot read as a join notice.", "errors.group.editJoinNotice", "errors.group.editJoinNoticeNext"),
+  exact("This message is from before you were removed and invited back, and can't be edited now", "errors.group.editOldKey", "errors.group.oldKeyNext"),
+  exact("Only your own messages can be deleted for everyone", "errors.group.removeOwnOnly"),
+  exact("This message is from before you were removed and invited back, and can't be deleted for everyone now", "errors.group.removeOldKey", "errors.group.oldKeyNext"),
+  // An admin's edit adding @everyone to a message sent before it was the admin (engine/groupEdits.ts).
+  exact("This message was sent before you were the group's admin: an edit of it cannot mention everyone. Send a new message to mention everyone.", "errors.group.editEveryoneBeforeAdmin", "errors.group.editEveryoneBeforeAdminNext"),
   exact("Only the admin can invite", "errors.group.adminInvites"),
   // An Invite, Remove, Hand over or Rotate on a device where managing the group is off (packages/core/src/groupCommits.ts).
   exact("Managing this group is off on this device. Turn on Manage groups from this device first.", "errors.group.adminOff", "errors.group.adminOffNext"),
@@ -656,6 +675,14 @@ const RULES: readonly Rule[] = [
   exact("companion-bad-name: Device name must be 64 characters or fewer.", "errors.devices.companionLongName"),
   exact("companion-self-key: Cannot pair this device with its own companion key.", "errors.devices.companionSelfKey", "errors.devices.companionBadKeyNext"),
   { match: /^companion-roster-full: A companion roster holds at most (?<max>\d+) devices\.$/, key: "errors.devices.companionFull", next: "errors.devices.companionFullNext" },
+  // Its other codes (engine/companionPeer.ts): the saved settings and a device no longer paired; any code not read here
+  // goes behind the ⓘ, not shown as thrown.
+  { match: /^companion-not-initialized: /, key: "errors.devices.companionNotSetUp", next: "errors.devices.companionNotSetUpNext" },
+  { match: /^companion-(?:not-found|deviceRevoked): /, key: "errors.devices.companionNotPaired" },
+  { match: /^companion-(?:storeUnavailable|notLoaded): /, key: "errors.devices.companionStoreUnread", next: "errors.devices.companionStoreUnreadNext" },
+  { match: /^companion-corrupt: /, key: "errors.devices.companionStoreDamaged", detail: true },
+  { match: /^companion-unsupportedVersion: /, key: "errors.devices.companionStoreNewer", next: "errors.devices.companionStoreNewerNext" },
+  { match: /^companion-[A-Za-z-]+: /, key: "errors.devices.companionRefused", detail: true },
   exact("Give the profile a name", "errors.profile.giveName"),
   exact("That profile already exists", "errors.profile.exists"),
   { match: /^The first profile cannot be (?:removed|deleted)$/, key: "errors.profile.firstStays" },
@@ -768,6 +795,32 @@ const RULES: readonly Rule[] = [
   exact("This profile's data was cleared", "errors.proof.profileCleared"),
   exact("Unknown kind of identity", "errors.proof.unsupportedKind"),
   { match: /^Choose between 1 and (?<max>\d+) days$/, key: "errors.proof.validityDays" },
+  // The Nostr cards' own refusals (engine/nostrSocial.ts, nostr/social.ts): Post, Update profile, Follow and Unfollow in
+  // the publish dialog, and a load that failed, on the card and as the engine keeps it (`view.error`).
+  exact("Publishing on Nostr is off. Turn it on in Identities → Nostr first.", "errors.nostr.publishOff", "errors.nostr.publishOffNext"),
+  exact("No Nostr identity with this key in your profile", "errors.nostr.notOwn"),
+  exact("This contact has not shared a verified Nostr identity with this key", "errors.nostr.notShared"),
+  exact("No relay answered; publishing now could replace what you published elsewhere", "errors.relays.noneAnswered", "errors.nostr.noneAnsweredPublishNext"),
+  exact("That is your own key", "errors.nostr.ownKey"),
+  exact("That is not a Nostr public key", "errors.nostr.notKey"),
+  exact("That is not a Nostr note", "errors.nostr.notNote"),
+  exact("This draft is too old. Start again.", "errors.nostr.draftOld", "errors.proof.draftGoneNext"),
+  exact("The signer did not return a valid signed event", "errors.nostr.signerInvalid"),
+  exact("Your signer holds a different key than this identity", "errors.app.signerKey"),
+  exact("The signer changed the event; nothing was published", "errors.nostr.signerChanged", "errors.nostr.nothingPublished"),
+  { match: /^No relay accepted it: [\s\S]*$/, key: "errors.nostr.noneAccepted", next: "errors.nostr.nothingPublished", detail: true },
+  exact("Write something to post", "errors.nostr.emptyNote"),
+  { match: /^A note is at most (?<max>\d+) characters$/, key: "errors.nostr.noteTooLong" },
+  exact("Already followed", "errors.nostr.alreadyFollowed"),
+  exact("Not followed", "errors.nostr.notFollowed"),
+  { match: /^At most (?<max>\d+) follows$/, key: "errors.nostr.followsFull" },
+  exact("The handle is not valid", "errors.nostr.badHandle"),
+  exact("The name is not valid", "errors.nostr.badName"),
+  exact("The bio is not valid", "errors.nostr.badBio"),
+  exact("The picture address (https://…) is not valid", "errors.nostr.badPicture"),
+  exact("The NIP-05 address (name@domain) is not valid", "errors.nostr.badNip05"),
+  exact("The website (https://…) is not valid", "errors.nostr.badWebsite"),
+  exact("The profile is too long", "errors.nostr.profileTooLong"),
   // A check that could not run (IdentityCheckUnavailable: sshForges.ts, providers/atproto.ts, atproto/resolve.ts, pubky.ts,
   // did.ts, domain.ts, core didDht.ts, engine/identities.ts): a host, resolver or relay down says nothing about the proof,
   // so it reads as that and "try again later", never as the proof fallback's "couldn't be verified" (agents#3781). The
@@ -858,6 +911,7 @@ const RULES: readonly Rule[] = [
   { match: /^The subkey that signed \([0-9A-F]+\) has been revoked when it signed\.$/, key: "errors.proof.pgpSubkeyRevokedSigning", detail: true },
   { match: /^The subkey that signed expired on (?<date>\d{4}-\d{2}-\d{2})\.$/, key: "errors.proof.pgpSubkeyExpired" },
   { match: /^The subkey that signed expired on (?<date>\d{4}-\d{2}-\d{2}) when it signed\.$/, key: "errors.proof.pgpSubkeyExpiredSigning" },
+  { match: /^This signature expired on (?<date>\d{4}-\d{2}-\d{2})\. Sign the statement again\.$/, key: "errors.proof.pgpSignatureExpired", next: "errors.proof.pgpSignatureExpiredNext" },
   exact("The subkey that signed is not a valid signing subkey.", "errors.proof.pgpSubkeyInvalid"),
   exact("The subkey that signed is not a valid signing subkey when it signed.", "errors.proof.pgpSubkeyInvalidSigning"),
   exact("The key that signed is not a valid signing key.", "errors.proof.pgpSignerInvalid"),
@@ -897,6 +951,34 @@ const RULES: readonly Rule[] = [
   exact("Your server did not let Ghostly write its record. Choose \"Your server, full access\" to try again.", "errors.proof.atprotoWrite", "errors.proof.atprotoWriteNext"),
   exact("Your server did not let Ghostly delete its record.", "errors.proof.atprotoDelete"),
   { match: /^Provider keys (?:could not be fetched: [\s\S]+|unavailable \(\d{3}\))$/, key: "errors.proof.oidcKeys", next: "errors.proof.laterNext", detail: true },
+  // The person's own sign-in refused for its time while this device's clock is that far off (providers/oidc.ts
+  // clockOff): by about how much, in the app's own durations, and to set the clock right.
+  { match: /^This device's clock is about (?<n>\d+) (?<unit>minutes|hours|days) fast\. Set its date and time right, then sign in again\.$/, key: "errors.proof.oidcClockFast", next: "errors.proof.oidcClockNext", params: clockOff },
+  { match: /^This device's clock is about (?<n>\d+) (?<unit>minutes|hours|days) slow\. Set its date and time right, then sign in again\.$/, key: "errors.proof.oidcClockSlow", next: "errors.proof.oidcClockNext", params: clockOff },
+  // Add's sign-in and signer steps (proofs/atproto/oauth.ts, atproto/popup.ts, oidc/popup.ts, oidc/flow.ts, nostr.ts,
+  // pubky.ts) and the public DID's listing (engine/did.ts): a blocked pop-up, another account signed in, a mistyped
+  // bunker:// link. They read in English in every language until 2026-12. A cancel is the person's own and never shown.
+  exact("Allow pop-ups for Ghostly to sign in.", "errors.proof.signInPopupBlocked", "errors.proof.signInPopupBlockedNext"),
+  exact("Sign-in returned to an unexpected address.", "errors.proof.signInWrongAddress", "errors.proof.draftGoneNext"),
+  exact("The sign-in could not start.", "errors.proof.signInNotStarted", "errors.proof.laterNext"),
+  exact("The sign-in could not be completed. Nothing was published.", "errors.proof.signInNotCompleted", "errors.proof.nothingPublished"),
+  exact("Sign-in answer does not belong to this request.", "errors.proof.signInOtherRequest", "errors.proof.draftGoneNext"),
+  exact("Invalid sign-in nonce", "errors.proof.signInBadNonce", "errors.proof.draftGoneNext"),
+  exact("You logged in to another account than the one you typed. Nothing was published.", "errors.proof.atprotoOtherAccount", "errors.proof.nothingPublished"),
+  exact("That is not a handle (like alice.bsky.social)", "errors.proof.atprotoNotHandle", "errors.proof.atprotoNotHandleNext"),
+  exact("The account could not be resolved", "errors.proof.atprotoUnresolved", "errors.proof.atprotoUnresolvedNext"),
+  exact("This Ghostly build cannot sign in to an AT Protocol server here (its return address is not registered).", "errors.proof.atprotoNoReturnAddress", "errors.proof.atprotoNoReturnAddressNext"),
+  exact("This provider cannot finish sign-in here.", "errors.proof.oidcCannotFinish", "errors.proof.oidcNotSetUpNext"),
+  exact("Enter a bunker:// connection URL from your signer", "errors.proof.nostrBunkerEnter"),
+  exact("Invalid bunker connection URL", "errors.proof.nostrBunkerInvalid", "errors.proof.nostrBunkerCopyNext"),
+  exact("Bunker URL too long", "errors.proof.nostrBunkerTooLong", "errors.proof.nostrBunkerCopyNext"),
+  exact("Use secure wss:// relays (ws:// is allowed only on loopback for local testing)", "errors.proof.nostrBunkerWss", "errors.proof.nostrBunkerWssNext"),
+  exact("No NIP-07 signer in this window. Use a bunker connection from your Nostr signer.", "errors.proof.nostrNoNip07", "errors.proof.nostrNoNip07Next"),
+  exact("The signer granted different permissions than Ghostly asked for (one proof folder). Nothing was written.", "errors.proof.pubkyOtherPermissions", "errors.proof.nothingWritten"),
+  exact("The homeserver of this Pubky key publishes no address a browser can reach", "errors.proof.pubkyNoBrowserAddress"),
+  exact("Pubky Ring approved, but this browser blocks your homeserver's sign-in cookie (Vanadium and Safari block cookies from other sites), so nothing was written. Approve with Pubky Passport instead, or use Firefox or the Ghostly desktop app.", "errors.proof.pubkyCookieBlocked", "errors.proof.pubkyCookieBlockedNext"),
+  exact("Your DID has no room for another identity (1000 bytes). Take one out first.", "errors.proof.didFull", "errors.proof.profileFullNext"),
+  exact("This identity cannot be listed in your DID", "errors.proof.didNotListable"),
   { match: /^Enter at least one relay address \((?:https|wss):\/\/…\)$/, key: "errors.relays.atLeastOne" },
   // "Hide my IP from contacts" without the TURN server it needs (packages/browser/src/engine/node.ts, updateSettings).
   { match: /^Add a TURN server first$/, key: "errors.relayOnly.needsTurn", next: "errors.relayOnly.needsTurnNext" },
@@ -920,9 +1002,13 @@ const RULES: readonly Rule[] = [
   exact("Use a wss:// relay address", "errors.relays.useWss"),
   exact("Leave the user and password out of the address", "errors.relays.noLogin"),
   exact("Use at most five Iroh relays", "errors.relays.irohAtMost"),
+  // More Pkarr relays than the device record's copy of the settings holds (`MAX_PKARR_RELAYS`).
+  { match: /^Use at most (?<max>\d+) Pkarr relays$/, key: "errors.relays.pkarrAtMost" },
   exact("Enter the TURN server address", "errors.turn.enterAddress"),
   { match: /^“(?<address>\S+)” is not a TURN or STUN address \(turn:host:port\)$/, key: "errors.turn.notAddress" },
   exact("A TURN server needs its username and credential", "errors.turn.needsLogin"),
+  // Addresses longer than the device record's copy of the settings holds (`MAX_NETWORK_ADDRESS_LENGTH`).
+  exact("Use a shorter TURN server address", "errors.turn.useShorter"),
   // A read that no Nostr relay answered: offline, or the relays blocked (engine/nostrSocial.ts, profiles/activity.ts, readers.ts).
   exact("No relay answered", "errors.relays.noneAnswered", "errors.relays.noneAnsweredNext"),
   exact("Choose a picture", "errors.picture.choose"),

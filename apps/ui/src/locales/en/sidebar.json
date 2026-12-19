@@ -41,6 +41,7 @@
   },
   "join": "Join",
   "joinChat": "Join chat",
+  "loadingChats": "Loading your chats…",
   "new": "New",
   "newChat": "New chat",
   "newChatShort": "New",

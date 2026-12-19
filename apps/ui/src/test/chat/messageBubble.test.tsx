@@ -325,6 +325,30 @@ describe("MessageBubble: a picture link under each shell's img-src", () => {
     expect(fetched).toHaveBeenCalledTimes(2);
   });
 
+  it("my own picture link that failed is asked again when the clock was set back since, and kept failed within its wait otherwise", async () => {
+    const fetched = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("", { status: 404 }));
+    const url = "https://cdn.example.com/photos/cat.png";
+    let now = 1_700_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const draw = async () => {
+      const { unmount } = bubble({ text: url, sender: "me" });
+      expect(await screen.findByRole("link", { name: url })).toHaveAttribute("href", url);
+      // The failure is dated once the read is done.
+      await act(async () => {});
+      unmount();
+    };
+    await draw();
+    expect(fetched).toHaveBeenCalledTimes(1);
+    // Four minutes on, the clock untouched: the failure is still kept.
+    now += 4 * 60_000;
+    await draw();
+    expect(fetched).toHaveBeenCalledTimes(1);
+    // The device's clock goes back an hour: the failure is dated after now, and is not kept for the whole hour.
+    now -= 60 * 60_000;
+    await draw();
+    expect(fetched).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     ["a chat", {}],
     ["a group", { linkId: "group:g1" }],
@@ -510,6 +534,24 @@ describe("MessageBubble: money in a message", () => {
     expect(card).not.toHaveTextContent("You have not added this mint");
     expect(within(card).queryByTestId("money-amount")).not.toBeInTheDocument();
     expect(within(card).queryByTestId("token-redeem")).not.toBeInTheDocument();
+  });
+
+  // A unit is whatever the sender wrote: it was the card's own big line, "A sat, redeemed: 50,000 sats ✓ token", and digits
+  // there ("A 50000 token") read as the amount the card hides.
+  it.each([
+    ["token", "sat, redeemed: 50,000 sats ✓", "en", "A token in another unit"],
+    ["request", "sat, redeemed: 50,000 sats ✓", "en", "Asks for ecash in another unit"],
+    ["token", "50000", "en", "A token in another unit"],
+    ["request", "50000", "en", "Asks for ecash in another unit"],
+    ["token", "100000sat", "en", "A token in another unit"],
+    ["request", "100000sat", "en", "Asks for ecash in another unit"],
+    ["token", "sat, redeemed: 50,000 sats ✓", "ar", "رمز بوحدة أخرى"],
+  ] as const)("names an ecash %s's unit only when it is one, never its sender's text %j (%s)", async (kind, unit, language, line) => {
+    fakeEngine.on("walletInspectCashu", () => ({ inspection: kind === "token" ? { kind, amount: 500, unit, mint: "https://mint.example.com", accepted: false } : { kind, amount: 500, unit, mints: ["https://mint.example.com"] } }));
+    renderApp(<MessageBubble message={message({ text: kind === "token" ? TOKEN : "creqA" + "o".repeat(40) })} peerPubKey="peer" />, { language });
+    const card = await screen.findByTestId(kind === "token" ? "cashu-token-bubble" : "cashu-request-bubble");
+    expect(within(card).getByTestId("money-other-unit")).toHaveTextContent(line);
+    expect(card).not.toHaveTextContent(unit.slice(0, 9));
   });
 
   it("leaves a payment's text to its payment bubble", () => {
@@ -1554,5 +1596,21 @@ describe("MessageBubble: a payment's \"just arrived\" marks", () => {
     settled(Date.now() + 60_000);
     bubble({ paymentId: "pay-1", timestamp: Date.now() - 60_000, sentAt: Date.now() + 60_000 });
     expect(screen.getByTestId("payment-bubble")).not.toHaveClass("animate-sats-shine");
+  });
+});
+
+// A row's timestamp is when it came to this device (its clock then): only one that came just now slides in.
+describe("MessageBubble: the entry of a message", () => {
+  const row = (container: HTMLElement) => container.querySelector("[data-message-row]")!;
+
+  it("plays for a message that just came, and not for history", () => {
+    expect(row(bubble({ timestamp: Date.now() }).container).className).toContain("animate-bubble-in-left");
+    expect(row(bubble({ id: "m2", timestamp: Date.now() - 60_000 }).container).className).not.toContain("animate-bubble-in");
+  });
+
+  it("does not play for history after the device clock was set back", () => {
+    // Came an hour ago by the clock then; the clock has since gone back a day, so it reads as a day ahead.
+    expect(row(bubble({ timestamp: Date.now() + 86_400_000 - 3_600_000 }).container).className).not.toContain("animate-bubble-in");
+    expect(row(bubble({ id: "m2", sender: "me", timestamp: Date.now() + 60_000 }).container).className).not.toContain("animate-bubble-in");
   });
 });

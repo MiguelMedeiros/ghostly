@@ -1,11 +1,11 @@
 import { BUTTONS_CAPABILITY, BUTTON_STYLES, STATUS_CARD_LIMITS, buttonLabelClash, checkStatusCard, randomBytes, toBase64Url, type ButtonsCard } from "@ghostly/core";
 import type { LinkView, StoredMessage } from "@ghostly/browser/shared/types";
 import type { Parsed } from "./args";
-import { bool, chatOrGroup, messageOf, noMessage, node, num, oneOf, oneShotWaits, str, type Method, type Params, type RefPlace } from "./apiKit";
+import { bool, chatOrGroup, given, messageOf, noMessage, node, num, oneOf, oneShotWaits, str, type Method, type Params, type RefPlace } from "./apiKit";
 import { CliError, shownValue } from "./errors";
 import { findSecret, secretWords } from "./secretGuard";
 import { checkTextSize } from "./textSize";
-import { waitForEdit, waitForGroupFrame, waitForMessage } from "./waits";
+import { reachesNobody, waitForEdit, waitForGroupFrame, waitForMessage } from "./waits";
 
 /*
  * Message buttons (WISP 406 · Message Buttons), the bot's side: a message whose text is the question, with up to six
@@ -70,7 +70,7 @@ function checked(card: Record<string, unknown>): ButtonsCard {
 export function buttonsCard(params: Params): ButtonsCard | undefined {
   const buttons = params.buttons;
   if (buttons === undefined || buttons === null) {
-    if (params.buttonsId !== undefined) throw new CliError("bad_request", "buttonsId goes with buttons");
+    if (given(params, "buttonsId")) throw new CliError("bad_request", "buttonsId goes with buttons");
     return undefined;
   }
   if (!Array.isArray(buttons)) throw new CliError("bad_request", "buttons must be a list of {id, label, style?, once?}");
@@ -128,7 +128,7 @@ async function updateButtons(ctx: Parameters<Method>[0], params: Params): Promis
   const edges = wait === "sent" && edited?.edit ? await waitForGroupFrame(ctx, target.id, message.id, edited.edit.seq, ms) : undefined;
   return {
     [target.group ? "group" : "chat"]: target.id, buttons: card.id, messageId: message.id, card, edits: edited?.edit?.seq ?? 0,
-    ...(target.group ? { ...(edges !== undefined && { edges }) } : { confirmed: !!edited && !edited.edit?.pending }),
+    ...(target.group ? { ...(edges !== undefined && { edges }), ...reachesNobody(ctx, target.id, "this update") } : { confirmed: !!edited && !edited.edit?.pending }),
   };
 }
 
@@ -159,7 +159,7 @@ async function pressButton(ctx: Parameters<Method>[0], params: Params): Promise<
   if (!replyId) return answer;
   if (target.group) {
     const edges = wait === "sent" ? await waitForGroupFrame(ctx, target.id, replyId, undefined, ms) : node(ctx).groupTaken({ groupId: target.id, messageId: replyId });
-    return { ...answer, edges };
+    return { ...answer, edges, ...reachesNobody(ctx, target.id, "this press") };
   }
   const reply = wait === "none" ? await node(ctx).getMessage(target.linkId, replyId) : await waitForMessage(ctx, target.linkId, replyId, wait, ms);
   return { ...answer, delivery: reply?.delivery ?? null };

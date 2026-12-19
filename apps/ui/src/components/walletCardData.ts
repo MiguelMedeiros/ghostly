@@ -25,9 +25,6 @@ export const parseCardId=(id:string):{rail:WalletRail;network:WalletNetwork;card
 /** A wallet card's deck id: a network's only Lightning card is its Lightning (`lightning:testnet`), one of several its own. */
 export const deckId=(w:Pick<WalletInstanceView,'type'|'network'|'card'>,state:WalletState)=>cardId(w.type,w.network,w.type==='lightning'&&lightningCount(state,w.network)>1?w.card:undefined);
 const lightningCount=(state:WalletState,network:WalletNetwork)=>(state.wallets??[]).filter(w=>w.type==='lightning'&&w.network===network).length;
-/** A test wallet's sats are test sats wherever they show: its card says Testnet, and its amounts say so too. */
-export const satsUnit=(network:WalletNetwork)=>network==='testnet'?'test sats':'sats';
-
 /**
  * Which network's Lightning pays an invoice or an address found in a chat: a test chain's is Testnet's; an invoice
  * on Bitcoin (a test mint's look the same) goes to the Mainnet Lightning wallet when there is one, else the Testnet one.
@@ -116,11 +113,12 @@ export function walletCard(rail:WalletRail,network:WalletNetwork,s:WalletState,c
    return {...base,name:'Ark',balance:ready?sats(ark!.balance):ark?.configured&&!ark.automatic?t('wallet.cards.balance.locked'):connecting,detail:`Arkade · ${ark?.network&&ark.network!=='bitcoin'?ark.network:'Bitcoin'}`,status:ready?ready_:experimental,ready};
   }
   case 'bark': {
-   const bark=s.bark,ready=!!bark?.configured&&!bark.locked&&!!bark.address;
+   // Quiet (a default wallet, empty and never opened): closed until asked for, and ready: a request opens it.
+   const bark=s.bark,ready=!!bark?.configured&&(!bark.locked&&!!bark.address||!!bark.quiet);
    return {...base,name:'Bark',balance:ready?sats(bark!.balance):connecting,detail:t('wallet.cards.detail.bark',{network:bark?.network==='regtest'?'regtest':bark?.network==='bitcoin'||network==='mainnet'?'Bitcoin':'signet'}),status:ready?(network==='mainnet'?realBitcoin:ready_):experimental,ready};
   }
   case 'spark': {
-   const spark=s.spark,ready=!!spark?.configured&&!spark.locked&&!!spark.address;
+   const spark=s.spark,ready=!!spark?.configured&&(!spark.locked&&!!spark.address||!!spark.quiet);
    return {...base,name:'Spark',balance:ready?sats(spark!.balance):spark?.needsKey?t('wallet.cards.balance.needsKey'):connecting,detail:`Spark · ${network==='testnet'?'regtest':'Bitcoin'}`,status:ready?(network==='testnet'?ready_:realBitcoin):spark?.needsKey?setUp:experimental,ready};
   }
   case 'bitcoin': return {...base,...bitcoinCard(t,s,sats)};

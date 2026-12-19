@@ -345,8 +345,11 @@ describe("a contact's app window open when the profile locks", () => {
     const other = new BroadcastChannel("ghostly-lock");
     other.postMessage("lock");
     other.close();
-    await waitFor(() => expect(screen.getByTestId("lock").textContent).toBe("true"));
-    expect(close).toHaveBeenCalledExactlyOnceWith("profile");
+    // Heard outside act(): the screen shows the lock as it renders, the windows close in its effect, a task later.
+    await waitFor(() => {
+      expect(screen.getByTestId("lock").textContent).toBe("true");
+      expect(close).toHaveBeenCalledExactlyOnceWith("profile");
+    });
   });
 
   it("a page that starts locked closes them as this page's lock only: another tab may be unlocked and using them", () => {
@@ -687,6 +690,17 @@ describe("a call answered on the lock screen before the first unlock, handed to 
     handOverCall("chat-1", a, false);
     vi.advanceTimersByTime(61_000);
     expect(takeHandedCall("chat-1", a)).toBeUndefined();
+  });
+
+  it("is still answered when the device's clock is set forward while the password is typed", () => {
+    vi.useFakeTimers();
+    const a = offer(Date.now());
+    handOverCall("chat-1", a, true);
+    // The app just started (before the first unlock): the system sets its time, 90 s ahead, a few seconds later. The
+    // offer itself is still young enough to ring (CALL_SIGNAL_MAX_AGE_MS); the ring's own minute had gone by on the clock.
+    vi.advanceTimersByTime(5_000);
+    vi.setSystemTime(Date.now() + 90_000);
+    expect(takeHandedCall("chat-1", a)).toBe(true);
   });
 
   it("answers only the offer it was pressed for: another call ringing in that chat just rings", () => {

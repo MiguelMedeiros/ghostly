@@ -1,6 +1,8 @@
+import { buildBreezKey } from "./paymentAdapters/breezKey";
 import type { UsdtPrepared } from "./paymentAdapters/usdt";
 import { arkMode, barkMode, sparkMode, sparkNetworkFor, usdtMode } from "./paymentAdapters/walletModes";
 import { lazyArkWallet, lazyBarkWallet, lazyFedimintWallet, lazySparkWallet, lazyUsdtWallet } from "./paymentAdapters/lazyWallet";
+import { WalletPace } from "./paymentAdapters/walletPace";
 import type { FedimintWallet } from "./paymentAdapters/fedimintWallet";
 import type { FedimintPrepared } from "./paymentAdapters/fedimint";
 import type { BarkPrepared } from "./paymentAdapters/bark";
@@ -105,14 +107,30 @@ export class WalletOps {
 
   walletView: WalletView = { mints: [], balance: 0, history: [], feesPaid: 0 };
 
-  /** A new profile's default Mainnet wallets, made once in the background (`NodeOptions.defaultWallets`). */
+  /**
+   * The kinds the setup is making now: an Ark, Bark or Spark wallet it makes is quiet, read on demand until it holds
+   * something or is opened (see `ArkWallet.shown`).
+   */
+  readonly quietly = new Set<WalletType>();
+
+  /** The Wallet page is open (`walletPage`), and the card it shows. */
+  walletPageOpen = false;
+  walletPageCard?: string;
+
+  /** Every profile's default Mainnet wallets, each kind made once in the background (`NodeOptions.defaultWallets`). */
   readonly walletSetup = new WalletSetup({
     record: () => this.node.settings.walletSetup,
     save: async (record) => { this.node.settings = { ...this.node.settings, walletSetup: record }; await this.node.storage.putSettings(this.node.settings); },
     offer: async (type) => { await this.node.refreshWallet(); return this.walletView.offers?.find((o) => o.type === type && o.network === SETUP_NETWORK); },
-    create: async (type) => { await this.node.walletCreate({ type, network: SETUP_NETWORK }); },
+    create: async (type) => { this.quietly.add(type); try { await this.node.walletCreate({ type, network: SETUP_NETWORK }); } finally { this.quietly.delete(type); } },
     changed: () => { this.walletView = { ...this.walletView, setup: this.walletSetup.view() }; this.node.metaChanged(); },
   });
+
+  /**
+   * When the Ark, Bark, Spark and USDT wallets' own timers may ask their servers: with the network switch on and the
+   * window shown (walletPace.ts). The engine's `wake` and the switch turned on catch up what came due meanwhile.
+   */
+  readonly walletPace = new WalletPace(() => this.node.networkOn && !this.node.options.pageHidden?.());
 
 
   /**
@@ -124,11 +142,11 @@ export class WalletOps {
   // only about the requests and receipts whose turn came (`reconcileArkReceipts(paced)`); a read that found news asks
   // every one.
   // Each kind's class loads with its first saved wallet, or when one is made (lazyWallet.ts): until then it answers empty.
-  readonly usdtWallets = perNetwork((network) => lazyUsdtWallet(network, (viewChanged = true) => { if (viewChanged) this.walletChanged(); void this.desk.reconcileUsdtReceipts(!viewChanged).catch(()=>{}); }));
+  readonly usdtWallets = perNetwork((network) => lazyUsdtWallet(network, (viewChanged = true) => { if (viewChanged) this.walletChanged(); void this.desk.reconcileUsdtReceipts(!viewChanged).catch(()=>{}); }, this.walletPace));
 
-  readonly arkWallets = perNetwork((network) => lazyArkWallet(network, (viewChanged = true) => { if (viewChanged) this.walletChanged(); void this.desk.reconcileArkReceipts(!viewChanged).catch(()=>{}); }));
+  readonly arkWallets = perNetwork((network) => lazyArkWallet(network, (viewChanged = true) => { if (viewChanged) this.walletChanged(); void this.desk.reconcileArkReceipts(!viewChanged).catch(()=>{}); }, this.walletPace));
 
-  readonly barkWallets = perNetwork((network) => lazyBarkWallet(network, (viewChanged = true) => { if (viewChanged) this.walletChanged(); void this.desk.reconcileBarkReceipts(!viewChanged).catch(()=>{}); }));
+  readonly barkWallets = perNetwork((network) => lazyBarkWallet(network, (viewChanged = true) => { if (viewChanged) this.walletChanged(); void this.desk.reconcileBarkReceipts(!viewChanged).catch(()=>{}); }, this.walletPace));
 
   readonly fedimintWallets = perNetwork((network) => lazyFedimintWallet(network, {
     changed: () => this.walletChanged(),
@@ -136,7 +154,7 @@ export class WalletOps {
     received: (paymentId) => void this.desk.onLightningPaid({ paymentId }),
   }, () => this.node.options.fedimintSdk));
 
-  readonly sparkWallets = perNetwork((network) => lazySparkWallet(network, (viewChanged = true) => { if (viewChanged) this.walletChanged(); void this.desk.reconcileSparkReceipts(!viewChanged).catch(()=>{}); }));
+  readonly sparkWallets = perNetwork((network) => lazySparkWallet(network, (viewChanged = true) => { if (viewChanged) this.walletChanged(); void this.desk.reconcileSparkReceipts(!viewChanged).catch(()=>{}); }, this.walletPace));
 
   /** What a call naming no network acts on (a caller from before wallets had their own): Mainnet. */
   net(network?: WalletNetwork): WalletNetwork { return network === "testnet" ? "testnet" : "mainnet"; }
@@ -675,6 +693,8 @@ export class WalletOps {
       }
       await this.desk.start();
     } finally { this.walletsOpening = false; }
+    // A Wallet page opened while they loaded reached the ones not loaded yet as nothing: they hear of it now.
+    if (this.walletPageOpen) this.walletPage({ open: true, wallet: this.walletPageCard });
     await this.node.refreshWallet();
     // A run that stays off the network (`NodeOptions.offline`: a one-shot that only reads the store) asks the mints
     // nothing: their info, keysets and keys (three requests a read) and the polls went out, and no answer was waited for.
@@ -687,13 +707,13 @@ export class WalletOps {
 
 
   /** The wallets that exist, opened, and what was in flight looked at again: the second half. */
-  openStartedWallets(fresh: boolean): void {
+  openStartedWallets(): void {
     void this.node.pollPaymentStatus().catch(()=>{});
     this.openSourceWallets();
     // A wallet with one writer in the world opens only after a good turn read under 60 seconds old (WISP 06 § Wallets).
     void this.node.openSingleWriters();
-    // A new profile (nothing stored, no wallet, no chat) gets its default Mainnet wallets, in the background.
-    void this.startWalletSetup(fresh && !this.walletView.wallets?.length && this.node.links.size === 0).catch(() => {});
+    // Every profile gets the default Mainnet wallets it does not have yet, in the background (`WalletSetup`).
+    void this.startWalletSetup().catch(() => {});
   }
 
 
@@ -712,16 +732,20 @@ export class WalletOps {
   }
 
 
-  /** The first-run wallet setup, where the app runs it (`NodeOptions.defaultWallets`): begun once, then what is left. */
-  async startWalletSetup(fresh: boolean): Promise<void> {
+  /**
+   * The wallet setup, where the app runs it (`NodeOptions.defaultWallets`): a profile is brought to the current default
+   * list once, then what is left is made. Where the app does not run it (the CLI, under test) nothing is made, and the
+   * record is written only to remember a removed default wallet (`walletRemove`).
+   */
+  async startWalletSetup(): Promise<void> {
     const option = this.node.options.defaultWallets;
     const on = typeof option === "function" ? await option() : option === true;
     if (!on || this.node.shuttingDown) return;
-    await this.walletSetup.begin(fresh);
+    await this.walletSetup.begin();
   }
 
 
-  /** Wallet page: try again to make a default wallet the first-run setup could not make. */
+  /** Wallet page: try again to make a default wallet the setup could not make. */
   async walletSetupRetry({ type }: { type: WalletType }): Promise<void> {
     if (!WALLET_TYPES.includes(type)) throw new Error("Unknown kind of wallet");
     await this.walletSetup.run(type);
@@ -761,6 +785,23 @@ export class WalletOps {
       else if (type === "spark") void this.sparkWallets[network].ensureReady();
       else if (type === "usdt") void this.usdtWallets[network].ensureReady();
     }
+  }
+
+
+  /** The wallet of a kind that can be quiet (Ark, Bark, Spark) on a network; undefined for any other kind. */
+  quietWallet(type: WalletType, network: WalletNetwork): { shown(open: boolean, chosen?: boolean): void } | undefined {
+    return type === "arkade" ? this.arkWallets[network] : type === "bark" ? this.barkWallets[network] : type === "spark" ? this.sparkWallets[network] : undefined;
+  }
+
+
+  /**
+   * The Wallet page opened, showing the card `wallet` (a wallet's id, `bark:mainnet`), or closed (`open` false). A
+   * quiet wallet is read while it is open, and the one whose card it shows is quiet no more.
+   */
+  walletPage({ open, wallet }: { open: boolean; wallet?: string }): void {
+    this.walletPageOpen = open;
+    this.walletPageCard = open ? wallet : undefined;
+    for (const network of WALLET_NETWORKS) for (const type of ["arkade", "bark", "spark"] as const) this.quietWallet(type, network)!.shown(open, open && wallet === `${type}:${network}`);
   }
 
 
@@ -929,13 +970,14 @@ export class WalletOps {
     if (offer && !offer.available) throw new Error(offer.reason ?? "This wallet cannot be made here");
     if (offer?.exists && type !== "lightning" && type !== "fedimint") throw new Error(`You already have a ${networkLabel(network)} ${WALLET_NAMES[type]} wallet`);
     const label = `${networkLabel(network)} ${WALLET_NAMES[type]}`;
+    const quiet = this.quietly.has(type);
     let card: string | undefined;
     try {
       if (type === "cashu") await this.createCashu(network);
-      else if (type === "arkade") await this.creating(this.arkWallets[network], () => this.arkWallets[network].createDefaultNow());
+      else if (type === "arkade") await this.creating(this.arkWallets[network], () => this.arkWallets[network].createDefaultNow(quiet));
       else if (type === "usdt") await this.creating(this.usdtWallets[network], () => this.usdtWallets[network].createDefaultNow());
-      else if (type === "bark") await this.creating(this.barkWallets[network], () => this.barkWallets[network].createDefaultNow());
-      else if (type === "spark") await this.creating(this.sparkWallets[network], () => this.sparkWallets[network].create({ network: sparkNetworkFor(network), apiKey: params.apiKey }));
+      else if (type === "bark") await this.creating(this.barkWallets[network], () => this.barkWallets[network].createDefaultNow(quiet));
+      else if (type === "spark") await this.creating(this.sparkWallets[network], () => this.sparkWallets[network].create({ network: sparkNetworkFor(network), apiKey: params.apiKey }, quiet));
       else if (type === "fedimint") {
         if (!params.invite?.trim()) throw new Error("Paste the federation's invite code (fed11…)");
         await this.creating(this.fedimintWallets[network], () => this.fedimintWallets[network].join(params.invite!));
@@ -959,6 +1001,8 @@ export class WalletOps {
     await this.node.refreshWallet();
     const made = this.walletView.wallets?.find((w) => w.type === type && w.network === network && (card === undefined || w.card === card));
     if (!made) throw new Error(`The ${label} wallet did not come up. Nothing was lost: try again.`);
+    // Made quietly while the Wallet page is open: it is read while the page stays open, as the others.
+    if (quiet && this.walletPageOpen) this.quietWallet(type, network)?.shown(true, this.walletPageCard === made.id);
     // Made, by the first-run setup or by hand: the setup has nothing left to make of it (and never makes it again).
     await this.walletSetup.made(type, network);
     this.walletView = { ...this.walletView, setup: this.walletSetup.view() };
@@ -1064,6 +1108,8 @@ export class WalletOps {
     } finally {
       await this.node.refreshWallet();
     }
+    // A default Mainnet kind removed is never made again by the setup (`WalletSetup.removed`), wherever it runs.
+    await this.walletSetup.removed(type, network);
     // Another Lightning card of the network still takes what the chats accept on it.
     if (!this.walletView.wallets?.some((w) => w.type === type && w.network === network)) await this.forgetChatNetwork(type as PaymentMethodName, network);
     // Its backup reminder goes with it: another wallet of the kind has its own phrase, and asks again.
@@ -1155,8 +1201,8 @@ export class WalletOps {
     for (const type of WALLET_TYPES) for (const network of WALLET_NETWORKS) {
       const view = networks[network];
       const base = { type, network, exists: has(type, network) };
-      // Spark on Mainnet runs on the person's own Breez API key: New asks for it.
-      if (type === "spark" && network === "mainnet") offers.push({ ...base, available: true, needs: "apiKey" });
+      // Self-hosted builds without a Breez key ask for one.
+      if (type === "spark" && network === "mainnet" && !buildBreezKey()) offers.push({ ...base, available: true, needs: "apiKey" });
       else if (type === "fedimint") offers.push({ ...base, available: true, needs: "invite" });
       else if (type === "lightning") {
         // A network takes several Lightning cards. The Cashu mints' one comes with a Cashu wallet, and is offered again
@@ -1284,6 +1330,10 @@ export class WalletOps {
     assertConfirmedReal(network ?? mintNetwork(mint), confirmedReal);
     const paid = lightning ? await lightning.pay(quote, { note }) : await this.wallet.payQuote(quote, mint, note);
     if (linkId && invoice && (network ?? mintNetwork(mint)) === "testnet") this.desk.sayInvoicePaid(linkId, invoice, { pending: !paid });
+    // Answered with the wallets' view made after the payment: a view started while the mints split the coins for it
+    // could read their inputs as set aside, and the card's recent list as it is now. A caller that reads the view next
+    // (the CLI's `pay` and `wallet list`) reads what the payment left.
+    await this.node.refreshWallet().catch(() => {});
     return { paid };
   }
 

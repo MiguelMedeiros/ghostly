@@ -1,5 +1,7 @@
+import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -35,14 +37,14 @@ describe("room for e2e:full's own stack (e2e/infra/free.mjs)", () => {
     const { waitForRoom } = await import("../../../e2e/infra/free.mjs");
     const time = clock(), said: string[] = [], events: string[] = [];
     // Another checkout's stack for a minute, then its ports for half a minute more (Docker letting go of them).
-    const others = () => (time.now() < 60_000 ? ["ghostly-e2e-arkd (/home/x/wt/other/e2e/infra)"] : []);
+    const others = () => (time.now() < 60_000 ? [{ name: "ghostly-e2e-arkd", state: "running", running: true, owner: "other" }] : []);
     const held = async () => (time.now() < 90_000 ? [47010] : []);
     const down = () => { events.push(`down at ${time.now() / 1000}s`); };
     expect(await waitForRoom({ others, held, down, log: (m: string) => said.push(m), every: 15_000, ...time })).toBeNull();
     expect(events).toEqual(["down at 60s"]);
     expect(time.now()).toBe(90_000);
     expect(said).toEqual([
-      "waiting (up to 20 min): another ghostly-e2e stack runs: ghostly-e2e-arkd (/home/x/wt/other/e2e/infra)",
+      "waiting (up to 20 min): another ghostly-e2e stack runs: ghostly-e2e-arkd (running, checkout other)",
       "waiting (up to 20 min): 127.0.0.1:47010 held by something else",
     ]);
   });
@@ -51,12 +53,80 @@ describe("room for e2e:full's own stack (e2e/infra/free.mjs)", () => {
     const { waitForRoom } = await import("../../../e2e/infra/free.mjs");
     const time = clock(), events: string[] = [];
     const down = () => { events.push("down"); };
-    const busy = await waitForRoom({ others: () => ["ghostly-e2e-arkd (/elsewhere/e2e/infra)"], held: async () => [], down, log: () => {}, ...time });
-    expect(busy).toBe("gave up after 20 min waiting for room: another ghostly-e2e stack runs: ghostly-e2e-arkd (/elsewhere/e2e/infra)");
+    const busy = await waitForRoom({ others: () => [{ name: "ghostly-e2e-arkd", state: "running", running: true, owner: "elsewhere" }], held: async () => [], down, log: () => {}, ...time });
+    expect(busy).toBe("gave up after 20 min waiting for room: another ghostly-e2e stack runs: ghostly-e2e-arkd (running, checkout elsewhere). "
+      + "It is that checkout's run: this one leaves it alone");
     expect(events).toEqual([]);
     const ports = await waitForRoom({ others: () => [], held: async () => [47010, 47011], down, log: () => {}, timeoutMs: 60_000, ...clock() });
     expect(ports).toBe("gave up after 1 min waiting for room: 127.0.0.1:47010,47011 held by something else");
     expect(events).toEqual(["down"]);
+  });
+
+  it("counts another checkout's stopped containers as well as its running ones, naming the checkout by its folder alone", async () => {
+    const { otherStacks } = await import("../../../e2e/infra/free.mjs");
+    const asked: string[][] = [];
+    // `docker ps -a` as it answers on a host where a release checkout's bitcoind exited, with its volume still attached.
+    const run = (file: string, args: string[]) => {
+      asked.push([file, ...args]);
+      return { status: 0, stdout: [
+        "c1\tghostly-e2e-bitcoind\texited\t/home/x/code/ghostly-1.18.0/e2e/infra",
+        "c2\tghostly-e2e-arkd\trunning\t/home/x/wt/other/e2e/infra",
+        "c3\tghostly-e2e-lnd-alice\texited\t/home/x/wt/mine/e2e/infra",
+        "c4\tghostly-e2e-s3\tcreated\t",
+      ].join("\n") + "\n" };
+    };
+    expect(otherStacks("/home/x/wt/mine/e2e/infra", { run: run as never })).toEqual([
+      { id: "c1", name: "ghostly-e2e-bitcoind", state: "exited", running: false, owner: "ghostly-1.18.0" },
+      { id: "c2", name: "ghostly-e2e-arkd", state: "running", running: true, owner: "other" },
+      { id: "c4", name: "ghostly-e2e-s3", state: "created", running: false, owner: "no checkout" },
+    ]);
+    expect(asked[0].slice(0, 3)).toEqual(["docker", "ps", "-a"]);
+    expect(otherStacks("/home/x/wt/mine/e2e/infra", { run: (() => ({ status: 1, stdout: "" })) as never }), "no Docker here").toEqual([]);
+  });
+
+  /** Another checkout's container as `otherStacks` gives it. */
+  const box = (name: string, state: string, owner: string, id = name) => ({ id, name, state, running: !["created", "exited", "dead"].includes(state), owner });
+  /** `others` answering one list per poll, the last one from then on. */
+  const polls = (...lists: ReturnType<typeof box>[][]) => { let i = 0; return () => lists[Math.min(i++, lists.length - 1)]; };
+
+  it("waits while a stopped container's checkout still runs others (booting, a service restarted, a down under way)", async () => {
+    const { waitForRoom } = await import("../../../e2e/infra/free.mjs");
+    const time = clock(), events: string[] = [];
+    const arkd = box("ghostly-e2e-arkd", "running", "other"), bitcoind = box("ghostly-e2e-bitcoind", "exited", "other");
+    const others = polls([arkd, bitcoind], [arkd, bitcoind], [arkd], []);
+    expect(await waitForRoom({ others, held: async () => [], down: () => { events.push("down") }, log: () => {}, ...time })).toBeNull();
+    expect(events, "its own leftovers only, once the other stack is gone").toEqual(["down"]);
+    expect(time.now()).toBe(45_000);
+  });
+
+  it("waits through a stop that does not last: stopped on one poll, running or gone on the next", async () => {
+    const { waitForRoom } = await import("../../../e2e/infra/free.mjs");
+    const time = clock();
+    const others = polls([box("ghostly-e2e-bitcoind", "exited", "other")], [box("ghostly-e2e-bitcoind", "running", "other")], [box("ghostly-e2e-bitcoind", "exited", "other")], []);
+    expect(await waitForRoom({ others, held: async () => [], down: () => {}, log: () => {}, ...time })).toBeNull();
+    expect(time.now()).toBe(45_000);
+  });
+
+  it("does not count a container made again under the same name as the same stop", async () => {
+    const { waitForRoom } = await import("../../../e2e/infra/free.mjs");
+    const time = clock();
+    const first = box("ghostly-e2e-bitcoind", "exited", "other", "a1"), again = box("ghostly-e2e-bitcoind", "exited", "other", "b2");
+    const why = await waitForRoom({ others: polls([first], [again]), held: async () => [], down: () => {}, log: () => {}, ...time });
+    expect(why).toMatch(/^another checkout's ghostly-e2e containers are stopped, not removed: ghostly-e2e-bitcoind \(exited, checkout other\)/);
+    expect(time.now(), "the new one seen twice, from its first poll").toBe(30_000);
+  });
+
+  it("stopped with nothing of its checkout running, seen twice: gives up after one poll, naming the owner and the way out; never a down", async () => {
+    const { waitForRoom } = await import("../../../e2e/infra/free.mjs");
+    const time = clock(), events: string[] = [];
+    const stopped = box("ghostly-e2e-bitcoind", "exited", "ghostly-1.18.0");
+    const why = await waitForRoom({ others: () => [box("ghostly-e2e-arkd", "running", "other"), stopped], held: async () => [], down: () => { events.push("down") }, log: () => {}, ...time });
+    expect(why).toBe("another checkout's ghostly-e2e containers are stopped, not removed: ghostly-e2e-bitcoind (exited, checkout ghostly-1.18.0). "
+      + "Their owner removes them from that checkout (npm run e2e:infra:down there), or, if that folder is gone, with docker compose -p ghostly-e2e down -v "
+      + "from any copy of the repo: this run removes no other checkout's containers or volumes");
+    expect(why).not.toMatch(/\/home|\/wt\//);
+    expect(events).toEqual([]);
+    expect(time.now(), "one poll apart").toBe(15_000);
   });
 
   it("finds a port something listens on, and only that one", async () => {
@@ -436,4 +506,170 @@ describe("NWC pairing URIs (e2e/support/nwc-regtest/regtest.mjs)", () => {
     await gone.stop();
     expect(await nwcInfoOn(uri(gone.url), { ms: 60_000 })).toBe(false);
   }, 15_000);
+});
+
+describe("the SSH connection of a run on another host (e2e/infra/remote.mjs)", () => {
+  // Stubs first on PATH, so nothing leaves this machine: `ssh` logs its arguments and keeps "the connection" as a
+  // file (-M starts it, -O exit ends it, -O check asks for it); `docker` logs too and answers `compose up` and `ps`
+  // as each case wants. One HTTP server stands in for bitcoind and Esplora, so `full`'s `up` takes its "start what is
+  // missing" path, then waits for health: a run still going when the signal comes.
+  const repo = resolve(import.meta.dirname, "../../..");
+  let dir = "";
+  let server: Server | undefined;
+  const hosts: string[] = [];
+
+  afterEach(async () => {
+    for (const host of hosts.splice(0)) rmSync(`/tmp/ghostly-e2e-ssh-${host}.joined`, { force: true });
+    if (server) await new Promise((done) => server?.close(done));
+    server = undefined;
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = "";
+  });
+
+  async function setup() {
+    dir = mkdtempSync(join(tmpdir(), "e2e-ssh-"));
+    // infra.mjs writes test-results/ next to e2e/: a copy of the folder keeps that out of this checkout.
+    cpSync(join(repo, "e2e", "infra"), join(dir, "e2e", "infra"), { recursive: true, filter: (from) => !/[/\\](atproto|sfu-token)([/\\]|$)/.test(from) });
+    // What `full` calls at its end, alone: a run that ends well, or on a bug nothing catches.
+    mkdirSync(join(dir, "driver"));
+    writeFileSync(join(dir, "driver", "infra.mjs"), [
+      'import { closeAtExit } from "../e2e/infra/remote.mjs";',
+      "closeAtExit();",
+      'if (process.argv[2] === "throw") throw new Error("a bug in the run");',
+    ].join("\n"));
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "ssh"), [
+      "#!/bin/sh",
+      'echo "ssh $*" >> "$STUB_LOG"',
+      'case " $* " in',
+      '  *" -O check "*) test -e "$STUB_CONNECTION" ;;',
+      '  *" -O exit "*) rm -f "$STUB_CONNECTION" ;;',
+      '  *" -M "*) : > "$STUB_CONNECTION" ;;',
+      "esac",
+      "",
+    ].join("\n"), { mode: 0o755 });
+    writeFileSync(join(bin, "docker"), [
+      "#!/bin/sh",
+      'echo "docker $*" >> "$STUB_LOG"',
+      'case " $* " in',
+      '  *" ps "*) printf \'%s\\n\' "$STUB_PS" ;;',
+      '  *" up "*) exit "${STUB_UP:-0}" ;;',
+      "esac",
+      "exit 0",
+      "",
+    ].join("\n"), { mode: 0o755 });
+    const http = createServer((_request, response) => response.end("1"));
+    server = http;
+    await new Promise<void>((done) => http.listen(0, "127.0.0.1", done));
+    const url = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
+    const host = `stub${Math.random().toString(36).slice(2, 10)}@test`;
+    hosts.push(host);
+    const log = join(dir, "calls.log");
+    const connection = join(dir, "connection");
+    writeFileSync(log, "");
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    for (const name of Object.keys(env)) if (/^(E2E_|GHOSTLY_)|^DOCKER_HOST$/.test(name)) delete env[name];
+    Object.assign(env, { PATH: `${bin}:${process.env.PATH}`, STUB_LOG: log, STUB_CONNECTION: connection, E2E_INFRA_ADDRESS: "100.64.0.9", GHOSTLY_BITCOIND_RPC_URL: url, GHOSTLY_ESPLORA_URL: url });
+
+    function run(script: string, args: string[], extra: Record<string, string> = {}) {
+      const child = spawn(process.execPath, [join(dir, script), ...args, "--host", host], { cwd: dir, env: { ...env, ...extra }, stdio: ["ignore", "pipe", "pipe"] });
+      let output = "";
+      child.stdout.on("data", (chunk) => { output += chunk; });
+      child.stderr.on("data", (chunk) => { output += chunk; });
+      const exit = new Promise<{ code: number | null; output: string }>((done) => child.on("close", (code) => done({ code, output })));
+      return { child, exit };
+    }
+    const calls = () => readFileSync(log, "utf8").split("\n").filter(Boolean);
+    const closes = () => calls().filter((line) => line.startsWith("ssh ") && line.endsWith(` -O exit ${host}`));
+    /** Resolves once `full` waits for health: `compose up` went, and `ps` was asked after it. */
+    async function waitingForHealth() {
+      const deadline = Date.now() + 15_000;
+      for (;;) {
+        const lines = calls();
+        const up = lines.findIndex((line) => line.includes(" up -d --no-recreate"));
+        if (up >= 0 && lines.slice(up + 1).some((line) => line.includes(" ps -a "))) return;
+        if (Date.now() > deadline) throw new Error(`full never waited for health:\n${lines.join("\n")}`);
+        await new Promise((done) => setTimeout(done, 50));
+      }
+    }
+    const full = (args: string[] = [], extra: Record<string, string> = {}) => run("e2e/infra/infra.mjs", ["full", "--no-vitest", ...args], extra);
+    const driver = (how: "ok" | "throw") => run("driver/infra.mjs", [how]);
+    // A container that is not up yet: `full` keeps waiting (every 3 s) until it is stopped.
+    const starting = { STUB_PS: JSON.stringify({ Name: "ghostly-e2e-bitcoind", Service: "bitcoind", State: "created" }) };
+    return { host, connection, calls, closes, waitingForHealth, full, driver, starting };
+  }
+
+  it("starts it with a bounded idle time, and a run that started it closes it when it fails", async () => {
+    const t = await setup();
+    const { code, output } = await t.full([], { STUB_UP: "1" }).exit;
+    expect(code, output).toBe(1);
+    const started = t.calls().filter((line) => line.startsWith("ssh ") && line.includes(" -M "));
+    expect(started).toHaveLength(1);
+    expect(started[0]).toContain(" ControlPersist=10m ");
+    expect(started[0]).not.toContain("ControlPersist=yes");
+    expect(t.closes(), t.calls().join("\n")).toHaveLength(1);
+    expect(existsSync(t.connection)).toBe(false);
+  }, 30_000);
+
+  it("closes it when the run ends well, and when a bug nothing catches ends it", async () => {
+    const t = await setup();
+    const ok = await t.driver("ok").exit;
+    expect(ok.code, ok.output).toBe(0);
+    expect(t.closes()).toHaveLength(1);
+    const thrown = await t.driver("throw").exit;
+    expect(thrown.code).toBe(1);
+    expect(thrown.output).toContain("a bug in the run");
+    expect(t.closes()).toHaveLength(2);
+    expect(existsSync(t.connection)).toBe(false);
+  }, 30_000);
+
+  it("closes it when a signal stops the run midway", async () => {
+    const t = await setup();
+    const run = t.full([], t.starting);
+    await t.waitingForHealth();
+    expect(t.closes()).toHaveLength(0);
+    run.child.kill("SIGTERM");
+    const { code, output } = await run.exit;
+    expect(code, output).toBe(143);
+    expect(t.closes()).toHaveLength(1);
+    expect(existsSync(t.connection)).toBe(false);
+  }, 30_000);
+
+  it("leaves one that was running before the run, and one the run keeps (--keep)", async () => {
+    const t = await setup();
+    writeFileSync(t.connection, "");
+    const reused = await t.full([], { STUB_UP: "1" }).exit;
+    expect(reused.code, reused.output).toBe(1);
+    expect(t.calls().some((line) => line.startsWith("ssh ") && line.includes(" -M "))).toBe(false);
+    expect(t.closes()).toHaveLength(0);
+    expect(existsSync(t.connection)).toBe(true);
+
+    rmSync(t.connection);
+    const kept = await t.full(["--keep"], { STUB_UP: "1" }).exit;
+    expect(kept.code, kept.output).toBe(1);
+    expect(t.calls().filter((line) => line.startsWith("ssh ") && line.includes(" -M "))).toHaveLength(1);
+    expect(t.closes()).toHaveLength(0);
+    expect(existsSync(t.connection)).toBe(true);
+  }, 30_000);
+
+  it("leaves the one it started once another command used it meanwhile: that one still needs its forwards", async () => {
+    const t = await setup();
+    const run = t.full([], t.starting);
+    await t.waitingForHealth();
+    // Another checkout's command on the same host finds the connection up and uses it (as `use` would).
+    const other = await t.driver("ok").exit;
+    expect(other.code, other.output).toBe(0);
+    run.child.kill("SIGTERM");
+    const { code, output } = await run.exit;
+    expect(code, output).toBe(143);
+    expect(t.closes()).toHaveLength(0);
+    expect(existsSync(t.connection)).toBe(true);
+
+    // The next run starts a new connection: the old mark says nothing about it, and it closes it as it ends.
+    rmSync(t.connection);
+    const next = await t.full([], { STUB_UP: "1" }).exit;
+    expect(next.code, next.output).toBe(1);
+    expect(t.closes()).toHaveLength(1);
+  }, 30_000);
 });

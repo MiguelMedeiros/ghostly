@@ -8,8 +8,8 @@ import { callApi, type ApiContext } from "../src/api";
 import { parseArgs } from "../src/args";
 import { COMMANDS, idSlot, positionals } from "../src/commands";
 import { pairs } from "../src/commands/shared";
-import { asCliError } from "../src/errors";
-import { paymentJson } from "../src/wallets";
+import { asCliError, EXIT } from "../src/errors";
+import { payShape, paymentJson } from "../src/wallets";
 import { chatViewOf, deskOf } from "./support/chatView";
 // covers: headless.wallets, headless.payments, headless.engine-passthrough
 
@@ -350,6 +350,49 @@ describe("wallets", () => {
     expect(await callApi(ctx, "payment.check", { chat: "Alice", payment: "test" })).toEqual({ chat: "chat-one", paymentId: "test" });
   });
 
+  it("a request already paid, with a payment on its way, or paid only through the app's review: not the engine failing", async () => {
+    // Found in a bug hunt: each of these was `engine` (exit 1), which a bot may read as "the engine broke, retry".
+    const { ctx, node } = fake();
+    const engine = node.getState;
+    node.getState = () => {
+      const s = engine();
+      // Requests that name where to pay (`target`): the engine pays them only through a review the person approves.
+      s.payments.ark = { id: "ark", linkId: "chat-one", kind: "request", direction: "in", amount: 5, unit: "sat", state: "pending", createdAt: 5, network: "testnet", target: { method: "arkade", network: "testnet", address: "tark1x" } } as unknown as typeof s.payments[string];
+      s.payments.chain = { id: "chain", linkId: "chat-one", kind: "request", direction: "in", amount: 5, unit: "sat", state: "pending", createdAt: 6, network: "testnet", target: { method: "bitcoin", network: "testnet", address: "tb1q" } } as unknown as typeof s.payments[string];
+      return s;
+    };
+    Object.assign(node, { checkPayment: vi.fn(async (_: unknown) => undefined) });
+    const check = (node as unknown as { checkPayment: ReturnType<typeof vi.fn> }).checkPayment;
+    // As the engine throws them: the payment desk's words (payments.ts), and node.ts's `engineError`s.
+    const said = (message: string) => () => node.payRequest.mockRejectedValueOnce(new Error(message));
+    const known = (engineCode: string, message: string) => () => node.payRequest.mockRejectedValueOnce(Object.assign(new Error(message), { engineCode }));
+    const reviewFirst = "Review and explicitly approve this payment before sending";
+    const cases: [() => void, string, Record<string, unknown>, string, RegExp][] = [
+      [said("You already paid this request"), "chat.payRequest", { chat: "Alice", payment: "test" }, "refused", /^You already paid this request$/],
+      [said("A Lightning payment for this request is still pending"), "chat.payRequest", { chat: "Alice", payment: "test" }, "refused", /^A Lightning payment for this request is still pending$/],
+      [known("requestHasPayment", "This request already has a payment. Reconcile it before trying again."), "chat.payRequest", { chat: "Alice", payment: "test" }, "refused", /^This request already has a payment\. Reconcile it/],
+      [known("requestPaymentInFlight", "This request already has a payment; reconcile it instead"), "chat.payRequest", { chat: "Alice", payment: "test" }, "refused", /^This request already has a payment; reconcile it instead$/],
+      // A request the CLI cannot pay: which way of paying it is, and where it is paid.
+      [said(reviewFirst), "chat.payRequest", { chat: "Alice", payment: "ark" }, "unavailable", /^This request is paid with Ark: chat pay-request cannot approve that payment, pay it in the app$/],
+      [said(reviewFirst), "chat.payRequest", { chat: "Alice", payment: "chain" }, "unavailable", /^This request is paid with on-chain Bitcoin: chat pay-request cannot approve that payment, pay it in the app$/],
+      // The CLI's copy of the request knows no way of paying yet (its state not caught up): said without one.
+      [said(reviewFirst), "chat.payRequest", { chat: "Alice", payment: "test" }, "unavailable", /^This request is paid through a review: chat pay-request cannot approve that payment, pay it in the app$/],
+      [() => check.mockRejectedValueOnce(new Error("This request cannot be paid from another wallet")), "payment.check", { chat: "Alice", payment: "test" }, "refused", /^This request cannot be paid from another wallet$/],
+      // Its sibling stays as it was, and an error nobody knows stays the engine's.
+      [said("This request is no longer open"), "chat.payRequest", { chat: "Alice", payment: "test" }, "refused", /^This request is no longer open$/],
+      [said("Something else broke"), "chat.payRequest", { chat: "Alice", payment: "test" }, "engine", /^Something else broke$/],
+      [() => check.mockRejectedValueOnce(new Error("Something else broke")), "payment.check", { chat: "Alice", payment: "test" }, "engine", /^Something else broke$/],
+    ];
+    const answered = [], wanted = [];
+    for (const [arrange, method, params, code, message] of cases) {
+      arrange();
+      const error = asCliError(await callApi(ctx, method, params).catch((e: unknown) => e));
+      answered.push({ method, params, code: error.code, exit: EXIT[error.code], message: error.message });
+      wanted.push({ method, params, code, exit: 1, message: expect.stringMatching(message) });
+    }
+    expect(answered).toEqual(wanted);
+  });
+
   it("pay or ask from a profile with no wallet of the network: refused, naming the wallet to make", async () => {
     // Found in a bug hunt: `chat pay` answered `engine` "Not enough sats in your wallet" (a code a bot may retry) and
     // `chat request` `unavailable` "No mint configured", from a profile that had no wallet at all.
@@ -465,7 +508,7 @@ describe("wallets", () => {
   it("history takes a whole number of entries", async () => {
     const { ctx } = fake();
     await expect(callApi(ctx, "wallet.history", { limit: 1.5 })).rejects.toMatchObject({ code: "bad_request", message: "limit must be a whole number from 1 to 10000" });
-    expect(await callApi(ctx, "wallet.history", { limit: 1 })).toEqual({ network: "testnet", history: [{ id: "h" }] });
+    expect(await callApi(ctx, "wallet.history", { limit: 1 })).toEqual({ network: "testnet", history: [{ id: "h" }], recent: [] });
   });
 
   it("history answers as many entries as --limit asks, past the wallet view's newest 100", async () => {
@@ -528,7 +571,26 @@ describe("real money", () => {
     const received = { id: "p", linkId: "l", kind: "payment", direction: "in", amount: 1_200, unit: "sat", state: "settled", createdAt: 1, federation: "f" } as const;
     expect(paymentJson({ ...received, network: "testnet" })).toMatchObject({ network: "testnet", method: "fedimint" });
     expect(paymentJson({ ...received, network: "mainnet" })).toMatchObject({ network: "mainnet", method: "fedimint" });
-    expect(paymentJson({ id: "r", linkId: "l", kind: "request", direction: "out", amount: 5, unit: "sat", state: "pending", createdAt: 1, federations: ["f"], invoice: "lntbs1x", network: "testnet" }).method).toBe("fedimint");
+    expect(paymentJson({ id: "r", linkId: "l", kind: "request", direction: "out", amount: 5, unit: "sat", state: "pending", createdAt: 1, federations: ["f"], network: "testnet" }).method).toBe("fedimint");
+  });
+
+  // A request with no --rail, which carries mints and an invoice and is paid in ecash by a plain `chat pay-request`,
+  // was listed as `lightning`, even once paid in ecash.
+  it("a request names every way it can be paid, first the one chat pay-request uses", () => {
+    const request = { id: "r", linkId: "l", kind: "request", direction: "in", amount: 50, unit: "sat", state: "settled", createdAt: 1, network: "testnet" } as const;
+    expect(paymentJson({ ...request, mints: ["https://mint.test"], invoice: "lntbs1x" })).toMatchObject({ method: "cashu", methods: ["cashu", "lightning"] });
+    expect(paymentJson({ ...request, mints: ["https://mint.test"] })).toMatchObject({ method: "cashu", methods: ["cashu"] });
+    expect(paymentJson({ ...request, invoice: "lntbs1x" })).toMatchObject({ method: "lightning", methods: ["lightning"] });
+    // Paid over Lightning, a request carries the card's mint: that is not a way to pay it in ecash.
+    expect(paymentJson({ ...request, invoice: "lntbs1x", mint: "https://mint.test" })).toMatchObject({ method: "lightning", methods: ["lightning"] });
+    // A Lightning-only request (`--rail lightning`, or a received invoice-only one) is stored with no mints: `mints: []`.
+    expect(paymentJson({ ...request, invoice: "lntbs1x", mints: [] })).toMatchObject({ method: "lightning", methods: ["lightning"] });
+    expect(paymentJson({ ...request, invoice: "lntbs1x", mints: [], mint: "https://mint.test" })).toMatchObject({ method: "lightning", methods: ["lightning"] });
+    expect(paymentJson({ ...request, kind: "payment", invoice: "lntbs1x", mints: [] })).toMatchObject({ method: "lightning" });
+    // A Fedimint request names no mint: a plain `chat pay-request` pays its invoice, its federation's ecash only through a review.
+    expect(paymentJson({ ...request, federations: ["f"], invoice: "lntbs1x" })).toMatchObject({ method: "lightning", methods: ["lightning", "fedimint"] });
+    // A payment row is paid one way: it has no list.
+    expect(paymentJson({ ...request, kind: "payment", mint: "https://mint.test" })).not.toHaveProperty("methods");
   });
 
   it("no spend on Mainnet without confirmReal, and confirmedReal only with it", async () => {
@@ -589,6 +651,37 @@ describe("real money", () => {
     await expect(callApi(ctx, "pay", { target: "lntbs10u1pxyz", maxFee: 2 })).rejects.toMatchObject({ message: "The fee may reach 3 sats, more than the 2 allowed" });
     expect(node.walletPayQuote).not.toHaveBeenCalled();
   });
+
+  it("a fraction of a sat is refused as a bad request, as the CLI's flags refuse it", async () => {
+    // Found in a bug hunt: over the socket `chat.pay {amount: 1.5}` reached the engine with the fraction (refused there
+    // as an engine error), and `pay {maxFee: 0.5}` was taken as a cap.
+    const { ctx, node } = fake();
+    node.walletQuoteInvoice.mockResolvedValue({ quote: "q", mint: "m", amount: 10, feeReserve: 0 });
+    Object.assign(node, { lnurlResolve: vi.fn(async () => ({ id: "l", domain: "example.com", minSat: 1, maxSat: 1000 })), lnurlInvoice: vi.fn(async () => ({ invoice: "lntbs10u1pxyz" })) });
+    const whole = (name: string, min: number) => ({ code: "bad_request", message: `${name} must be a whole number from ${min} to ${Number.MAX_SAFE_INTEGER}` });
+    await expect(callApi(ctx, "chat.pay", { chat: "Alice", amount: 1.5 })).rejects.toMatchObject(whole("amount", 1));
+    await expect(callApi(ctx, "chat.request", { chat: "Alice", amount: 2.5 })).rejects.toMatchObject(whole("amount", 1));
+    await expect(callApi(ctx, "wallet.receive", { amount: 100.5 })).rejects.toMatchObject(whole("amount", 1));
+    await expect(callApi(ctx, "pay", { target: "alice@example.com", amount: 10.5 })).rejects.toMatchObject(whole("amount", 1));
+    await expect(callApi(ctx, "pay", { target: "lntbs10u1pxyz", amount: 10.5 })).rejects.toMatchObject(whole("amount", 1));
+    await expect(callApi(ctx, "pay", { target: "lntbs10u1pxyz", maxFee: 0.5 })).rejects.toMatchObject(whole("maxFee", 0));
+    await expect(callApi(ctx, "chat.payRequest", { chat: "Alice", payment: "test", maxFee: 0.5 })).rejects.toMatchObject(whole("maxFee", 0));
+    for (const spy of [node.sendPayment, node.requestPayment, node.walletReceiveLightning, node.walletPayQuote, node.payRequest]) expect(spy).not.toHaveBeenCalled();
+    // A USDT amount given as text is still USDT, turned into base units.
+    await expect(callApi(ctx, "chat.request", { chat: "Alice", amount: "0.25", method: "usdt" })).resolves.toMatchObject({ paymentId: "r1" });
+    expect(node.requestPayment.mock.calls.at(-1)![0]).toMatchObject({ amount: 250_000 });
+  });
+
+  it("pay over the socket refuses a fraction of a sat, and a bad --amount before the mint is asked", async () => {
+    const { ctx, node } = fake();
+    const lnurlResolve = vi.fn(async () => ({ id: "l", domain: "example.com", minSat: 1, maxSat: 100 }));
+    Object.assign(node, { lnurlResolve });
+    await expect(callApi(ctx, "pay", { target: "alice@example.com", amount: 1.5 })).rejects.toMatchObject({ code: "bad_request", message: expect.stringMatching(/^amount must be a whole number/) });
+    expect(lnurlResolve).not.toHaveBeenCalled();
+    await expect(callApi(ctx, "pay", { target: "lntbs10u1pxyz", amount: 0 })).rejects.toMatchObject({ code: "bad_request" });
+    await expect(callApi(ctx, "pay", { target: "lntbs10u1pxyz", maxFee: 0.5 })).rejects.toMatchObject({ code: "bad_request", message: expect.stringMatching(/^maxFee must be a whole number/) });
+    expect(node.walletQuoteInvoice).not.toHaveBeenCalled();
+  });
 });
 
 describe("a chat whose invite nobody took", () => {
@@ -630,5 +723,39 @@ describe("payments in one millisecond", () => {
     const times = [...node.sendPayment.mock.calls.slice(0, 2), node.requestPayment.mock.calls[0]!, node.sendPayment.mock.calls[2]!].map(([p]) => p.timestamp);
     expect(new Set(times).size).toBe(4);
     expect(times[3]).toBeGreaterThan(Math.max(...times.slice(0, 3)));
+  });
+});
+
+describe("a wallet or payment param sent as null", () => {
+  // A null went past an `undefined` check to `oneOf` and `num`, read as Testnet, Cashu, Lightning or 0: a null network
+  // listed Testnet only, a null maxFee refused any fee, a null via paid over Lightning.
+  it("is left out, as on the command line", async () => {
+    const { ctx, node } = fake();
+    const listed = await callApi(ctx, "wallet.list", { network: null }) as { offers: { type: string; network: string }[] };
+    expect(listed.offers).toContainEqual(expect.objectContaining({ type: "spark", network: "mainnet" }));
+    expect((await callApi(ctx, "payment.list", { chat: null }) as { payments: { id: string }[] }).payments.map((p) => p.id)).toEqual(["req", "test"]);
+
+    await callApi(ctx, "chat.accept", { chat: "Alice", method: "cashu", networks: null });
+    expect(node.setChatPaymentMethods).toHaveBeenLastCalledWith({ linkId: "chat-one", methods: { cashu: true } });
+    // No method is what the chat takes, nothing changed: it turned Cashu on (or off with on: false).
+    expect(await callApi(ctx, "chat.accept", { chat: "Alice", method: null })).toMatchObject({ chat: "chat-one" });
+    await expect(callApi(ctx, "chat.accept", { chat: "Alice", method: null, on: false })).rejects.toThrow("on and networks change one method: name it");
+    // A null on or networks next to no method is left out too: a read, not refused.
+    expect(await callApi(ctx, "chat.accept", { chat: "Alice", on: null })).toMatchObject({ chat: "chat-one" });
+    expect(await callApi(ctx, "chat.accept", { chat: "Alice", networks: null })).toMatchObject({ chat: "chat-one" });
+    expect(node.setChatPaymentMethods).toHaveBeenCalledTimes(1);
+
+    await expect(callApi(ctx, "pay", { target: "lntbs10u1pxyz", maxFee: null })).resolves.toMatchObject({ feeReserve: 3, paid: true });
+    // A null chat names none: it was looked up as a chat (refused), and next to an address refused as an invoice's chat.
+    await expect(callApi(ctx, "pay", { target: "lntbs10u1pxyz", chat: null })).resolves.toMatchObject({ paid: true });
+    expect(payShape({ target: "bob@example.com", chat: null })).toMatchObject({ text: "bob@example.com" });
+
+    await callApi(ctx, "chat.request", { chat: "Alice", amount: 10, method: null, rail: null });
+    expect(node.requestPayment.mock.lastCall![0]).not.toHaveProperty("method");
+    expect(node.requestPayment.mock.lastCall![0]).not.toHaveProperty("rail");
+
+    await callApi(ctx, "chat.payRequest", { chat: "Alice", payment: "test", via: null, maxFee: null });
+    expect(node.payRequest.mock.lastCall![0]).not.toHaveProperty("via");
+    expect(node.payRequest.mock.lastCall![0]).not.toHaveProperty("maxFee");
   });
 });

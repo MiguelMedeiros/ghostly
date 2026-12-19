@@ -1,5 +1,5 @@
 import { contactTag, publicKeyLabel } from "../lib/publicKeyLabel";
-import React, { Suspense, lazy, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import React, { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { sameValue } from "../lib/sameValue";
 import { clockTime } from "../lib/time";
 import { useI18n } from "../contexts/I18nContext";
@@ -8,6 +8,7 @@ import { focusLost } from "../lib/focus";
 import { Menu, MenuItem } from "./Menu";
 import { useContextMenu, type MenuPoint } from "../lib/contextMenu";
 import { MessageBoundary } from "./MessageBoundary";
+import { lazyPart } from "./LazyPart";
 import { MessageDetailsPanel } from "./MessageDetailsPanel";
 import { VoiceBubble } from "./voice/VoiceBubble";
 import { VideoBubble } from "./video/VideoBubble";
@@ -59,7 +60,7 @@ import { pictureLinkRead, pictureLinkUrl, type PictureRead } from "../lib/pictur
 import { SenderAvatar, type MessageAuthor } from "./chat/SenderAvatar";
 import { AdminMark } from "./chat/AdminMark";
 import { useMemberText } from "../contexts/MemberColorsContext";
-const AppCardView = lazy(() => import("./apps/AppCardView").then((m) => ({ default: m.AppCardView })));
+const AppCardView = lazyPart(() => import("./apps/AppCardView").then((m) => m.AppCardView));
 import { useAppsAvailable } from "../lib/apps/flag";
 import { useInstalledApp } from "../lib/apps/installed";
 import { SavedIcon } from "./saved/SavedIcon";
@@ -821,13 +822,13 @@ function MessageMenu({ onDelete, onDeleteForEveryone, group, peerPubKey, onDetai
         <Menu open={!!confirm} onClose={() => setConfirm(null)} anchorRef={ref} testId="message-delete-menu" align={side} prefer="up" portal within={MESSAGE_LIST} focusFirst label={t(confirm === "everyone" ? "chat.deleteForEveryone" : "chat.deleteMessage")} describedBy={hintId}>
           <div className="px-3 py-2 md:w-[210px]">
             <p id={hintId} className="m-0 mb-2 whitespace-normal text-[11px] leading-snug text-text-muted">{deleteHint}</p>
-            <div className="flex items-center justify-end gap-2">
+            <div className="flex flex-wrap items-center justify-end gap-2">
               {/* Rows of the menu: Cancel takes the focus as it opens (Enter at once never deletes), the arrow keys move. */}
               <button
                 type="button"
                 data-menu-item
                 onClick={() => setConfirm(null)}
-                className="px-2 py-0.5 rounded border border-border bg-surface-hover text-text-muted text-xs font-bold hover:text-text-secondary transition-colors cursor-pointer max-md:min-h-11 max-md:px-4"
+                className="px-2 py-0.5 rounded border border-border bg-surface-hover text-text-muted text-xs font-bold hover:text-text-secondary transition-colors cursor-pointer touch:min-h-11 touch:px-4"
               >
                 {t("common.cancel")}
               </button>
@@ -843,7 +844,7 @@ function MessageMenu({ onDelete, onDeleteForEveryone, group, peerPubKey, onDetai
                   confirmed();
                 }}
                 // Filled, as the other destructive confirmations: red on a pink fill read at 3.98:1 in the light theme.
-                className="px-2 py-0.5 rounded border border-danger-fill bg-danger-fill text-white text-xs font-bold hover:bg-danger-fill/90 transition-colors cursor-pointer max-md:min-h-11 max-md:px-4"
+                className="px-2 py-0.5 rounded border border-danger-fill bg-danger-fill text-white text-xs font-bold hover:bg-danger-fill/90 transition-colors cursor-pointer touch:min-h-11 touch:px-4"
               >
                 {t("common.delete")}
               </button>
@@ -982,9 +983,10 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
   const { t, language, dir } = useI18n();
   const memberText = useMemberText();
   const chat = useCueChat();
-  // Only what arrives while you watch moves; history is just there.
+  // Only what arrives while you watch moves; history is just there. A row is dated by this clock when it came, so one
+  // well ahead of it came before the clock went back: history too, not a whole chat sliding in at each open.
   const [enter] = useState(() =>
-    Date.now() - message.timestamp < 5000
+    Math.abs(Date.now() - message.timestamp) < 5000
       ? message.sender === "me"
         ? "animate-bubble-in-right"
         : "animate-bubble-in-left"
@@ -1279,9 +1281,11 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
     // a long one-word name ran past the bubble and off a phone's screen. The box that cuts it takes the name's own
     // direction (as the header and a reply's quote do), on the side the app's language puts it: in Arabic a Latin
     // name's ellipsis was on its left, where the name starts, and the bubble showed only its end.
-    <div data-testid="message-nick" data-key={author?.key} title={nick} dir={opensAuthor ? undefined : "auto"} className={`${author ? memberText(author.key) : "text-accent-hover"} chat-text-nick font-medium mb-[2px] min-w-0 truncate [text-align:match-parent]`}>
+    // A name that opens who they are is cut inside its button, not by the box around it: on a phone the button's ::before
+    // takes a tap past its line (index.css `.message-nick-open`), which a cutting box would clip.
+    <div data-testid="message-nick" data-key={author?.key} title={nick} dir={opensAuthor ? undefined : "auto"} className={`${author ? memberText(author.key) : "text-accent-hover"} chat-text-nick font-medium mb-[2px] min-w-0 ${opensAuthor ? "" : "truncate"} [text-align:match-parent]`}>
       {opensAuthor
-        ? <button type="button" data-testid="message-nick-open" dir="auto" onClick={onOpenAuthor} onDoubleClick={e => e.stopPropagation()} aria-haspopup="dialog" className="block max-w-full truncate cursor-pointer [text-align:match-parent] hover:underline">{nickRun}</button>
+        ? <button type="button" data-testid="message-nick-open" dir="auto" onClick={onOpenAuthor} onDoubleClick={e => e.stopPropagation()} aria-haspopup="dialog" className="message-nick-open relative block max-w-full cursor-pointer [text-align:match-parent] hover:underline"><span className="block truncate">{nickRun}</span></button>
         : nickRun}
     </div>
   ) : null;
@@ -1338,7 +1342,7 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
             {quote && <div className="px-2 pt-2"><ReplyQuote quote={quote} /></div>}
             {appCard
               // A contact with no name goes by what the chat calls them ("Contact · 1kwb54"); "Anonymous" is my own profile's word.
-              ? <Suspense fallback={null}><AppCardView card={appCard} mine={isMe} contact={contactName || peerNick || t("common.unnamedContact", { key: contactTag(peerPubKey) })} linkId={linkId!} peerKey={peerPubKey} time={time} marks={marks} /></Suspense>
+              ? <AppCardView card={appCard} mine={isMe} contact={contactName || peerNick || t("common.unnamedContact", { key: contactTag(peerPubKey) })} linkId={linkId!} peerKey={peerPubKey} time={time} marks={marks} />
               : <StatusCardView card={card as Exclude<ShownCard, import("@ghostly/core").EscrowCard>} time={time} marks={marks} end={message.edit?.at ?? message.timestamp} />}
           </div>
           {refusal}
@@ -1468,7 +1472,7 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
           // a contact's picture waits for a click.
           <div className="clearfix">
             <button type="button" data-testid="image-reveal" onClick={() => setRevealed(picture)}
-              className="chat-text-link text-link underline decoration-dotted cursor-pointer break-all text-start">
+              className="tap-target chat-text-link text-link underline decoration-dotted cursor-pointer break-all text-start">
               {t("chat.showPicture", { host: hostOf(message.text.trim()) })}
             </button>
             {timestampEl}
