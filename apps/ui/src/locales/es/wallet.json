@@ -430,12 +430,12 @@
     "creating": "Creando…",
     "networks": "Testnet: monedas de prueba, sin valor, para probar. Mainnet: dinero real.",
     "openMade": "Abrir lo creado",
-    "orNew": "O elige cualquier tipo de billetera con {{new}}: Ark, Lightning, Bitcoin, Fedimint y más.",
+    "orNew": "O elige cualquier otro tipo de billetera con {{new}}: Lightning, Bitcoin, Fedimint y más.",
     "progress": "Creando tus billeteras y comprobando sus servidores…",
     "retry": "Reintentar {{wallet}}",
     "startMainnet": "Empezar en Mainnet",
     "startTestnet": "Empezar en Testnet",
-    "text": "Cada billetera tiene su propia red. Empieza con Cashu, para pagar y cobrar por Lightning, y USDT: un clic, en la red que elijas.",
+    "text": "Cada billetera tiene su propia red. Empieza con las billeteras que no necesitan configuración: {{wallets}}. Un clic, en la red que elijas.",
     "title": "Crea tu primera billetera"
   },
   "lightning": {
@@ -521,7 +521,7 @@
       "fedimint": "Ecash de una federación a la que te unes con su código de invitación.",
       "intro": "Cada billetera vive en una red. Las monedas de prueba y el dinero real nunca se mezclan.",
       "lightning": "Tu propia billetera o nodo Lightning: NWC, LND, Core Lightning y más.",
-      "spark": "Una billetera Spark (Breez) en Bitcoin, con tu clave de API de Breez.",
+      "spark": "Una billetera Spark (Breez) en Bitcoin.",
       "sparkTestnet": "Una billetera Spark (Breez), en regtest.",
       "usdt": "USDT en Ethereum.",
       "usdtTestnet": "USDT de prueba en Sepolia."

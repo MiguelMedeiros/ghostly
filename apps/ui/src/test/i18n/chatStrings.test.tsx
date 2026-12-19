@@ -23,8 +23,10 @@ describe("the chat's connection and call lines, in the app's language", () => {
     const state = lookup("pt", "connection.state.onDht")!;
     expect(state).not.toBe(lookup("en", "connection.state.onDht"));
     const icon = screen.getByTestId("connection-options");
-    expect(icon).toHaveAttribute("aria-label", lookup("pt", "connection.panel.titleWith")!.replace("{{label}}", state));
+    // A press reconnects first (the name says so), the next one opens the panel.
+    expect(icon).toHaveAttribute("aria-label", lookup("pt", "connection.panel.reconnectWith")!.replace("{{label}}", state));
     await view.user.click(icon);
+    expect(icon).toHaveAttribute("aria-label", lookup("pt", "connection.panel.titleWith")!.replace("{{label}}", state));
     await view.user.click(icon);
     expect(screen.getByTestId("connection-state")).toHaveTextContent(state);
     expect(screen.getByTestId("connection-details-summary")).toHaveTextContent(lookup("pt", "connection.panel.details")!);

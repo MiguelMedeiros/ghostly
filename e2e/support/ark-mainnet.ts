@@ -57,3 +57,26 @@ export async function mockMutinynetArk(context: BrowserContext): Promise<void> {
 export async function emptyMainnetExplorer(context: BrowserContext): Promise<void> {
   await context.route(/^https:\/\/mempool\.space\//, (route) => route.fulfill(json(/fee/.test(new URL(route.request().url()).pathname) ? { fastestFee: 1, halfHourFee: 1, hourFee: 1, economyFee: 1, minimumFee: 1 } : [])));
 }
+
+/**
+ * The two Ark wallets every profile gets by itself on Mainnet, without Mainnet: Arkade's server is the recorded one
+ * and its explorer an empty one, so the Ark wallet is made (holding nothing); Second's Ark server and Esplora refuse,
+ * so the Bark wallet is not made and says why. Neither real server is reached.
+ */
+export async function defaultMainnetArks(context: BrowserContext): Promise<void> {
+  await mockMainnetArk(context);
+  await emptyMainnetExplorer(context);
+  await context.route(/^https:\/\/(ark|mempool)\.second\.tech\//, (route) => route.abort("connectionrefused"));
+}
+
+/**
+ * The same two on Testnet, as Start on Testnet makes them, without a public server: Mutinynet's Ark server is the
+ * recorded one (the Ark wallet is made, empty), Second's signet servers refuse (the Bark wallet is not made).
+ */
+export async function defaultTestnetArks(context: BrowserContext): Promise<void> {
+  await mockMutinynetArk(context);
+  await context.route(/^https:\/\/(ark|esplora)\.signet\.2nd\.dev\//, (route) => route.abort("connectionrefused"));
+}
+
+/** Second's server refused: the Bark wallet's SDK takes a while to give up (bark-wallet.spec.ts allows this long). */
+export const BARK_GIVES_UP = 90_000;

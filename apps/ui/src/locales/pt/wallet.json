@@ -434,12 +434,12 @@
     "creating": "Criando…",
     "networks": "Testnet: moedas de teste, sem valor, para experimentar. Mainnet: dinheiro real.",
     "openMade": "Abrir o que foi criado",
-    "orNew": "Ou escolha qualquer tipo de carteira em {{new}}: Ark, Lightning, Bitcoin, Fedimint e mais.",
+    "orNew": "Ou escolha qualquer outro tipo de carteira em {{new}}: Lightning, Bitcoin, Fedimint e mais.",
     "progress": "Criando suas carteiras e verificando os servidores…",
     "retry": "Tentar {{wallet}} de novo",
     "startMainnet": "Começar na Mainnet",
     "startTestnet": "Começar na Testnet",
-    "text": "Cada carteira tem sua própria rede. Comece com Cashu, para pagar e receber via Lightning, e USDT: um clique, na rede que você escolher.",
+    "text": "Cada carteira tem sua própria rede. Comece com as carteiras que não precisam de configuração: {{wallets}}. Um clique, na rede que você escolher.",
     "title": "Crie sua primeira carteira"
   },
   "lightning": {
@@ -525,7 +525,7 @@
       "fedimint": "Ecash de uma federação em que você entra com o código de convite dela.",
       "intro": "Cada carteira vive em uma rede. Moedas de teste e dinheiro real nunca se misturam.",
       "lightning": "Sua própria carteira ou nó Lightning: NWC, LND, Core Lightning e mais.",
-      "spark": "Uma carteira Spark (Breez) no Bitcoin, com sua chave de API da Breez.",
+      "spark": "Uma carteira Spark (Breez) no Bitcoin.",
       "sparkTestnet": "Uma carteira Spark (Breez), na regtest.",
       "usdt": "USDT no Ethereum.",
       "usdtTestnet": "USDT de teste na Sepolia."

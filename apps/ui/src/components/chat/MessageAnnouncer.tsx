@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { StatusCard } from "@ghostly/core";
+import { sinceRepeat, type StatusCard } from "@ghostly/core";
 import type { GroupPayNote } from "@ghostly/browser/shared/types";
 import { useI18n, type Translate } from "../../contexts/I18nContext";
 import { useOnline } from "../../hooks/useOnline";
@@ -175,7 +175,9 @@ export function MessageAnnouncer({ chat, linkId, messages, nameOf, noteLine, act
       if (moment === heard.moment || moment === null) continue;
       const before = heard.moment;
       heard.moment = moment;
-      if (!active || now - heard.since < ANNOUNCE_WINDOW_MS) continue;
+      // Its arrival is said: what it does within the window is not news. One heard after now came before the device clock
+      // went back, long ago.
+      if (!active || sinceRepeat(heard.since, now) < ANNOUNCE_WINDOW_MS) continue;
       const line = fileMomentLine(file, before, moment, transfer, nameOf(heard.message), t);
       if (line) sayRef.current(line);
     }

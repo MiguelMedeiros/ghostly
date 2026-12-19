@@ -439,6 +439,7 @@
     "count": "{{current}} di {{total}}",
     "found": "{{position}}: {{name}}, {{text}}",
     "info": "Cerca nei messaggi e nei nomi dei file salvati su questo dispositivo. Non esce nulla.",
+    "keys": "Invio: risultato più vecchio. Maiusc+Invio: più recente. {{alt}}Invio: va al messaggio trovato.",
     "newer": "Risultato più recente (Maiusc+Invio)",
     "none": "Nessun risultato",
     "older": "Risultato più vecchio (Invio)",

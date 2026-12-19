@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { MAX_AVATAR_LENGTH, MAX_AVATAR_SIDE, MAX_GROUP_CALL_SFU, NO_PICTURE_METADATA, sanitizeAvatar, stripPictureMetadata } from "@ghostly/core";
 import type { GroupView } from "@ghostly/browser/shared/types";
-import { bool, contactKeyOf, groupById, groupNameOf, groupOf, node, nobodyJoined, notInYet, num, oneOf, ownChatOf, settingsOf, str, type ApiContext, type Method, type Params } from "./apiKit";
+import { bool, contactKeyOf, groupById, groupNameOf, groupOf, node, nobodyJoined, notInYet, num, oneOf, ownChatOf, settingsOf, str, type ApiContext, type Lookup, type Method, type Params } from "./apiKit";
 import { callNodeProblem } from "./callNode";
 import { CliError, localFileError, shownRelay, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
@@ -176,6 +176,31 @@ const MEMBER_LEFT = "This member has left the group. Make someone else the admin
 
 const view = (ctx: ApiContext, id: string, params: Params) => groupJson(groupOf(ctx, { group: id }), bool(params, "showSecret"));
 
+/** The member `group remove` names, in a group this profile administers: a profile out of it or no admin is refused first. */
+function toRemove(ctx: ApiContext, params: Params): { group: GroupView; removed: GroupView["members"][number] } {
+  const group = joined(ctx, params);
+  adminOnly(group, "Only the admin can change the members of this group");
+  return { group, removed: member(ctx, group, params) };
+}
+
+/** The member `group admin` hands the role to, by its key, in a group this profile administers, as `toRemove` checks. */
+function toGrant(ctx: ApiContext, params: Params): { group: GroupView; chosen: GroupView["members"][number] } {
+  const group = joined(ctx, params);
+  adminOnly(group, "Only the admin can hand the admin role over");
+  return { group, chosen: member(ctx, group, params, true) };
+}
+
+/**
+ * What a one-shot looks up before any chat starts (api.ts `startOnceFound`): the group, the admin check, and the chat
+ * or member each names, in the order its handler makes them. An invitation over a chat nobody joined yet starts nothing
+ * (`false`): there is no contact to send it to, and the engine refuses it whatever starts.
+ */
+export const GROUP_LOOKUPS: Record<string, Lookup> = {
+  "group.invite": (ctx, params) => { joined(ctx, params); return !nobodyJoined(ownChatOf(ctx, params)); },
+  "group.remove": (ctx, params) => { toRemove(ctx, params); },
+  "group.admin": (ctx, params) => { toGrant(ctx, params); },
+};
+
 export const GROUP_ADMIN_METHODS: Record<string, Method> = {
   async "group.invite"(ctx, params) {
     const group = joined(ctx, params);
@@ -192,9 +217,7 @@ export const GROUP_ADMIN_METHODS: Record<string, Method> = {
     return view(ctx, group.id, params);
   },
   async "group.remove"(ctx, params) {
-    const group = joined(ctx, params);
-    adminOnly(group, "Only the admin can change the members of this group");
-    const removed = member(ctx, group, params);
+    const { group, removed } = toRemove(ctx, params);
     await node(ctx).removeGroupMember({ groupId: group.id, key: removed.key });
     // While the link is on, whoever holds it joins (WISP 902 § Entry link), the member just removed too: said as the
     // app's Remove dialog says it.
@@ -203,9 +226,7 @@ export const GROUP_ADMIN_METHODS: Record<string, Method> = {
       ...(linkOn && { warning: `${removed.nick ?? "They"} can still join again with the group's link: ghostly group link ${group.id} --reset gives it a new one and keeps them out` }) };
   },
   async "group.admin"(ctx, params) {
-    const group = joined(ctx, params);
-    adminOnly(group, "Only the admin can hand the admin role over");
-    const chosen = member(ctx, group, params, true);
+    const { group, chosen } = toGrant(ctx, params);
     // A community member whose signed leave this admin holds (no hub committed it yet) is still listed, and the engine
     // refuses it in words that name nobody: said as a refusal naming the member. Before, `engine`, read as a fault.
     try {
@@ -221,9 +242,9 @@ export const GROUP_ADMIN_METHODS: Record<string, Method> = {
     // Refused here as `group call` refuses a private group: the engine's refusal came out as `engine`, read as a fault.
     if (group.profile === "community") throw new CliError("refused", `${group.name} is a community: it chooses its hubs by itself; group hub is for a private group past 16 members`);
     adminOnly(group, "Only the admin can choose the group's hubs");
-    const role = str(params, "role") ?? "auto";
-    if (!["pin", "exclude", "auto"].includes(role)) throw new CliError("bad_request", "role is pin, exclude or auto");
-    await node(ctx).setGroupHub({ groupId: group.id, key: member(ctx, group, params, role === "pin").key, role: role === "auto" ? null : role as "pin" | "exclude" });
+    // Left out is auto; given empty (an unset variable in a script) is refused, never read as left out and so as auto.
+    const role = oneOf(params, "role", ["pin", "exclude", "auto"] as const, "auto");
+    await node(ctx).setGroupHub({ groupId: group.id, key: member(ctx, group, params, role === "pin").key, role: role === "auto" ? null : role });
     return view(ctx, group.id, params);
   },
   async "group.rename"(ctx, params) {

@@ -1,7 +1,8 @@
 import { generateMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
-import { parsePaymentAmount, type WalletNetwork } from "@ghostly/core";
-import type { EngineState, NetworkWalletsView, PaymentView, PendingOnchainSwapView, WalletInstanceView, WalletOffer, WalletType } from "@ghostly/browser/shared/types";
+import { decodeBolt11, parsePaymentAmount, type WalletNetwork } from "@ghostly/core";
+import type { EngineState, GroupView, NetworkWalletsView, PaymentView, PendingOnchainSwapView, WalletInstanceView, WalletOffer, WalletType } from "@ghostly/browser/shared/types";
+import { parsePayLink } from "@ghostly/browser/shared/payLinks";
 import { isTerminalOnchainSwapState } from "@ghostly/browser/engine/cashuOnchainRows";
 import { bool, chatOf, inviteTaken, node, num, oneOf, onlyKeys, ownChatOf, paymentsOf, sentAt, state, str, type ApiContext, type Lookup, type Method, type Params } from "./apiKit";
 import { paymentNetwork } from "@ghostly/browser/engine/paymentAdapters/walletInstances";
@@ -104,11 +105,13 @@ function cardOf(ctx: ApiContext, params: Params, type: WalletType): string | und
  * The engine opens the federations joined before in the background as it starts. A daemon has long done so when a call
  * comes; a one-shot command waits for them (at most 30 s) before its balances are read or money moves through one.
  * A read run opens the profile offline, which opens none (`NodeOptions.offline`): it waited the whole 30 s for them.
+ * Each look reads the engine's wallets alone (`walletView`, what `state(ctx).wallet` is): it built every chat's and
+ * group's view twice, 8 times a second for up to 30 s, on the thread the federations open on.
  */
 async function federationsOpen(ctx: ApiContext, ms = 30_000): Promise<void> {
   if (ctx.mode !== "one-shot" || node(ctx).options?.offline) return;
   const until = Date.now() + ms;
-  const connecting = () => NETWORKS.some((n) => (netView(state(ctx), n)?.fedimint?.federations ?? []).some((f) => f.status === "connecting"));
+  const connecting = () => NETWORKS.some((n) => (node(ctx).walletView.networks?.[n]?.fedimint?.federations ?? []).some((f) => f.status === "connecting"));
   while (connecting() && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 250));
 }
 
@@ -138,7 +141,9 @@ function sourceBalance(view: { status: string; read?: true; balance?: number; ba
 
 /**
  * One wallet of the deck with its balance, in its own unit. Never a key, a phrase or a token. A balance not read yet
- * is `null`, with `status` saying why (`locked`, `reading`, `connecting`, `error`).
+ * is `null`, with `status` saying why (`locked`, `reading`, `connecting`, `error`). The Cashu wallet also says its
+ * `setAside`: sats held for a payment or a swap the mints have not settled yet, in no balance and not gone, as the app's
+ * card says ("12 test sats set aside"); `wallet remove` counts them.
  */
 export function walletJson(instance: WalletInstanceView, s: EngineState) {
   const view = netView(s, instance.network);
@@ -171,7 +176,7 @@ export function walletJson(instance: WalletInstanceView, s: EngineState) {
   return {
     id: instance.id, type: instance.type, network: instance.network,
     ...(instance.card ? { card: instance.card, name: instance.name ?? null, receive: !!instance.receive } : {}),
-    balance, unit, address, status, error, config: instance.config,
+    balance, ...(instance.type === "cashu" && { setAside: view?.setAside ?? 0 }), unit, address, status, error, config: instance.config,
   };
 }
 
@@ -189,11 +194,26 @@ function tokenUnits(text: string, decimals: number): number {
   throw new CliError("bad_request", "amount must be above 0");
 }
 
-export function paymentJson(p: PaymentView) {
+/**
+ * The group a payment is of, whichever link it went over: only a request to the whole group names its group itself
+ * (`p.group`). A member paying it over their edge, a member's request that came to me over it, and a community member's
+ * payment on `cpay:<group>:<key>` carry the edge's or the `cpay:` link as their chat, which `chat show` does not know.
+ * `payment list` and the `payment.*` events read it alike. The edges' map is built once, on the first payment it is
+ * asked for.
+ */
+export function paymentGroupOf(groups: readonly Pick<GroupView, "id" | "members">[]): (p: Pick<PaymentView, "group" | "linkId">) => string | undefined {
+  let edges: Map<string, string> | undefined;
+  return (p) => p.group
+    ?? (edges ??= new Map(groups.flatMap((g) => g.members.flatMap((m) => (m.edge ? [[m.edge.linkId, g.id] as const] : []))))).get(p.linkId)
+    ?? parsePayLink(p.linkId)?.groupId;
+}
+
+/** A payment as the CLI gives it. `group`: the group it is of (`paymentGroupOf`), by default only the one it names. */
+export function paymentJson(p: PaymentView, group = p.group) {
   return {
     id: p.id, chat: p.linkId, kind: p.kind, direction: p.direction, amount: p.amount, unit: p.unit, ...tokenDecimals(p), memo: p.memo ?? null,
     state: p.state, error: p.error ?? null, network: paymentNetwork(p), method: p.target?.method ?? (p.federation || p.federations ? "fedimint" : p.invoice ? "lightning" : p.mint || p.mints ? "cashu" : null),
-    createdAt: p.createdAt, ...(p.group ? { group: p.group } : {}), ...(p.closed ? { closed: true } : {}), ...(p.txid ? { txid: p.txid } : {}),
+    createdAt: p.createdAt, ...(group ? { group } : {}), ...(p.closed ? { closed: true } : {}), ...(p.txid ? { txid: p.txid } : {}),
   };
 }
 
@@ -259,11 +279,33 @@ const satsText = (n: number) => `${n} sat${n === 1 ? "" : "s"}`;
 function notPaidYet(ctx: ApiContext, n: WalletNetwork, source: string, amount: number, feeReserve: number): string {
   const running = ctx.mode === "one-shot" ? " while this profile runs (`ghostly daemon --detach`)" : "";
   if (source !== CASHU_MINT_SOURCE) {
-    return `Not paid yet: your Lightning source has not confirmed this payment (it is pending, or its answer was lost). It is asked again${running} and never paid twice: \`ghostly wallet list\` shows the card's balance once it settles.`;
+    return `Not paid yet: your Lightning source has not confirmed this payment (it is pending, or its answer was lost). It is asked again${running} and never paid twice: \`ghostly wallet history\` lists it under \`recent\` by its \`paymentHash\`, pending until it settles, then paid or failed.`;
   }
   const total = amount + feeReserve, one = total === 1;
   const sats = `${total} ${n === "testnet" ? "test sat" : "sat"}${one ? " is" : "s are"}`;
-  return `Not paid yet: the mint has not settled this payment (it is pending, or its answer was lost). ${sats} set aside for it, out of the balance: ${one ? "it leaves with the payment, or comes back" : "they leave with the payment, or come back"} to the balance if the mint says it failed. It settles by itself: the wallet keeps asking the mint${running} and never pays it twice. \`ghostly wallet history\` lists it once paid, and \`ghostly wallet list\` shows the balance.`;
+  return `Not paid yet: the mint has not settled this payment (it is pending, or its answer was lost). ${sats} set aside for it, out of the balance: ${one ? "it leaves with the payment, or comes back" : "they leave with the payment, or come back"} to the balance if the mint says it failed. It settles by itself: the wallet keeps asking the mint${running} and never pays it twice. \`ghostly wallet list\` shows ${one ? "it" : "them"} as the Cashu wallet's \`setAside\`, and \`ghostly wallet history\` lists the payment under \`recent\` by its \`paymentHash\`: pending now, then paid or failed.`;
+}
+
+/**
+ * The same invoice paid again while its first payment is not settled: never paid twice, so `refused` (don't send the
+ * same again), naming the payment and where it shows. It was `engine` (exit 1), which a bot reads as the engine failing
+ * and may retry.
+ */
+function beingPaid(error: unknown, paymentHash: string | null): unknown {
+  if (!(error instanceof Error) || !/^This invoice is already being paid$/.test(error.message)) return error;
+  return new CliError("refused", "This invoice is already being paid: it is not settled yet, and is never paid twice (ghostly wallet history)", { reason: "pending", paymentHash });
+}
+
+/**
+ * The network's Lightning cards' latest operations, newest first: what the app's card lists as Recent (`recent` of the
+ * engine's view), each by its payment hash with its state. A payment left pending shows here until it settles, then
+ * as paid or failed; `history` holds only the Cashu movements that settled.
+ */
+function lightningRecent(s: EngineState, n: WalletNetwork) {
+  return (netView(s, n)?.lightnings ?? []).flatMap((c) => (c.recent ?? []).map((op) => ({
+    card: c.card, direction: op.direction, paymentHash: op.paymentHash, amount: op.amount, fee: op.fee ?? null, state: op.state,
+    error: op.error ?? null, createdAt: op.createdAt, settledAt: op.settledAt ?? null,
+  }))).sort((a, b) => b.createdAt - a.createdAt);
 }
 
 function badMintUrl(error: unknown): boolean {
@@ -576,7 +618,8 @@ const WALLETS: Record<string, Method> = {
     const limit = num(params, "limit", 50, { min: 1, max: 10_000, whole: true });
     await federationsOpen(ctx);
     // Read from the store: the wallet view keeps only the newest 100.
-    return { network: n, history: await node(ctx).walletHistory({ network: n, limit }) };
+    const history = await node(ctx).walletHistory({ network: n, limit });
+    return { network: n, history, recent: lightningRecent(state(ctx), n) };
   },
 
   async "wallet.receive"(ctx, params) {
@@ -700,9 +743,17 @@ const WALLETS: Record<string, Method> = {
     const expected = isInvoice(text) ? amount : 0;
     if (expected && quote.amount !== expected) throw new CliError("refused", `The invoice asks ${satsText(quote.amount)}, not the ${expected} given with --amount`);
     if (maxFee !== null && quote.feeReserve > maxFee) throw new CliError("refused", `The fee may reach ${satsText(quote.feeReserve)}, more than the ${maxFee} allowed`);
-    const paid = await node(ctx).walletPayQuote({ quote: quote.quote, mint: quote.mint, ...(note ? { note } : {}), ...real(params), ...(chat ? { linkId: chat.id, invoice } : {}) });
+    const paymentHash = decodeBolt11(invoice)?.paymentHash ?? null;
+    const paid = await node(ctx).walletPayQuote({ quote: quote.quote, mint: quote.mint, ...(note ? { note } : {}), ...real(params), ...(chat ? { linkId: chat.id, invoice } : {}) })
+      .catch((error: unknown) => { throw beingPaid(error, paymentHash); });
     const source = (quote as { source?: string }).source ?? quote.mint;
-    return { network: n, amount: quote.amount, feeReserve: quote.feeReserve, source, paid: paid.paid, ...(!paid.paid && { note: notPaidYet(ctx, n, source, quote.amount, quote.feeReserve) }) };
+    if (paid.paid) return { network: n, amount: quote.amount, feeReserve: quote.feeReserve, source, paid: true };
+    // Not settled yet: the payment by its hash, and through the mints the sats set aside (the network's, as `wallet list`
+    // says them), from the wallets' view the engine made after the payment.
+    return {
+      network: n, amount: quote.amount, feeReserve: quote.feeReserve, source, paid: false, pending: true, paymentHash,
+      ...(source === CASHU_MINT_SOURCE && { setAside: netView(state(ctx), n)?.setAside ?? 0 }), note: notPaidYet(ctx, n, source, quote.amount, quote.feeReserve),
+    };
   },
 
   /** Ecash to a contact in a chat (the payment sheet's Pay). */
@@ -806,7 +857,12 @@ const WALLETS: Record<string, Method> = {
    */
   async "payment.list"(ctx, params) {
     const chat = params.chat === undefined ? null : chatOf(ctx, params).id;
-    const payments = Object.values(paymentsOf(ctx)).filter((p) => !chat || p.linkId === chat).sort((a, b) => b.createdAt - a.createdAt).map(paymentJson);
+    // A chat named is a 1:1 chat: its payments name a group only themselves. The whole list reads the groups' edges
+    // (every chat's view with them) once, for the first payment that does not name its own group.
+    let groupOf: ReturnType<typeof paymentGroupOf> | undefined;
+    const group = (p: PaymentView) => p.group ?? (chat ? undefined : (groupOf ??= paymentGroupOf(state(ctx).groups ?? []))(p));
+    const payments = Object.values(paymentsOf(ctx)).filter((p) => !chat || p.linkId === chat).sort((a, b) => b.createdAt - a.createdAt)
+      .map((p) => paymentJson(p, group(p)));
     return { payments };
   },
 

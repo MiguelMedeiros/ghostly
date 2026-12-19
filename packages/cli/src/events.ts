@@ -2,13 +2,14 @@ import { appendFileSync, closeSync, existsSync, fstatSync, ftruncateSync, openSy
 import { IDENTITY_MAX_RECEIVED, type AppFrameEvent } from "@ghostly/core";
 import type { EngineClientSink } from "@ghostly/browser/engine/server";
 import type { EngineEvent, RpcResponse } from "@ghostly/browser/shared/rpc";
-import { parsePayLink } from "@ghostly/browser/shared/payLinks";
 import type { StoredFile } from "@ghostly/browser/shared/idb";
+import { paymentRefusal } from "@ghostly/browser/shared/refusals";
 import { endedFileTransfer } from "@ghostly/browser/shared/storedFiles";
 import type { EngineState, EscrowSummaryView, FileTransferView, GroupView, LinkView, PinView, StoredMessage } from "@ghostly/browser/shared/types";
+import { transferFailure } from "./errors";
 import { chatJson, chatMessageJson, groupJson, groupMessageJson, groupPayTwins, type MessageJson } from "./views";
 import { openBlob, sealBlob } from "./runtime/messageStoreSeal";
-import { paymentJson } from "./wallets";
+import { paymentGroupOf, paymentJson } from "./wallets";
 
 /**
  * The event stream (WISP 1100 § Event stream): what happened, derived from the engine's own events, one JSON object
@@ -814,9 +815,8 @@ export class EventHub {
     this.forget(removedGroups, (event) => groupsGone.has(event.group as string) && event.type !== "group.removed");
     // A group's payment that went over a member's edge, or a community member's `cpay:` link, has no `group` of its own
     // (only a request to the whole group does): its event names the group, as `listen --group` reads it.
-    let edgeGroups: Map<string, string> | undefined;
-    const groupOf = (linkId: string) => (edgeGroups ??= new Map(state.groups.flatMap((g) => g.members.flatMap((m) => m.edge ? [[m.edge.linkId, g.id] as const] : [])))).get(linkId)
-      ?? parsePayLink(linkId)?.groupId;
+    // `payment list` reads it the same way (`paymentGroupOf`).
+    const groupOf = paymentGroupOf(state.groups);
     // The engine keeps every payment for good and hands the same views object until one changes: the same object as in
     // the last state is skipped, or each state (every 50 ms under traffic) walked them all, 7 ms at 20,000.
     const payments = state.payments === this.state?.payments ? {} : state.payments ?? {};
@@ -824,8 +824,7 @@ export class EventHub {
       const shape = `${payment.state}|${payment.error ?? ""}|${payment.closed ? 1 : 0}`, before = this.payments.get(id);
       this.payments.set(id, shape);
       if (quiet || before === shape) continue;
-      const group = payment.group ?? groupOf(payment.linkId);
-      const json = { ...paymentJson(payment), ...(group && { group }) };
+      const json = paymentJson(payment, groupOf(payment));
       if (before === undefined) this.emit("payment.created", `payment.created:${id}`, { chat: payment.linkId, payment: json });
       else this.emit("payment.updated", `payment.updated:${id}:${payment.state}:${this.now()}`, { chat: payment.linkId, payment: json });
     }
@@ -892,7 +891,9 @@ export class EventHub {
     const chat = state.links.find((l) => id.startsWith(`${l.id}-`))?.id ?? null;
     // A group's file (WISP 503) names its group.
     const group = chat ? undefined : state.groups.find((g) => id.startsWith(`group-${g.id}-`))?.id;
-    const fields = { chat, ...(group ? { group } : {}), file: id, direction: transfer.direction ?? (id.includes("-in-") ? "in" : "out"), size: transfer.size, transferred: transfer.transferred, ...(transfer.error ? { error: transfer.error } : {}) };
+    // A received file this device had no room for: the CLI's words and `reason: "no_space"` (`transferFailure`).
+    const said = transfer.state === "failed" ? transferFailure(transfer.error, !!group) : { error: transfer.error, reason: undefined };
+    const fields = { chat, ...(group ? { group } : {}), file: id, direction: transfer.direction ?? (id.includes("-in-") ? "in" : "out"), size: transfer.size, transferred: transfer.transferred, ...(said.error ? { error: said.error } : {}), ...(said.reason ? { reason: said.reason } : {}) };
     // An end told is no longer under way: its note goes as it is told (one still waiting for its message at a stop stays).
     const told = () => {
       if (!this.seen.get(UNDERWAY)?.delete(id)) return;
@@ -1183,8 +1184,11 @@ export class EventHub {
           // The contact's joined line is the row the engine took as it (`joinLine`), as the app draws it: any other row of
           // theirs in those words is a message. Mine by the words.
           const notice = (message.sender === "me" || message.joinLine) ? JOIN_NOTICE.exec(message.text) : null;
-          const type = notice ? (message.sender === "peer" ? "chat.joined" : "chat.announced") : message.sender === "peer" ? "message.received" : "message.sent";
-          this.emit(type, `${type}:${chat}:${message.id}`, { chat, message: json(), ...(notice ? { name: notice[1] ?? null } : {}) });
+          // The line this app writes when it refused a contact's payment, stored as theirs: the app's own line, as the
+          // pages draw it, so no message of theirs and no turn.
+          const refused = !notice && message.sender === "peer" ? paymentRefusal(message) : undefined;
+          const type = notice ? (message.sender === "peer" ? "chat.joined" : "chat.announced") : refused ? "chat.notice" : message.sender === "peer" ? "message.received" : "message.sent";
+          this.emit(type, `${type}:${chat}:${message.id}`, { chat, message: json(), ...(notice ? { name: notice[1] ?? null } : {}), ...(refused ? { notice: refused } : {}) });
         }
         if (message.sender === "peer" && message.press) this.pressed(chat, group, message, json());
         continue;

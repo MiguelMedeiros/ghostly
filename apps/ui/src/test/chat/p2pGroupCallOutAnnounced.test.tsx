@@ -21,7 +21,7 @@ vi.mock("../../lib/sounds", () => ({ playSound: vi.fn(() => () => {}), startRing
 const ME = "me".padEnd(52, "y");
 const group = groupView({ id: "mesh-1", name: "Friends", status: "active", epoch: 1, members: [{ key: ME, role: "member", me: true, online: true, missing: 0 }] } as Partial<GroupView>);
 const call: GroupCall = {
-  participants: [], activeSpeaker: null, status: "connected", error: null, removedByAdmin: false, joinedElsewhere: false, joinAsking: false, micTrack: null,
+  participants: [], activeSpeaker: null, status: "connected", reconnecting: false, error: null, removedByAdmin: false, joinedElsewhere: false, joinAsking: false, micTrack: null,
   local: { identity: ME, name: "Me", mic: true, camera: false, screen: false, speaking: false, tracks: {} },
   toggleMic: async () => {}, toggleCamera: async () => {}, toggleScreen: async () => {}, switchMicrophone: async () => {}, switchCamera: async () => {}, leave: async () => {},
 };

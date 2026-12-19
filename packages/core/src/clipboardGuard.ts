@@ -33,7 +33,9 @@
  *   (an empty frame's first load fires as it is put in the page) and as the page changes (the whole page once, then
  *   only what each change put in it and the frames whose `srcdoc` it set: no change costs more as the page grows), the
  *   document's frames as each call that puts nodes in a page returns (`appendChild`, `append`, `innerHTML`,
- *   `insertNode`, `document.write` and the like, an `execCommand`), so the window of a frame read by its index in the
+ *   `insertNode`, `document.write` and the like, an `execCommand`), and those of the page they went in when that is
+ *   another window's (this window's own method called on a node of its parent's page; read with what this script
+ *   kept, not with what that window holds now), so the window of a frame read by its index in the
  *   task that put it in is guarded before the page holds it, whatever its answer, each `srcdoc` frame gets this script
  *   first, a declarative shadow root the page's script would make is refused, and with `VIEWER_GUARD_CSP`
  *   a `javascript:` URL is refused (its own Trusted Types default policy; one passes every other string on as it is,
@@ -131,6 +133,25 @@ export const CLIPBOARD_GUARD_SCRIPT = `(function noClipboardWrites(w) {
     const targetOf = getter(w.MutationRecord, "target");
     const addedOf = getter(w.MutationRecord, "addedNodes");
     const nodeType = getter(w.Node, "nodeType");
+    const ownerOf = getter(w.Node, "ownerDocument");
+    let startOf = null;
+    try {
+      for (let p = w.Range.prototype; p && startOf === null; p = apply(above, null, [p])) {
+        const found = describe(p, "startContainer");
+        if (found && typeof found.get === "function") startOf = found.get;
+      }
+    } catch (e) {}
+    const sweepAt = (target) => {
+      sweep();
+      try {
+        let node = target;
+        try { apply(nodeType, node, []); } catch (e) { node = apply(startOf, target, []); }
+        const there = apply(view, apply(nodeType, node, []) === 9 ? node : apply(ownerOf, node, []), []);
+        if (there === null || there === w) return;
+        shut(there);
+        for (let i = apply(count, there, []); i-- > 0;) shut(there[i]);
+      } catch (e) {}
+    };
     const matches = elements.matches;
     const within = elements.querySelectorAll;
     const piecemeal = kindOf !== null && targetOf !== null && addedOf !== null && nodeType !== null && typeof matches === "function" && typeof within === "function";
@@ -250,7 +271,7 @@ export const CLIPBOARD_GUARD_SCRIPT = `(function noClipboardWrites(w) {
         if (name === "paste" || ((name === "copy" || name === "cut") && !tapping())) return false;
         const args = [name];
         for (let i = 1; i < arguments.length; i++) args[i] = arguments[i];
-        try { return apply(run, this, args); } finally { sweep(); }
+        try { return apply(run, this, args); } finally { sweepAt(this); }
       };
       define(proto, "execCommand", { value: guarded, writable: false, enumerable: exec.enumerable, configurable: false });
       const trim = text.prototype.trim;
@@ -458,6 +479,8 @@ export const CLIPBOARD_GUARD_SCRIPT = `(function noClipboardWrites(w) {
         [w.CharacterData, ["before", "after", "replaceWith"]],
         [w.DocumentType, ["before", "after", "replaceWith"]],
         [w.Document, ["append", "prepend", "replaceChildren", "write", "writeln", "body"]],
+        [w.DocumentFragment, ["append", "prepend", "replaceChildren"]],
+        [w.ShadowRoot, ["innerHTML", "setHTMLUnsafe", "setHTML"]],
         [w.Range, ["insertNode", "surroundContents"]],
         [w.HTMLTableElement, ["caption", "tHead", "tFoot"]],
         [w.HTMLSelectElement, ["add"]],
@@ -472,7 +495,7 @@ export const CLIPBOARD_GUARD_SCRIPT = `(function noClipboardWrites(w) {
           if (!found || typeof found[key] !== "function") continue;
           const real = found[key];
           found[key] = function () {
-            try { return apply(real, this, arguments); } finally { sweep(); }
+            try { return apply(real, this, arguments); } finally { sweepAt(this); }
           };
           try { define(owner, names[n], found); } catch (e) {}
         }
@@ -491,4 +514,4 @@ export const CLIPBOARD_GUARD_SCRIPT = `(function noClipboardWrites(w) {
 })(window)`;
 
 /** `CLIPBOARD_GUARD_SCRIPT`'s hash, as a CSP source: the bridge's policy and a contact's own are given it. */
-export const CLIPBOARD_GUARD_HASH = "'sha256-NrFCyaCHdDqCX/ZnAEFZL1MfTG6j1DbpPrfS5RyQd5Y='";
+export const CLIPBOARD_GUARD_HASH = "'sha256-Dh5/QEySxrCfKljfc77QlSCF9O0FRpjCqsnKJAAqrBo='";

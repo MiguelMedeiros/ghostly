@@ -457,12 +457,12 @@
     "creating": "جارٍ الإنشاء…",
     "networks": "Testnet: عملات تجريبية بلا قيمة للتجربة. Mainnet: أموال حقيقية.",
     "openMade": "افتح ما تم إنشاؤه",
-    "orNew": "أو اختر أي نوع من المحافظ عبر {{new}}: Ark وLightning وBitcoin وFedimint وغيرها.",
+    "orNew": "أو اختر أي نوع آخر من المحافظ عبر {{new}}: Lightning وBitcoin وFedimint وغيرها.",
     "progress": "جارٍ إنشاء محافظك والتحقق من خوادمها…",
     "retry": "أعد محاولة {{wallet}}",
     "startMainnet": "ابدأ على Mainnet",
     "startTestnet": "ابدأ على Testnet",
-    "text": "لكل محفظة شبكتها الخاصة. ابدأ بـ Cashu للدفع والاستلام عبر Lightning، وبـ USDT: بنقرة واحدة، على الشبكة التي تختارها.",
+    "text": "لكل محفظة شبكتها الخاصة. ابدأ بالمحافظ التي لا تحتاج إلى إعداد: {{wallets}}. بنقرة واحدة، على الشبكة التي تختارها.",
     "title": "أنشئ محفظتك الأولى"
   },
   "lightning": {
@@ -550,7 +550,7 @@
       "fedimint": "Ecash لاتحاد تنضم إليه برمز دعوته.",
       "intro": "كل محفظة تعيش على شبكة واحدة. العملات التجريبية والأموال الحقيقية لا تختلط أبدًا.",
       "lightning": "محفظة أو عقدة Lightning خاصة بك: NWC وLND وCore Lightning وغيرها.",
-      "spark": "محفظة Spark \u200f(Breez) على Bitcoin، بمفتاح Breez API الخاص بك.",
+      "spark": "محفظة Spark \u200f(Breez) على Bitcoin.",
       "sparkTestnet": "محفظة Spark \u200f(Breez)، على regtest.",
       "usdt": "USDT على Ethereum.",
       "usdtTestnet": "USDT تجريبي على Sepolia."

@@ -434,12 +434,12 @@
     "creating": "Creazione…",
     "networks": "Testnet: monete di prova, senza valore, per provare. Mainnet: denaro reale.",
     "openMade": "Apri ciò che è stato creato",
-    "orNew": "Oppure scegli qualsiasi tipo di portafoglio con {{new}}: Ark, Lightning, Bitcoin, Fedimint e altri.",
+    "orNew": "Oppure scegli qualsiasi altro tipo di portafoglio con {{new}}: Lightning, Bitcoin, Fedimint e altri.",
     "progress": "Creo i tuoi portafogli e controllo i loro server…",
     "retry": "Riprova {{wallet}}",
     "startMainnet": "Inizia su Mainnet",
     "startTestnet": "Inizia su Testnet",
-    "text": "Ogni portafoglio ha la sua rete. Inizia con Cashu, per pagare ed essere pagato via Lightning, e USDT: un clic, sulla rete che scegli.",
+    "text": "Ogni portafoglio ha la sua rete. Inizia con i portafogli che non richiedono configurazione: {{wallets}}. Un clic, sulla rete che scegli.",
     "title": "Crea il tuo primo portafoglio"
   },
   "lightning": {
@@ -525,7 +525,7 @@
       "fedimint": "Ecash di una federazione a cui ti unisci con il suo codice di invito.",
       "intro": "Ogni portafoglio vive su una rete. Monete di prova e denaro reale non si mescolano mai.",
       "lightning": "Il tuo portafoglio o nodo Lightning: NWC, LND, Core Lightning e altro.",
-      "spark": "Un portafoglio Spark (Breez) su Bitcoin, con la tua chiave API Breez.",
+      "spark": "Un portafoglio Spark (Breez) su Bitcoin.",
       "sparkTestnet": "Un portafoglio Spark (Breez), su regtest.",
       "usdt": "USDT su Ethereum.",
       "usdtTestnet": "USDT di prova su Sepolia."

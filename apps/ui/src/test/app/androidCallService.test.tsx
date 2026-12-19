@@ -2,6 +2,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallState } from "@ghostly/core";
 import { callHoldsService, useCallService, type CallNotice } from "../../lib/callService";
+import { letGoOfServices } from "../../desktop/android";
 
 // covers: android.calls.background
 
@@ -100,6 +101,17 @@ describe("the Android call service", () => {
     const { unmount } = renderHook(() => useCallService({ name: "Ana", video: false }, vi.fn()));
     await waitFor(() => expect(told()).toHaveLength(1));
     unmount();
+    expect(told()).toEqual([{ name: "Ana", video: false }, null]);
+  });
+
+  it("is let go when the page restarts with its call on, which ends the call", async () => {
+    android(true);
+    renderHook(() => useCallService({ name: "Ana", video: false }, vi.fn()));
+    await waitFor(() => expect(told()).toHaveLength(1));
+    // The page restarts mid-call (a tap on another profile's notification switches to it): a reload runs none of the old
+    // page's cleanups, and the call went with it. Kotlin's service stayed, its "Call with Ana" and Hang up heard by no
+    // one, the wake lock held for hours. The new page runs main.tsx's Android lines before anything mounts.
+    letGoOfServices(tauri.invoke as never);
     expect(told()).toEqual([{ name: "Ana", video: false }, null]);
   });
 

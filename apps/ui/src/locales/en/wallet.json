@@ -419,12 +419,12 @@
     "creating": "Creating…",
     "networks": "Testnet: test coins, worth nothing, to try things out. Mainnet: real money.",
     "openMade": "Open what was made",
-    "orNew": "Or pick any kind of wallet with {{new}}: Ark, Lightning, Bitcoin, Fedimint and more.",
+    "orNew": "Or pick any other kind of wallet with {{new}}: Lightning, Bitcoin, Fedimint and more.",
     "progress": "Creating your wallets and checking their servers…",
     "retry": "Try {{wallet}} again",
     "startMainnet": "Start on Mainnet",
     "startTestnet": "Start on Testnet",
-    "text": "Each wallet has its own network. Start with Cashu, to pay and be paid over Lightning, and USDT: one click, on the network you choose.",
+    "text": "Each wallet has its own network. Start with the wallets that need no setup: {{wallets}}. One click, on the network you choose.",
     "title": "Create your first wallet"
   },
   "lightning": {
@@ -508,7 +508,7 @@
       "fedimint": "Ecash of a federation you join with its invite code.",
       "intro": "Each wallet lives on one network. Test coins and real money never mix.",
       "lightning": "Your own Lightning wallet or node: NWC, LND, Core Lightning and more.",
-      "spark": "A Spark wallet (Breez) on Bitcoin, with your Breez API key.",
+      "spark": "A Spark wallet (Breez) on Bitcoin.",
       "sparkTestnet": "A Spark wallet (Breez), on regtest.",
       "usdt": "USDT on Ethereum.",
       "usdtTestnet": "Test USDT on Sepolia."

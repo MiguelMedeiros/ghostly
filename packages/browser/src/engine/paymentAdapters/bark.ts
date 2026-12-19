@@ -97,10 +97,11 @@ export class BarkAdapter implements PaymentAdapter<BarkPrepared> {
    * BdkOnchain.sync: the wallet's refresh and the look at the chat requests it starts right after need one.
    */
   sync(): Promise<void> {
-    if (Date.now() - this.syncedAt < 3_000) return Promise.resolve();
-    return this.syncing ??= this.outside(() => this.wallet.sync()).then(() => { this.syncedAt = Date.now(); }).finally(() => { this.syncing = undefined; });
+    if (performance.now() - this.syncedAt < 3_000) return Promise.resolve();
+    return this.syncing ??= this.outside(() => this.wallet.sync()).then(() => { this.syncedAt = performance.now(); }).finally(() => { this.syncing = undefined; });
   }
-  private syncedAt = 0;
+  /** On the monotonic clock: a device clock set back or forward never skips a sync nor repeats one. */
+  private syncedAt = -Infinity;
   private syncing?: Promise<void>;
   /**
    * How long until the first coin expires. A coin left past its expiry can be swept by the server, so the wallet

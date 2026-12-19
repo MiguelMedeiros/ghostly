@@ -58,8 +58,9 @@ export const commands: Record<string, Command> = {
   },
   "group decline": { method: "group.decline", usage: "group decline <group>", summary: "Decline an invitation to a group", args: ["group"], params: (_, { group }) => ({ group }) },
   "group forget": {
-    method: "group.forget", usage: "group forget <group> --yes", summary: "Leave and delete a group's history here", args: ["group"],
-    options: { yes: { type: "boolean", description: "Confirm" } }, params: ({ options }, { group }) => ({ group, yes: options.yes === true }),
+    method: "group.forget", usage: "group forget <group> --yes [--force]", summary: "Leave and delete a group's history here; refused while a message you deleted for everyone has not reached the members yet, unless --force", args: ["group"],
+    options: { yes: { type: "boolean", description: "Confirm" }, force: { type: "boolean", description: "Forget it even if a message you deleted for everyone has not reached the members yet" } },
+    params: ({ options }, { group }) => ({ group, yes: options.yes === true, force: options.force === true }),
   },
   "group history": {
     method: "group.history", usage: "group history <group> [--limit n] [--before id|ms] [--after id|ms]", summary: "A group's messages (a page)", args: ["group"],
@@ -82,8 +83,9 @@ export const commands: Record<string, Command> = {
   },
   "group join": { method: "group.join", usage: "group join [<link> | -]", summary: "Join a group by its link; the link on stdin keeps it out of ps (without a daemon it waits up to 60 s to be let in)", args: ["link?"], params: (_, { link }) => ({ link }) },
   "group leave": {
-    method: "group.leave", usage: "group leave <group> --yes", summary: "Leave a group; its history and files go from this device", args: ["group"],
-    options: { yes: { type: "boolean", description: "Confirm" } }, params: ({ options }, { group }) => ({ group, yes: options.yes === true }),
+    method: "group.leave", usage: "group leave <group> --yes [--force]", summary: "Leave a group; its history and files go from this device; refused while a message you deleted for everyone has not reached the members yet, unless --force", args: ["group"],
+    options: { yes: { type: "boolean", description: "Confirm" }, force: { type: "boolean", description: "Leave even if a message you deleted for everyone has not reached the members yet" } },
+    params: ({ options }, { group }) => ({ group, yes: options.yes === true, force: options.force === true }),
   },
   "group link": {
     method: "group.link", usage: "group link <group> [--off] [--reset] [--wait none|sent] [--timeout s]", summary: "Print the group's link (anyone who has it can join), turning a private group's on; --reset: a new one, the old one stops working (a community's link that is off: on again); --off", args: ["group"],

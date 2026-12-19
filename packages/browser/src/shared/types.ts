@@ -340,7 +340,7 @@ export interface StoredGroup {
   /** The group's pinned message (WISP 400 § Pinned message): the latest pin; `id` "" once unpinned. */
   pin?: StoredPin;
   /**
-   * My highest reaction number in this group, as a 1:1 chat keeps it (`StoredLink.reactionsLast`; a private group's
+   * My highest reaction number in this group, as a 1:1 chat keeps it (`StoredLink.reactionsLast`; the group's
    * `GroupLight`): the first reaction of a run reads no history for it. Absent on a group from before it was kept: read
    * from the history once, then kept.
    */
@@ -383,9 +383,9 @@ export interface StoredGroup {
    * Where `state.seq` was raised to when `state` was last written whole (`engine/groupRows.ts`), in epoch `e`: the numbers
    * below `n` are this app's to send at, and the group's small row (`GroupLive`) says how far it went. An app from before
    * reads `state` alone and sends from `n` on, above everything said here. A `state.seq` other than `n` is one such an app
-   * wrote since.
+   * wrote since. A community's the same, with `community.seq` under the commit `e` (`community.seqH`).
    */
-  seqReserved?: { e: number; n: number };
+  seqReserved?: { e: number | string; n: number };
   /** A community group (`group-community/1`) I am in: its session state. Mesh groups use `state`. */
   community?: CommunityState;
   /**
@@ -405,13 +405,15 @@ export interface StoredGroup {
 export type { CommunitySeq } from "@ghostly/core";
 
 /**
- * What a message sent or received changes of a private group's state, in a row of its own (settings store,
- * `groupLiveKey`): written alone at each message, while the group's record (its chain, its secrets) is written only when
- * they change (`engine/groupRows.ts`). `top`: the signature of the last commit of the chain it goes with.
+ * What a message sent or received changes of a group's state, in a row of its own (settings store, `groupLiveKey`):
+ * written alone at each message, while the group's record (its chain, its secrets) is written only when they change
+ * (`engine/groupRows.ts`). `top`: the signature of the last commit of the chain it goes with. A community's holds the
+ * frames its messages' rows do not (`CommunityState.store`) too.
  */
 export interface GroupLive {
   top: string;
-  state: Pick<GroupState, "seq" | "seqEpoch" | "seen" | "sent" | "owed" | "alone" | "provisional" | "nicks" | "unsaid">;
+  state: Pick<GroupState, "seq" | "seqEpoch" | "seen" | "sent" | "owed" | "alone" | "provisional" | "nicks" | "unsaid">
+    | Pick<CommunityState, "seq" | "seqH" | "seen" | "nicks" | "store" | "lasting" | "unheard" | "alone" | "unsaid">;
   came?: StoredGroup["came"];
 }
 
@@ -423,7 +425,8 @@ export interface GroupLive {
  * `large`: the members noted in `StoredGroup.large` since the record was written, which the record's are added to.
  * `relayEdits`: the state's (`GroupState.relayEdits`); absent in rows from before it was kept here, whose record holds
  * them. `of`: what the record held of them when the row was written (a hash); a record that holds something else now
- * was written by an app from before since, and counts. Absent in rows from before it.
+ * was written by an app from before since, and counts. Absent in rows from before it. A community's too, for a
+ * reaction, a pin or a quote resolved (its deletions for everyone write its record): always with `of`.
  */
 export interface GroupLight {
   pin?: StoredPin;
@@ -622,6 +625,11 @@ export interface GroupView {
    * member key, so their earlier messages still say who wrote them. Absent when there are none.
    */
   formerNames?: Record<string, string>;
+  /**
+   * While I am in the group: how many messages I deleted for everyone no member (or hub) took yet (nobody online, say).
+   * Leaving or deleting the group drops them, and the members keep those messages. Absent for none.
+   */
+  removalsPending?: number;
 }
 
 /** A member typing in a group: `kind` when it is not plain typing, and a bot's status line, sanitized as in a 1:1 chat. */
@@ -1167,12 +1175,20 @@ export interface TestCoinsResult {
 }
 
 /**
- * The first-run wallet setup of a new profile: the Mainnet kinds still to make, and why the last try at each failed.
- * Kept in the settings. Absent on a profile from before it, which is never set up by itself.
+ * The wallet setup of a profile: the Mainnet kinds still to make, and why the last try at each failed. Kept in the
+ * settings. Absent: never set up (a new profile, or one from before it), so the next start sets it up.
  */
 export interface WalletSetupRecord {
-  /** Kinds not made yet, tried again at each start. A kind with no Mainnet wallet here yet (on-chain) waits quietly. */
+  /**
+   * The version of the default list this record was brought to (`WALLET_SETUP_VERSION`); absent: 1; 0: not set up yet
+   * (a record that only remembers a removal). A record behind it gets, once, the kinds the list gained since; a kind it
+   * no longer lists is never added back.
+   */
+  version?: number;
+  /** Kinds not made yet, tried again at each start. A kind that asks for something (a form, a key) waits quietly. */
   left: WalletType[];
+  /** Default kinds whose Mainnet wallet the person removed: never made by the setup again, kept across versions. */
+  removed?: WalletType[];
   /** Why the last try failed, per kind still left. */
   failed?: Partial<Record<WalletType, string>>;
 }
@@ -2005,6 +2021,9 @@ export interface ContactLinkView {
   /** Why the last publish failed. */
   error?: string;
 }
+
+/** Mainline keeps a mutable item about two hours: a DID put longer ago than this, and not put since, is gone. */
+export const DID_KEPT_MS = 2 * 60 * 60_000;
 
 export interface ProfileDidView {
   /** `did:dht:…` */

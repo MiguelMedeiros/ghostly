@@ -1,5 +1,6 @@
 import { relayHostname, relayUrl, relayUrlTooLong } from "@ghostly/core";
 import { shownAddress } from "./shownAddress";
+import { relayLoginProblem } from "./relayLogin";
 
 /**
  * The HyperDHT relay a browser reaches the HyperDHT through (WISP 103, browser profile). Empty: none, so a
@@ -13,10 +14,11 @@ export const DEFAULT_HYPERDHT_RELAY = "";
  * an Iroh relay (irohWeb.ts `irohRelayProblem`): the endpoint names this URL as its descriptor's relay, which every
  * contact is told, so a login, a password, a query or a fragment in it would go to them all. Nor a host no DNS name
  * has (`relayHostname`, as a Pkarr relay's): a comma, `!$&'()*+;=`. The address is said without its credentials
- * (`shownAddress`): `updateSettings` hands this back as it is.
+ * (`shownAddress`): `updateSettings` hands this back as it is. One right but for a user or a password in it says to
+ * leave them out (`relayLoginProblem`).
  */
 export function hyperdhtRelayProblem(url: string): string | null {
-  return savedHyperdhtRelayProblem(url) ?? (relayHostname(new URL(url).hostname) ? null : `Not a relay address: ${shownAddress(url)}`);
+  return relayLoginProblem(url, hyperdhtRelayProblem) ?? savedHyperdhtRelayProblem(url) ?? (relayHostname(new URL(url).hostname) ? null : `Not a relay address: ${shownAddress(url)}`);
 }
 
 /**

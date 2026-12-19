@@ -23,7 +23,7 @@ it("the web image empties it before its build", () => {
   const dockerfile = readFileSync(join(import.meta.dirname, "../../../apps/web/Dockerfile"), "utf8");
   const empty = dockerfile.indexOf("ENV VITE_APPS_TEST=\n");
   expect(empty).toBeGreaterThan(0);
-  expect(empty).toBeLessThan(dockerfile.indexOf("RUN npm run build -w @ghostly/web"));
+  expect(empty).toBeLessThan(dockerfile.search(/^RUN .*npm run build -w @ghostly\/web$/m));
 });
 
 /** `npm ci --ignore-scripts` skips the root postinstall, so the image applies the dependency patches itself. */

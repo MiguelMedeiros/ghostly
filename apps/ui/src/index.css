@@ -142,6 +142,13 @@
   --theme-member-11: #f2b3d2;
 }
 
+/* Red words on my own bubble in Classic dark (a voice, a file or a video that failed, a mark's line): danger's ink reads
+   3.9:1 on this green, so inside a sent bubble only it is a lighter red, 4.7:1. The palette and every other surface keep
+   the ink above. */
+:root[data-theme="dark"][data-color-theme="classic"] .bg-sent-bg {
+  --color-danger-ink: #ffb4ab;
+}
+
 :root[data-theme="light"],
 :root[data-theme="light"][data-color-theme="classic"] {
   --theme-app-bg: #f0f2f5;
@@ -1196,14 +1203,29 @@ html[data-standalone="true"] {
    chat's header and the field took it all, and the field went under the keyboard. The pinned bar goes behind the
    keyboard, as the tab bar does, and the reply or edit bar says who and what on one line. So does the offline or
    reconnecting line under the header (`chat-banner`): with a reply the list was 0px tall and the field 6px under the
-   keyboard at 667×375. A call's "couldn't connect" note is one too: alone it put the field 28-48px under. */
+   keyboard at 667×375. A call's "couldn't connect" note is one too: alone it put the field 28-48px under. So is a
+   Protected Payment's bar or its Restore pill (`escrow-bar`), unless the keyboard is for a field in its open card. */
 @media (pointer: coarse) and (max-height: 500px) {
   html[data-keyboard="true"] .pinned-bar,
   html[data-keyboard="true"] .chat-banner { display: none; }
+  html[data-keyboard="true"] .escrow-bar:not(:focus-within) { display: none; }
   html[data-keyboard="true"] .composer-quote { margin-bottom: 4px; }
   html[data-keyboard="true"] .composer-quote .quote-body { flex-direction: row; align-items: baseline; gap: 6px; padding-block: 2px; }
   html[data-keyboard="true"] .composer-quote .quote-body > :first-child:not(:last-child) { flex-shrink: 0; max-width: 50%; }
   html[data-keyboard="true"] .composer-quote .quote-body > :last-child { min-width: 0; flex: 1; }
+}
+
+/* There too, at a larger browser text size: the chat's header's 3.5rem floor is 112px at 200 %, and with the composer
+   (16 + 70 + 20px) it took all 175px the keyboard leaves at 667×375: the message list was 0px tall, what came in out
+   of sight. The header is its one line (the back button's 44px), the composer a thin band around a field one line of
+   text tall, and the list's last message ends at its bottom, not 52px of margins above it: a message at 200 % (62px)
+   shows whole. */
+@media (pointer: coarse) and (width < 768px) and (max-height: 500px) {
+  html[data-keyboard="true"] .header-safe { min-height: env(safe-area-inset-top); }
+  html[data-keyboard="true"] .composer-safe { padding-block: 4px; }
+  html[data-keyboard="true"] .composer-row { --composer-inner: max(44px, calc(var(--composer-line) + 6px)); }
+  html[data-keyboard="true"] [data-message-list] > div { padding-bottom: 0; }
+  html[data-keyboard="true"] [data-message-list] > div > :last-child > [data-message-row]:last-child { margin-bottom: 4px; }
 }
 
 @keyframes fade-in {
@@ -1333,6 +1355,19 @@ html[data-keyboard="true"] .menu-sheet:has(input):focus-within .reaction-picker 
   max-height: calc(var(--keyboard-room, 100dvh) - env(safe-area-inset-top) - 2.5rem);
 }
 
+/* The same picker in a popover (a phone on its side, two panes wide): while its search is in use the menu stands over
+   its message in the room left above the keyboard (components/Menu.tsx), and the picker is no taller than that room
+   (`--menu-room`), so what it found scrolls under the field instead of the field with it. With the keyboard up the
+   categories make way for the results, in a sheet too: on a short screen they took a whole row's height. While the
+   focus is anywhere in the menu, not only in the field: a tap on an emoji found must not move it under the finger. */
+html[data-keyboard="true"] [data-menu="popover"]:has(input):focus-within .reaction-picker {
+  max-height: calc(var(--menu-room, 100dvh) - 0.5rem - 2px);
+}
+
+html[data-keyboard="true"] [data-menu]:has(input):focus-within .reaction-picker .expression-categories {
+  display: none;
+}
+
 /* In a chat's header (`toast-place-header`, the call buttons' why): just under the header, over the top of the chat's
    column, near the button pressed. At the bottom it sat over the message field's + and emoji buttons on a desktop. */
 html .toast-place.toast-place-header,
@@ -1355,7 +1390,9 @@ html .toast-place.toast-place-page[data-at="top"] {
 
 /* A notice at the top of the window (a call that waits for the contact, a link that could not be used): in the middle,
    as wide as its words up to the window less 1rem a side (a fixed box at 50% with no width is laid out in the half
-   that is left to its right), and below the status bar an installed iPhone app draws under. */
+   that is left to its right), and below the status bar an installed iPhone app draws under. Centred, it keeps the larger
+   of the two side insets on both sides, as Backup's centred panel does (BackupProgress.tsx): on a phone on its side a
+   notice two lines long stays clear of the notch and the rounded corners. */
 .top-notice {
   position: fixed;
   top: calc(0.75rem + env(safe-area-inset-top));
@@ -1363,7 +1400,7 @@ html .toast-place.toast-place-page[data-at="top"] {
   translate: -50% 0;
   z-index: 60;
   width: max-content;
-  max-width: calc(100% - 2rem);
+  max-width: calc(100% - 2 * max(1rem, env(safe-area-inset-left), env(safe-area-inset-right)));
 }
 
 /*
