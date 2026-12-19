@@ -78,6 +78,18 @@ export interface Tab {
   targetId?: string;
 }
 
+/** A cookie as DevTools gives it; `partitionKey` only on a partitioned (CHIPS) one. */
+export interface FakeCookie {
+  name: string;
+  value: string;
+  domain: string;
+  path: string;
+  partitionKey?: { topLevelSite: string; hasCrossSiteAncestor: boolean };
+}
+
+/** The offscreen document's DevTools target id. */
+export const OFFSCREEN_TARGET = "offscreen-target";
+
 export interface FakeWorld {
   /** The context running now: kept across `await`s, timers and microtasks of what it started. */
   readonly context: Context;
@@ -97,6 +109,11 @@ export interface FakeWorld {
   failDebuggerAttach: string | null;
   /** Makes every `browsingData.remove` fail with this message. */
   failBrowsingData: string | null;
+  /**
+   * The browser's cookies as DevTools lists them (`Storage.getCookies`): `browsingData` by origin leaves them all, as
+   * Chrome leaves a cookie whose own domain is not the origin's (a third-party frame's, partitioned under the page's site).
+   */
+  cookies: FakeCookie[];
   manifest: chrome.runtime.Manifest;
   permissionsGranted: boolean;
   /** The host patterns Chrome holds for the extension now: a granted `permissions.request` adds, `permissions.remove` takes away. */
@@ -164,6 +181,7 @@ export function installFakeChrome(manifest: chrome.runtime.Manifest): FakeWorld 
     onCreateDocument: async () => {},
     failDebuggerAttach: null as string | null,
     failBrowsingData: null as string | null,
+    cookies: [] as FakeCookie[],
     manifest,
     permissionsGranted: true,
     hostAccess: new Set<string>(),
@@ -179,6 +197,8 @@ export function installFakeChrome(manifest: chrome.runtime.Manifest): FakeWorld 
     return e;
   };
   const record = (api: string, ...args: unknown[]) => world.calls.push({ api, args });
+  /** The DevTools targets named by id the debugger is on now. */
+  const attachedTargets = new Set<string>();
   const area = (items: Map<string, unknown>, onChanged = event<(changes: Record<string, chrome.storage.StorageChange>) => void>()) => ({
     onChanged,
     /** One key, or every item (`null`), as Chrome's. */
@@ -337,17 +357,30 @@ export function installFakeChrome(manifest: chrome.runtime.Manifest): FakeWorld 
       async attach(target: chrome.debugger.Debuggee, version: string) {
         record("debugger.attach", target, version);
         if (world.failDebuggerAttach) throw new Error(world.failDebuggerAttach);
+        if (target.targetId !== undefined) {
+          if (attachedTargets.has(target.targetId)) throw new Error("Another debugger is already attached to the target.");
+          attachedTargets.add(target.targetId);
+        }
       },
       async detach(target: chrome.debugger.Debuggee) {
         record("debugger.detach", target);
+        if (target.targetId !== undefined) attachedTargets.delete(target.targetId);
       },
+      /** A target named by id (not a tab's) answers only while attached; it has the browser's cookies. */
       async sendCommand(target: chrome.debugger.Debuggee, method: string, params?: object) {
         record("debugger.sendCommand", target, method, params);
+        if (target.targetId === undefined) return {};
+        if (!attachedTargets.has(target.targetId)) throw new Error("Debugger is not attached to the target.");
+        if (method === "Storage.getCookies") return { cookies: structuredClone(world.cookies) };
+        if (method === "Network.deleteCookies") {
+          const { name, domain, path, partitionKey } = params as Partial<FakeCookie>;
+          world.cookies = world.cookies.filter((c) => !(c.name === name && c.domain === domain && c.path === path && c.partitionKey?.topLevelSite === partitionKey?.topLevelSite));
+        }
         return {};
       },
-      /** Every tab's page, at its URL: the `debugger` permission sees them all, `tabs` or not. */
+      /** Every tab's page, at its URL: the `debugger` permission sees them all, `tabs` or not. And the offscreen document. */
       async getTargets() {
-        return [...world.tabs.values()].map((tab) => ({
+        const tabs = [...world.tabs.values()].map((tab) => ({
           type: "page",
           id: (tab.targetId ??= crypto.randomUUID()),
           tabId: tab.id,
@@ -355,6 +388,8 @@ export function installFakeChrome(manifest: chrome.runtime.Manifest): FakeWorld 
           title: "",
           attached: false,
         }));
+        const offscreen = { type: "background_page", id: OFFSCREEN_TARGET, extensionId: chromeApi.runtime.id, url: chromeApi.runtime.getURL("offscreen.html"), title: "", attached: false };
+        return world.offscreenDocument ? [...tabs, offscreen] : tabs;
       },
     },
     /** Present only with the manifest's `browsingData` permission, as in Chrome. */

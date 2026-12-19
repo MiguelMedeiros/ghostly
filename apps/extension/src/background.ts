@@ -472,7 +472,9 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
 // - DevTools attaches only to the tab `openViewer` itself just created, and
 //   every command goes to a tab with a viewer binding, which only `openViewer`
 //   writes and which is forgotten once the debugger leaves the tab;
-// - only the five commands the viewer needs are ever sent.
+// - only the five commands the viewer needs are ever sent;
+// - besides, Delete chat and the profile's clears attach it for a moment to the extension's own document, to delete
+//   the cookies partitioned under that chat's site (`forgetPartitionedCookies`), and to nothing else.
 
 const PROTOCOL_VERSION = "1.3";
 
@@ -768,7 +770,8 @@ async function openViewer(peerPubKeyZ32: string, serviceId: string, tag: string,
 /**
  * Clears what a contact's app kept on its viewer origin, as the web and Desktop clear theirs (`forgetServices`): a tab
  * still showing it closes first, or the app would write it again. Cookies go for the chat's whole site
- * (`<tag>.invalid`), Chrome's unit for them: only ever cleared with the chat or the profile, which take all of it.
+ * (`<tag>.invalid`), Chrome's unit for them, with those partitioned under it: only ever cleared with the chat or the
+ * profile, which take all of it.
  */
 async function forgetViewer(peerPubKeyZ32: string, serviceId: string, tag: string): Promise<void> {
   const url = viewerUrl(peerPubKeyZ32, serviceId, tag);
@@ -779,6 +782,49 @@ async function forgetViewer(peerPubKeyZ32: string, serviceId: string, tag: strin
     { origins: [new URL(url).origin] },
     { cookies: true, localStorage: true, indexedDB: true, cacheStorage: true, serviceWorkers: true, fileSystems: true, cache: true },
   );
+  await forgetPartitionedCookies(tag);
+}
+
+/** One clear at a time: DevTools attaches once to a document, and two pages may clear at once. */
+let clearingCookies: Promise<unknown> = Promise.resolve();
+
+/**
+ * A frame from another site in a contact's app (a video player, analytics: only the app's own origin is intercepted)
+ * keeps its cookies partitioned under the chat's site, `https://<tag>.invalid`, but with its own domain, and
+ * `browsingData` clears a cookie by its domain: they would outlive the chat. No extension API reaches them without host
+ * access to every site; DevTools does, from a document of the extension's own (the peer's, else one of its pages), with
+ * the `debugger` permission it holds already. Only cookies under the chat's site go, and Chrome shows its debugging bar
+ * for that moment.
+ */
+function forgetPartitionedCookies(tag: string): Promise<void> {
+  const run = clearingCookies.catch(() => {}).then(async () => {
+    const site = `https://${tag}.invalid`;
+    const targets = await chrome.debugger.getTargets();
+    const own = (target: chrome.debugger.TargetInfo) => target.url.startsWith(chrome.runtime.getURL(""));
+    const ownDocument = targets.find((target) => own(target) && target.url === chrome.runtime.getURL("offscreen.html")) ?? targets.find(own);
+    if (!ownDocument) throw new Error("No page of the extension's open to clear the app's cookies from");
+    const debuggee = { targetId: ownDocument.id };
+    await chrome.debugger.attach(debuggee, PROTOCOL_VERSION);
+    try {
+      const { cookies } = (await chrome.debugger.sendCommand(debuggee, "Storage.getCookies")) as { cookies: CdpCookie[] };
+      for (const { name, domain, path, partitionKey } of cookies) {
+        // Older Chrome gives the key as the site alone.
+        if ((typeof partitionKey === "string" ? partitionKey : partitionKey?.topLevelSite) !== site) continue;
+        await chrome.debugger.sendCommand(debuggee, "Network.deleteCookies", { name, domain, path, partitionKey });
+      }
+    } finally {
+      await chrome.debugger.detach(debuggee).catch(() => {});
+    }
+  });
+  clearingCookies = run;
+  return run;
+}
+
+interface CdpCookie {
+  name: string;
+  domain: string;
+  path: string;
+  partitionKey?: string | { topLevelSite: string; hasCrossSiteAncestor: boolean };
 }
 
 function errorPage(page: Pick<ViewerPage, "lang" | "dir">, text: string): string {

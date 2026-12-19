@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fire, settle, type FakeWorld } from "./fakeChrome";
+import { OFFSCREEN_TARGET, fire, settle, type FakeWorld } from "./fakeChrome";
 import { resetEngine } from "./fakeEngine";
 import { MAX_SERVICES, toZ32, viewerTag } from "@ghostly/core";
 import { OPENED_KEY } from "../../ui/src/lib/openedServices";
@@ -217,6 +217,36 @@ describe("what a contact's app kept in its viewer tab", () => {
     world.failBrowsingData = null;
     await forgetServicesOf({ profile: "" });
     await forgetServicesOf({ profile: "" });
+    expect(removed()).toHaveLength(2);
+  });
+
+  it("takes the cookies a frame from another site kept in the app, partitioned under the chat's site, and no other cookie", async () => {
+    const { extensionHost, forgetServicesOf } = await page();
+    await extensionHost.openService(PEER, SERVICE, TAG, false);
+    // A video player or analytics frame in the contact's app: its cookie's domain is its own, not the app's origin.
+    const frame = (site?: string) => ({ name: "tpc", value: "1", domain: "third.example", path: "/", ...(site ? { partitionKey: { topLevelSite: site, hasCrossSiteAncestor: false } } : {}) });
+    world.cookies = [frame(`https://${TAG}.invalid`), frame(`https://${OTHER_TAG}.invalid`), frame(), frame("https://news.example")];
+
+    await forgetServicesOf({ tag: TAG });
+    // Another chat's stays, and so do the person's own on that site, at top level or in another site's page.
+    expect(world.cookies).toEqual([frame(`https://${OTHER_TAG}.invalid`), frame(), frame("https://news.example")]);
+    // DevTools is on the extension's own document only for that moment.
+    expect(world.callsTo("debugger.attach").filter(([target]) => (target as { targetId?: string }).targetId)).toEqual([[{ targetId: OFFSCREEN_TARGET }, "1.3"]]);
+    expect(world.callsTo("debugger.detach")).toContainEqual([{ targetId: OFFSCREEN_TARGET }]);
+  });
+
+  it("stays listed when DevTools could not take the chat's cookies, and goes at the next clear", async () => {
+    const { extensionHost, forgetServicesOf } = await page();
+    await extensionHost.openService(PEER, SERVICE, TAG, false);
+    world.cookies = [{ name: "tpc", value: "1", domain: "third.example", path: "/", partitionKey: { topLevelSite: `https://${TAG}.invalid`, hasCrossSiteAncestor: false } }];
+    // The person has DevTools open on the extension's document.
+    world.failDebuggerAttach = "Another debugger is already attached to the target.";
+    await forgetServicesOf({ tag: TAG });
+    expect(world.cookies).toHaveLength(1);
+
+    world.failDebuggerAttach = null;
+    await forgetServicesOf({ tag: TAG });
+    expect(world.cookies).toEqual([]);
     expect(removed()).toHaveLength(2);
   });
 
