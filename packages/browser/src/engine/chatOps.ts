@@ -1426,7 +1426,7 @@ export class ChatOps {
     await this.notePendingEdit(linkId, message.id, true);
     await this.node.messagesChanged(linkId, [message.id]);
     const edits = this.node.editsFor(linkId);
-    edits.edited(message.id);
+    edits.edited(message.id, at);
     void edits.flush().catch(() => {});
     return { error: null, messageId: message.id, ...(tooBig && { note: DHT_EDIT_WAITS }) };
   }
@@ -1607,7 +1607,8 @@ export class ChatOps {
       if (patched?.edit?.pending) {
         await this.notePendingEdit(linkId, message.id, true);
         changed.push(message.id);
-        this.node.editsFor(linkId).edited(message.id);
+        // A restore just written has this `at`; an older pending edit left on the row (`done`) is the same one told again.
+        this.node.editsFor(linkId).edited(message.id, patched.edit.at === at ? at : undefined);
       }
     }
     if (changed.length) await this.node.messagesChanged(linkId, changed);
@@ -1985,7 +1986,7 @@ export class ChatOps {
     await written;
     await forgot;
     const edits = this.node.editsFor(linkId);
-    edits.edited(messageId);
+    edits.edited(messageId, removal.at);
     void edits.flush().catch(() => {});
     // A waiting file's offer leaves the DHT floor after its row went (`forgetMessage`), its removal already on its way:
     // the delete answers once it left, as before, so a one-shot that ends with this answer leaves no offer there.
