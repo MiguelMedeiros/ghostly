@@ -388,9 +388,9 @@ impl TransportState {
                 .iter()
                 .map(|url| url.to_string())
                 .collect();
-            wire::endpoint(seed, local_only, Some(relay_dns(&own, DnsResolver::new()))).await?
+            wire::endpoint(seed, local_only, Some(relay_dns(&own, &RELAY_LOOKUPS))).await?
         } else {
-            wire::endpoint_with_relays(seed, relays, Some(relay_dns(relays, DnsResolver::new())))
+            wire::endpoint_with_relays(seed, relays, Some(relay_dns(relays, &RELAY_LOOKUPS)))
                 .await?
         };
         let id = self.next();
@@ -550,16 +550,93 @@ fn dialable_relay(relay: Option<&str>, own: &[String]) -> bool {
 /// either spelling) to whatever its name answers, as the person set it; any other name, a contact's relay above all, only
 /// to public addresses. `dialable_relay` checks a contact's relay as written; this checks where its name leads each time
 /// Iroh connects there, again on each redial, as a held item's address is (`hold_fetch.rs`, `PublicOnly`). A family
-/// with any address that is not public is answered with none.
-fn relay_dns(own: &[String], system: DnsResolver) -> DnsResolver {
+/// with any address that is not public is answered with none. Every endpoint asks through the same `lookups`.
+fn relay_dns(own: &[String], lookups: &Lookups) -> DnsResolver {
     let own = own
         .iter()
         .filter_map(|relay| Some(host_name(url::Url::parse(relay).ok()?.host_str()?)))
         .collect();
     DnsResolver::custom(OwnOrPublic {
-        system,
+        lookups: lookups.clone(),
         own: Arc::new(own),
     })
+}
+
+/// The system's resolver, which every endpoint looks names up through.
+static RELAY_LOOKUPS: std::sync::LazyLock<Lookups> =
+    std::sync::LazyLock::new(|| Lookups::new(DnsResolver::new()));
+
+/// How long an answer is kept for every endpoint before the name is asked again.
+const ANSWER_KEPT: Duration = Duration::from_secs(60);
+/// The pause after a lookup that failed or never finished, doubled after each one that follows, up to `LONGEST_PAUSE`.
+const FIRST_PAUSE: Duration = Duration::from_secs(1);
+const LONGEST_PAUSE: Duration = Duration::from_secs(60);
+
+/// The system's answers, shared by every endpoint: each name and family asked once at a time, its answer kept
+/// `ANSWER_KEPT`, and after a lookup that failed or never finished, none again before a pause that grows. Iroh looks a
+/// relay's name up on each redial and each network report, every time up to 7 times over (its staggered lookups), with
+/// no pause of its own when the name fails or stalls: one endpoint that lost its relay asked ~7 times a second.
+/// While a name pauses it is answered with none, which Iroh takes as a lookup that found nothing.
+#[derive(Debug, Clone)]
+struct Lookups {
+    system: DnsResolver,
+    held: Arc<Mutex<HashMap<(String, bool), Asked>>>,
+}
+
+/// A name and family (`true`: IPv6) as last asked; a lookup holds it while it asks, so the next waits for its answer.
+type Asked = Arc<tokio::sync::Mutex<Held>>;
+
+#[derive(Debug, Default)]
+enum Held {
+    #[default]
+    Unasked,
+    /// What the system answered, kept until then.
+    Answered(Vec<std::net::IpAddr>, tokio::time::Instant),
+    /// How many lookups in a row failed, and when the next may be asked.
+    Failed(u32, tokio::time::Instant),
+}
+
+impl Lookups {
+    fn new(system: DnsResolver) -> Self {
+        Self {
+            system,
+            held: Arc::default(),
+        }
+    }
+
+    async fn ask(&self, host: &str, v6: bool) -> Result<Vec<std::net::IpAddr>, DnsError> {
+        let held = self
+            .held
+            .lock()
+            .unwrap()
+            .entry((host.to_string(), v6))
+            .or_default()
+            .clone();
+        let mut held = held.lock().await;
+        let now = tokio::time::Instant::now();
+        let failed = match *held {
+            Held::Answered(ref found, until) if now < until => return Ok(found.clone()),
+            Held::Failed(_, until) if now < until => return Ok(Vec::new()),
+            Held::Failed(failed, _) => failed,
+            _ => 0,
+        };
+        // Counted as failed before it is asked: one whose caller stops waiting still pauses the next.
+        let pause = FIRST_PAUSE
+            .saturating_mul(1 << failed.min(6))
+            .min(LONGEST_PAUSE);
+        *held = Held::Failed(failed + 1, now + pause);
+        let found: Vec<std::net::IpAddr> = if v6 {
+            self.system.lookup_ipv6(host, LOOKUP_WAITS).await?.collect()
+        } else {
+            self.system.lookup_ipv4(host, LOOKUP_WAITS).await?.collect()
+        };
+        *held = Held::Answered(found.clone(), tokio::time::Instant::now() + ANSWER_KEPT);
+        Ok(found)
+    }
+
+    fn forget(&self) {
+        self.held.lock().unwrap().clear();
+    }
 }
 
 /// A host name as compared here: lowercase, without the trailing dot of a full domain name.
@@ -569,7 +646,7 @@ fn host_name(host: &str) -> String {
 
 #[derive(Debug, Clone)]
 struct OwnOrPublic {
-    system: DnsResolver,
+    lookups: Lookups,
     own: Arc<Vec<String>>,
 }
 
@@ -605,8 +682,9 @@ impl Resolver for OwnOrPublic {
     fn lookup_ipv4(&self, host: String) -> Lookup<std::net::Ipv4Addr> {
         let this = self.clone();
         Box::pin(async move {
-            let found = this.system.lookup_ipv4(&host, LOOKUP_WAITS).await?;
+            let found = this.lookups.ask(&host, false).await?;
             let found = found
+                .into_iter()
                 .filter_map(|ip| match ip {
                     std::net::IpAddr::V4(ip) => Some(ip),
                     std::net::IpAddr::V6(_) => None,
@@ -619,8 +697,9 @@ impl Resolver for OwnOrPublic {
     fn lookup_ipv6(&self, host: String) -> Lookup<std::net::Ipv6Addr> {
         let this = self.clone();
         Box::pin(async move {
-            let found = this.system.lookup_ipv6(&host, LOOKUP_WAITS).await?;
+            let found = this.lookups.ask(&host, true).await?;
             let found = found
+                .into_iter()
                 .filter_map(|ip| match ip {
                     std::net::IpAddr::V6(ip) => Some(ip),
                     std::net::IpAddr::V4(_) => None,
@@ -631,7 +710,7 @@ impl Resolver for OwnOrPublic {
     }
 
     fn lookup_txt(&self, host: String) -> Lookup<TxtRecordData> {
-        let system = self.system.clone();
+        let system = self.lookups.system.clone();
         Box::pin(async move {
             let found: BoxIter<TxtRecordData> = Box::new(
                 system
@@ -645,11 +724,14 @@ impl Resolver for OwnOrPublic {
     }
 
     fn clear_cache(&self) {
-        self.system.clear_cache();
+        self.lookups.forget();
+        self.lookups.system.clear_cache();
     }
 
+    /// The network changed (Iroh calls this on a major change): every name is asked afresh, through a new resolver.
     fn reset(&self) -> Box<dyn Resolver> {
-        self.system.reset();
+        self.lookups.forget();
+        self.lookups.system.reset();
         Box::new(self.clone())
     }
 }
@@ -941,6 +1023,102 @@ mod tests {
         }
     }
 
+    /// A DNS that counts what it is asked: it answers each IPv4 lookup with `answer`, each IPv6 one with none, or, with
+    /// no `answer`, never answers at all (a firewall that drops the packets).
+    #[derive(Debug, Clone)]
+    struct Counted {
+        asked: Arc<AtomicU64>,
+        answer: Option<std::net::Ipv4Addr>,
+    }
+    impl Counted {
+        fn of<T: Send + 'static>(&self, found: Vec<T>) -> Lookup<T> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            match self.answer {
+                Some(_) => Box::pin(async move { Ok(Box::new(found.into_iter()) as BoxIter<T>) }),
+                None => Box::pin(std::future::pending()),
+            }
+        }
+    }
+    impl Resolver for Counted {
+        fn lookup_ipv4(&self, _host: String) -> Lookup<std::net::Ipv4Addr> {
+            self.of(self.answer.into_iter().collect())
+        }
+        fn lookup_ipv6(&self, _host: String) -> Lookup<std::net::Ipv6Addr> {
+            self.of(vec![])
+        }
+        fn lookup_txt(&self, _host: String) -> Lookup<TxtRecordData> {
+            self.of(vec![])
+        }
+        fn clear_cache(&self) {}
+        fn reset(&self) -> Box<dyn Resolver> {
+            Box::new(self.clone())
+        }
+    }
+
+    /// `count` endpoints' DNS, each homed on `own`, all over the one `system`.
+    fn endpoints_dns(own: &[String], system: DnsResolver, count: usize) -> Vec<DnsResolver> {
+        let lookups = Lookups::new(system);
+        (0..count).map(|_| relay_dns(own, &lookups)).collect()
+    }
+
+    /// Endpoints that lost their relay to a firewall that drops every DNS packet look its name up again on each redial
+    /// and network report, each time up to 7 times over (Iroh's staggered lookups): over ten minutes the system is
+    /// asked a few times, further and further apart, not ~7 times a second per endpoint.
+    #[tokio::test(start_paused = true)]
+    async fn a_relay_name_that_never_answers_is_asked_again_further_and_further_apart() {
+        let asked = Arc::new(AtomicU64::new(0));
+        let system = DnsResolver::custom(Counted {
+            asked: asked.clone(),
+            answer: None,
+        });
+        let endpoints = endpoints_dns(&["https://relay.example./".to_string()], system, 4);
+        let start = tokio::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(600) {
+            for dns in &endpoints {
+                let _ = dns
+                    .lookup_ipv4_ipv6_staggered(
+                        "relay.example.",
+                        Duration::from_secs(3),
+                        &[200, 300, 600, 1000, 2000, 3000],
+                    )
+                    .await;
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        // Per family: the first ask, then one after each pause (1 s doubling to a minute), about 16 in ten minutes.
+        let asked = asked.load(Ordering::SeqCst);
+        assert!(asked <= 2 * 20, "asked {asked} times");
+    }
+
+    /// Endpoints look a relay's name up again and again: the system is asked once per family for all of them, and again
+    /// once the answer is a minute old.
+    #[tokio::test(start_paused = true)]
+    async fn endpoints_share_a_relay_names_answer_for_a_minute() {
+        let asked = Arc::new(AtomicU64::new(0));
+        let system = DnsResolver::custom(Counted {
+            asked: asked.clone(),
+            answer: Some(std::net::Ipv4Addr::new(8, 8, 8, 8)),
+        });
+        let endpoints = endpoints_dns(&["https://relay.example./".to_string()], system, 4);
+        let look = || async {
+            for _ in 0..20 {
+                for dns in &endpoints {
+                    let found: Vec<std::net::IpAddr> = dns
+                        .lookup_ipv4_ipv6("relay.example.", Duration::from_secs(3))
+                        .await
+                        .unwrap()
+                        .collect();
+                    assert_eq!(found, vec![std::net::IpAddr::from([8, 8, 8, 8])]);
+                }
+            }
+        };
+        look().await;
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+        tokio::time::sleep(Duration::from_secs(61)).await;
+        look().await;
+        assert_eq!(asked.load(Ordering::SeqCst), 4);
+    }
+
     /// A name a contact's relay is at resolves, for this endpoint, only to public addresses; an own relay's name to
     /// whatever it answers.
     #[tokio::test]
@@ -957,7 +1135,10 @@ mod tests {
             ("relay.lan.example", ip("10.0.0.5")),
             ("Relay.Lan.Example.", ip("10.0.0.6")),
         ]));
-        let dns = relay_dns(&["https://relay.lan.example./".to_string()], system);
+        let dns = relay_dns(
+            &["https://relay.lan.example./".to_string()],
+            &Lookups::new(system),
+        );
         let wait = Duration::from_secs(1);
         let both = |host: &'static str| {
             let dns = dns.clone();
@@ -1033,7 +1214,7 @@ mod tests {
                 endpoint.close().await;
             }
         };
-        dial(relay_dns(&own, answers()), 50).await;
+        dial(relay_dns(&own, &Lookups::new(answers())), 50).await;
         assert_eq!(
             reached.load(Ordering::SeqCst),
             0,
@@ -1118,9 +1299,13 @@ mod tests {
             }
         };
         dial(
-            wire::endpoint([54; 32], false, Some(relay_dns(&own, record())))
-                .await
-                .unwrap(),
+            wire::endpoint(
+                [54; 32],
+                false,
+                Some(relay_dns(&own, &Lookups::new(record()))),
+            )
+            .await
+            .unwrap(),
         )
         .await;
         assert_eq!(
@@ -1131,7 +1316,7 @@ mod tests {
         dial(
             iroh::Endpoint::builder(iroh::endpoint::presets::N0)
                 .relay_mode(iroh::RelayMode::Custom(wire::default_relays()))
-                .dns_resolver(relay_dns(&own, record()))
+                .dns_resolver(relay_dns(&own, &Lookups::new(record())))
                 .secret_key(iroh::SecretKey::from_bytes(&[55; 32]))
                 .alpns(vec![wire::ALPN.to_vec()])
                 .bind()

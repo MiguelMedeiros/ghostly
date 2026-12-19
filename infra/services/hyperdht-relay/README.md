@@ -40,9 +40,10 @@ are in WISP 103, "Browser profile".
 
 | | default | env |
 |---|---|---|
-| WebSockets at once (when full, an address that would hold fewer than the one holding the most gets in, in place of that one's oldest client; once per 10 s per address) | 512 | `GHOSTLY_RELAY_CLIENTS` |
+| WebSockets at once (when full, an address that would hold fewer than the one holding the most gets in, in place of that one's oldest client; IPv6 is weighed by /48, then /56, then /64; once per 10 s per address or /48) | 512 | `GHOSTLY_RELAY_CLIENTS` |
 | from one address | 16 | `GHOSTLY_RELAY_CLIENTS_PER_ADDRESS` |
 | largest message | 256 KiB | `GHOSTLY_RELAY_PAYLOAD_BYTES` |
+| fragments one message may arrive in (the browsers send each whole) | 16 | `GHOSTLY_RELAY_MESSAGE_FRAGMENTS` |
 | bytes an address sends per second, burst, over all its clients, closed ones too (each message counts 64 bytes more) | 512 KiB/s, 4 MiB | `GHOSTLY_RELAY_BYTES_PER_SECOND`, `GHOSTLY_RELAY_BURST_BYTES` |
 | keys one client listens on | 16 | `GHOSTLY_RELAY_LISTENS` |
 | listens per client per minute, refused ones too (an app starts at most 8 on start or reconnect) | 60 | `GHOSTLY_RELAY_LISTENS_PER_MINUTE` |
@@ -78,6 +79,7 @@ at most 5 a minute, then one count a minute while it goes on (`refused address (
 | `dropped dial limit` | a client past `connectsPerMinute` | `GHOSTLY_RELAY_CONNECTS_PER_MINUTE` |
 | `dropped address listen rate`, `dropped address dial limit` | a client whose address has started `listensPerMinute` (or `connectsPerMinute`) × `clientsPerAddress` in the last minute, over all its clients, closed ones too | `GHOSTLY_RELAY_LISTENS_PER_MINUTE`, `GHOSTLY_RELAY_CONNECTS_PER_MINUTE`, `GHOSTLY_RELAY_CLIENTS_PER_ADDRESS` |
 | `dropped stream limit` | a client dialling past `streams` open | `GHOSTLY_RELAY_STREAMS` |
+| `dropped message size`, `dropped message fragments` | a client that sent a message past `payloadBytes` (closed 1009), or in more than `messageFragments` pieces (closed 1008) | `GHOSTLY_RELAY_PAYLOAD_BYTES`, `GHOSTLY_RELAY_MESSAGE_FRAGMENTS` |
 | `dropped queue`, `closed far queue` | a client holding more than `queuedBytes` unread or untaken, or one of its streams half of it (closed, the client stays) | `GHOSTLY_RELAY_QUEUED_BYTES` |
 | `dropped queue total` | the client holding the most, while all of them hold more than `queuedTotalBytes` | `GHOSTLY_RELAY_QUEUED_TOTAL_BYTES` |
 | `refused handshake limit`, `refused handshake listen share`, `refused handshake incoming` | a handshake past `handshakes` waiting on one client, past a quarter of it (at least one) on one of its keys, or incoming ones past what is left after its dials' quarter rounded down (all of it at 1 to 3) | `GHOSTLY_RELAY_HANDSHAKES` |

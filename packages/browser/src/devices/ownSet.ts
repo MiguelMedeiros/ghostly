@@ -12,8 +12,9 @@ import { TakeoverRefusal, checkTakeoverPassword, oneTry, sameName, takeoverTarge
  * right after it put the tombstone, nothing will ever come, and the device would wait for ever. "My other device is
  * lost or broken" is its way out: it makes a device set of its own, from its frozen copy, as a forced takeover does.
  *
- * 1. The same checks as a forced takeover: a copy here, the lock password (against the verifier the active device left)
- *    with its limits, and the name of the device that stops (the remover) typed.
+ * 1. The same checks as a forced takeover: a copy here, the lock password (against the verifier the active device left,
+ *    refused when the last record stored here states another) with its limits, and the name of the device that stops
+ *    (the remover) typed.
  * 2. A new random device-set secret, a tombstone for the old address that lists only this device, and the first record
  *    at the new address, all stored in one durable write before anything leaves the device. A reload from here resumes.
  * 3. The tombstone is put at the old address, on what each source held.
@@ -43,6 +44,8 @@ export interface OwnSetPorts {
   /** The turn record's sources; null offline. */
   network: TurnNetwork | null;
   now?: () => number;
+  /** The monotonic clock the settle wait counts on within a run (`performance.now()`; `now` when only that is given). */
+  monotonic?: () => number;
   sleep?: (ms: number) => Promise<void>;
   random?: (length: number) => Uint8Array;
   /**
@@ -52,8 +55,13 @@ export interface OwnSetPorts {
   exclusive?: <T>(work: () => Promise<T>) => Promise<T>;
 }
 
-/** Where a put of its own tombstone ends: an outcome already, or the plan with the put's end, to settle after the wait. */
-type OwnSetPut = OwnSetOutcome | { plan: OwnSetPlan; at: number; sources: string[] };
+/**
+ * Where a put of its own tombstone ends: an outcome already, or the plan with the put's end, to settle after the wait.
+ * `monotonic`: that end on the monotonic clock, for a put made in this run.
+ */
+type OwnSetPut = OwnSetOutcome | { plan: OwnSetPlan; at: number; sources: string[]; monotonic?: number };
+
+const monotonicOf = (ports: OwnSetPorts) => ports.monotonic ?? ports.now ?? (() => performance.now());
 
 const alone = (ports: OwnSetPorts) => ports.exclusive ?? (<T>(work: () => Promise<T>) => work());
 
@@ -166,19 +174,22 @@ async function putOwnTombstone(ports: OwnSetPorts): Promise<OwnSetPut> {
   const before = classifyTurnRead({ keys, ownKey: fromBase64Url(record.deviceSet[record.ownSlot]!.key), stored: null }, await ports.network.turnRead(keys.identity.pubKeyZ32));
   if (!Object.keys(before.conditions).length) return "wait";
   const puts = await ports.network.turnPut(keys.identity.pubKeyZ32, fromBase64Url(plan.tombstone), before.conditions);
-  const at = now(), sources = puts.filter((put) => put.outcome === "stored").map((put) => put.source);
+  const at = now(), monotonic = monotonicOf(ports)(), sources = puts.filter((put) => put.outcome === "stored").map((put) => put.source);
   if (!sources.length) return "wait";
   await ports.amend({ ownSet: { ...plan, at, sources } });
-  return { plan, at, sources };
+  return { plan, at, sources, monotonic };
 }
 
-/** Steps 4 and 5: the settle wait (outside `exclusive`), then the read that counts. */
+/**
+ * Steps 4 and 5: the settle wait (outside `exclusive`), then the read that counts. A put of this run waits `T` on the
+ * monotonic clock, so a step of the device clock neither stretches nor skips it; a stored end, never later than now.
+ */
 async function settleOwnSet(ports: OwnSetPorts, put: OwnSetPut): Promise<OwnSetOutcome> {
   if (typeof put === "string") return put;
   const now = ports.now ?? Date.now;
   const sleep = ports.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const due = put.at + TURN_SETTLE_MS;
-  if (now() < due) await sleep(due - now());
+  const wait = put.monotonic !== undefined ? put.monotonic + TURN_SETTLE_MS - monotonicOf(ports)() : Math.min(put.at, now()) + TURN_SETTLE_MS - now();
+  if (wait > 0) await sleep(wait);
   return alone(ports)(() => countOwnSet(ports, put));
 }
 
@@ -214,8 +225,9 @@ async function won(ports: OwnSetPorts, record: DeviceRecord, plan: OwnSetPlan, a
     d: plan.d, deviceSet, turn: record.turn, rev: 0, turnPacket: plan.packet, activeSlot: record.ownSlot, seenSequence: 0, settle: undefined, earlierSets,
     takeovers, raise: pendingRaise("takeover", takeovers, at), copy: undefined, tombstone: undefined, reenroll: undefined, ownSet: undefined, setNotice: undefined,
     handoff: undefined, unfinishedGrants: undefined, secretOffer: undefined,
-    // Its own subscription stays its own; what it knew of the other devices goes with the old set.
-    push: record.push?.own ? { own: { ...record.push.own, tokens: {} } } : undefined,
+    // Its own subscription stays its own, to be made again: the devices left behind knew it, its key pair included, as
+    // a removed device does. What it knew of the other devices goes with the old set.
+    push: record.push?.own ? { own: { ...record.push.own, tokens: {} }, renew: true } : undefined,
   });
 }
 

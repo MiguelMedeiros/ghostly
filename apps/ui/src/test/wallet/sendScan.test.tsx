@@ -220,7 +220,8 @@ describe("Send on the Cashu card: scan, paste or picture, review, pay", () => {
     expect(screen.getByTestId("lnurl-amount")).toHaveValue("700");
     // Max is a phone-sized target like the panel's other buttons, its label at full strength (the line's dim is the text's).
     const maxButton = screen.getByTestId("lnurl-max");
-    expect(maxButton.className).toContain("max-md:min-h-11");
+    expect(maxButton.className).toContain("touch:min-h-11");
+    expect(maxButton.className).not.toContain("max-md:");
     expect(maxButton.className).toContain("min-h-6");
     for (let at: HTMLElement | null = maxButton; at; at = at.parentElement) expect(at.className).not.toMatch(/\bopacity-70\b/);
   });
@@ -355,7 +356,8 @@ describe("Send on the Cashu card: scan, paste or picture, review, pay", () => {
         const { user } = await start({ quoteInvoice });
         expect(screen.getByTestId("wallet-pay-balance")).toHaveTextContent("Balance: 700 test sats");
         const max = screen.getByTestId("wallet-pay-max");
-        expect(max.className).toContain("max-md:min-h-11");
+        expect(max.className).toContain("touch:min-h-11");
+        expect(max.className).not.toContain("max-md:");
         await user.click(max);
         expect(screen.getByTestId("wallet-pay-amount")).toHaveValue("700");
         expect(quoteInvoice).not.toHaveBeenCalled();

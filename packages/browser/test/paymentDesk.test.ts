@@ -605,7 +605,7 @@ describe("ecash arriving", () => {
       { id: "p2", ok: false, error: "Unsupported amount" },
       { id: "p3", ok: false, error: "Unsupported payment method" },
     ]);
-    expect(texts().slice(0, 2)).toEqual(["Could not receive 100 sats: Unsupported payment method", "Could not receive a payment: Unsupported amount"]);
+    expect(texts().slice(0, 2)).toEqual(["Could not receive a payment: Unsupported payment method","Could not receive a payment: Unsupported amount"]);
   });
 
   it("the same spent ecash sent again under new ids is refused each time, and said once in its chat", async () => {

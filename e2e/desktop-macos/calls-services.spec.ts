@@ -151,7 +151,7 @@ const REMOTE_SHOWN = `
 /** The share button's state, or null when it is not there. */
 const SHARE_BUTTON = `
   const b = document.querySelector('[data-testid="share-screen"]');
-  return b && { disabled: b.disabled, title: b.title };`;
+  return b && { disabled: b.disabled || b.getAttribute("aria-disabled") === "true", title: b.title };`;
 
 /** The stand-in screen's size; the camera's is 320x240, or less when WebRTC scales it down. */
 const SCREEN = "640x360";
@@ -366,6 +366,7 @@ test("two Desktop apps on a Mac pair, call with media both ways, share a screen,
         await p.go(p.chatHash!);
         // Until the choice shows: the row takes clicks again, then the click, once per round.
         await expect(async () => {
+          if ((await p.app.attribute('[data-testid="connection-menu"]', "open")) === null) await p.app.click('[data-testid="connection-options"]');
           if ((await p.app.attribute('[data-testid="connection-menu"]', "open")) === null) await p.app.click('[data-testid="connection-options"]');
           await test.step(`${p.name}'s connection menu takes a choice`, () =>
             expect.poll(() => takes(p, row), { timeout: 30_000, message: `${p.name}'s connection menu is still busy with the choice before` }).toBe(true));

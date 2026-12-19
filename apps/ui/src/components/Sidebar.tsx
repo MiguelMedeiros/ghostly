@@ -4,7 +4,7 @@ import { chatOnCall, declineRingIn, useChatOnCall } from "../lib/chatsOnCall";
 import { useUsageByPeer } from "../hooks/useUsage";
 import { useWorkingByPeer } from "../hooks/useWorking";
 import { useChatsFound } from "../hooks/useChatsFound";
-import { ChatRow, GroupRow, type ListedGroup } from "./ChatRow";
+import { ChatRow, GroupRow, LoadingRows, type ListedGroup } from "./ChatRow";
 import { ChatFolderHeader, OtherChatsHeader } from "./ChatFolderHeader";
 import { OTHER_CHATS_ID, createFolder, folderChatsId, inOrder, movePinnedBeside, setChatFolder, setFolderFolded, setOthersFolded, setSectionOrder, useChatFolders } from "../lib/chatFolders";
 import { FolderNameDialog } from "./chat/ChatFolderDialogs";
@@ -68,6 +68,7 @@ import { useComposition } from "../hooks/useComposition";
 import { draftDirection } from "../lib/documentLanguage";
 import { useEngineValue } from "../lib/engineState";
 import { areSessionsHydrated } from "../lib/sessionHydration";
+import { bootMark } from "@ghostly/browser/shared/bootMarks";
 
 const NO_GROUPS: ListedGroup[] = [];
 /**
@@ -211,6 +212,8 @@ export function Sidebar() {
   // ...and for its rows to be read after that: the chats read before their histories came said "No messages" until the
   // sync's `session-updated`, 50 ms later (read again below, before the list is painted).
   const listReady = hydrated && readHydrated;
+  // The start-up times' last step (shared/bootMarks.ts): the list drawn with its chats.
+  useEffect(() => { if (listReady) bootMark("list"); }, [listReady]);
   // A phone shows the list alone, at "/": anywhere else it is hidden under the open chat or page (App.tsx).
   const listHidden = isMobile && location.pathname !== "/";
   const activeGroupId = groupRouteId(location.pathname);
@@ -609,7 +612,8 @@ export function Sidebar() {
 
       {/* Chat List */}
       <div ref={rowsRef} className="flex-1 overflow-y-auto" data-testid="chat-list" data-drag-scroll="" aria-busy={!listReady || undefined}>
-        <ListRows hidden={listHidden} ready={listReady} order={rowOrder} rows={() => listReady && <>
+        {/* Until the rows are read, rows' shapes stand where they will be: the list never looks like one with no chats. */}
+        <ListRows hidden={listHidden} ready={listReady} order={rowOrder} rows={() => !listReady ? <LoadingRows density={density} /> : <>
         {shownFolders.map((folder, index) => {
           const itsGroups = shownGroups.filter(g => folderOfGroup(g) === folder.id);
           const itsChats = filtered.filter(s => folderOf(s.id) === folder.id);
@@ -691,6 +695,7 @@ export function Sidebar() {
         name={(() => { const target=sessions.find(s=>s.id===confirmDeleteId); return `${target?.label || target?.nick || t("common.unnamedContact", { key: contactTag(target?.peerPubKeyB64 ?? confirmDeleteId) })} · ${publicKeyLabel(target?.peerPubKeyB64 ?? confirmDeleteId)}`; })()}
         onClose={() => setConfirmDeleteId(null)}
         callOn={deleteOnCall}
+        peerKey={sessions.find(s=>s.id===confirmDeleteId)?.peerPubKeyB64}
         onConfirm={() => { const id=confirmDeleteId; if (chatOnCall(id)) return; declineRingIn(id); deleteSession(id); setChatFolder(id, undefined); forgetChatNotices(id, chatPath(id)); stopPlayingFrom(chatPath(id), activeSessionId===id); setConfirmDeleteId(null); refreshSessions(); window.dispatchEvent(new Event("session-updated")); if(activeSessionId===id) nav.home(); }} />}
       {!isMobile && <AccountBar rail={collapsed} />}
 

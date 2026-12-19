@@ -1,3 +1,4 @@
+import { buildBreezKey, breezKey } from "./breezKey";
 import { generateMnemonic, validateMnemonic } from "@scure/bip39";
 import { awayFrom, refuseAway, requireTurn } from "./away";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
@@ -14,6 +15,7 @@ import { forgetBreez, loadBreezSdk, type BreezSdkModule } from "./providers/bree
 import { breezDatabaseInUse, breezDatabasesFor } from "./providers/breezDatabases";
 import { SPARK_INVOICE_SECS, SparkAdapter, type SparkHistoryEntry } from "./spark";
 import type { SavedIntent } from "./coordinator";
+import { ALWAYS_PACE, type WalletPace, type WalletTick } from "./walletPace";
 
 export interface SparkWalletView {
   configured: boolean; locked: boolean;
@@ -28,13 +30,20 @@ export interface SparkWalletView {
   address?: string;
   balance: number;
   history?: SparkHistoryEntry[];
+  /** Quiet (`StoredSpark.quiet`): it opens only when asked, and holds nothing yet. */
+  quiet?: true;
   error?: string;
 }
-interface StoredSpark { network: SparkNetwork; seed: EncryptedSeed; deviceKey: string; apiKey?: EncryptedSeed; createdAt: number }
+/** `quiet`: a default wallet the setup made that has held nothing and was never opened (see `SparkWallet.shown`). */
+interface StoredSpark { network: SparkNetwork; seed: EncryptedSeed; deviceKey: string; apiKey?: EncryptedSeed; createdAt: number; quiet?: true }
 export interface SparkCreate { network: SparkNetwork; mnemonic?: string; apiKey?: string }
 
 export { SPARK_MAINNET_NEEDS_KEY, sparkMode, sparkNetworkFor };
-/** How often the page's balance and history are read while the wallet is open. */
+/**
+ * How often the page's balance and history are read while the wallet is open. A quiet one (`StoredSpark.quiet`) is not
+ * even opened at start, so the Breez WebAssembly is not loaded for it: it opens while the Wallet page is open, and when
+ * a payment needs it.
+ */
 export const sparkTiming = { pollMs: 10_000, retryMs: 30_000 };
 /**
  * Spark that does not answer (down, the device offline) is asked twice as late after each failed refresh or connect,
@@ -50,8 +59,8 @@ export const SPARK_SLOW_MS = 5 * 60_000;
 export class SparkWallet {
   private readonly key: string;
   private saved?: StoredSpark;
-  private timer?: ReturnType<typeof setTimeout>;
-  private retry?: ReturnType<typeof setTimeout>;
+  private timer?: WalletTick;
+  private retry?: WalletTick;
   /** What the waiting retry makes when it runs (`ready`'s `create`); undefined while none waits. */
   private retrying?: boolean;
   private readonly reads = new AskBackoff(sparkTiming.pollMs, SPARK_SLOW_MS);
@@ -60,15 +69,20 @@ export class SparkWallet {
   private stopped = false;
   private queue: Promise<unknown> = Promise.resolve();
   private gate = new ModeGate();
+  /** The Wallet page is open (`shown`). */
+  private pageOpen = false;
   adapter?: SparkAdapter;
   view: SparkWalletView = { configured: false, locked: true, balance: 0 };
   /** `changed(false)`: a balance read that found nothing new; the receipts are checked, the wallet view stays. */
-  constructor(readonly network: WalletNetwork, private changed: (viewChanged?: boolean) => void, private sdk: () => Promise<BreezSdkModule> = loadBreezSdk) { this.key = walletKey("sparkWallet", network); }
+  /** `pace`: when its own timers may ask Spark (walletPace.ts). */
+  constructor(readonly network: WalletNetwork, private changed: (viewChanged?: boolean) => void, private sdk: () => Promise<BreezSdkModule> = loadBreezSdk, private pace: WalletPace = ALWAYS_PACE) { this.key = walletKey("sparkWallet", network); }
   private serial<T>(run: () => Promise<T>): Promise<T> { const next = this.queue.then(run, run); this.queue = next.catch(() => {}); return next; }
   private idle(saved?: StoredSpark): SparkWalletView {
-    const needsKey = !saved && this.network === "mainnet";
-    return { configured: !!saved, locked: true, balance: 0, network: saved?.network ?? sparkNetworkFor(this.network), ...(needsKey ? { needsKey, unavailable: SPARK_MAINNET_NEEDS_KEY } : {}) };
+    const needsKey = !saved && this.network === "mainnet" && !buildBreezKey();
+    return { configured: !!saved, locked: true, balance: 0, network: saved?.network ?? sparkNetworkFor(this.network), ...(needsKey ? { needsKey, unavailable: SPARK_MAINNET_NEEDS_KEY } : {}), ...(saved?.quiet ? { quiet: true as const } : {}) };
   }
+  /** Quiet, and nobody asks for it now: it stays closed. */
+  private get resting() { return !!this.saved?.quiet && !this.pageOpen; }
   async start() { this.saved = await wrap<StoredSpark | undefined>((await store(STORES.settings, "readonly")).get(this.key)); this.view = this.idle(this.saved); }
   get configured() { return !!this.saved; }
   /** A creation waiting on Spark gives up now, saving nothing. */
@@ -83,30 +97,35 @@ export class SparkWallet {
     return this.startReady(create);
   }
   private startReady(create: boolean): Promise<void> { return this.readying ??= this.ready(create).finally(() => { this.readying = undefined; }); }
-  private needsReady(create: boolean) { return !this.stopped && (this.saved ? !this.adapter : create && this.network === "testnet"); }
+  private needsReady(create: boolean) { return !this.stopped && (this.saved ? !this.adapter && !this.resting : create && this.network === "testnet"); }
   private async ready(create: boolean) {
-    clearTimeout(this.retry); this.retrying = undefined;
+    this.pace.cancel(this.retry); this.retrying = undefined;
+    // Quiet and not asked for: not opened, its WebAssembly not loaded.
+    if (this.resting) return;
     try {
       await requireTurn();
       if (!this.saved) { if (create) await this.serial(async () => { if (!this.saved && this.network === "testnet") await this.createNow({ network: "regtest" }); }); }
-      else if (!this.adapter) await this.serial(() => this.stopped ? Promise.resolve() : this.open());
+      else if (!this.adapter) await this.serial(() => this.stopped || this.resting ? Promise.resolve() : this.open());
       this.connects.forget("server");
     } catch (error) {
       if (this.stopped || error instanceof ModeChanged) return;
       this.view = { ...this.view, error: `Connecting to Spark… ${error instanceof Error ? error.message : ""}`.trim() }; this.changed();
-      this.retrying = create; this.retry = setTimeout(() => void this.ensureReady(create), this.connects.missed("server", Date.now()));
+      this.retrying = create; this.retry = this.pace.after(() => void this.ensureReady(create), this.connects.missed("server", Date.now()));
     }
   }
 
-  /** A new wallet (or one restored from `mnemonic`) on `network`; Mainnet only with an API key. */
-  create(params: SparkCreate) { return this.serial(() => this.createNow(params)); }
-  private async createNow(params: SparkCreate) {
+  /**
+   * A new wallet (or one restored from `mnemonic`) on `network`; Mainnet only with an API key. `quiet`: made by the
+   * setup, it closes once made and opens only when asked, until it holds something or is opened (`StoredSpark.quiet`).
+   */
+  create(params: SparkCreate, quiet = false) { return this.serial(() => this.createNow(params, quiet)); }
+  private async createNow(params: SparkCreate, quiet = false) {
     // At home on another device (WISP 06 § Wallets that stay home): never made again, unlocked or restored over here.
     refuseAway(`spark:${this.network}`, "Spark");
     if (!SPARK_NETWORKS.includes(params.network)) throw new Error("Unsupported Spark network");
     if (sparkMode(params.network) !== this.network) throw new WrongNetworkError(sparkMode(params.network), `${params.network === "bitcoin" ? "Bitcoin" : params.network} is a ${networkLabel(sparkMode(params.network))} network: this is the ${networkLabel(this.network)} Spark wallet`);
     const apiKey = params.apiKey?.trim() || undefined;
-    if (params.network === "bitcoin" && !apiKey) throw new Error(SPARK_MAINNET_NEEDS_KEY);
+    if (params.network === "bitcoin" && !breezKey(params.network, apiKey)) throw new Error(SPARK_MAINNET_NEEDS_KEY);
     const mnemonic = params.mnemonic?.trim().toLowerCase().split(/\s+/).join(" ") || generateMnemonic(wordlist);
     if (!validateMnemonic(mnemonic, wordlist)) throw new Error("Invalid recovery phrase");
     const replaced = this.saved && await this.retirable("This Spark wallet already has funds or payments; it will not be replaced");
@@ -115,7 +134,7 @@ export class SparkWallet {
       // Opened before it is saved: a key Breez refuses, or no Spark at all, leaves nothing behind.
       adapter = await this.connect(params.network, mnemonic, apiKey);
       const deviceKey = newDeviceKey();
-      const saved: StoredSpark = { network: params.network, seed: await sealSeed(mnemonic, deviceKey), deviceKey, apiKey: apiKey ? await sealSeed(apiKey, deviceKey) : undefined, createdAt: Date.now() };
+      const saved: StoredSpark = { network: params.network, seed: await sealSeed(mnemonic, deviceKey), deviceKey, apiKey: apiKey ? await sealSeed(apiKey, deviceKey) : undefined, createdAt: Date.now(), ...(quiet ? { quiet } : {}) };
       await this.save(saved, replaced || undefined);
       this.saved = saved;
     } catch (error) {
@@ -124,6 +143,8 @@ export class SparkWallet {
       throw error;
     }
     this.adapter = adapter; this.view = { ...this.idle(this.saved), locked: false }; await this.refresh();
+    // Made quietly, read once: closed until asked for.
+    if (this.resting) await this.lock();
   }
   private async open() {
     if (!this.saved || this.adapter) return;
@@ -131,10 +152,32 @@ export class SparkWallet {
     this.adapter = await this.connect(this.saved.network, mnemonic, apiKey);
     this.view = { ...this.view, locked: false }; await this.refresh();
   }
+  /** A quiet wallet held something, was opened or made a payment target: from now on it opens and reads as any other. */
+  private warm(): Promise<void> {
+    return this.serial(async () => {
+      const saved = this.saved;
+      if (!saved?.quiet) return;
+      const { quiet: _quiet, ...rest } = saved;
+      await transact([STORES.settings], (s) => { s[STORES.settings].put(rest, this.key); });
+      this.saved = rest;
+      if (this.view.quiet) { const { quiet: _shown, ...view } = this.view; this.view = view; this.changed(); }
+    });
+  }
+  /**
+   * The Wallet page opened (`open`) or closed, `chosen`: with this wallet's card the one shown. A quiet wallet opens
+   * while the page is open and closes again with it; one whose card is shown is no longer quiet.
+   */
+  shown(open: boolean, chosen = false) {
+    const was = this.pageOpen; this.pageOpen = open;
+    if (chosen) void this.warm().catch(() => {});
+    if (!this.saved?.quiet) return;
+    if (open && !was) void this.ensureReady();
+    else if (!open) void (this.readying ?? Promise.resolve()).then(() => this.serial(async () => { if (this.resting) await this.lock(); }));
+  }
   /** The SDK's error comes back with the phrase and the key blanked out, as a Breez Lightning card's does: it is shown and stored. */
   private connect(network: SparkNetwork, mnemonic: string, apiKey?: string) {
     return this.gate.within(SparkAdapter.connect({ network, mnemonic, apiKey }, this.sdk), (a) => a.close())
-      .catch((error: unknown) => { throw error instanceof ModeChanged ? error : new Error(redact(error, { mnemonic, apiKey: apiKey ?? "" })); });
+      .catch((error: unknown) => { throw error instanceof ModeChanged ? error : new Error(redact(error, { mnemonic, apiKey: breezKey(network, apiKey) ?? "" })); });
   }
   private async secrets() {
     const saved = this.saved!;
@@ -170,11 +213,11 @@ export class SparkWallet {
       this.view = this.idle(); this.changed();
     }).finally(() => this.gate.resume());
   }
-  async lock() { clearTimeout(this.timer); clearTimeout(this.retry); this.retrying = undefined; this.reads.forget("server"); const adapter = this.adapter; this.adapter = undefined; this.view = { ...this.view, locked: true }; this.changed(); await adapter?.close(); }
+  async lock() { this.pace.cancel(this.timer); this.pace.cancel(this.retry); this.retrying = undefined; this.reads.forget("server"); const adapter = this.adapter; this.adapter = undefined; this.view = { ...this.view, locked: true }; this.changed(); await adapter?.close(); }
 
   async refresh() { await this.poll().catch((error) => { if (!(error instanceof ModeChanged)) throw error; }); }
   private async poll() {
-    clearTimeout(this.timer);
+    this.pace.cancel(this.timer);
     const adapter = this.adapter;
     if (!adapter) return;
     const failed: string[] = [];
@@ -192,20 +235,25 @@ export class SparkWallet {
     this.changed(viewNews(before, this.view));
     const wait = failed.length ? this.reads.missed("server", Date.now()) : sparkTiming.pollMs;
     if (!failed.length) this.reads.forget("server");
-    if (this.adapter) { clearTimeout(this.timer); this.timer = setTimeout(() => void this.refresh(), wait); }
+    // A quiet wallet that holds something now is no longer quiet; one still quiet and not asked for is closed after this read.
+    if (balance > 0 || history?.length) void this.warm().catch(() => {});
+    else if (this.resting) return;
+    if (this.adapter) { this.pace.cancel(this.timer); this.timer = this.pace.after(() => void this.refresh(), wait); }
   }
   /**
    * The app is back (in front, online, the computer woke): a wallet whose last refresh or connect failed tries now,
-   * not at the end of its wait. One that reads fine keeps its pace.
+   * not at the end of its wait. One that reads fine keeps its pace. Nothing while the wallets may not ask (walletPace.ts).
    */
   wake() {
-    if (this.stopped) return;
+    if (this.stopped || !this.pace.allowed()) return;
     if (this.adapter) { if (this.view.error) { this.reads.forget("server"); void this.refresh(); } return; }
     if (this.retrying !== undefined && !this.readying) { const create = this.retrying; this.connects.forget("server"); void this.ensureReady(create); }
   }
 
   /** Where a contact pays one request: a Spark invoice made for it (its amount, its memo, a quarter of an hour). */
   async target(amount: number, memo?: string): Promise<PaymentTarget> {
+    // A payment to this wallet will come: a quiet one is quiet no more, and opens for it.
+    if (this.saved?.quiet) { await this.warm().catch(() => {}); if (!this.adapter) await this.ensureReady(); }
     const adapter = this.require();
     const expiresAt = Date.now() + SPARK_INVOICE_SECS * 1000;
     return { method: "spark", network: adapter.network, provider: SPARK_PROVIDER, asset: "BTC", unit: "sat", address: await adapter.invoice(amount, memo, expiresAt), expiresAt };
@@ -234,7 +282,7 @@ export class SparkWallet {
     if (sparkMode(payload.network) !== this.network) throw new WrongNetworkError(sparkMode(payload.network), `This backup is a ${networkLabel(sparkMode(payload.network))} Spark wallet`);
     if (payload.intents.some((i) => i.review.method !== "spark" || i.review.network !== payload.network)) throw new Error("Backup payments do not match its wallet");
     const key = apiKey?.trim() || (this.saved?.apiKey ? await unsealSeed(this.saved.apiKey, this.saved.deviceKey) : undefined);
-    if (payload.network === "bitcoin" && !key) throw new Error(SPARK_MAINNET_NEEDS_KEY);
+    if (payload.network === "bitcoin" && !breezKey(payload.network, key)) throw new Error(SPARK_MAINNET_NEEDS_KEY);
     const replaced = this.saved && await this.retirable("Restore into a fresh profile or an unused wallet; this wallet will not be replaced");
     const deviceKey = newDeviceKey();
     const saved: StoredSpark = { network: payload.network, seed: await sealSeed(payload.mnemonic, deviceKey), deviceKey, apiKey: key ? await sealSeed(key, deviceKey) : undefined, createdAt: Date.now() };

@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { identityFromSeedB64 } from "@ghostly/core";
 import { link, mkdir, open, readdir, readFile, rename, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
@@ -10,6 +10,7 @@ import { LIGHT_FILE_BYTES, LIGHT_VOICE_BYTES, keptInLight, type LightMark } from
 import { fileStore } from "@ghostly/browser/shared/idb";
 import { bool, str, type Method } from "./apiKit";
 import { CliError, localFileError } from "./errors";
+import { finished, leftOnExit, underWay } from "./leftOnExit";
 import { RESTORED_MARK, acquireLock, listProfiles, profileExists, profilePaths, removeStoppedRestores, type ProfilePaths } from "./profiles";
 import { peekStores } from "./runtime/storage";
 
@@ -81,36 +82,6 @@ function parseHolds(text: string | undefined): Record<string, unknown> {
  * daemon goes on while a backup runs, and such a file is left out of it, as one the profile no longer has.
  */
 const unlessGone = (error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return null; throw error; };
-
-/**
- * The files a backup under way writes (the store in the clear, the backup not complete yet), removed if the process
- * leaves before the backup's own cleanup: Ctrl-C on a one-shot exits once the profile closed, the backup still running.
- * A restore's folder too (the profile in the clear), for a second Ctrl-C that leaves at once.
- */
-const leftOnExit = new Set<string>();
-const removeLeft = () => { for (const path of leftOnExit) try { rmSync(path, { recursive: true, force: true }); } catch { /* the others still go */ } };
-process.on("exit", removeLeft);
-
-/**
- * SIGTERM and SIGHUP (a service manager's stop, `timeout`, an SSH session that drops) end a one-shot with no exit at
- * all: only Ctrl-C is its own, and the daemon handles all three. While a backup runs, either removes its files, then
- * ends the process by that signal as it would have. The daemon (another handler) stops as it does, the exit removing them.
- */
-const LEAVING = ["SIGTERM", "SIGHUP"] as const;
-const onLeave = (signal: NodeJS.Signals) => {
-  if (process.listenerCount(signal) > 1) return;
-  removeLeft();
-  for (const name of LEAVING) process.off(name, onLeave);
-  process.kill(process.pid, signal);
-};
-const underWay = (...paths: string[]) => {
-  if (!leftOnExit.size) for (const name of LEAVING) process.on(name, onLeave);
-  for (const path of paths) leftOnExit.add(path);
-};
-const finished = (...paths: string[]) => {
-  for (const path of paths) leftOnExit.delete(path);
-  if (!leftOnExit.size) for (const name of LEAVING) process.off(name, onLeave);
-};
 
 /**
  * The name a backup is written under in `folder` until it is whole: hidden, and of one length whatever --out is. It was
@@ -455,9 +426,25 @@ export function identityKeys(db: string): Set<string> {
 }
 
 /**
+ * The services that were on in the restored store in `db`: the restored profile's first start turns them off
+ * (`turnOffServices`), and the restore's answer names them with the command that turns each back on here. A store
+ * this cannot read names none.
+ */
+export function servicesTurnedOff(db: string): { service: string; name: string; target: string; turnOn: string }[] {
+  let services: Map<string, unknown>;
+  try { services = peekStores(db, PEER_DB, ["services"]).get("services")!; } catch { return []; }
+  return [...services.values()].flatMap((value) => {
+    const { id, name, target, enabled } = (value ?? {}) as { id?: unknown; name?: unknown; target?: unknown; enabled?: unknown };
+    if (typeof id !== "string" || enabled === false) return [];
+    return [{ service: id, name: typeof name === "string" ? name : id, target: typeof target === "string" ? target : "", turnOn: `ghostly service enable ${id}` }];
+  });
+}
+
+/**
  * The backup whose store is in `db` is of the same person as profiles of this home (WISP 05 § Restoring on the same
  * device): a copy beside them would answer their contacts as them, and with both running messages land in either one
- * and wallets race on the same funds. Refused, naming them, unless `copy` says to make it anyway. Each profile's store
+ * and wallets race on the same funds. Refused (`confirm`, as a refusal its go-on flag lifts), naming them, unless
+ * `copy` says to make it anyway. Each profile's store
  * is read from its files, a running one's too; one that cannot be read is no match, and a backup whose store this
  * cannot read has nothing to compare.
  */
@@ -471,7 +458,7 @@ export function refuseSameProfile(home: string, db: string, copy: boolean): void
   });
   if (!same.length) return;
   const named = same.join(", ");
-  throw new CliError("refused", `This backup is of the same person as ${same.length > 1 ? "profiles" : "profile"} ${named}: a copy would act as them to their contacts, and with both running messages can land in either one and wallets can spend the same money. Pass --copy to restore it anyway`, { reason: "same-profile", profiles: same });
+  throw new CliError("confirm", `This backup is of the same person as ${same.length > 1 ? "profiles" : "profile"} ${named}: a copy would act as them to their contacts, and with both running messages can land in either one and wallets can spend the same money. Pass --copy to restore it anyway`, { reason: "same-profile", profiles: same });
 }
 
 /**

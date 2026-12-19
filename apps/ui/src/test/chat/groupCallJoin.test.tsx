@@ -6,6 +6,7 @@ import { anyCallOn, endOtherCalls, setCallOn } from "@ghostly/react";
 import type { GroupView } from "@ghostly/browser/shared/types";
 import { GroupCallButton } from "../../components/GroupCallButton";
 import type { LivekitModule } from "../../hooks/useGroupCall";
+import { useCallsUnderLock } from "../../lib/callUnderLock";
 import { passRefreshInMs, type GroupCallPass } from "../../lib/groupCallPass";
 import { GroupChat } from "../../pages/GroupChat";
 import { fakeEngine, groupView } from "../fakeEngine";
@@ -75,6 +76,8 @@ class FakeRoom {
   on(event: string, listener: (...args: unknown[]) => void) { this.listeners.set(event, listener); return this; }
   /** The node closing the room on this device, with LiveKit's reason (`DisconnectReason`). */
   drop(reason: number) { this.listeners.get("disconnected")?.(reason); }
+  /** A room event with nothing more, as LiveKit says it (its `RoomEvent` name). */
+  say(event: string) { this.listeners.get(event)?.(); }
   /** Someone comes into the room, as LiveKit says it. */
   arrive(person: ReturnType<typeof remote>) {
     this.remoteParticipants.set(person.identity, person);
@@ -135,10 +138,26 @@ describe("Join call in a group's header", () => {
     expect(screen.queryByTestId("group-call")).toBeNull();
     expect(FakeRoom.rooms[0].disconnect).toHaveBeenCalled();
     expect(anyCallOn()).toBe(false);
-    // Joined again while the pass holds: no new ask of the node.
+    // Joined again, even while the first pass holds: the node is asked again, so it applies what the admin did since.
+    answerPass(() => pass({ token: "pass-2" }));
     await user.click(screen.getByTestId("group-call-join"));
-    await waitFor(() => expect(FakeRoom.rooms[1]?.connect).toHaveBeenCalledWith("wss://sfu.ghostly.test", "pass-1", undefined));
-    expect(passAsks()).toHaveLength(1);
+    await waitFor(() => expect(FakeRoom.rooms[1]?.connect).toHaveBeenCalledWith("wss://sfu.ghostly.test", "pass-2", undefined));
+    expect(passAsks()).toHaveLength(2);
+  });
+
+  it("Join call after the admin took you out while you were away asks the node, which refuses, and never joins with the pass held", async () => {
+    answerPass(() => pass());
+    const { user } = joinButton();
+    await user.click(screen.getByTestId("group-call-join"));
+    await waitFor(() => expect(FakeRoom.rooms[0]?.connect).toHaveBeenCalled());
+    await user.click(screen.getByTestId("group-call-leave"));
+    // Out of the room, the admin's remove bans the key: the node now refuses it a pass.
+    answerPass(() => { throw new Error("The call node refused the pass (403)"); });
+    await user.click(screen.getByTestId("group-call-join"));
+    expect(await screen.findByTestId("group-call-problem")).toBeInTheDocument();
+    expect(passAsks()).toHaveLength(2);
+    expect(FakeRoom.rooms).toHaveLength(1);
+    expect(screen.queryByTestId("group-call")).toBeNull();
   });
 
   it("after the admin names another node, Join call asks it for a pass, not the old node's still held", async () => {
@@ -275,7 +294,7 @@ describe("Join call in a group's header", () => {
     expect(FakeRoom.rooms[0].disconnect).toHaveBeenCalled();
   });
 
-  it("a 1:1 call answered while the pass is asked for: Join call asks to end it before joining, with the pass it got", async () => {
+  it("a 1:1 call answered while the pass is asked for: Join call asks to end it before joining, and asks the node again then", async () => {
     let give!: (p: GroupCallPass) => void;
     answerPass(() => new Promise<GroupCallPass>((resolve) => { give = resolve; }));
     const { user } = joinButton();
@@ -289,10 +308,11 @@ describe("Join call in a group's header", () => {
     expect(screen.queryByTestId("group-call")).toBeNull();
     expect(FakeRoom.rooms).toHaveLength(0);
     expect(hangUp).not.toHaveBeenCalled();
+    answerPass(() => pass({ token: "pass-2" }));
     await user.click(screen.getByTestId("group-call-end-other-confirm"));
     expect(hangUp).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(FakeRoom.rooms[0]?.connect).toHaveBeenCalledWith("wss://sfu.ghostly.test", "pass-1", undefined));
-    expect(passAsks()).toHaveLength(1);
+    await waitFor(() => expect(FakeRoom.rooms[0]?.connect).toHaveBeenCalledWith("wss://sfu.ghostly.test", "pass-2", undefined));
+    expect(passAsks()).toHaveLength(2);
   });
 
   it("names each tile by the group's own names, whatever name the node gave, and says who is not in the group", async () => {
@@ -331,6 +351,33 @@ describe("Join call in a group's header", () => {
 
     act(() => FakeRoom.rooms[0].arrive(remote(bo, "Bo")));
     await waitFor(() => expect(news()).toEqual(["Bo joined"]));
+  });
+
+  // A dropped link mid-call: LiveKit lost its path to the node and was getting it back, and the lock screen showed the
+  // group's call connected, its time running, as if everyone could still hear you. A 1:1 call says Reconnecting there.
+  it("on the lock screen, says Reconnecting while the room gets its path to the node back, and connected again after", async () => {
+    const LockCard = () => { const c = useCallsUnderLock()[0]; return <p data-testid="lock-card" data-at={c?.startedAt ?? ""}>{c?.state ?? "none"}</p>; };
+    answerPass(() => pass());
+    const group = community();
+    fakeEngine.update({ groups: [group] });
+    const { user } = renderApp(<><GroupCallButton group={group} loadLivekit={loadLivekit} /><LockCard /></>);
+    await user.click(screen.getByTestId("group-call-join"));
+    await waitFor(() => expect(screen.getByTestId("lock-card")).toHaveTextContent("connected"));
+    // The time goes on from when the call first connected, not from 00:00 after each drop.
+    const at = screen.getByTestId("lock-card").dataset.at;
+    expect(at).toMatch(/^\d+$/);
+    for (const lost of ["Reconnecting", "SignalReconnecting"]) {
+      await new Promise((r) => setTimeout(r, 5));
+      act(() => FakeRoom.rooms[0].say(lost));
+      expect(screen.getByTestId("lock-card")).toHaveTextContent(/^reconnecting$/);
+      act(() => FakeRoom.rooms[0].say("Reconnected"));
+      expect(screen.getByTestId("lock-card")).toHaveTextContent(/^connected$/);
+      expect(screen.getByTestId("lock-card").dataset.at).toBe(at);
+    }
+    // LiveKit gave up: the call is over, nothing is left on the lock screen.
+    act(() => FakeRoom.rooms[0].say("Reconnecting"));
+    await act(async () => FakeRoom.rooms[0].drop(0));
+    expect(screen.getByTestId("lock-card")).toHaveTextContent("none");
   });
 });
 
@@ -493,6 +540,41 @@ describe("Join call with Hide my IP from contacts on", () => {
     await user.click(screen.getByTestId("group-call-join"));
     expect(screen.getByTestId("group-call-hide-ip")).toBeInTheDocument();
     expect(FakeRoom.rooms).toHaveLength(1);
+  });
+
+  it("in the call, a node the admin names meanwhile is not asked for the next pass: the yes was for the one joined", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let n = 0;
+    answerPass(() => pass({ token: `pass-${++n}`, iceServers: [TURN] }));
+    const group = community({ id: "group-node-mid-call" });
+    const { user, rerender } = hideIp(group);
+    await user.click(screen.getByTestId("group-call-join"));
+    await user.click(screen.getByTestId("group-call-hide-ip-confirm"));
+    await waitFor(() => expect(FakeRoom.rooms[0]?.connect).toHaveBeenCalled());
+    expect(passAsks()).toHaveLength(1);
+
+    const moved = { ...group, call: { sfu: "https://call.example.com" } };
+    act(() => fakeEngine.update({ groups: [moved] }));
+    rerender(<GroupCallButton group={moved} loadLivekit={loadLivekit} />);
+    // Past the refresh and its retries: the device reached no node it wasn't let to.
+    await act(async () => { await vi.advanceTimersByTimeAsync(541_000 + 90_000); });
+    expect(passAsks()).toHaveLength(1);
+    expect(FakeRoom.rooms).toHaveLength(1);
+    expect(screen.getByTestId("group-call")).toBeInTheDocument();
+
+    // The admin names the joined node again: the refresh asks it.
+    act(() => fakeEngine.update({ groups: [group] }));
+    rerender(<GroupCallButton group={group} loadLivekit={loadLivekit} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+    expect(passAsks()).toHaveLength(2);
+
+    // Left, Join call on the new node asks first.
+    await user.click(screen.getByTestId("group-call-leave"));
+    act(() => fakeEngine.update({ groups: [moved] }));
+    rerender(<GroupCallButton group={moved} loadLivekit={loadLivekit} />);
+    await user.click(screen.getByTestId("group-call-join"));
+    expect(screen.getByTestId("group-call-hide-ip")).toBeInTheDocument();
+    expect(passAsks()).toHaveLength(2);
   });
 
   it("stays off, saying why, when the node gives no relay to go through", async () => {

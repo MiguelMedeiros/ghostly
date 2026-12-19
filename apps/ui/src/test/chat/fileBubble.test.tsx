@@ -38,9 +38,13 @@ describe("what a file's status line says", () => {
     ["no connection, nothing moved", t({ stage: "waiting", transferred: 0 }), "Waiting for connection · 4.2 GB"],
     ["sent, the contact decides", t({ stage: "asking", direction: "out", transferred: 0 }), "Waiting for \u2068Ana\u2069 to accept · 4.2 GB"],
     ["received, this person decides", t({ stage: "asking", direction: "in", transferred: 0 }), "4.2 GB · waiting for your answer"],
-    ["sent, the contact's turn", t({ stage: "queued", direction: "out" }), "Queued by \u2068Ana\u2069 · 62% done"],
+    // The contact answered busy, or it is held back here behind the contact's 256 unfinished files, never offered:
+    // "Queued by Ana" named the contact for a wait that may be this side's.
+    ["sent, waiting its turn", t({ stage: "queued", direction: "out" }), "Waiting its turn · 62% done"],
+    ["sent, held back here before its offer", t({ stage: "queued", direction: "out", transferred: 0 }), "Waiting its turn · 0% done"],
     ["paused here", t({ stage: "paused", pausedBy: "me" }), "Paused · 62% of 4.2 GB"],
     ["paused by the contact", t({ stage: "paused", pausedBy: "peer" }), "Paused by \u2068Ana\u2069 · 62% of 4.2 GB"],
+    ["held for a contact blocked here", t({ stage: "paused", direction: "in", blocked: true }), "You blocked this contact. Unblock them to receive it · 62% of 4.2 GB"],
     ["checking", t({ stage: "verifying" }), "Checking the file… 4.2 GB"],
     ["sent, arrived, the contact checks it", t({ stage: "verifying", direction: "out", transferred: f.size }), "Arrived, \u2068Ana\u2069 is checking it… 4.2 GB"],
     ["copying before the offer", t({ stage: "preparing" }), "Preparing… 62% of 4.2 GB"],
@@ -68,7 +72,6 @@ describe("what a file's status line says", () => {
   it("a contact with no name is \"your contact\", in lower case mid-sentence", () => {
     expect(fileStatus(f, t({ stage: "paused", pausedBy: "peer" }), undefined, false)).toBe("Paused by your contact · 62% of 4.2\u00a0GB");
     expect(fileStatus(f, t({ stage: "asking", direction: "out", transferred: 0 }), undefined, false)).toBe("Waiting for your contact to accept · 4.2\u00a0GB");
-    expect(fileStatus(f, t({ stage: "queued", direction: "out" }), undefined, false)).toBe("Queued by your contact · 62% done");
   });
   it("a speed says its \"per second\" in the app's language: \"/ث\" in Arabic, not an English \"/s\" after an Arabic unit", async () => {
     await loadLocale("ar");
@@ -252,6 +255,27 @@ describe("FileBubble: files/3", () => {
     expect(screen.queryByTestId("file-resend")).toBeNull();
     fireEvent.click(screen.getByTestId("file-request"));
     await waitFor(() => expect(last(fakeEngine.callsTo("fileAction"))).toEqual({ linkId: "chat1", fileId: "chat1-in-abc", action: "request" }));
+  });
+
+  it("a file still coming from a contact I blocked says so, with no Ask again, Resume or Pause; unblocked, Ask again is back", async () => {
+    const held = { state: "transferring", stage: "paused", blocked: true, direction: "in", transferred: GB, size: 4.2 * GB } as const;
+    // Even said stuck (a view from before the block), it offers nothing that would only be swallowed.
+    const view = show({ ...held, stalled: true });
+    expect(screen.getByTestId("file-status")).toHaveTextContent("You blocked this contact. Unblock them to receive it · 23% of 4.2 GB");
+    for (const id of ["file-request", "file-resume", "file-pause", "file-accept"]) expect(screen.queryByTestId(id)).toBeNull();
+    // Cancel still ends it, and frees what it holds here.
+    fireEvent.click(screen.getByTestId("file-cancel"));
+    await waitFor(() => expect(last(fakeEngine.callsTo("fileAction"))?.action).toBe("cancel"));
+    // Unblocked: it stands as it did, stuck, and Ask again asks the contact for the rest.
+    act(() => fakeEngine.update({ transfers: { "chat1-in-abc": { state: "transferring", direction: "in", transferred: GB, size: 4.2 * GB, stalled: true } } }));
+    fireEvent.click(screen.getByTestId("file-request"));
+    await waitFor(() => expect(last(fakeEngine.callsTo("fileAction"))).toEqual({ linkId: "chat1", fileId: "chat1-in-abc", action: "request" }));
+    view.unmount();
+    // In Arabic too, the line in the page's language.
+    fakeEngine.update({ links: [linkView({ id: "chat1" })], transfers: { "chat1-in-abc": held } });
+    renderApp(<FileBubble file={file()} peerName="Ana" />, { language: "ar" });
+    expect(screen.getByTestId("file-status").textContent).toMatch(/^لقد حظرت جهة الاتصال هذه\. ألغِ الحظر لتستلمه · /);
+    expect(screen.queryByTestId("file-resume")).toBeNull();
   });
 
   it("a file that arrived damaged from everyone who had it offers Ask again; one that just did not arrive does not", async () => {

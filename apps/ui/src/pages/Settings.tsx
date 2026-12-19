@@ -21,6 +21,7 @@ import { BlockedContacts } from "../components/settings/BlockedContacts";
 import { ProtectedPaymentsSettings } from "../components/settings/ProtectedPaymentsSettings";
 import { GroupDownloadsRow } from "../components/settings/GroupDownloads";
 import { StayConnectedRow } from "../components/settings/StayConnected";
+import { StartTimesRow } from "../components/settings/StartTimes";
 import { androidApp } from "../lib/touchOnly";
 import { TranslateSettings } from "../components/settings/TranslateSettings";
 import { TextSizeSetting } from "../components/settings/TextSize";
@@ -48,6 +49,7 @@ import { Select } from "../components/ui/Select";
 import { Toast } from "../components/ui/Toast";
 import { useToast } from "../hooks/useToast";
 import { useOwnNameField } from "../hooks/useOwnNameField";
+import { SecretGuardDialog } from "../components/SecretGuardDialog";
 import { FieldError } from "../components/ui/FieldError";
 import { focusLost, focusToRetype } from "../lib/focus";
 import { CATEGORY_PREVIEW, categoryOn } from "../lib/cues";
@@ -709,8 +711,9 @@ export function Settings() {
         )}
         <Field label={t("settings.defaultNickname")} hint={t("settings.defaultNicknameHint")} htmlFor="settings-nickname">
           <InputGroup>
-            <input id="settings-nickname" type="text" {...nickname}
+            <input id="settings-nickname" type="text" {...nickname.field}
               placeholder={t("settings.nicknamePlaceholder")} className={field} />
+            {nickname.secret && <SecretGuardDialog {...nickname.secret} />}
             <button onClick={randomizeNickname} title={t("settings.randomizeName")} aria-label={t("settings.randomizeName")}
               className="tap-target grid place-items-center w-10 h-10 shrink-0 rounded-lg text-text-muted hover:text-text-primary hover:bg-surface-alt transition-colors cursor-pointer">
               <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
@@ -967,7 +970,7 @@ export function Settings() {
               <p role="status" className="text-sm text-text-secondary" data-testid="clear-all-data-status">
                 {clearState === "clearing" ? t("settings.clearingData") : clearState === "cleared" ? t("settings.dataCleared") : ""}
               </p>
-              {clearState === "failed" && <p role="alert" className="text-sm text-danger" data-testid="clear-all-data-error">{t("settings.clearAllDataFailed")}</p>}
+              {clearState === "failed" && <p role="alert" className="text-sm text-danger-ink" data-testid="clear-all-data-error">{t("settings.clearAllDataFailed")}</p>}
               <ButtonGroup>
                 <Button ref={dataButtons.clearCancel} disabled={clearing} onClick={() => confirmData("clear", false)}>{t("common.cancel")}</Button>
                 <Button variant="danger" data-testid="clear-all-data-confirm" loading={clearing} onClick={() => void clearData()}>{t("settings.clearAllData")}</Button>
@@ -981,6 +984,7 @@ export function Settings() {
       <SettingsGroup id="about" view={view}>
       <Section title={t("settings.about")}>
         <Row label={t("settings.version")} value={<span className="font-mono">{appVersion}</span>} testId="settings-about-version" />
+        <StartTimesRow />
         <Row label={t("settings.website")} value={
           <a {...externalLinkProps(APP_WEBSITE)} className="tap-target inline-flex items-center gap-1 min-h-10 text-accent hover:text-accent-hover transition-colors">
             GitHub

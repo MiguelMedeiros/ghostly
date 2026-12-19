@@ -432,6 +432,17 @@ describe("what keeps a forced takeover from locking the owner out", () => {
     expect(network.puts()).toEqual([]);
   });
 
+  it("the new lock password typed on a standby whose stored record states it: told the password was changed, no try counted", async () => {
+    const NEW = "the new lock password";
+    const phone = await device(network, 1, "standby", { rev: 1, turnPacket: toBase64Url(await stating(N, 1, 0, CHANGED)) });
+    let checks = 0;
+    const proving = ports(phone.store, phone.keeper, async (_v, p) => { checks++; return p === PASSWORD; });
+    for (const password of [NEW, PASSWORD, NEW]) await expect(forceTakeover(proving, { password, name: "Desktop" })).rejects.toThrow(/^takeover-changed:/);
+    expect(checks).toBe(0);
+    expect(phone.store.record.takeoverAttempts).toBeUndefined();
+    expect(network.calls).toEqual([]);
+  });
+
   it("a standby whose verifier is the one the record states takes over, and its own record states it too", async () => {
     const phone = await device(network, 1, "standby");
     network.seed(await stating(N, 1, 0, VERIFIER));
@@ -471,6 +482,9 @@ describe("what keeps a forced takeover from locking the owner out", () => {
     // A copy restored from a backup has no verifier to hold against anything; a replaced device is not held to it.
     expect(verifierStands({ ...standby, copy: "restored", verifier: undefined }, other)).toBe(true);
     expect(verifierStands({ ...standby, state: "superseded" }, other)).toBe(true);
+    // A `moving` device makes a set of its own with the same password: held to it as a standby is.
+    expect(verifierStands({ ...standby, state: "moving" }, other)).toBe(false);
+    expect(verifierStands({ ...standby, state: "moving" }, same)).toBe(true);
   });
 
   it("the name of the device that stops must be typed", async () => {
@@ -508,17 +522,44 @@ describe("what keeps a forced takeover from locking the owner out", () => {
     expect(laptop.store.record).toMatchObject({ state: "standby", handoff: { staging: "ghostly_stage1" } });
   });
 
-  it("a takeover that loses goes back to what it was, and the device it lost to goes on", async () => {
+  it("a takeover that loses goes back to what it was; when the sources split, the device it lost to steps back too", async () => {
     const phone = await device(network, 1, "standby");
     // Another device already holds a higher turn than the phone will read: the laptop forces N + 1 after the phone's read.
     const laptop = await device(network, 2, "standby");
     network.seed(phone.stored);
-    network.afterRead = () => { network.afterRead = undefined; void laptop.keeper.raise(); };
+    let laptopRaised: Promise<unknown> = Promise.resolve();
+    network.afterRead = () => { network.afterRead = undefined; laptopRaised = laptop.keeper.raise(); };
     clock.onSleep = async () => {};
     const outcome = await forceTakeover(ports(phone.store, phone.keeper), { password: PASSWORD, name: "Desktop" });
+    await laptopRaised;
     expect(outcome.kind).not.toBe("start");
     expect(phone.store.record).toMatchObject({ state: "standby", takeovers: 0, copy: "frozen" });
     expect(phone.store.record.raise).toBeUndefined();
+    // Both forced N + 1: the DHT's compare-and-swap refused the laptop's put after the phone's, the relay took it (a
+    // higher sequence). Each sees the other's record at its turn and yields, as WISP 06 § Record says a taking device
+    // does whatever the sequences: nobody is active, never two. Take over again on one of them settles alone.
+    expect(opened(network.source("dht").held)).toMatchObject({ turn: N + 1, author: 1 });
+    expect(opened(network.source("https://relay.test").held)).toMatchObject({ turn: N + 1, author: 2 });
+    expect(laptop.store.record.state).toBe("standby");
+    await expect(forceTakeover(ports(laptop.store, laptop.keeper), { password: PASSWORD, name: "Phone" })).resolves.toMatchObject({ kind: "start" });
+    expect([phone.store.record.state, laptop.store.record.state]).toEqual(["standby", "active"]);
+  });
+
+  it("two web standbys that force the same turn, the higher slot's put timing out at one relay: both step back", async () => {
+    const net = new FakeTurnNetwork([{ name: "https://a.test", kind: "relay" }, { name: "https://b.test", kind: "relay" }]);
+    const phone = await device(net, 1, "standby");
+    const laptop = await device(net, 2, "standby");
+    net.seed(phone.stored);
+    let laptopRaised: Promise<unknown> = Promise.resolve();
+    // The phone's put reaches both relays; the laptop's, after it, times out at the first.
+    net.onPut = (payload) => { if (opened(payload).author === 2) net.source("https://a.test").putFails = true; };
+    net.afterRead = () => { net.afterRead = undefined; laptopRaised = laptop.keeper.raise(); };
+    clock.onSleep = async () => { net.source("https://a.test").putFails = false; };
+    await forceTakeover(ports(phone.store, phone.keeper), { password: PASSWORD, name: "Desktop" });
+    await laptopRaised;
+    expect(opened(net.source("https://a.test").held)).toMatchObject({ turn: N + 1, author: 1 });
+    expect(opened(net.source("https://b.test").held)).toMatchObject({ turn: N + 1, author: 2 });
+    expect([phone.store.record.state, laptop.store.record.state]).toEqual(["standby", "standby"]);
   });
 
   it("a superseded device takes the turn back (It wasn't me) above the turn that replaced it", async () => {

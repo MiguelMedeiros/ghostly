@@ -69,12 +69,12 @@ export function NewGroupDialog({ onClose, onCreated, returnFocus }: { onClose():
     catch (e) { setError(e instanceof Error ? problemText(e, t) : { tone: "error", title: t("group.create.failed") }); setBusy(false); }
   };
   return createPortal(<dialog ref={dialog} {...backdrop} onCancel={e => { e.preventDefault(); onClose(); }} aria-labelledby={`${id}-title`} data-testid="new-group-dialog"
-    className="m-auto w-[calc(100%_-_2rem)] max-w-sm rounded-2xl border border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60">
+    className="m-auto w-[calc(100%_-_2_*_max(1rem,env(safe-area-inset-left),env(safe-area-inset-right)))] max-w-sm max-h-[min(90dvh,calc(100dvh_-_2_*_max(0.75rem,env(safe-area-inset-top),env(safe-area-inset-bottom))))] overflow-y-auto rounded-2xl border border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60">
     <h2 id={`${id}-title`} className="text-base font-semibold">{t("group.create.title")}</h2>
     <p className="mt-1 text-sm text-text-muted">{t("group.create.hint")}</p>
     <form className="mt-4" onSubmit={e => { e.preventDefault(); void submit(); }}>
       <input ref={input} value={name} {...nameField} placeholder={t("group.rename.label")} aria-label={t("group.rename.label")} data-testid="new-group-name"
-        className="w-full rounded-lg bg-input-bg border border-field-border px-3 py-2 text-sm text-text-primary placeholder-text-muted focus:outline-none focus:border-accent focus:ring-2 focus:ring-focus-ring" />
+        className="w-full rounded-lg bg-input-bg border border-field-border px-3 py-2 text-sm text-text-primary placeholder-text-muted focus:outline-none focus:border-accent focus:ring-2 focus:ring-focus-ring touch:min-h-11" />
       <div role="radiogroup" aria-label={t("group.create.kind")} className="mt-3 grid gap-2">
         {kinds(t).map(k => <label key={k.kind} data-testid={`new-group-kind-${k.kind}`}
           className={`flex cursor-pointer gap-3 rounded-lg border px-3 py-2.5 transition-colors ${kind === k.kind ? "border-accent bg-accent/10" : "border-border hover:bg-surface-hover"}`}>

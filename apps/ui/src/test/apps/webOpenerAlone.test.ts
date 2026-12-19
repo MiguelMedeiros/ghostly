@@ -48,7 +48,7 @@ function opener(waits: Partial<Record<string, Promise<void>>>, refused?: Error) 
 }
 
 const layers = () => [...document.querySelectorAll<HTMLElement>("[data-place=alone]")];
-const titleOf = (layer: HTMLElement) => layer.getAttribute("aria-label");
+const titleOf = (layer: HTMLElement) => layer.querySelector("[data-testid=mini-app-title]")?.textContent;
 const inert = (node: Element) => !!node.closest("[inert]") || (node as HTMLElement).inert === true;
 const closeOf = (layer: HTMLElement) => [...layer.querySelectorAll("button")].find((b) => b.textContent === "Close")!;
 

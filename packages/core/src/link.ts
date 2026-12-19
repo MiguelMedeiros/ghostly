@@ -13,7 +13,7 @@ import { PKARR_FUTURE_SKEW_MS } from "./pkarr";
 import type { ServiceAd } from "./services";
 import type { SignalSight } from "./signal";
 import { RelaysFailedError } from "./relay";
-import { budgetRetryMs, isDiscoveryBudgetError, type PkarrTransport } from "./transport";
+import { budgetRetryMs, isDiscoveryBudgetError, publishAskedAgainIn, type PkarrTransport } from "./transport";
 import { traceLink } from "./linkTrace";
 
 /**
@@ -202,6 +202,15 @@ export function unusedInviteWait(age: number, interval: number, readers: number)
 export const TRANSPORTS_GONE_MS = 2 * 60_000;
 const PUBLISH_RETRY_MS = 4_000;
 /**
+ * The longest a publish that failed waits to go again (not for the relays' budget, `retryDelay`): when the relays
+ * refuse it here without being asked, it goes when one is asked again (the probe, every 15 s, while every one is left
+ * alone for failing); when they were asked and failed it, twice as long at each failure in a row from
+ * `PUBLISH_RETRY_MS`. Every 4 s for good, an idle daemon with 400 chats and its relays out of reach tried 6,000
+ * publishes a minute, each refused without a request (3.5% of a core). A relay that answers again, the network back, and
+ * anything new to say go at once all the same (`discoveryRecovered`, `networkBack`, `publish`).
+ */
+const PUBLISH_RETRY_MAX_MS = 60_000;
+/**
  * A packet the relays' request budget held back goes again when the budget frees a request, and at least this often
  * meanwhile: each refusal keeps it first in line for that request (`WRITE_FIRST_MS`), and costs no request itself.
  */
@@ -369,14 +378,19 @@ export class LinkSession {
   private upkeepOnly = false;
   /** The last write this link asked for was a background one (`retryDelay`). */
   private wroteInBackground = false;
+  /** Publishes that failed in a row since the last one went out or the network came back, the budget's waits aside (`retryDelay`). */
+  private publishFailures = 0;
   /** The records built for a packet that did not go out, and what they say: a try again of the same reuses them (`publishOnce`). */
   private unsent: { says: string; built: ReturnType<typeof buildLinkRecords> } | null = null;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
   private lastActivity = Date.now();
   private readonly startedAt = Date.now();
-  /** From when a peer never seen is awaited (`AWAITING_PEER_MS`): never later than this start, whatever the clock said when the chat was made. */
-  private readonly awaitingSince: number;
+  /**
+   * From when a peer never seen is awaited (`AWAITING_PEER_MS`): never later than this start, whatever the clock said
+   * when the chat was made. Moved back with the clock (`windowClock`).
+   */
+  private awaitingSince: number;
   /** This side's invite, nobody used yet (`LinkSessionOptions.invite`). */
   private readonly invite: () => boolean;
   /** This side's own invite, nobody used yet (`LinkSessionOptions.ownInvite`). */
@@ -414,6 +428,9 @@ export class LinkSession {
   private connected = false;
   /** The open data link's connection is `disconnected`, and read fast until then (`setDataLinkStalled`). */
   private stalledUntil = 0;
+  /** The latest wall-clock reading the windows above saw, and the monotonic one with it (`windowClock`). */
+  private windowClockAt = Date.now();
+  private windowClockMono = performance.now();
   private readonly firstPublish: "at-start" | "after-first-poll";
   private firstPublishTimer: ReturnType<typeof setTimeout> | null = null;
   private firstPollDone = false;
@@ -423,6 +440,7 @@ export class LinkSession {
   lastPublishedAt = 0;
   /** A publish is in flight, or finished this recently: another packet now would only queue behind it at the relays. */
   publishedRecently(withinMs: number): boolean {
+    this.windowClock();
     return this.publishing !== null || this.firstPublishTimer !== null || Date.now() - this.lastPublishedAt < withinMs;
   }
   private discoveryErrors: Partial<Record<"publish" | "read", string>> = {};
@@ -567,6 +585,7 @@ export class LinkSession {
    * whose looks share the relays' minute with the others' (`OFFER_LOOKS_PER_MINUTE`).
    */
   setFastPoll(fast: boolean, offer = false, shared = false): void {
+    this.windowClock();
     this.fastPollUntil = fast ? Date.now() + (offer ? OFFER_LOOK_MS : FAST_POLL_MAX_MS) : 0;
     this.fastStepsAfter = fast && offer ? Date.now() + OFFER_FAST_MS : 0;
     this.offerShared = fast && offer && shared;
@@ -583,6 +602,7 @@ export class LinkSession {
    * signaling (`SIGNAL_DUE_READS`).
    */
   expectPeer(awaited = false, signal = false): void {
+    this.windowClock();
     const until = Date.now() + EXPECT_PEER_MS;
     this.expectUntil = Math.max(this.expectUntil, until);
     if (awaited) this.awaitedUntil = Math.max(this.awaitedUntil, until);
@@ -601,6 +621,7 @@ export class LinkSession {
    * `DAEMON_WATCH_PEER_IDLE_MS`): then no slower than the idle pace until that long after now.
    */
   watchPeer(idleMs = 0): void {
+    this.windowClock();
     this.watchUntil = Math.max(this.watchUntil, Date.now() + WATCH_PEER_MS);
     this.lingerUntil = Math.max(this.lingerUntil, Date.now() + idleMs);
     this.watchFrom = this.presence.lastPacketAt;
@@ -643,6 +664,7 @@ export class LinkSession {
    * `STALLED_LOOK_MS`, whatever becomes of the connection.
    */
   setDataLinkStalled(stalled: boolean): void {
+    this.windowClock();
     if (stalled === Date.now() < this.stalledUntil) return;
     this.stalledUntil = stalled ? Date.now() + STALLED_LOOK_MS : 0;
     if (stalled) this.pollNow();
@@ -650,6 +672,7 @@ export class LinkSession {
 
   async setCallSignal(signal: string | null): Promise<void> {
     this.callSignal = signal;
+    this.windowClock();
     this.lastActivity = Date.now();
     await this.publish().catch(() => {});
     this.pollNow();
@@ -712,6 +735,7 @@ export class LinkSession {
     if (byteLength > MAX_DHT_TEXT_BYTES) {
       return `Message too large for DHT (${byteLength} bytes, max ${MAX_DHT_TEXT_BYTES}). Try a shorter message or share a link instead.`;
     }
+    this.windowClock();
     this.lastActivity = Date.now();
     this.sentBuffer = [...this.sentBuffer, { t: timestamp, m: text }];
     this.upkeepOnly = false;
@@ -744,6 +768,8 @@ export class LinkSession {
    */
   networkBack(): void {
     this.networkBackAt = Date.now();
+    // What failed on the network before is no reason to wait now.
+    this.publishFailures = 0;
     const hadPublish = !!this.discoveryErrors.publish;
     if (this.discoveryErrors.read || hadPublish) {
       this.discoveryErrors = {};
@@ -807,8 +833,41 @@ export class LinkSession {
     return this.presence.lastPacketAt === 0 && Date.now() - this.awaitingSince < AWAITING_PEER_MS;
   }
 
+  /**
+   * The windows that read fast or at the active pace end at a time on the wall clock: a device clock set back (an NTP
+   * step, a clock that ran ahead set right) moves them back with it. A window is a span of time: a contact gone for a
+   * 1 h step was read 2 s apart for the hour, the relays' minute spent on it. The step is read against the monotonic
+   * clock, as the waits between automatic dials (`GhostLink.dialClock`); under a second is the two clocks' drift.
+   * Every writer of these deadlines calls it first: one set from `Date.now()` before a step was seen would be moved
+   * back by that step too (an offer started right after the clock was set back lost its fast window at once). The
+   * times things last happened move back with them, their writers and readers calling it first as well: else a contact
+   * no longer awaited was awaited again for the step, a chat on screen and quiet read at the active pace, and a packet
+   * out before it was still a fresh one.
+   */
+  private windowClock(): void {
+    const now = Date.now(), mono = performance.now();
+    const step = this.windowClockAt + (mono - this.windowClockMono) - now;
+    this.windowClockAt = now;
+    this.windowClockMono = mono;
+    if (step < 1_000) return;
+    const back = (until: number) => (until > 0 ? Math.max(1, until - step) : until);
+    this.fastPollUntil = back(this.fastPollUntil);
+    this.fastStepsAfter = back(this.fastStepsAfter);
+    this.expectUntil = back(this.expectUntil);
+    this.awaitedUntil = back(this.awaitedUntil);
+    this.watchUntil = back(this.watchUntil);
+    this.lingerUntil = back(this.lingerUntil);
+    this.departedUntil = back(this.departedUntil);
+    this.stalledUntil = back(this.stalledUntil);
+    this.awaitingSince = back(this.awaitingSince);
+    this.lastActivity = back(this.lastActivity);
+    this.lastPublishedAt = back(this.lastPublishedAt);
+    this.transportsAbsentSince = back(this.transportsAbsentSince);
+  }
+
   /** How urgently this link looks right now. */
   private pace(): keyof PollIntervals {
+    this.windowClock();
     // Connected peers signal over the data link; no reason to hurry Pkarr, unless it stopped answering.
     if (Date.now() < this.stalledUntil) return "fast";
     if (this.connected) return "connected";
@@ -833,6 +892,7 @@ export class LinkSession {
 
   /** An unused invite of this side's, no longer awaited, whose packet went out less than `UNUSED_INVITE_UPKEEP_MS` ago. */
   private upkeepWaits(): boolean {
+    this.windowClock();
     const now = Date.now();
     return this.ownInvite() && !this.presence.online && !this.connected && now - this.awaitingSince >= AWAITING_PEER_MS && now - this.lastPublishedAt < UNUSED_INVITE_UPKEEP_MS - PRESENCE_HEARTBEAT / 2;
   }
@@ -922,6 +982,7 @@ export class LinkSession {
       keptMessages = built.keptMessages;
       await this.transport.publish(this.identity, built.records, options);
       this.unsent = null;
+      this.publishFailures = 0;
     } catch (error) {
       const ms = Date.now() - started, waiting = isDiscoveryBudgetError(error);
       traceLink(this.identity.pubKeyZ32, "publish", { ms, rtc: !!rtcSignal, error: String(error), ...(waiting && { waiting, retryInMs: error.retryInMs }) });
@@ -929,12 +990,14 @@ export class LinkSession {
       throw error;
     }
     const ms = Date.now() - started;
+    this.windowClock();
     this.lastPublishedAt = Date.now();
     if (advertise) this.presenceDueOut = false;
     // Signaling's fast window counts from when its signal went out: one the relays' budget held back for most of the
     // window (an offer held 50 s) would otherwise have its answer read at the background pace (2026-09-27).
     const signalOut = !!rtcSignal && rtcSignal !== this.rtcSignalOut;
     this.signalReadsLeft = signalOut ? SIGNAL_OUT_READS : rtcSignal ? this.signalReadsLeft : 0;
+    this.windowClock();
     if (signalOut && this.fastPollUntil > 0) {
       const lapsed = this.fastPollUntil <= Date.now() || (this.fastStepsAfter > 0 && this.fastStepsAfter <= Date.now());
       this.fastPollUntil = Math.max(this.fastPollUntil, Date.now() + (this.fastStepsAfter ? OFFER_LOOK_MS : FAST_POLL_MAX_MS));
@@ -954,9 +1017,15 @@ export class LinkSession {
   /**
    * When a publish that failed goes again: when the relays' budget frees a request, if that held it back; a chat's or a
    * group's write within `PUBLISH_RETRY_MS` meanwhile, which keeps it first in line, a background one when its share frees.
+   * Any other failure: when the relays, each refusing it here now, ask one again (`publishAskedAgainIn`: a try before is
+   * refused the same way, and that one is the request that finds them back), else after `PUBLISH_RETRY_MS`, twice as
+   * long at each failure in a row; within `PUBLISH_RETRY_MAX_MS` either way.
    */
   private retryDelay(error: unknown): number {
-    if (!isDiscoveryBudgetError(error)) return PUBLISH_RETRY_MS;
+    if (!isDiscoveryBudgetError(error)) {
+      const backoff = PUBLISH_RETRY_MS * 2 ** Math.min(this.publishFailures++, 8);
+      return Math.min(PUBLISH_RETRY_MAX_MS, Math.max(PUBLISH_RETRY_MS, publishAskedAgainIn(error) || backoff));
+    }
     return budgetRetryMs(error, BUDGET_RETRY_MIN_MS, this.wroteInBackground ? BACKGROUND_RETRY_MAX_MS : PUBLISH_RETRY_MS);
   }
 
@@ -1002,6 +1071,8 @@ export class LinkSession {
       const packet = await this.transport.resolve(this.peerPubKeyZ32, { background, urgent: pace === "fast", ...(signal && { signal }), ...(watch && { watch }), ...(departed && { departed }), ...(awaited && { awaited }), ...(resume && { resume }) }, false)
         .catch((error: unknown) => { if (!(error instanceof RelaysFailedError)) throw error; unread = error; return error.kept; });
       if (!this.running) return;
+      // A clock set back during the read: the stamps set from what it found are on the clock as it is now.
+      this.windowClock();
       const beforeNetworkBack = started < Math.min(this.networkBackAt, Date.now());
       if (unread && beforeNetworkBack) { unread = undefined; this.pollAgain = true; }
       this.discoveryResult("read", unread);
@@ -1120,8 +1191,9 @@ export class LinkSession {
         // The interval is a period, counted from the start of this read: a read that took long (a key
         // nobody has yet, a relay asking its DHT) does not push the next one further out. A read the budget held back
         // reads again when it frees a request, where the relays take it in turn per key (`READ_TURN_MS` in relay.ts):
-        // at the next poll, the chats that had just taken a request took the next.
-        const wait = heldBackMs !== undefined ? Math.min(interval, Math.max(BUDGET_RETRY_MIN_MS, heldBackMs)) : Math.max(MIN_POLL_GAP_MS, interval - (Date.now() - started));
+        // at the next poll, the chats that had just taken a request took the next. A clock set back during the read is no
+        // time taken: counted as less than none, the next read waited for as long as the clock went back.
+        const wait = heldBackMs !== undefined ? Math.min(interval, Math.max(BUDGET_RETRY_MIN_MS, heldBackMs)) : Math.max(MIN_POLL_GAP_MS, interval - Math.max(0, Date.now() - started));
         this.events.onPoll?.({ polling: false, nextInMs: wait });
         this.pollTimer = setTimeout(() => {
           this.pollTimer = null;

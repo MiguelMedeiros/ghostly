@@ -36,6 +36,7 @@ async function serving(options: { askers: number; size: number; upBytesPerMs: nu
     openSource: async () => ({ read: async (offset, length) => new Uint8Array(Math.min(length, options.size - offset)), digest: async () => "A".repeat(43) }),
     changed: (record) => { records.set(`${name}:${record.direction}:${record.id}`, record); },
     now: () => now,
+    elapsed: () => now,
     ...(sender && shared ? { uplink: shared } : {}),
   });
   const sides = new Map<string, ChatFiles>();

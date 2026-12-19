@@ -90,4 +90,25 @@ describe("my lines in a private group written under the key I had before I was i
     expect(screen.getByTestId("message-edit")).toBeInTheDocument();
     expect(screen.getByTestId("message-delete-everyone")).toBeInTheDocument();
   });
+
+  it("in a community, let back in under a new key: offer no reaction on a line I reacted to before; under the same key, still one", async () => {
+    // The group keeps my reaction from before under my old key: changed here, it showed twice to everyone else.
+    const joined = (at: number) => stored({ id: `event:3:joined:${at}`, sender: "peer", event: "joined", text: "You joined again", timestamp: at });
+    const alices = (id: string, text: string, timestamp: number, at: number) =>
+      stored({ id, text, sender: "peer", member: ALICE, timestamp, reactions: { me: { e: "👍", n: at, at } } });
+    const before = alices(`${ALICE}:1:00000000000000aa:0`, "kestrel note 3390", 1_700_000_000_100, 1_700_000_000_200);
+    const between = alices(`${ALICE}:3:00000000000000bb:0`, "dunlin note 7710", 1_700_000_000_600, 1_700_000_000_700);
+    const since = alices(`${ALICE}:5:00000000000000cc:0`, "plover note 5521", 1_700_000_001_100, 1_700_000_001_200);
+    // The second "joined again" came by the link I knew, under the same key: no cut.
+    const { user } = openGroup([before, joined(1_700_000_000_500), between, joined(1_700_000_001_000), since], { profile: "community", myKeySince: 1_700_000_000_500 });
+    await screen.findByText("kestrel note 3390");
+    await user.click(within(row(before.id)!).getByTestId("message-options"));
+    expect(screen.getByTestId("message-reply")).toBeInTheDocument();
+    expect(screen.queryByTestId("message-react")).not.toBeInTheDocument();
+    for (const id of [between.id, since.id]) {
+      await user.keyboard("{Escape}");
+      await user.click(within(row(id)!).getByTestId("message-options"));
+      expect(screen.getByTestId("message-react")).toBeInTheDocument();
+    }
+  });
 });

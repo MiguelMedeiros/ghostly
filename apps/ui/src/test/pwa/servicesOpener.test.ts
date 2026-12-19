@@ -1,9 +1,9 @@
 import { afterEach, beforeAll, describe, expect, it, vi, beforeEach } from "vitest";
-import { ANSWER_BY_MS, CookieJar, MAX_PENDING_REQUESTS, MAX_WAITING_REQUESTS, openServiceView, serve, serviceLabel } from "../../../../web/src/svc/opener";
+import { ANSWER_BY_MS, CookieJar, MAX_PENDING_REQUESTS, READ_STALL_MS, MAX_WAITING_REQUESTS, openServiceView, serve, serviceLabel } from "../../../../web/src/svc/opener";
 import { closeServiceWindows, hostErrorText, serviceFrameTitle, serviceFraming, setServiceWindowsCloser } from "../../lib/serviceWindows";
 import { loadLocale, translatorFor } from "../../locales";
 import { onAppInput } from "../../lib/apps/open";
-import { ANSWER_AHEAD_BYTES, BRIDGE_OPEN_LINK, BRIDGE_READY, BRIDGE_REFUSED, BRIDGE_SHOWN, HEAD_TIMEOUT_MS, MAX_REQUEST_BYTES, SERVICE_VIEW_ID, closeServiceView, isServiceHostname, parseServicesHost, serviceOrigin, type ServiceReply, BRIDGE_PAGE, answerStatus, fromView, readRequest, BRIDGE_CLEAR, BRIDGE_CLEARED, BRIDGE_PORT, parseAppOrigin, CLEAR_COOKIES } from "../../../../web/src/svc/protocol";
+import { ANSWER_AHEAD_BYTES, ANSWER_CHUNK_BYTES, BRIDGE_OPEN_LINK, BRIDGE_READY, BRIDGE_REFUSED, BRIDGE_SHOWN, HEAD_TIMEOUT_MS, MAX_REQUEST_BYTES, SERVICE_VIEW_ID, closeServiceView, isServiceHostname, parseServicesHost, serviceOrigin, type ServiceReply, BRIDGE_PAGE, answerStatus, fromView, readRequest, BRIDGE_CLEAR, BRIDGE_CLEARED, BRIDGE_PORT, parseAppOrigin, CLEAR_COOKIES } from "../../../../web/src/svc/protocol";
 import { createHash } from "node:crypto";
 import { CHUNK_KIND, GhostlyHttpError, HttpClient, LIMITS, MAX_CHUNK_PAYLOAD_BYTES, decodeChunk, decodeControl, encodeChunk, type ClientRequest, type ClientResponse } from "@ghostly/core";
 import { precacheList } from "../../../../web/src/sw/policy";
@@ -168,7 +168,8 @@ describe("opening a contact's app", () => {
       const { port, replies, closed } = recorder();
       await serve(port, { type: "request", method: "POST", path: "/api", headers: [["content-type", "text/plain"], ["cookie", "forged=1"]], body: new TextEncoder().encode("hi").buffer },
         async (request) => { sent.push(request); return answer(200, [["content-type", "text/plain"], ["set-cookie", "theme=dark; Path=/"], ["x-bad", "a\r\nb"]], ["he", "llo"]); }, jar, words);
-      expect(sent[0]).toMatchObject({ method: "POST", path: "/api", headers: [["content-type", "text/plain"], ["cookie", "sid=abc"]] });
+      // Handed on as it comes and let go when the page stops: an event stream may stay open through quiet spells.
+      expect(sent[0]).toMatchObject({ method: "POST", path: "/api", headers: [["content-type", "text/plain"], ["cookie", "sid=abc"]], stream: true });
       expect(new TextDecoder().decode(sent[0]!.body!)).toBe("hi");
       // A viewer's headers: no cookie, none a header could not carry. The guards and Ghostly's policy are the worker's.
       expect(replies[0]).toEqual({ type: "head", status: 200, headers: [["content-type", "text/plain"]] });
@@ -523,6 +524,26 @@ describe("opening a contact's app", () => {
       await done;
     });
 
+    it("counts each chunk it sends the worker ahead as at least what keeping it there costs: an answer in tiny chunks left unread stays on the link", async () => {
+      const { link, replies, cancel, done } = await flowing(false);
+      for (let i = 0; i < 20_000; i++) link.chunk(1, new Uint8Array(1), false);
+      await vi.waitFor(() => expect(replies.filter((r) => r.type === "chunk").length).toBe(ANSWER_AHEAD_BYTES / ANSWER_CHUNK_BYTES + 1));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(replies.filter((r) => r.type === "chunk").length).toBe(ANSWER_AHEAD_BYTES / ANSWER_CHUNK_BYTES + 1);
+      cancel();
+      await done;
+    });
+
+    it("sends an answer in tiny chunks whole to a frame that reads it", async () => {
+      const { link, replies, done } = await flowing(true);
+      for (let i = 0; i < 20_000; i++) link.chunk(1, Uint8Array.of(i & 0xff), i === 19_999);
+      await done;
+      const got = replies.flatMap((r) => (r.type === "chunk" ? [...r.bytes] : []));
+      expect(got.length).toBe(20_000);
+      expect(got.every((b, i) => b === (i & 0xff))).toBe(true);
+      expect(replies[replies.length - 1]).toEqual({ type: "end" });
+    });
+
     it("sends the whole answer to a frame that reads it", async () => {
       const { link, replies, done, feed, worker } = await flowing(true);
       const step = 512 * 1024;
@@ -580,6 +601,174 @@ describe("opening a contact's app", () => {
       for (const r of requests.slice(0, MAX_PENDING_REQUESTS)) expect(last(r.replies)).toEqual({ type: "error", status: 502, text: "Failed" });
       expect(last(requests[MAX_PENDING_REQUESTS]!.replies)).toEqual({ type: "end" });
     }, 5 * LIMITS.unreadStallMs);
+
+    it("ends the link's request when the app's frame stops reading an answer still on its way: the contact stops sending it", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const { link, replies, done, feed } = await flowing(false);
+        feed(2 * 1024 * 1024);
+        await vi.advanceTimersByTimeAsync(READ_STALL_MS - 1_000);
+        // The contact keeps it coming, a little at a time: never idle on the link, never past what it lets go unread.
+        feed(16);
+        expect(link.controls()).not.toContainEqual(expect.objectContaining({ t: "rst", id: 1 }));
+        await vi.advanceTimersByTimeAsync(2_000);
+        await done;
+        expect(link.controls()).toContainEqual(expect.objectContaining({ t: "rst", id: 1 }));
+        expect(replies[replies.length - 1]).toEqual({ type: "error", status: 502, text: "Failed" });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("gives back a request's place when its answer arrived whole and the app's frame stops reading with no cancel", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const link = linkClient();
+        const jar = new CookieJar();
+        const requests = Array.from({ length: MAX_PENDING_REQUESTS + 1 }, (_, i) => {
+          const { port, replies } = workerPort();
+          const done = serve(port, { type: "request", method: "GET", path: `/clip/${i}.mp4`, headers: [], body: null, flow: true }, (request) => link.client.request("app", request), jar, words);
+          return { replies, done };
+        });
+        const asked = () => link.controls().filter((f) => f.t === "req").map((f) => f.id);
+        // Each answer 2 MiB, whole off the link: under what the link lets go unread, and its frame reads none of it (a
+        // media element that stopped, the worker gone mid-body), with no `cancel`.
+        const answered = new Set<number>();
+        for (let turn = 0; turn < 100 && answered.size < MAX_PENDING_REQUESTS; turn++) {
+          for (const id of asked().slice(0, MAX_PENDING_REQUESTS)) {
+            if (answered.has(id)) continue;
+            answered.add(id);
+            link.client.handleResponse({ t: "res", id, st: 200, h: [], b: true });
+            for (let left = 2 * 1024 * 1024; left > 0; left -= MAX_CHUNK_PAYLOAD_BYTES) link.chunk(id, new Uint8Array(Math.min(MAX_CHUNK_PAYLOAD_BYTES, left)), left <= MAX_CHUNK_PAYLOAD_BYTES);
+          }
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        expect(asked()).toHaveLength(MAX_PENDING_REQUESTS);
+        await vi.advanceTimersByTimeAsync(READ_STALL_MS - 1_000);
+        expect(asked()).toHaveLength(MAX_PENDING_REQUESTS);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(asked()).toHaveLength(MAX_PENDING_REQUESTS + 1);
+        const next = asked()[MAX_PENDING_REQUESTS]!;
+        link.client.handleResponse({ t: "res", id: next, st: 200, h: [], b: true });
+        link.chunk(next, new Uint8Array(16), true);
+        await vi.advanceTimersByTimeAsync(0);
+        await Promise.all(requests.map((r) => r.done));
+        const last = (replies: ServiceReply[]) => replies[replies.length - 1];
+        for (const r of requests.slice(0, MAX_PENDING_REQUESTS)) expect(last(r.replies)).toEqual({ type: "error", status: 502, text: "Failed" });
+        expect(last(requests[MAX_PENDING_REQUESTS]!.replies)).toEqual({ type: "end" });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    /**
+     * A streamed answer the worker says what the frame read of (`flow`), of `type` (an event stream unless said): the
+     * frame reads chunk `i` `readAfter(i)` ms after it went, or never (null). `event` feeds one chunk off the link.
+     */
+    async function streamed(readAfter: (i: number) => number | null, type = "text/event-stream; charset=utf-8") {
+      const link = linkClient();
+      const { port, replies } = workerPort();
+      const sent = port.postMessage.bind(port);
+      let chunks = 0;
+      let taken = 0;
+      port.postMessage = ((reply: ServiceReply, transfer?: Transferable[]) => {
+        const length = reply.type === "chunk" ? reply.bytes.byteLength : 0;
+        sent(reply, transfer as Transferable[]);
+        if (reply.type !== "chunk") return;
+        const after = readAfter(chunks++);
+        if (after !== null) setTimeout(() => { taken += length; port.onmessage?.({ data: { type: "read", bytes: taken } } as MessageEvent); }, after);
+      }) as typeof port.postMessage;
+      let ended = false;
+      const done = serve(port, { type: "request", method: "GET", path: "/events", headers: [["accept", type]], body: null, flow: true }, (request) => link.client.request("app", request), new CookieJar(), words).then(() => { ended = true; });
+      await vi.waitFor(() => expect(link.controls().some((f) => f.t === "req")).toBe(true));
+      link.client.handleResponse({ t: "res", id: 1, st: 200, h: [["content-type", type]], b: true });
+      const event = (bytes: number, end = false) => link.chunk(1, new Uint8Array(bytes), end);
+      const reset = () => link.controls().some((f) => f.t === "rst" && f.id === 1);
+      const last = () => replies[replies.length - 1];
+      return { done, ended: () => ended, event, reset, last };
+    }
+
+    it("lets go of an event stream its frame reads none of after READ_STALL_MS, not after the minutes the link keeps a quiet one open", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const answer = await streamed(() => null);
+        answer.event(10);
+        await vi.advanceTimersByTimeAsync(READ_STALL_MS - 1_000);
+        expect(answer.reset()).toBe(false);
+        expect(answer.ended()).toBe(false);
+        await vi.advanceTimersByTimeAsync(2_000);
+        // The link's request ended, and the page's own place for it given back: the app's next request goes.
+        expect(answer.reset()).toBe(true);
+        expect(answer.ended()).toBe(true);
+        expect(answer.last()).toEqual({ type: "error", status: 502, text: "Failed" });
+        await vi.advanceTimersByTimeAsync(11 * 60_000);
+        expect(answer.last()).toEqual({ type: "error", status: 502, text: "Failed" });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("lets go of an event stream its frame stopped reading, though an event comes in every 9.5 minutes", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        // The frame reads the first event, then none.
+        const answer = await streamed((i) => (i === 0 ? 0 : null));
+        answer.event(10);
+        // All read, and quiet: kept open, as a browser keeps it.
+        await vi.advanceTimersByTimeAsync(9.5 * 60_000);
+        expect(answer.reset()).toBe(false);
+        answer.event(1);
+        await vi.advanceTimersByTimeAsync(READ_STALL_MS - 1_000);
+        expect(answer.reset()).toBe(false);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(answer.reset()).toBe(true);
+        expect(answer.ended()).toBe(true);
+        expect(answer.last()).toEqual({ type: "error", status: 502, text: "Failed" });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each([
+      ["as each event comes", 0],
+      ["each one 25 s after it came, a slow reader", 25_000],
+    ])("keeps open an event stream with an event every 20 s that its frame reads %s", async (_, delay) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const answer = await streamed(() => delay);
+        for (let i = 0; i < 60; i++) {
+          answer.event(1);
+          await vi.advanceTimersByTimeAsync(20_000);
+        }
+        expect(answer.reset()).toBe(false);
+        expect(answer.ended()).toBe(false);
+        answer.event(1, true);
+        await vi.advanceTimersByTimeAsync(READ_STALL_MS);
+        await answer.done;
+        expect(answer.last()).toEqual({ type: "end" });
+        expect(answer.reset()).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("leaves an answer that is no event stream, coming in a byte every 20 s, to the link while its frame reads none of it", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const answer = await streamed(() => null, "application/x-ndjson");
+        for (let i = 0; i < 15; i++) {
+          answer.event(1);
+          await vi.advanceTimersByTimeAsync(20_000);
+        }
+        expect(answer.reset()).toBe(false);
+        expect(answer.ended()).toBe(false);
+        answer.event(1, true);
+        await answer.done;
+        expect(answer.last()).toEqual({ type: "end" });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   describe("a contact's app shown over the app", () => {
@@ -751,6 +940,66 @@ describe("opening a contact's app", () => {
       // A page of the app the bridge would not show.
       refused("unguarded");
       expect(notice.textContent).toBe("This page of Demo cannot be shown hereTry again");
+    });
+
+    it("says why the app's page did not come when the bridge shows the worker's page for it, not that the page keeps Ghostly's protections out", async () => {
+      // The worker says this view's words in a page of its own origin (`said` in worker.ts), which the bridge cannot
+      // read, and so refuses as unguarded: the words it held are this view's own, from the last page the frame asked for.
+      const stopped = "Demo is not running on your contact's machine.";
+      const pages: string[] = [];
+      const send = async (request: ClientRequest) => {
+        pages.push(request.path);
+        if (request.path === "/next") return answer(502, [["x-ghostly-error", "unreachable"]], []);
+        if (request.path === "/broken.png") throw new Error("boom");
+        return answer(200, [["content-type", "text/html"]], ["<p>hi</p>"]);
+      };
+      const hostError = (headers: readonly (readonly [string, string])[]) => headers.some(([name]) => name === "x-ghostly-error") ? stopped : null;
+      await openServiceView({ host, tag: "ybndrfg8ejkmcpqx", peer: PEER, service: "demo", title: "Demo", send, words: { ...words, hostError } });
+      const view = document.getElementById(SERVICE_VIEW_ID)!;
+      const notice = view.querySelector<HTMLElement>("[data-testid=service-view-offline]")!;
+      const frame = view.querySelector<HTMLIFrameElement>("[data-testid=service-view-frame]")!;
+      const origin = new URL(frame.src).origin;
+      const inFrame = { postMessage: vi.fn() };
+      Object.defineProperty(frame, "contentWindow", { value: inFrame, configurable: true });
+      const say = (data: unknown) => dispatchEvent(new MessageEvent("message", { data, origin, source: inFrame as unknown as Window }));
+      const ready = () => {
+        inFrame.postMessage.mockClear();
+        say({ type: BRIDGE_READY });
+        return (inFrame.postMessage.mock.calls[0]![2] as MessagePort[])[0]!;
+      };
+      const ask = (channel: MessagePort, path: string, destination?: string) => new Promise<ServiceReply>((resolve) => {
+        const reply = new MessageChannel();
+        reply.port1.onmessage = (event) => resolve(event.data as ServiceReply);
+        channel.postMessage({ type: "request", method: "GET", path, headers: [], body: null, ...(destination ? { destination } : {}) }, [reply.port2]);
+      });
+      let channel = ready();
+      expect(await ask(channel, "/", "iframe")).toMatchObject({ type: "head", status: 200 });
+      say({ type: BRIDGE_SHOWN });
+      // The app stops, and the person follows a link in it.
+      expect(await ask(channel, "/next", "iframe")).toMatchObject({ type: "error", status: 502, text: stopped });
+      say({ type: BRIDGE_REFUSED, reason: "unguarded" });
+      expect(notice.hidden).toBe(false);
+      expect(notice.textContent).toBe(`${stopped}Try again`);
+      // A page of the app that came in the same frame forgets those words: a later refusal is the page's own.
+      expect(await ask(channel, "/", "iframe")).toMatchObject({ type: "head", status: 200 });
+      say({ type: BRIDGE_REFUSED, reason: "unguarded" });
+      expect(notice.textContent).toBe("This page of Demo cannot be shown hereTry again");
+      // Try again loads the bridge anew: a page of the app it would not show is said as such, its picture's failure
+      // aside (no page of its own the worker says it in).
+      view.querySelector<HTMLButtonElement>("[data-testid=service-view-retry]")!.click();
+      channel = ready();
+      expect(await ask(channel, "/", "iframe")).toMatchObject({ type: "head", status: 200 });
+      expect(await ask(channel, "/broken.png", "image")).toMatchObject({ type: "error", text: "Failed" });
+      say({ type: BRIDGE_REFUSED, reason: "unguarded" });
+      expect(notice.textContent).toBe("This page of Demo cannot be shown hereTry again");
+      // A browser that refuses the bridge its worker is said as that, whatever the last page was.
+      view.querySelector<HTMLButtonElement>("[data-testid=service-view-retry]")!.click();
+      channel = ready();
+      expect(await ask(channel, "/next", "iframe")).toMatchObject({ type: "error", text: stopped });
+      say({ type: BRIDGE_REFUSED, reason: "blocked" });
+      expect(notice.textContent).toBe("This browser blocks Demo hereTry again");
+      expect(pages).toEqual(["/", "/next", "/", "/", "/broken.png", "/next"]);
+      closeServiceView();
     });
 
     it("says the app is opening, over its frame, until a page of it has loaded, and again once Try again loads it anew", async () => {
@@ -1051,6 +1300,53 @@ describe("opening a contact's app", () => {
         expect(offer.hidden).toBe(true);
         offer.click();
         expect(opened).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+        opened.mockRestore();
+        delete (navigator as { userActivation?: unknown }).userActivation;
+      }
+    });
+
+    it("opens the link the offer named when it was pressed: one the app asks for while the press is down never takes its place", async () => {
+      const activation = { isActive: true };
+      Object.defineProperty(navigator, "userActivation", { configurable: true, value: activation });
+      const opened = vi.spyOn(window, "open").mockReturnValue(null);
+      vi.useFakeTimers();
+      try {
+        await open("demo");
+        const frame = document.querySelector<HTMLIFrameElement>("[data-testid=service-view-frame]")!;
+        const origin = new URL(frame.src).origin;
+        const inFrame = { postMessage: vi.fn() };
+        Object.defineProperty(frame, "contentWindow", { value: inFrame, configurable: true });
+        const asks = (url: string) => dispatchEvent(new MessageEvent("message", { data: { type: BRIDGE_OPEN_LINK, url }, origin, source: inFrame as unknown as Window }));
+        const offer = document.querySelector<HTMLButtonElement>("[data-testid=service-view-link]")!;
+        vi.advanceTimersByTime(6_000);
+        dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
+        vi.advanceTimersByTime(800);
+        asks("https://docs.example/guide");
+        expect(offer.textContent).toBe("Open ⁨docs.example⁩");
+        // The press takes the focus out of the app's frame, and the app asks for another site right then.
+        offer.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        asks("https://evil.example/phish");
+        expect(offer.textContent).toBe("Open ⁨docs.example⁩");
+        offer.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+        offer.click();
+        expect(opened).toHaveBeenCalledTimes(1);
+        expect(opened).toHaveBeenLastCalledWith("https://docs.example/guide", "_blank", "noopener,noreferrer");
+        // Once let go, the app's next ask is offered again, and only a press on it opens it.
+        vi.advanceTimersByTime(0);
+        asks("https://docs.example/next");
+        expect(offer.textContent).toBe("Open ⁨docs.example⁩");
+        expect(offer.title).toBe("https://docs.example/next");
+        // By the keyboard too: Space's click comes on its keyup, after the app's ask.
+        offer.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+        asks("https://evil.example/phish");
+        expect(offer.title).toBe("https://docs.example/next");
+        offer.dispatchEvent(new KeyboardEvent("keyup", { key: " ", bubbles: true }));
+        offer.click();
+        expect(opened).toHaveBeenCalledTimes(2);
+        expect(opened).toHaveBeenLastCalledWith("https://docs.example/next", "_blank", "noopener,noreferrer");
+        expect(opened).not.toHaveBeenCalledWith("https://evil.example/phish", expect.anything(), expect.anything());
       } finally {
         vi.useRealTimers();
         opened.mockRestore();

@@ -28,12 +28,19 @@ export const MONEY_METHOD_KEYS = {
     "terms", "termsHash", "termsFileId", "role", "seller", "arbitrator", "payoutAddress", "allowSharedAddress", "esplora", "force",
   ],
   "escrow.join": ["escrow", "chat", "role", "payoutAddress", "allowSharedAddress", "esplora"],
-  "escrow.fund": ["escrow", "chat", "amount", "txHex", "feeRate", "maxFee", "allowSharedAddress", "esplora", ...OWNER_GATE],
+  "escrow.fund": ["escrow", "chat", "amount", "txHex", "maxFee", "allowSharedAddress", "esplora", ...OWNER_GATE],
   "escrow.release": ["escrow", "chat", "proposalId", "deliveryDigest", "deliveryFileId", "feeRate", "maxFeePercent", "esplora", ...OWNER_GATE],
   "escrow.refund": ["escrow", "chat", "proposalId", "feeRate", "maxFeePercent", "csvRecovery", "esplora", ...OWNER_GATE],
   "escrow.arbitrate": ["escrow", "chat", "award", "output", "restTo", "proposalId", "feeRate", "maxFeePercent", "esplora", ...OWNER_GATE],
   "escrow.cancel": ["escrow", "chat", "reason", "force"],
   "escrow.sweep": ["escrow", "toAddress", "chat", "feeRate", "maxFeePercent", "esplora", ...OWNER_GATE],
+  // What asks for money, splits a disputed escrow, prices a listing, or says where money is received or kept: a misspelt
+  // `split` opened a dispute asking for no split, a misspelt `network` asked the contact for test coins.
+  "escrow.dispute": ["escrow", "chat", "reason", "evidence", "split", "force"],
+  "escrow.market.post": ["chat", "type", "title", "id", "summary", "description", "priceSats", "force"],
+  "chat.request": ["chat", "amount", "memo", "method", "rail", "network", "card", "force"],
+  "wallet.mint.add": ["url", "primary"],
+  "lightning.default": ["card", "network"],
 } as const satisfies Record<string, readonly string[]>;
 
 export type MoneyMethod = keyof typeof MONEY_METHOD_KEYS;

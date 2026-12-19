@@ -4,10 +4,10 @@ import { BUTTON_ID, EDIT_CAPABILITY, MAX_EDITS_PER_MESSAGE, STATUS_CARD_LIMITS, 
 import { FORWARD_MESSAGES, FORWARD_MESSAGE_GONE, FORWARD_TARGETS, copyForForward, forwardError, forwardKind, type ForwardResult } from "./forwards";
 import { STATUS_IDLE_AFTER_MS, liveStatus, personStatus, type PersonStatus, type Presence, type StatusState } from "@ghostly/core";
 import { arrivalKey, claimedTime, heardTime, receivedTimestamp, shownTime, typingActivity, type TypingKind, type GroupMention } from "@ghostly/core";
-import { INVITE_TAKEN, sanitizeDisplayText } from "@ghostly/core";
+import { INVITE_TAKEN, sanitizeDisplayText, sinceRepeat } from "@ghostly/core";
 import { REACTION_LIMITS, ReactionWindow, queueReaction, validReactionNumber } from "@ghostly/core";
-import { COMMUNITY_PIN_FRAME, PIN_LIMITS, pinIsNewer, type WirePin } from "@ghostly/core";
-import { parseLinkPreview, pairedMessageFrame, pairedMessageFits, pairedEditFits, PAIRED_FRAME_TOO_LARGE, MESSAGE_PACED, type LinkPreview, HOLD_LIMITS, MAX_DHT_TEXT_BYTES } from "@ghostly/core";
+import { COMMUNITY_PIN_FRAME, PIN_LIMITS, nextPinNumber, pinIsNewer, type WirePin } from "@ghostly/core";
+import { parseLinkPreview, pairedMessageFrame, pairedMessageFits, pairedEditFits, PAIRED_FRAME_TOO_LARGE, MESSAGE_PACED, type LinkPreview, HOLD_LIMITS, MAX_DHT_TEXT_BYTES, heldFileBytes } from "@ghostly/core";
 import { GhostLink, utf8Encode, emptyLinkRecords, createRelayPayload, type Identity, DHT_TEXT_BYTES, DHT_MESSAGE_TTL, LIMITS, createChatInvite, createIdentity, decodeInviteCode, inviteOwnership, OwnInviteError, encodeInviteCode, identityFromSeedB64, randomBytes, toBase64Url, type LinkParams } from "@ghostly/core";
 import { SavedMessages } from "./saved";
 import { ChatTextSearch } from "./chatSearch";
@@ -25,6 +25,7 @@ import { canEdit, canRemove, isJoinNotice, takesPeerEdit, withEdit } from "../sh
 import { isPurePlsEscrowEnvelope } from "../shared/plsEscrowFilter";
 import { CardEditPacer, EditBuffer, EditQueue } from "./edits";
 import { QuotePurges, QuoteSweeps, removalNumber, removalRow, withRemoval, type Removal, type RemovedQuotes } from "./removals";
+import { keptEdit, keptEditRow, withKeptEdit, withoutKeptEdit, type KeptEdit } from "./keptEdits";
 import { composeDetails, pathSnapshot, withSend, type PathSnapshot } from "./messageDetails";
 import { idbStoragePort, type MessageSearchCursor, type MessageSearchPage, type StoragePort } from "./db";
 import { settleAhead } from "./arrival";
@@ -35,6 +36,7 @@ import { mayPinIn, myPin, pinnedRow, type PinsHost } from "./pins";
 import { parsePayLink } from "./communityPay";
 import { NotSent, Outbox } from "./outbox";
 import { CLOCK_SAMPLES, writtenAt } from "./attention";
+import { waitLeft } from "./clockWait";
 import { withRemovedRef, withDeletedId, CARD_RESTORE_MOST, CARD_RESTORE_MS, UNRESOLVED_QUOTES_MAX, cardRestoreTiming, REACTION_RESEND_MS, DHT_EDIT_WAITS, DHT_TEXT_WAITS, FILES_END_MS, REACTION_NOTES_KEPT, BUTTON_PRESS_MS, CARD_PRESSES_MAX, type LiveLink, pkarrSeenAt, waitsForLive, cardDue, isOutboxPending, byMessageTimeAndId, contactJoinRow, CHAT_BOOT_WINDOW, CHAT_BOOT_MAX_ROWS, contactJoinRowStored, participationKeyOf, linkFilesFrom, type SpareInvite, SPARE_INVITE_WARM_EVERY_MS, SPARE_INVITE_WARM_AFTER_TAKE_MS, SPARE_INVITE_MIN_AGE_MS, SPARE_INVITE_MAX_AGE_MS, WARM_DATED_BACK_MS, newLiveLink, linkPinShown, LIMITED_MODE_ERROR, PAYMENT_LINE_ID, wireReply, dhtByChoice, cardToSend, removes, cardCapability, outgoingFileId, TIMER_MAX_MS } from "./nodeTypes";
 import type { GhostlyNode } from "./node";
 export interface HistoryReaderSelf {
@@ -417,8 +419,18 @@ export class ChatOps {
       const groupId = chat.startsWith("group:") ? chat.slice("group:".length) : undefined;
       return groupId && !this.node.groups.isCommunityGroup(groupId) ? this.node.membership(groupId)?.me : undefined;
     },
+    keySince: chat => {
+      const groupId = chat.startsWith("group:") ? chat.slice("group:".length) : undefined;
+      return groupId && this.node.groups.isCommunityGroup(groupId) ? this.node.groups.record(groupId)?.myKeySince : undefined;
+    },
     // A 1:1 chat keeps it on its record, written with `reactionsOut` (`react`); a group on its own, written with each one.
     lastMine: chat => chat.startsWith("group:") ? this.node.groups.record(chat.slice("group:".length))?.reactionsLast : this.node.links.get(chat)?.stored.reactionsLast,
+    // A private group keeps it on its record from the join, or from the first read of its history.
+    joinedKept: (chat, key) => {
+      const kept = chat.startsWith("group:") ? this.node.groups.record(chat.slice("group:".length))?.joinedUnder : undefined;
+      return kept?.key === key ? kept.at : undefined;
+    },
+    keepJoined: (chat, key, at) => { if (chat.startsWith("group:")) this.node.groups.keepJoined(chat.slice("group:".length), key, at); },
   });
 
   /** Updates `reactionNotes` (`lastReaction`) when a reaction or removal arrives over `companion-sync/1`. */
@@ -666,7 +678,7 @@ export class ChatOps {
     // files/3 transfers go on where they stopped, once the chat is live again. One that ended before is settled in its
     // message, so the chat connecting reads nothing for it; only a sent one whose receipt never came is looked at then.
     const unreceipted = new Set(fileMessages.flatMap(m => m.sender === "me" && m.file && m.delivery !== "delivered" ? [m.file.id] : []));
-    this.node.fileDesk.restore(stored.id, storedFiles, unreceipted);
+    this.node.fileDesk.restore(stored.id, storedFiles, unreceipted, this.node.deviceOps.blockedChat(stored));
     const files = linkFilesFrom(stored.id, storedFiles, fileMessages);
     const newest = messages[messages.length - 1]?.timestamp ?? 0;
     // A chat left unstarted at start keeps its live link: what this run did with it since stays.
@@ -693,7 +705,7 @@ export class ChatOps {
     // So are the cards due to go again: a session that opens reads no history for them when there are none.
     this.node.links.get(stored.id)!.cardsDue = Promise.resolve(new Set([...olderCardsDue, ...messages.filter(cardDue).map(m => m.id)]));
     // And my edits and removals on their way: the session that opens first reads those rows alone, not the history again.
-    this.node.editsFor(stored.id).learn([...olderEditsById.values(), ...messages, ...(stored.removals ?? []).map(r => removalRow(stored.id, r))]);
+    this.node.editsFor(stored.id).learn([...olderEditsById.values(), ...messages, ...(stored.removals ?? []).map(r => removalRow(stored.id, r)), ...(stored.keptEdits ?? []).map(k => keptEditRow(stored.id, k))]);
     this.node.links.get(stored.id)!.pkarrSeenAt = pkarrSeenAt(messages);
     // What the contact's clock was when the chat was last live: its first message of this run is read by it.
     for (const message of messages.slice(-4 * CLOCK_SAMPLES)) this.node.clockSample(message);
@@ -722,9 +734,18 @@ export class ChatOps {
       await this.reactions.restore(stored.id, stored.reactionsWaiting, [...extraTargets, ...messages]);
     }
     if (stored.profile) {
+      const live = this.node.links.get(stored.id)!;
+      // A row of mine the chat lists as deleted (here or for everyone) is one whose delete the app stopped in: it goes
+      // now, never to the outbox, which sent a waiting file whole once the contact was back. So does a floor offer whose
+      // withdraw that stop cut short, before the chat's link publishes it again.
+      const listed = new Set([...stored.deletedIds ?? [], ...(stored.removals ?? []).map(r => r.id)]);
+      const deleted = listed.size ? [...olderOutboxById.values(), ...messages].filter(m => m.sender === "me" && listed.has(m.id)) : [];
+      for (const message of deleted) await this.forgetMessage(stored.id, message.id, stored.removals?.some(r => r.id === message.id) ? message : false);
+      if (!live.link) await this.node.fileOps.withdrawLeftOnFloor(live);
+      const gone = new Set(deleted.map(m => m.id)), kept = (rows: StoredMessage[]) => gone.size ? rows.filter(m => !gone.has(m.id)) : rows;
       const recoverRows = olderOutboxById.size
-        ? [...olderOutboxById.values(), ...messages].sort(byMessageTimeAndId)
-        : messages;
+        ? kept([...olderOutboxById.values(), ...messages].sort(byMessageTimeAndId))
+        : kept(messages);
       await this.node.outboxFor(stored.id).recover(recoverRows);
     }
   }
@@ -779,9 +800,10 @@ export class ChatOps {
   takeInvite(): { mine: LinkParams; inviteCode: string } {
     // A spare warmed seconds ago is worse than fresh keys: the network is still putting its first packet,
     // and a second one under the key meanwhile is refused by relays and DHT alike (for ~4 s). One not warmed yet is
-    // fresh keys like any others.
+    // fresh keys like any others. A warm dated after now was before the device clock went back: long settled
+    // (`waitLeft`), or a cold invite went out for the whole step and the warmed one was never used.
     const now = Date.now(), warmedAt = this.spare?.warmedAt;
-    const spare = this.spare && (warmedAt === undefined || (now - warmedAt >= SPARE_INVITE_MIN_AGE_MS && now - this.spare.madeAt < SPARE_INVITE_MAX_AGE_MS)) ? this.spare : this.makeSpare();
+    const spare = this.spare && (warmedAt === undefined || (waitLeft(warmedAt, SPARE_INVITE_MIN_AGE_MS, now) === 0 && this.spareAge(this.spare, now) < SPARE_INVITE_MAX_AGE_MS)) ? this.spare : this.makeSpare();
     if (spare === this.spare) { this.spare = null; this.node.prepareSpare(SPARE_INVITE_WARM_AFTER_TAKE_MS); }
     return { mine: spare.mine, inviteCode: spare.inviteCode };
   }
@@ -810,6 +832,17 @@ export class ChatOps {
 
 
   /**
+   * How old the spare is, as of `now`. One made before the device clock went back is dated after now: it read as young
+   * for the whole step, kept and warmed every few minutes for the step on top of its 15 min. It is dated now instead, so
+   * it is replaced one span after the step is seen at the latest. A clock set forward only ages it early, once.
+   */
+  private spareAge(spare: SpareInvite, now: number): number {
+    if (spare.madeAt > now) spare.madeAt = now;
+    return now - spare.madeAt;
+  }
+
+
+  /**
    * One invite warmed and waiting (`after` ms from now), warmed again every so often while it waits (the relays forget).
    * Once too old for `takeInvite` to hand out, it is replaced by a new one, warmed at once: warming it on would spend
    * two puts every few minutes on keys nobody will use, and leave the next invite on cold keys. The timer set for its age
@@ -817,7 +850,7 @@ export class ChatOps {
    */
   prepareSpare(after = 0, aged = false): void {
     if (this.node.shuttingDown || !this.node.networkOn) return;
-    if (this.spare && after === 0 && (aged || Date.now() - this.spare.madeAt >= SPARE_INVITE_MAX_AGE_MS)) {
+    if (this.spare && after === 0 && (aged || this.spareAge(this.spare, Date.now()) >= SPARE_INVITE_MAX_AGE_MS)) {
       // Replaced unused, its two keys are nobody's: the transport forgets what it kept for them (one taken is a chat's,
       // `takeInvite`, and never gets here). Kept, they added 8 keys an hour to an idle daemon's relay bookkeeping.
       const keys = [identityFromSeedB64(this.spare.mine.seedB64), this.spare.inviteKey].map((identity) => identity.pubKeyZ32);
@@ -837,7 +870,7 @@ export class ChatOps {
       this.warmedKeys.set(identity.pubKeyZ32, Date.now());
       this.warmKey(identity);
     }
-    const untilAged = Math.max(0, spare.madeAt + SPARE_INVITE_MAX_AGE_MS - Date.now());
+    const untilAged = Math.max(0, SPARE_INVITE_MAX_AGE_MS - this.spareAge(spare, Date.now()));
     const aging = untilAged <= SPARE_INVITE_WARM_EVERY_MS;
     this.spareTimer = setTimeout(() => { this.spareTimer = null; if (this.spare === spare) this.node.prepareSpare(0, aging); }, aging ? untilAged : SPARE_INVITE_WARM_EVERY_MS);
   }
@@ -903,6 +936,10 @@ export class ChatOps {
     // Its files still moving end on the contact's side too, said on the session before it stops. Closed at once, the
     // channel lost those frames on their way, and the contact's transfers stayed under way for good.
     const filesEnded = this.node.fileDesk.drop(linkId);
+    // So is a call on in it, and one ringing here declined: deleted from a page other than the call's (another tab of
+    // the extension), the call page's own hang-up found no link to cross, and the contact's call went on until its
+    // media gave up.
+    const callEnded = live.link?.endCall({ declineRinging: true }) === true;
     // Gone before its link stops: the link's closing events find no chat to make an outbox or files for again, and
     // nothing the link hears until it stops is taken (`whileChat`). Nor is a row stored for the chat later on.
     this.node.links.delete(linkId);
@@ -925,7 +962,7 @@ export class ChatOps {
     this.reactions.forget(linkId);
     this.chatSearch.forget(linkId);
     this.forgetCardPresses(linkId);
-    if (filesEnded) setTimeout(() => void live.link?.stop(true), FILES_END_MS);
+    if (filesEnded || callEnded) setTimeout(() => void live.link?.stop(true), FILES_END_MS);
     else void live.link?.stop(true);
     void live.caps?.stop();
     this.node.appOps.unshareServicesOf(live.stored.peerPubKeyZ32);
@@ -1221,6 +1258,12 @@ export class ChatOps {
       const row = rowId === message.id ? undefined : await this.node.storage.getMessage(message.linkId, rowId);
       if (row && replyRef(row, group) === reply.id) { original = row; break; }
     }
+    // A member's reply in a group finds only a message that member could read (WISP 902 § Replies): one from before it
+    // was let in, or from an epoch it was not in, is not found, and keeps what the wire said, as a message not here.
+    if (original && group && message.sender === "peer") {
+      const arrived = original.frame && "o" in original.frame && original.frame.o ? original.frame.e : undefined;
+      if (!message.member || !this.node.groups.couldRead(message.linkId.slice("group:".length), message.member, reply.id, arrived)) return message;
+    }
     // Deleted for everyone (mine, the contact's or a member's): as the sweep leaves a reply already here, "Original
     // message deleted". A group's message goes by its own id. A chat's keeps its row's id when its reference names it
     // (`peer_`/`me_`), else the reference, which names no row here either (a file of mine, kept by its time).
@@ -1317,7 +1360,7 @@ export class ChatOps {
    * (`editsFor`) once the chat is live and both sides offer edit/1. Only texts, at most `MAX_EDITS_PER_MESSAGE` times each,
    * and never empty (deleting is for that). What an edit says is checked like a message: its length, its preview.
    */
-  async editMessage(params: { linkId: string; messageId: string; text: string; preview?: LinkPreview; mentions?: GroupMention[]; card?: unknown }): Promise<{ error: string | null; refused?: boolean; missing?: boolean; messageId?: string; note?: string }> {
+  async editMessage(params: { linkId: string; messageId: string; text: string; preview?: LinkPreview; mentions?: GroupMention[]; card?: unknown; held?: boolean }): Promise<{ error: string | null; refused?: boolean; missing?: boolean; messageId?: string; note?: string }> {
     const { linkId } = params;
     // `missing`, once the message was looked for: whether the chat has none by that id or wire id, said with each
     // refusal so the CLI tells a message not there from one it cannot edit without reading for it again.
@@ -1365,9 +1408,10 @@ export class ChatOps {
     const at = Date.now();
     // On the DHT floor an edit goes as a text with its element (WISP 403 § Edits), which the packet may not carry: it
     // waited there for good with no reason said, and the contact kept the old text. A chat that never goes live (DHT
-    // only, on either side) refuses it as a text is refused; otherwise it goes once live, and the answer says so.
+    // only, on either side) refuses it as a text is refused; otherwise it goes once live, and the answer says so. A
+    // hold (`held`) ends by itself: it was refused there while a text of the same chat waited and went.
     const tooBig = !card && message.wireId && this.takesDhtEdits(live) ? live.link?.dhtEditTooBig({ id: message.wireId, e: seq, ts: at, m: text }) : null;
-    if (tooBig && dhtByChoice(live)) return refuse(tooBig);
+    if (tooBig && dhtByChoice(live, params.held === true)) return refuse(tooBig);
     // On the row as it is now: a card's restore (`restoreCards`) may have taken this number since it was read, and the
     // contact, which took the restore under it, would drop the update as one it has and still confirm it.
     let over = false;
@@ -1382,7 +1426,7 @@ export class ChatOps {
     await this.notePendingEdit(linkId, message.id, true);
     await this.node.messagesChanged(linkId, [message.id]);
     const edits = this.node.editsFor(linkId);
-    edits.edited(message.id);
+    edits.edited(message.id, at);
     void edits.flush().catch(() => {});
     return { error: null, messageId: message.id, ...(tooBig && { note: DHT_EDIT_WAITS }) };
   }
@@ -1460,8 +1504,8 @@ export class ChatOps {
       return { text: next.text, edit: next.edit, preview: next.preview, card: next.card };
     });
     if (updated) {
-      if (edit.sc?.kind === "escrow") void this.node.escrowOps.onPeerCardObserved(linkId, edit.sc).catch(() => {});
-      if (updated.text.includes("```pls-escrow-card")) void this.node.escrowOps.onPeerTextCardEdited(linkId, updated.text).catch(() => {});
+      if (edit.sc?.kind === "escrow") void this.node.escrowOps.onPeerCardObserved(updated, edit.sc).catch(() => {});
+      if (updated.text.includes("```pls-escrow-card")) void this.node.escrowOps.onPeerTextCardEdited(updated).catch(() => {});
       await this.node.messagesChanged(linkId, [message.id]);
     }
   }
@@ -1563,7 +1607,8 @@ export class ChatOps {
       if (patched?.edit?.pending) {
         await this.notePendingEdit(linkId, message.id, true);
         changed.push(message.id);
-        this.node.editsFor(linkId).edited(message.id);
+        // A restore just written has this `at`; an older pending edit left on the row (`done`) is the same one told again.
+        this.node.editsFor(linkId).edited(message.id, patched.edit.at === at ? at : undefined);
       }
     }
     if (changed.length) await this.node.messagesChanged(linkId, changed);
@@ -1580,7 +1625,7 @@ export class ChatOps {
     let state = this.cardRestores.get(linkId);
     if (!state) this.cardRestores.set(linkId, state = { at: -Infinity, busy: false, again: false });
     if (state.busy) { state.again = true; return; }
-    const wait = state.at + cardRestoreTiming.everyMs - Date.now();
+    const wait = waitLeft(state.at, cardRestoreTiming.everyMs, Date.now());
     if (wait > 0) {
       state.timer ??= setTimeout(() => { state.timer = undefined; if (this.cardRestores.get(linkId) === state) this.restoreCardsSoon(linkId); }, wait);
       void flush();
@@ -1599,13 +1644,19 @@ export class ChatOps {
   editsFor(linkId: string): EditQueue {
     let queue = this.editQueues.get(linkId);
     if (!queue) {
-      // My removals on their way read as rows of mine with an edit pending (`engine/removals.ts`).
+      // My removals on their way read as rows of mine with an edit pending (`engine/removals.ts`), and so do my edits
+      // whose message I deleted here (`engine/keptEdits.ts`).
       const removals = () => this.node.links.get(linkId)?.stored.removals ?? [];
+      const kept = () => this.node.links.get(linkId)?.stored.keptEdits ?? [];
       queue = new EditQueue({
-        read: async () => [...await this.node.storage.getMessages(linkId), ...removals().map(r => removalRow(linkId, r))],
+        read: async () => [...await this.node.storage.getMessages(linkId), ...removals().map(r => removalRow(linkId, r)), ...kept().map(k => keptEditRow(linkId, k))],
         rows: async ids => {
           const found = await this.node.storage.getMessagesById(linkId, ids);
-          return found.map((row, i) => { const removal = row ? undefined : removals().find(r => r.id === ids[i]); return row ?? (removal && removalRow(linkId, removal)); });
+          return found.map((row, i) => {
+            if (row) return row;
+            const removal = removals().find(r => r.id === ids[i]), edit = removal ? undefined : kept().find(k => k.id === ids[i]);
+            return removal ? removalRow(linkId, removal) : edit && keptEditRow(linkId, edit);
+          });
         },
         ready: () => {
           const live = this.node.links.get(linkId), link = live?.link;
@@ -1625,8 +1676,18 @@ export class ChatOps {
           if (live && removal) {
             if (removal.e !== seq) return;
             live.stored = { ...live.stored, removals: live.stored.removals!.filter(r => r.id !== messageId) };
+            // The chat's view counts the removals on their way (Delete chat says so): one fewer now.
+            this.node.chatChanged(linkId);
             // Relaxed: a confirmation lost to a power cut only says the removal again, which the contact takes once.
             await this.writeDeletions(linkId, { removals: live.stored.removals }, true);
+            return;
+          }
+          // An edit of a message deleted here confirmed (or given up on): nothing of the message is left here.
+          const kept = live?.stored.keptEdits?.find(k => k.id === messageId);
+          if (live && kept) {
+            if (kept.e !== seq) return;
+            live.stored = { ...live.stored, keptEdits: withoutKeptEdit(live.stored.keptEdits, messageId) };
+            await this.writeDeletions(linkId, { keptEdits: live.stored.keptEdits }, true);
             return;
           }
           const updated = await this.node.storage.patchMessage(linkId, messageId, current => {
@@ -1646,6 +1707,31 @@ export class ChatOps {
   }
 
 
+  /**
+   * An edit of mine the contact has not confirmed, of a message I delete here (`keptEdit`): it still goes, kept with the
+   * chat's row until confirmed or given up on (`engine/keptEdits.ts`). Told before the row goes, so a look of the edit
+   * queue in between reads the row or this.
+   */
+  private keepEdit(live: LiveLink, kept: KeptEdit): void {
+    live.stored = { ...live.stored, keptEdits: withKeptEdit(live.stored.keptEdits, kept) };
+    void this.writeDeletions(live.stored.id, { keptEdits: live.stored.keptEdits }).catch(() => {});
+    this.node.editsFor(live.stored.id).edited(kept.id);
+  }
+
+
+  /**
+   * A purge leaves none of a message's words here: an edit of it kept after a delete here (`keepEdit`) goes too, and
+   * off the DHT floor, so it never reaches the contact (as before it was kept).
+   */
+  private async dropKeptEdit(linkId: string, messageId: string): Promise<void> {
+    const live = this.node.links.get(linkId), kept = live?.stored.keptEdits?.find(k => k.id === messageId);
+    if (!live || !kept) return;
+    live.stored = { ...live.stored, keptEdits: withoutKeptEdit(live.stored.keptEdits, messageId) };
+    await this.writeDeletions(linkId, { keptEdits: live.stored.keptEdits });
+    if (!live.link || live.link.dhtHolds(kept.wireId)) await this.node.fileOps.withdrawFromFloor(live, kept.wireId);
+  }
+
+
   async retryMessage({ linkId, messageId }: { linkId: string; messageId: string }): Promise<void> {
     const live = this.node.links.get(linkId);
     if (!live?.stored.profile) throw new Error("Retry is only available for paired chat messages");
@@ -1656,7 +1742,7 @@ export class ChatOps {
       if (!this.node.deviceOps.holdingFor(live)) throw new Error("Held messages need S3 storage (Profile → Backups) and a contact that allows them.");
       await this.node.storage.updateDelivery(linkId, messageId, "sending");
       await this.node.messagesChanged(linkId, [messageId]);
-      const item = message.file ? { kind: "file" as const, id: message.file.id.slice(`${linkId}-out-`.length), ref: message.file.id, bytes: message.file.size }
+      const item = message.file ? { kind: "file" as const, id: message.file.id.slice(`${linkId}-out-`.length), ref: message.file.id, bytes: heldFileBytes(message.file) }
         : message.paymentId ? { kind: "pay-req" as const, id: message.paymentId, ref: message.paymentId, bytes: 1024 }
         : { kind: "text" as const, id: message.wireId ?? messageId.replace(/^me_/, ""), bytes: new TextEncoder().encode(message.text).length };
       await this.node.hold.hold(linkId, { ...item, messageId, timestamp: message.timestamp });
@@ -1844,13 +1930,15 @@ export class ChatOps {
 
 
   /**
-   * `deleteMessage`, answered once the message is gone from the store: what a caller that ends with its answer awaits (a
-   * one-shot CLI). A waiting file's delete reads its offer back from the DHT floor before its row goes; a one-shot left in
-   * between, so the message stayed, sent its offer when the contact came back, and the contact kept a file with no bytes.
+   * `deleteMessage`, answered once the message is gone from the store and a waiting file's offer left the DHT floor:
+   * what a caller that ends with its answer awaits (a one-shot CLI). A one-shot that left before, its message still
+   * there, sent its offer when the contact came back, and the contact kept a file with no bytes.
    */
   async deleteMessageNow(at: { linkId: string; messageId: string }): Promise<{ everyone: boolean }> {
     const { everyone, done } = this.deleting(at);
     await done;
+    // A waiting file's offer leaves the floor after its row went (`forgetMessage`): a one-shot ends once it left.
+    await Promise.allSettled(this.node.fileOps.leavingFloor.values());
     return { everyone };
   }
 
@@ -1888,7 +1976,7 @@ export class ChatOps {
     // A waiting file of mine whose offer went on the DHT floor may be in the contact's chat (its bubble waits there for
     // the bytes): it left, and its removal goes, or the contact kept it as "Cancelled by the sender". So
     // may one whose offer is being said there now (a relay publication of seconds): its row says so only once it is done.
-    const onFloor = !!message.file && (message.fileOnFloor === "sent" || message.fileOnFloor === "seen" || this.node.fileOps.floorSaying.has(message.file.id));
+    const onFloor = this.fileOffered(message);
     if (!wireId || (message.delivery === "waiting" && !going && !onFloor)) { await this.node.forgetMessage(linkId, messageId, message); return { error: null }; }
     const removal: Removal = { id: messageId, wireId, e: removalNumber(message.edit?.seq), at: Date.now(), pending: true };
     live.stored = { ...live.stored, removals: withRemoval(live.stored.removals, removal) };
@@ -1898,9 +1986,39 @@ export class ChatOps {
     await written;
     await forgot;
     const edits = this.node.editsFor(linkId);
-    edits.edited(messageId);
+    edits.edited(messageId, removal.at);
     void edits.flush().catch(() => {});
+    // A waiting file's offer leaves the DHT floor after its row went (`forgetMessage`), its removal already on its way:
+    // the delete answers once it left, as before, so a one-shot that ends with this answer leaves no offer there.
+    if (message.file?.id.startsWith(out)) await this.node.fileOps.leavingFloor.get(message.file.id.slice(out.length))?.catch(() => {});
     return { error: null };
+  }
+
+
+  /** Whether a file of mine may be in the contact's chat while it waits: its offer went on the DHT floor, or is being said there now. */
+  private fileOffered(message: StoredMessage): boolean {
+    return !!message.file && (message.fileOnFloor === "sent" || message.fileOnFloor === "seen" || this.node.fileOps.floorSaying.has(message.file.id));
+  }
+
+
+  /**
+   * A message of mine `ref` was deleted before it reached the contact: my pin of it goes with it, as the message does.
+   * One still standing here becomes my unpin, said as any unpin is: what the contact shows (my pin before it, or theirs)
+   * goes, as it would had the pin gone and then the message's removal. One a newer pin replaced here is not said at all.
+   */
+  async pinNeverSent(linkId: string, ref: string): Promise<void> {
+    const live = this.node.links.get(linkId);
+    if (!live || live.stored.group) return;
+    const { pin, pinOut } = live.stored, standing = pin?.id === ref && pin.by === "me";
+    if (!standing && pinOut?.id !== ref) return;
+    const unpin: StoredPin | undefined = standing ? { id: "", n: nextPinNumber(pin.n), by: "me", at: Date.now() } : undefined;
+    const patch = unpin ? { pin: unpin, pinOut: { id: "", n: unpin.n } } : { pinOut: undefined };
+    clearTimeout(this.pinTimers.get(linkId));
+    this.pinTimers.delete(linkId);
+    live.stored = { ...live.stored, ...patch };
+    await this.node.storage.patchLink(linkId, patch);
+    this.node.chatChanged(linkId);
+    if (unpin) this.flushPin(linkId);
   }
 
 
@@ -1910,8 +2028,12 @@ export class ChatOps {
   }
 
 
-  /** The messages of a 1:1 chat whose removal of mine is still on its way to the contact, by id (`removeMessage`). */
+  /**
+   * The messages of a 1:1 chat whose removal of mine is still on its way to the contact, by id (`removeMessage`); of a
+   * group (`group:<id>`, as `removeMessage` takes it), those not said to the group yet while I am in it.
+   */
   removalsPending({ linkId }: { linkId: string }): string[] {
+    if (linkId.startsWith("group:")) return this.node.groups.removalIdsPending(linkId.slice("group:".length));
     return (this.node.links.get(linkId)?.stored.removals ?? []).map(r => r.id);
   }
 
@@ -1970,7 +2092,7 @@ export class ChatOps {
   }
 
 
-  writeDeletions(linkId: string, patch: Pick<Partial<StoredLink>, "removals" | "deletedIds" | "removedRefs" | "pendingEdits" | "pendingOutbox" | "pendingCardsDue" | "unresolvedQuotes" | "unresolvedQuotesOverflowed">, relaxed = false): Promise<void> {
+  writeDeletions(linkId: string, patch: Pick<Partial<StoredLink>, "removals" | "keptEdits" | "deletedIds" | "removedRefs" | "pendingEdits" | "pendingOutbox" | "pendingCardsDue" | "unresolvedQuotes" | "unresolvedQuotesOverflowed">, relaxed = false): Promise<void> {
     const waiting = this.deletionWrites.get(linkId);
     if (waiting) { Object.assign(waiting.patch, patch); waiting.relaxed &&= relaxed; return waiting.done; }
     const entry = { patch: { ...patch } as Partial<StoredLink>, relaxed, done: Promise.resolve() };
@@ -2048,10 +2170,20 @@ export class ChatOps {
     void this.node.hold.forget(linkId, messageId).catch(() => {});
 
     const message = await this.node.storage.getMessage(linkId, messageId);
+    // A text of mine still waiting never reached the contact (Cancel sending): the replies here that quote it lose its
+    // line now, before the outbox sends one that still waits with it, not at a sweep that comes within `QUOTE_SWEEP_MS`.
+    const unsent = message?.sender === "me" && message.delivery === "waiting";
+    if (unsent) await this.quotePurges.purge(linkId, messageId, replyRef(message)).catch(() => {});
+    // One of mine that never reached the contact (Cancel sending, or a delete for everyone before it left: no removal
+    // of it goes) takes my pin of it along (`pinNeverSent`).
+    const neverSent = unsent && !this.fileOffered(message) && !live.stored.removals?.some(r => r.id === messageId) ? replyRef(message) : undefined;
+    if (neverSent) await this.pinNeverSent(linkId, neverSent).catch(() => {});
     // A text of mine still on the DHT floor, or an edit of it, leaves it (`withdrawDht`): the floor went on saying it for
     // minutes to a contact whose removal never goes there, and the chat's row kept its words. Awaited last, once the row
     // is gone: the floor's queue may hold a read of the away contact's mailbox (3 to 10 s), which the row waited out.
-    const withdrawn = message?.sender === "me" && message.wireId && (!live.link || live.link.dhtHolds(message.wireId)) ? this.node.fileOps.withdrawFromFloor(live, message.wireId) : undefined;
+    // Not one the contact has whose edit it has not confirmed (a delete here): that edit still goes, there too (`keptEdits`).
+    const keep = !removed && !live.stored.group ? keptEdit(message) : undefined;
+    const withdrawn = !keep && message?.sender === "me" && message.wireId && (!live.link || live.link.dhtHolds(message.wireId)) ? this.node.fileOps.withdrawFromFloor(live, message.wireId) : undefined;
     // A row of the contact's in the joined line's words that goes here was stored first: no later one is that line.
     if (message && contactJoinRow(message) && !live.stored.group && !live.stored.peerSpoke) {
       this.node.contactSpoke.add(live);
@@ -2064,8 +2196,13 @@ export class ChatOps {
     // A contact's receipt still waiting for its money is dropped with its message: its request can take another.
     if (message?.paymentId && message.sender === "peer") await this.node.desk.dropReceipt(message.paymentId).catch(() => {});
     // A file whose offer went on the floor, deleted before it went live: the contact's bubble is told on the next session.
+    // The chat keeps its id before the row goes, and the floor's withdraw goes on without the row waiting for it: it may
+    // wait behind a read of the away contact's mailbox (3 to 10 s), and an app stopped in that wait kept the row, which
+    // went whole once the contact was back. A start finishes a withdraw left so (`withdrawLeftOnFloor`).
     if (message?.sender === "me" && message.file && message.delivery === "waiting" && (message.fileOnFloor === "sent" || message.fileOnFloor === "seen")) {
-      await this.node.fileOps.withdrawFloorFile(live, message.file.id.slice(`${linkId}-out-`.length));
+      const wireId = message.file.id.slice(`${linkId}-out-`.length);
+      await this.node.fileOps.noteWithdrawnFile(live, wireId);
+      void this.node.fileOps.fileLeavesFloor(live, wireId);
     }
     if (message?.file) {
       const stored = await fileStore.get(message.file.id);
@@ -2079,12 +2216,13 @@ export class ChatOps {
       await removeStored(message.file.id);
       this.node.transfers.delete(message.file.id);
     }
+    if (keep) this.keepEdit(live, keep);
     await this.node.storage.deleteMessage(linkId, messageId);
     // The line of a payment of mine gone: ecash not taken yet is offered back on the Wallet page (`sentWithoutLine`).
     if (message?.sender === "me" && message.paymentId) this.node.walletOps.awaitingSoon();
     live.lastMessageAt = (await this.node.storage.getMessagePage(linkId, { limit: 1 })).messages[0]?.timestamp ?? 0;
     // Its quotes cost no read of the chat each (`QuoteSweeps`): a contact can send and remove, or name ids that never were.
-    if (removed) this.quoteSweeps.add(linkId, messageId, replyRef(message ?? { id: messageId, linkId }));
+    if (removed && !unsent) this.quoteSweeps.add(linkId, messageId, replyRef(message ?? { id: messageId, linkId }));
     await this.node.messagesChanged(linkId, [messageId]);
     // Its chat's view alone is built again (its last message, its pin): a delete built every chat's and group's view.
     this.node.chatChanged(linkId);
@@ -2200,10 +2338,12 @@ export class ChatOps {
   /**
    * The replies of a chat or a group that quote `message`, gone here, lose its line now, not at the sweep that comes
    * within `QUOTE_SWEEP_MS` (or never, for a delete here): the CLI's `message delete --purge`, before the store folds.
-   * Purges of one chat at once share its reads (`QuotePurges`).
+   * Purges of one chat at once share its reads (`QuotePurges`). An edit of it kept to go after a delete here goes too
+   * (`dropKeptEdit`): a purge leaves none of its words in the chat's row.
    */
   async forgetQuotesOf(message: StoredMessage): Promise<void> {
     await this.quotePurges.purge(message.linkId, message.id, replyRef(message));
+    await this.dropKeptEdit(message.linkId, message.id);
     // A group's saved state, without the frame it kept of the message (`Groups.removed`), written now: saved within a
     // second otherwise, after the fold, which kept the state before it.
     if (message.linkId.startsWith("group:")) await this.node.groups.flush();
@@ -2230,8 +2370,9 @@ export class ChatOps {
     if (!state || !button) return { error: "That message has no such button", refused: true };
     if (!state.open) return { error: state.card.closed ? "These buttons are closed" : "You already answered", refused: true };
     const key = `${linkId}\n${messageId}`, now = Date.now();
-    // `paced`: nothing is wrong, the tap came too soon after the last one; an app says nothing of it.
-    if (now - (this.pressedAt.get(key) ?? -Infinity) < BUTTON_PRESS_MS) return { error: "One press a second", refused: true, paced: true };
+    // `paced`: nothing is wrong, the tap came too soon after the last one; an app says nothing of it. A last press dated
+    // after now (the device clock went back) is long ago, or every press would be refused for the whole step.
+    if (sinceRepeat(this.pressedAt.get(key) ?? -Infinity, now) < BUTTON_PRESS_MS) return { error: "One press a second", refused: true, paced: true };
     if (this.pressedAt.size > 500) this.pressedAt.clear();
     this.pressedAt.set(key, now);
     if (linkId.startsWith("group:")) return this.node.sendGroupMessage({ groupId: linkId.slice("group:".length), text: button.label, replyTo: messageId, button: button.id });
@@ -2420,8 +2561,9 @@ export class ChatOps {
     const now = Date.now();
     let wait = REACTION_RESEND_MS;
     for (const reaction of pending) {
+      // A send dated later than now (the device clock went back) is due again, not an hour away.
       const at = sent.get(reaction.n);
-      if (at !== undefined && now - at < REACTION_RESEND_MS) { wait = Math.min(wait, at + REACTION_RESEND_MS - now); continue; }
+      if (at !== undefined && at <= now && now - at < REACTION_RESEND_MS) { wait = Math.min(wait, at + REACTION_RESEND_MS - now); continue; }
       if (!pace.take()) { wait = Math.min(wait, pace.wait()); break; }
       if (link.sendReaction(reaction)) return;
       sent.set(reaction.n, now);
@@ -2769,9 +2911,11 @@ export class ChatOps {
     if (!invite) return;
     try {
       const identity = identityFromSeedB64(invite.seedB64);
-      // Warmed ahead of time (`takeInvite`): another empty packet now would only be one the relays queue.
-      if (Date.now() - (this.warmedKeys.get(identity.pubKeyZ32) ?? 0) < SPARE_INVITE_MAX_AGE_MS) return;
-      this.warmedKeys.set(identity.pubKeyZ32, Date.now());
+      // Warmed ahead of time (`takeInvite`): another empty packet now would only be one the relays queue. A warm dated
+      // after now was before the device clock went back: long over (`waitLeft`), or the key stayed cold for the step.
+      const now = Date.now();
+      if (waitLeft(this.warmedKeys.get(identity.pubKeyZ32) ?? 0, SPARE_INVITE_MAX_AGE_MS, now) > 0) return;
+      this.warmedKeys.set(identity.pubKeyZ32, now);
       this.warmKey(identity);
     } catch { /* a malformed invite warms nothing */ }
   }
@@ -2817,12 +2961,12 @@ export class ChatOps {
   /**
    * At the start, before anything reads a history: received rows an earlier version stored under a time that has not
    * come yet take a place before now (`settleAhead`). One row is read when nothing is ahead, which is every start but
-   * the first after the update.
+   * the first after the update. Answers the newest row's time once settled (0: none), for a chat left unstarted.
    */
-  async settleHistory(linkId: string): Promise<void> {
+  async settleHistory(linkId: string): Promise<number> {
     const now = Date.now();
     const newest = (await this.node.storage.getMessagePage(linkId, { limit: 1 })).messages[0];
-    if (!newest || newest.timestamp <= now) return;
+    if (!newest || newest.timestamp <= now) return newest?.timestamp ?? 0;
     const tail: StoredMessage[] = [];
     for (let before: { timestamp: number; id: string } | undefined; ;) {
       const page = await this.node.storage.getMessagePage(linkId, { limit: CHAT_BOOT_WINDOW, before });
@@ -2832,6 +2976,7 @@ export class ChatOps {
       before = { timestamp: oldest.timestamp, id: oldest.id };
     }
     for (const row of settleAhead(tail, now)) await this.node.storage.putMessage(row);
+    return (await this.node.storage.getMessagePage(linkId, { limit: 1 })).messages[0]?.timestamp ?? 0;
   }
 
 
@@ -2924,10 +3069,11 @@ export class ChatOps {
   /**
    * A chat stored before `peerSpoke` was kept, as the engine starts: the contact's oldest row left there in the joined
    * line's words is that line (as it was drawn before), and no later row of theirs is. Done once: the chat is marked.
-   * When `more` is true (older history precedes `messages`), walks oldest-first via `getMessagePageAfter`.
+   * When `more` is true (older history precedes `messages`), walks oldest-first via `getMessagePageAfter`: once, a walk
+   * that found none marks the chat (`joinLooked`).
    */
   async settleJoinLine(stored: StoredLink, messages: StoredMessage[], more = false): Promise<StoredLink> {
-    if (stored.peerSpoke || stored.group) return stored;
+    if (stored.peerSpoke || stored.group || (more && stored.joinLooked)) return stored;
     let first: StoredMessage | undefined;
     if (!more) {
       const at = messages.findIndex(contactJoinRow);
@@ -2941,7 +3087,13 @@ export class ChatOps {
         after = { timestamp: last.timestamp, id: last.id };
       }
     }
-    if (!first) return stored;
+    if (!first) {
+      if (!more) return stored;
+      // Their line coming later is taken as it is stored (`firstContactRow`), one synced from my other device at the next
+      // start (`contactRowSynced`).
+      await this.node.storage.patchLink(stored.id, { joinLooked: 1 }, true);
+      return { ...stored, joinLooked: 1 };
+    }
     if (!first.joinLine) {
       await this.node.storage.patchMessage(stored.id, first.id, () => ({ joinLine: true }));
       const inWindow = messages.findIndex(m => m.id === first!.id);
@@ -2949,6 +3101,18 @@ export class ChatOps {
     }
     await this.node.storage.patchLink(stored.id, { peerSpoke: true });
     return { ...stored, peerSpoke: true };
+  }
+
+
+  /**
+   * A row of a 1:1 chat stored from my other device, not through `storeNewMessage`: the contact's in the joined line's
+   * words, in a chat looked through already (`settleJoinLine`), has it looked through again at the next start.
+   */
+  async contactRowSynced(linkId: string, message: StoredMessage): Promise<void> {
+    const live = this.node.links.get(linkId);
+    if (!live?.stored.joinLooked || live.stored.peerSpoke || !contactJoinRow(message)) return;
+    live.stored = { ...live.stored, joinLooked: undefined };
+    await this.node.storage.patchLink(linkId, { joinLooked: undefined });
   }
 
 
@@ -2987,6 +3151,11 @@ export class ChatOps {
     const kept = () => this.node.removedChats.get(chat) === deletes && !live?.stored.deletedIds?.includes(id) && !(group && this.node.groups.isRemoved(group, id))
       && !(theirs && this.node.deviceOps.blockedChat(live?.stored));
     if (!kept()) return false;
+    // Under an id a payment or request line takes (`PAYMENT_LINE_ID`): a held text names any 8 to 64 characters, a
+    // plain number too. Never a contact's text, as a removal never takes one (`receiveEdit`), or it would hold the place
+    // of the line of a payment or request the contact sends next. Files: by their offer (`FileDesk.weigh`), the hold
+    // (`receiveFile`) and the DHT floor (`fileAnnounced`); a files/2 one goes by its time, and moves off a taken id.
+    if (theirs && !message.paymentId && !message.notice && !message.file && live?.stored.profile && !live.stored.group && id.startsWith("peer_") && PAYMENT_LINE_ID.test(id.slice("peer_".length))) return false;
     // Whether it may be the chat's joined line, decided before anything is awaited: rows are taken in the order they come.
     const first = live ? this.firstContactRow(live, message) : false;
     // A paired contact knows my wire ids, and what names one (a pin, a quote, a reaction) looks for their row first: a
@@ -3075,7 +3244,8 @@ export class ChatOps {
   messagePage(asked: Parameters<typeof node_messagePage>[1]): Promise<MessagePage> { return node_messagePage(this.node, asked); }
   statusCardIndex(): Promise<CardIndexRow[]> { return node_statusCardIndex(this.node); }
 
-  stopTimers(): void {
+  /** Resolves once the contacts' card updates still waiting for their pace are shown. */
+  stopTimers(): Promise<void> {
     if (this.spareTimer) { clearTimeout(this.spareTimer); this.spareTimer = null; }
     for (const timer of this.reactionTimers.values()) clearTimeout(timer);
     this.reactionTimers.clear();
@@ -3087,7 +3257,7 @@ export class ChatOps {
     for (const restore of this.cardRestores.values()) clearTimeout(restore.timer);
     this.cardRestores.clear();
     this.reactions.stop();
-    this.cardEdits.stop();
+    return this.cardEdits.stop();
   }
 
   stopOutboxes(): Promise<PromiseSettledResult<void>[]> {

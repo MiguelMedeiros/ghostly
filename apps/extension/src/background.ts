@@ -3,7 +3,7 @@ import { VIEWER_PORT, type EngineStatus, type HttpRequest, type HttpRequestReply
 import { fromOwnPage } from "./shared/sender";
 import { isViewerOrigin, parseViewerUrl, viewerUrl, VIEWER_URL_PATTERN } from "./shared/viewer";
 import { rememberPendingUpdate, takePagesToReopen } from "./updates";
-import { disallowLocalPatterns, localOriginAllowed } from "./localAllowList";
+import { disallowLocalPatterns, finishDisallowing, localOriginAllowed } from "./localAllowList";
 import servicesEn from "../../ui/src/locales/en/services.json";
 import { isLocalHost } from "../../ui/src/lib/localHost";
 
@@ -309,21 +309,22 @@ function inNoticeOrder<T>(task: () => Promise<T>): Promise<T> {
  * one's (`notice:<id>`), so a click opens it. A chat's next one takes the place of the one before, as a burst's do in a tab,
  * also when the burst's messages are asked for at once.
  */
-function showNotice(body: string, chat?: string, own?: string): Promise<void> {
-  return inNoticeOrder(() => showNoticeNow(body, chat, own));
+function showNotice(body: string, chat?: string, own?: string, sound = false): Promise<void> {
+  return inNoticeOrder(() => showNoticeNow(body, chat, own, sound));
 }
 
 /**
  * `own`: the id the peer gave it (a ringing call's), which it takes back (`unnotify`). It is marked (`ring:<id>`) so a
- * message of its chat gets a notification of its own, as in a tab, and does not take the call's place.
+ * message of its chat gets a notification of its own, as in a tab, and does not take the call's place. `sound`: the
+ * system's, in place of the one a tab would have played; a tab's own notification is silent, as it plays its own.
  */
-async function showNoticeNow(body: string, chat?: string, own?: string): Promise<void> {
+async function showNoticeNow(body: string, chat?: string, own?: string, sound = false): Promise<void> {
   if (!chrome.notifications) return;
   const kept = chat && !own ? await chrome.storage.session.get(null).catch(() => ({}) as Record<string, unknown>) : {};
   const chats = (key: string) => key.startsWith("notice:") && kept[key] === chat && !(`ring:${key.slice("notice:".length)}` in kept);
   const id = own ?? Object.keys(kept).find(chats)?.slice("notice:".length) ?? crypto.randomUUID();
   if (chat) await chrome.storage.session.set({ [`notice:${id}`]: chat, ...(own && { [`ring:${id}`]: true }) });
-  await chrome.notifications.create(id, { type: "basic", iconUrl: chrome.runtime.getURL("icons/128.png"), title: "Ghostly", message: body, silent: true });
+  await chrome.notifications.create(id, { type: "basic", iconUrl: chrome.runtime.getURL("icons/128.png"), title: "Ghostly", message: body, silent: !sound });
 }
 
 /** The peer's notification `id` (a ring's, `showNotice`'s `own`) is over: it leaves the system's list, and its chat with it. */
@@ -360,6 +361,8 @@ chrome.permissions.onRemoved.addListener(({ origins }) => {
     .then(() => chrome.runtime.sendMessage({ target: "engine", type: "local-access-removed", origins } satisfies RuntimeMessage))
     .catch(() => {});
 });
+// A take-back the last worker marked and stopped before writing the lists (`disallowLocalPatterns`).
+void finishDisallowing().catch(() => {});
 
 /**
  * A tab that shows the app already, on any of its pages (`app.html#/chat/…`). Asked of the extension's own contexts:
@@ -391,7 +394,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
   if (message.type === "notify") {
     if (typeof message.body !== "string" || !message.body || (message.chat !== undefined && typeof message.chat !== "string")) return false;
     if (message.id !== undefined && (typeof message.id !== "string" || !NOTICE_ID.test(message.id))) return false;
-    void showNotice(message.body.slice(0, 200), message.chat, message.id).catch(() => {}).then(() => sendResponse(true));
+    void showNotice(message.body.slice(0, 200), message.chat, message.id, message.sound === true).catch(() => {}).then(() => sendResponse(true));
     return true;
   }
   if (message.type === "unnotify") {

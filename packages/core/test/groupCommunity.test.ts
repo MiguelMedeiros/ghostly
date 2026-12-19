@@ -1,7 +1,7 @@
 import { describe, expect, it, onTestFinished } from "vitest";
 import { createIdentity, identityFromSeedB64, sign } from "../src/identity";
-import { fromBase64Url, isZ32Key, toBase64Url } from "../src/bytes";
-import { confirmationTag, epochKeys, newEpochSecret } from "../src/groupCrypto";
+import { fromBase64Url, isZ32Key, toBase64Url, utf8Encode } from "../src/bytes";
+import { confirmationTag, encryptText, epochKeys, newEpochSecret } from "../src/groupCrypto";
 import {
 // covers: groups.protocol.community-commits, groups.community.join, groups.community.remove, groups.community.leave, groups.community.late-joiner
   COMMUNITY_LIMITS, CommunitySession, communityCommitHash, communityGroupId, communityRoster, derivedSecret, communityUntaggedHash, leaveStands, leaveStatement, leaveStatement3, leftStatement, rosterHash, shortHash,
@@ -30,17 +30,32 @@ class Net {
   readonly saves = new Map<string, number>();
   /** The members' clock. */
   now = () => Date.now();
+  /** The name each member's app shares (none by default). */
+  readonly names = new Map<string, string>();
+  /** Members that pass on what they take, as a hub's engine does (`passOn`), to everyone they reach but the sender. */
+  readonly hubs = new Set<string>();
+  /** The members' sequence floor (WISP 06 § Raised counters). */
+  floor = 0;
+
+  private deliver(from: string, to: Member | undefined, frame: object): boolean {
+    const me = this.members.get(from)!;
+    if (!to || !to.online || !me.online || to === me || (this.partition && !this.partition(me, to))) return false;
+    this.delivered++;
+    this.log.push({ from, to: to.name, t: String((frame as { t?: unknown }).t) });
+    const session = to.session;
+    this.pending.push(session.handle(me.session.myKey, clone(frame)).then(fresh => {
+      if (!fresh || !this.hubs.has(to.name)) return;
+      const out = session.passOn(frame);
+      for (const m of this.members.values()) if (m !== me) this.deliver(to.name, m, out);
+    }));
+    return true;
+  }
 
   private hooks(name: string) {
-    const deliver = (to: Member | undefined, frame: CommunityFrame): boolean => {
-      const me = this.members.get(name)!;
-      if (!to || !to.online || !me.online || to === me || (this.partition && !this.partition(me, to))) return false;
-      this.delivered++;
-      this.log.push({ from: name, to: to.name, t: String((frame as { t?: unknown }).t) });
-      this.pending.push(to.session.handle(me.session.myKey, clone(frame)));
-      return true;
-    };
+    const deliver = (to: Member | undefined, frame: CommunityFrame): boolean => this.deliver(name, to, frame);
     return {
+      nick: () => this.names.get(name),
+      seqFloor: () => this.floor,
       save: async (state: CommunityState) => { this.members.get(name)!.saved = state; this.saves.set(name, (this.saves.get(name) ?? 0) + 1); },
       broadcast: (frame: CommunityFrame) => [...this.members.values()].filter(m => deliver(m, frame)).length,
       direct: (to: string, frame: CommunityFrame) => { deliver(this.byKey(to), frame); },
@@ -122,6 +137,15 @@ function addBranch(signer: Member, parent: CommunityCommit, parentRoster: Roster
 const commitFrame = (commit: CommunityCommit) => ({ t: "group-commit", v: 2, g: commit.g, commit: clone(commit) });
 /** The key with its last character swapped for the other one that decodes to the same bytes but is not canonical. */
 const respell = (key: string) => { const a = "ybndrfg8ejkmcpqxot1uwisza345h769"; return key.slice(0, 51) + a[a.indexOf(key[51]) ^ 1]; };
+
+/** A `group-name` record of `key` saying `nm`, sealed under `by`'s current epoch and signed by `by`, not by `key`. */
+function namedFrame(by: Member, key: string, nv: number, nm: string) {
+  const s = by.session, header = { g: s.id, e: s.epoch, h: shortHash(s.topHash), k: key, nv };
+  const sig = toBase64Url(sign(utf8Encode(JSON.stringify(["ghostly-group/2 name", s.id, key, nv, nm])), identityFromSeedB64(by.seedB64).seed));
+  const aad = JSON.stringify(["ghostly-group/2 name", header.g, header.e, header.h, header.k, header.nv]);
+  const { n: nn, c } = encryptText(epochKeys(fromBase64Url(s.state.secrets[s.topHash]), s.id, s.epoch).message, aad, JSON.stringify({ nm, sig }));
+  return { t: "group-name", v: 2, ...header, nn, c };
+}
 
 async function say(net: Net, m: Member, text: string): Promise<void> {
   const result = await m.session.sendText(text, m.name);
@@ -230,6 +254,166 @@ describe("community sessions", { timeout: 60_000 }, () => {
     delete bob.session.state.seen[carol.session.myKey];
     await bob.session.handle(carol.session.myKey, clone(older));
     expect(bob.session.state.nicks[carol.session.myKey]).toBe("Carol New");
+  });
+
+  it("a member's name said from a clock far ahead gives way to the member's next one", async () => {
+    const net = new Net();
+    const now = 1_800_000_000_000;
+    net.now = () => now;
+    const alice = net.create("alice");
+    const bob = await net.admit(alice, "bob");
+    const carol = await net.admit(alice, "carol");
+    await net.meet(alice, bob); await net.meet(alice, carol); await net.meet(bob, carol);
+    // Carol's clock runs a day ahead, then is set right.
+    for (const [text, nick, at] of [["hi", "Carol Ahead", now + 86_400_000], ["hi again", "Carol Fixed", now + 1000]] as const) {
+      const sent = await carol.session.sendText(text, nick, at);
+      if ("error" in sent) throw new Error(sent.error);
+      await net.settle();
+    }
+    expect(net.texts(bob)).toEqual(expect.arrayContaining(["hi", "hi again"]));
+    expect(bob.session.state.nicks[carol.session.myKey]).toBe("Carol Fixed");
+  });
+
+  it("a member whose clock stays a day ahead: an older message after a newer one keeps the newer name", async () => {
+    const net = new Net();
+    const now = 1_800_000_000_000;
+    net.now = () => now;
+    const alice = net.create("alice");
+    const bob = await net.admit(alice, "bob");
+    const carol = await net.admit(alice, "carol");
+    await net.meet(alice, bob); await net.meet(alice, carol); await net.meet(bob, carol);
+    bob.online = false;
+    for (const [text, nick, at] of [["hi", "Carol Old", now + 86_400_000], ["hi again", "Carol New", now + 86_400_000 + 1000]] as const) {
+      const sent = await carol.session.sendText(text, nick, at);
+      if ("error" in sent) throw new Error(sent.error);
+    }
+    await net.settle();
+    const [older, newer] = carol.session.state.store.filter(f => f.s === carol.session.myKey).slice(-2);
+    bob.online = true;
+    await bob.session.handle(carol.session.myKey, clone(newer));
+    await bob.session.handle(carol.session.myKey, clone(older));
+    expect(bob.session.state.nicks[carol.session.myKey]).toBe("Carol New");
+  });
+
+  it.each([["an hour", 3_600_000], ["2 minutes", 2 * 60_000]])("a catch-up message written %s before the edge said the new name keeps the new name", async (_, before) => {
+    const net = new Net();
+    const now = 1_800_000_000_000;
+    net.now = () => now;
+    const alice = net.create("alice");
+    const bob = await net.admit(alice, "bob");
+    const carol = await net.admit(alice, "carol");
+    await net.meet(alice, bob); await net.meet(alice, carol); await net.meet(bob, carol);
+    // Bob comes back: the edge says Carol's new name, then the catch-up hands him one she wrote before it.
+    bob.online = false;
+    const sent = await carol.session.sendText("before rename", "Carol Old", now - before);
+    if ("error" in sent) throw new Error(sent.error);
+    await net.settle();
+    const [older] = carol.session.state.store.filter(f => f.s === carol.session.myKey).slice(-1);
+    bob.online = true;
+    await bob.session.setNick(carol.session.myKey, "Carol New");
+    await bob.session.handle(carol.session.myKey, clone(older));
+    expect(bob.session.state.nicks[carol.session.myKey]).toBe("Carol New");
+  });
+
+  /** Alice, the hub, has an edge with Bob and with Carol; Bob and Carol have none with each other. Everyone shares a name. */
+  async function namedThroughHub(): Promise<{ net: Net; alice: Member; bob: Member; carol: Member }> {
+    const net = new Net();
+    const alice = net.create("alice");
+    const bob = await net.admit(alice, "bob");
+    const carol = await net.admit(alice, "carol");
+    net.partition = (a, b) => a === alice || b === alice;
+    for (const m of [alice, bob, carol]) net.names.set(m.name, m.name[0].toUpperCase() + m.name.slice(1));
+    return { net, alice, bob, carol };
+  }
+
+  it("a member who never writes is named to a member it has no edge with: its name record goes through the hub", async () => {
+    const { net, alice, bob, carol } = await namedThroughHub();
+    net.hubs.add("alice");
+    for (const m of [alice, bob, carol]) await m.session.sayName();
+    await net.settle();
+    expect(bob.session.state.nicks[carol.session.myKey]).toBe("Carol");
+    expect(carol.session.state.nicks[bob.session.myKey]).toBe("Bob");
+    expect(bob.session.state.nicks[alice.session.myKey]).toBe("Alice");
+    expect(net.texts(bob)).toEqual([]);
+    // Said once per start: the next tick says nothing again.
+    const said = net.log.filter(l => l.t === "group-name").length;
+    await carol.session.sayName();
+    await net.settle();
+    expect(net.log.filter(l => l.t === "group-name").length).toBe(said);
+    // A rename is said again.
+    net.names.set("carol", "Carol B");
+    net.now = () => Date.now() + 1000;
+    await carol.session.sayName();
+    await net.settle();
+    expect(bob.session.state.nicks[carol.session.myKey]).toBe("Carol B");
+  });
+
+  it("a member away when the record went round is handed it at its next sync, by a hub that restarted since", async () => {
+    const { net, alice, bob, carol } = await namedThroughHub();
+    bob.online = false;
+    await carol.session.sayName();
+    await net.settle();
+    expect(alice.session.state.nicks[carol.session.myKey]).toBe("Carol");
+    await net.restart(alice);
+    bob.online = true;
+    await net.meet(alice, bob);
+    expect(bob.session.state.nicks[carol.session.myKey]).toBe("Carol");
+    // In step now: their syncs hand no record again.
+    const handed = net.log.filter(l => l.t === "group-name").length;
+    await net.meet(alice, bob);
+    expect(net.log.filter(l => l.t === "group-name").length).toBe(handed);
+  });
+
+  it("through a hub that does not pass the record on (an app from before), the name comes once the two meet", async () => {
+    const { net, bob, carol } = await namedThroughHub();
+    for (const m of [bob, carol]) await m.session.sayName();
+    await net.settle();
+    expect(bob.session.state.nicks[carol.session.myKey]).toBeUndefined();
+    net.partition = null;
+    await net.meet(bob, carol);
+    expect(bob.session.state.nicks[carol.session.myKey]).toBe("Carol");
+    expect(carol.session.state.nicks[bob.session.myKey]).toBe("Bob");
+  });
+
+  it("a copy started from older state signs its name record again once, the name unchanged, above the one it holds", async () => {
+    const { net, bob, carol } = await namedThroughHub();
+    const now = 1_800_000_000_000;
+    net.now = () => now;
+    const first = carol.session.nameFrame()!;
+    net.floor = 1000;
+    await net.restart(carol);
+    const raised = carol.session.nameFrame()!;
+    expect(raised.nv).toBeGreaterThan(first.nv);
+    expect(carol.session.nameFrame()!.nv).toBe(raised.nv);
+    // A member that held the first takes the raised one.
+    expect(await bob.session.handle(carol.session.myKey, clone(first))).toBe(true);
+    expect(await bob.session.handle(carol.session.myKey, clone(raised))).toBe(true);
+    expect(bob.session.state.names![carol.session.myKey].v).toBe(raised.nv);
+  });
+
+  it("a name record is taken only when newer, signed by its member, and newer than the name a message said", async () => {
+    const { net, alice, bob, carol } = await namedThroughHub();
+    net.partition = null;
+    const now = 1_800_000_000_000;
+    net.now = () => now;
+    await carol.session.sayName();
+    await net.settle();
+    const frame = carol.session.nameFrame()!;
+    expect(bob.session.state.nicks[carol.session.myKey]).toBe("Carol");
+    // Alice seals a record of Carol's under her own signature: not taken.
+    const forged = namedFrame(alice, carol.session.myKey, now + 5000, "Not Carol");
+    expect(await bob.session.handle(alice.session.myKey, forged)).toBe(false);
+    expect(bob.session.state.nicks[carol.session.myKey]).toBe("Carol");
+    // The same record again is not new: a hub passes it on once.
+    expect(await bob.session.handle(alice.session.myKey, clone(frame))).toBe(false);
+    // A message Carol writes later names her; her older record, handed again, does not take it back.
+    const sent = await carol.session.sendText("hi", "Carol Msg", now + 2000);
+    if ("error" in sent) throw new Error(sent.error);
+    await net.settle();
+    expect(bob.session.state.nicks[carol.session.myKey]).toBe("Carol Msg");
+    delete bob.session.state.names![carol.session.myKey];
+    expect(await bob.session.handle(alice.session.myKey, clone(frame))).toBe(true);
+    expect(bob.session.state.nicks[carol.session.myKey]).toBe("Carol Msg");
   });
 
   it("adding derives the next secret: members compute it, the newcomer cannot go back", async () => {

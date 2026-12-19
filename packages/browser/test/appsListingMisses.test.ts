@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { toBase64Url, utf8Encode } from "@ghostly/core";
 import { beforeEach, describe, expect, it } from "vitest";
-import { BUNDLE_URL, FakeNet, NOW_MS, PINNED_URL, STORE_KEY, STORE_URL, apps, bundle, emptyProfile, keyOf, listing, storeFiles } from "./appsSupport";
+import { BUNDLE_URL, FakeNet, NOW_MS, PINNED_URL, STORE_KEY, STORE_URL, apps, bundle, emptyProfile, keyOf, listing, revocation, signer, storeFiles } from "./appsSupport";
 // covers: apps.engine.installed
 
 /*
@@ -13,6 +13,8 @@ import { BUNDLE_URL, FakeNet, NOW_MS, PINNED_URL, STORE_KEY, STORE_URL, apps, bu
  */
 
 const MIRROR = "https://raw.githubusercontent.com/mirror/chess/HEAD/app.ghostlyapp";
+const OTHER_STORE = signer("other store");
+const OTHER_STORE_URL = "https://raw.githubusercontent.com/other/store/HEAD/ghostly-store.json";
 
 beforeEach(emptyProfile);
 
@@ -154,5 +156,111 @@ describe("a listing URL peeked with nothing to take, then given the listed versi
     expect(await checkAt(store, clock, net, 0, PINNED_URL)).toEqual({ outcome: "none", asked: 1 });
     expect(await checkAt(store, clock, net, 120, PINNED_URL)).toEqual({ outcome: "none", asked: 0 });
     expect(await checkAt(store, clock, net, 25 * 60, PINNED_URL)).toEqual({ outcome: "none", asked: 0 });
+  }, 30_000);
+});
+
+describe("a listed version its store's own index refuses", () => {
+  /** Chess installed from the store, which then lists v2 at the same link that serves it, and refuses v2 as `how` says. */
+  const listedAndRefused = async (how: "revoked" | "removed") => {
+    const net = new FakeNet();
+    const store = apps(net);
+    const v1 = await bundle();
+    net.put(BUNDLE_URL, v1.bytes);
+    await net.putStore(await storeFiles({ apps: [listing(v1)] }));
+    await store.addStore({ url: STORE_URL });
+    await store.preview({ store: keyOf(STORE_KEY), ref: v1.ref });
+    await store.install({ digest: v1.digest, grant: ["chat"] });
+    const v2 = await bundle({ sequence: 2 });
+    net.put(BUNDLE_URL, v2.bytes);
+    await net.putStore(await storeFiles({
+      sequence: 2, apps: [listing(v2)],
+      ...(how === "revoked" ? { revoked: [await revocation(v2.ref, [v2.digest])] } : { removed: [{ ref: v2.ref, digest: v2.digest, reason: "Broken", at: 1 }] }),
+    }));
+    return { net, store, v2 };
+  };
+
+  for (const how of ["revoked", "removed"] as const) {
+    it(`is not peeked at any check when ${how} there: nothing at its URL could be taken`, async () => {
+      const { net, store } = await listedAndRefused(how);
+      for (let check = 0; check < 3; check++) {
+        net.requests.length = 0;
+        expect((await store.checkUpdates())[0]!.outcome).toBe("none");
+        expect(net.requests.filter((url) => url === BUNDLE_URL)).toEqual([]);
+      }
+    }, 30_000);
+  }
+
+  it("is taken at the check after the store's next index no longer removes it", async () => {
+    const { net, store, v2 } = await listedAndRefused("removed");
+    expect((await store.checkUpdates())[0]!.outcome).toBe("none");
+    await net.putStore(await storeFiles({ sequence: 3, apps: [listing(v2)] }));
+    expect((await store.checkUpdates())[0]!.outcome).toBe("updated");
+    expect((await store.list())[0]!.sequence).toBe(2);
+  }, 30_000);
+
+  for (const how of ["revoked", "removed"] as const) {
+    it(`is still peeked for an app installed by link when ${how}: its URL may hold a newer version by now`, async () => {
+      const net = new FakeNet();
+      const store = apps(net);
+      const v1 = await bundle();
+      net.put(BUNDLE_URL, v1.bytes);
+      await store.preview({ url: BUNDLE_URL });
+      await store.install({ digest: v1.digest, grant: ["chat"] });
+      // The store lists v2 at a link whose HEAD moved on to v3 since, and refuses v2 itself.
+      const v2 = await bundle({ sequence: 2 });
+      const v3 = await bundle({ sequence: 3 });
+      net.put(MIRROR, v3.bytes);
+      await net.putStore(await storeFiles({
+        apps: [listing(v2, [MIRROR])],
+        ...(how === "revoked" ? { revoked: [await revocation(v2.ref, [v2.digest])] } : { removed: [{ ref: v2.ref, digest: v2.digest, reason: "Broken", at: 1 }] }),
+      }));
+      await store.addStore({ url: STORE_URL });
+      expect((await store.checkUpdates())[0]!.outcome).toBe("updated");
+      expect((await store.list())[0]!.sequence).toBe(3);
+    }, 30_000);
+  }
+
+  for (const how of ["revoked", "removed"] as const) {
+    it(`still marks the app when its store lists another build under the installed number and ${how} it`, async () => {
+      const net = new FakeNet();
+      const store = apps(net);
+      const v1 = await bundle();
+      net.put(BUNDLE_URL, v1.bytes);
+      await net.putStore(await storeFiles({ apps: [listing(v1)] }));
+      await store.addStore({ url: STORE_URL });
+      await store.preview({ store: keyOf(STORE_KEY), ref: v1.ref });
+      await store.install({ digest: v1.digest, grant: ["chat"] });
+      // A second build signed under the number installed: refused or not, it is read, and two versions 1 mark the app.
+      const twin = await bundle({ sequence: 1, entry: "<!doctype html><title>Chess</title><p>other build" });
+      net.put(BUNDLE_URL, twin.bytes);
+      await net.putStore(await storeFiles({
+        sequence: 2, apps: [listing(twin)],
+        ...(how === "revoked" ? { revoked: [await revocation(twin.ref, [twin.digest])] } : { removed: [{ ref: twin.ref, digest: twin.digest, reason: "Broken", at: 1 }] }),
+      }));
+      expect((await store.checkUpdates())[0]!.outcome).toBe("equivocation");
+    }, 30_000);
+  }
+
+  it("is not peeked when another store of the person's revokes it: that revocation refuses it too", async () => {
+    const net = new FakeNet();
+    const store = apps(net);
+    const v1 = await bundle();
+    net.put(BUNDLE_URL, v1.bytes);
+    await net.putStore(await storeFiles({ apps: [listing(v1)] }));
+    await store.addStore({ url: STORE_URL });
+    await store.preview({ store: keyOf(STORE_KEY), ref: v1.ref });
+    await store.install({ digest: v1.digest, grant: ["chat"] });
+    // The store the app is pinned to lists v2 and refuses nothing; another store carries the publisher's revocation of v2.
+    const v2 = await bundle({ sequence: 2 });
+    net.put(BUNDLE_URL, v2.bytes);
+    await net.putStore(await storeFiles({ sequence: 2, apps: [listing(v2)] }));
+    await net.putStore(await storeFiles({ by: OTHER_STORE, name: "Other store", revoked: [await revocation(v2.ref, [v2.digest])] }), OTHER_STORE_URL);
+    await store.addStore({ url: OTHER_STORE_URL });
+    for (let check = 0; check < 2; check++) {
+      net.requests.length = 0;
+      expect((await store.checkUpdates())[0]!.outcome).toBe("none");
+      expect(net.requests.filter((url) => url === BUNDLE_URL)).toEqual([]);
+    }
+    expect((await store.list())[0]!.sequence).toBe(1);
   }, 30_000);
 });

@@ -5,8 +5,8 @@ import { CliError, type ErrorCode, shownValue } from "./errors";
 /**
  * This profile's status (WISP 401 § Presence and status): a text, one emoji, an availability and when it ends, said to
  * every paired contact whose app offers `status/1`: `status set|clear|show`, and the socket's `status.set|clear|get`.
- * These never say presence (active or idle): only a daemon does, and only with `settings set daemonPresence true`
- * (daemonPresence.ts); otherwise a headless profile never reads as online.
+ * These never set presence (active or idle): only a daemon says it, and only with `settings set daemonPresence true`
+ * (daemonPresence.ts); otherwise a headless profile never reads as online. `status show` says which (`presence`).
  */
 
 /** What `status set` was given, before it is checked. */
@@ -29,6 +29,9 @@ export function checkOwnStatus(input: StatusInput, name: (field: keyof StatusInp
     if (!emoji) throw fail("emoji", `takes one emoji, not ${shownValue(input.emoji)}`);
     status.emoji = emoji;
   }
+  // Far past its bound as given (64 UTF-16 units a character, as a name: apiKit's `RAW_PER_CHARACTER`), refused before
+  // it is read whole: a 10 MiB text was cleaned first, a second the daemon answered no one else.
+  if (input.text !== undefined && input.text.length > STATUS_TEXT_MAX * 64) throw fail("text", `is up to ${STATUS_TEXT_MAX} characters, not ${input.text.length} characters as given`);
   // One line, as contacts see it: a line break or a run of spaces is one space; invisible characters are not counted.
   const oneLine = input.text?.replace(/\s+/g, " ").trim();
   if (oneLine) {
@@ -53,7 +56,10 @@ export function checkOwnStatus(input: StatusInput, name: (field: keyof StatusInp
   return status;
 }
 
+/** A status with every field, null when not set: this profile's, or a contact's on its chat. */
+export interface StatusJson { text: string | null; emoji: string | null; availability: StatusAvailability | null; until: number | null }
+
 /** What `status set|clear|show` answer: the status with every field (null when not set), or null when there is none. */
-export function statusJson(status: PersonStatus | undefined): { status: { text: string | null; emoji: string | null; availability: StatusAvailability | null; until: number | null } | null } {
+export function statusJson(status: PersonStatus | undefined): { status: StatusJson | null } {
   return { status: status ? { text: status.text ?? null, emoji: status.emoji ?? null, availability: status.availability ?? null, until: status.until ?? null } : null };
 }

@@ -2,12 +2,13 @@ import { appendFileSync, mkdtempSync, readFileSync, statSync, truncateSync, writ
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { refusedRow } from "@ghostly/browser/shared/refusals";
 import type { EngineState, LinkView, StoredMessage } from "@ghostly/browser/shared/types";
 import { EventHub, JOURNAL_KEEP_BYTES, JOURNAL_MAX_BYTES, SEEN_KEEP_MS, type GhostlyEvent } from "../src/events";
 import { Allowlist, toTurn } from "../src/listen";
 import { turnRef } from "../src/turnRefs";
 import { openPersistentIndexedDb } from "../src/runtime/storage";
-// covers: headless.events, headless.typing, headless.files
+// covers: headless.events, headless.typing, headless.files, headless.presence
 
 /**
  * The stream derived from the engine's own events: each fact once, with a stable id, across restarts; a first run
@@ -183,6 +184,22 @@ describe("the event stream", () => {
     expect(toTurn(events[1]!)).toMatchObject({ untrusted: { text: "👋 I just joined" } });
   });
 
+  it("the line this app writes when it refused a contact's payment is chat.notice, not their message, and starts no turn", async () => {
+    const { h, events } = await hub("refused.jsonl");
+    h.baseline(state([link("c1")]), new Map([["c1", []]]));
+    const refused = refusedRow({ amount: 21, network: "testnet", reason: "The mint did not answer" });
+    h.sink.post({ kind: "messages", linkId: "c1", messages: [
+      message("c1", "peer_5_refused", refused),
+      message("c1", `peer_spent_${"a".repeat(32)}`, refusedRow({ reason: "This ecash was already spent somewhere else" })),
+      // The contact's own words that read like that line are their message.
+      message("c1", "peer_6", { text: refused.text }),
+    ] });
+    expect(events.map((e) => e.type)).toEqual(["chat.notice", "chat.notice", "message.received"]);
+    expect(events[0]).toMatchObject({ id: "chat.notice:c1:peer_5_refused", chat: "c1", notice: { type: "paymentRefused", amount: 21, network: "testnet", reason: "The mint did not answer" }, message: { id: "peer_5_refused", from: "system", notice: { type: "paymentRefused", amount: 21 } } });
+    expect(events[1]).toMatchObject({ notice: { type: "paymentRefused", reason: "This ecash was already spent somewhere else" } });
+    expect(events.map(toTurn).map(Boolean)).toEqual([false, false, true]);
+  });
+
   it("reports the same events from only what changed as from the whole history, a deletion included", async () => {
     const run = async (journal: string, changesOnly: boolean) => {
       const { h, events } = await hub(journal);
@@ -234,6 +251,57 @@ describe("the event stream", () => {
       { type: "typing.stopped", chat: "c1", kind: undefined, status: undefined },
     ]);
     expect(new Set(events.map((e) => e.id)).size).toBe(events.length);
+  });
+
+  it("says when a contact sets or clears a status, or their presence changes, once per change (chat.status)", async () => {
+    const { h, events } = await hub("peer-status.jsonl");
+    h.baseline(state([link("c1")]), new Map());
+    const lunch = { availability: "busy", emoji: "🍕", text: "At lunch", until: Date.now() + 3_600_000 } as const;
+    h.sink.post({ kind: "state", state: state([link("c1", { peerStatus: lunch })]) });
+    h.sink.post({ kind: "state", state: state([link("c1", { peerStatus: { ...lunch } })]) });
+    h.sink.post({ kind: "state", state: state([link("c1", { peerStatus: lunch, peerPresence: "idle" })]) });
+    h.sink.post({ kind: "state", state: state([link("c1", { peerPresence: "active" })]) });
+    h.sink.post({ kind: "state", state: state([link("c1")]) });
+    expect(events.map(({ type, chat, status, presence }) => ({ type, chat, status, presence }))).toEqual([
+      { type: "chat.status", chat: "c1", status: { ...lunch }, presence: null },
+      { type: "chat.status", chat: "c1", status: { ...lunch }, presence: "idle" },
+      { type: "chat.status", chat: "c1", status: null, presence: "active" },
+      { type: "chat.status", chat: "c1", status: null, presence: null },
+    ]);
+    expect(new Set(events.map((e) => e.id)).size).toBe(events.length);
+    // Live only, as typing: a contact who keeps changing it pushes nothing out of the journal.
+    expect(h.replay(0)).toEqual([]);
+  });
+
+  it("a contact's status reaching its until sends one chat.status with status null, as chat show has it then", async () => {
+    const { h, events } = await hub("peer-status-ended.jsonl");
+    const lunch = { availability: "busy", text: "At lunch", until: Date.now() + 60_000 } as const;
+    h.baseline(state([link("c1", { peerStatus: lunch, peerPresence: "active" })]), new Map());
+    // A view drawn while the status still says it lasts, but past its until by this clock: ended.
+    h.sink.post({ kind: "state", state: state([link("c1", { peerStatus: { ...lunch, until: Date.now() - 1 }, peerPresence: "active" })]) });
+    // The engine's redraw at until, which leaves it out: no news.
+    h.sink.post({ kind: "state", state: state([link("c1", { peerPresence: "active" })]) });
+    expect(events.map(({ type, chat, status, presence }) => ({ type, chat, status, presence }))).toEqual([
+      { type: "chat.status", chat: "c1", status: null, presence: "active" },
+    ]);
+  });
+
+  it("a contact's status reaching its until on the clock sends one chat.status with status null", async () => {
+    const { h, events } = await hub("peer-status-until.jsonl");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const lunch = { availability: "busy", text: "At lunch", until: Date.now() + 60_000 } as const;
+      h.baseline(state([link("c1", { peerStatus: lunch, peerPresence: "active" })]), new Map());
+      // Only the clock moves: the same status, drawn again past its until, then the engine's redraw without it.
+      vi.setSystemTime(lunch.until + 1);
+      h.sink.post({ kind: "state", state: state([link("c1", { peerStatus: lunch, peerPresence: "active" })]) });
+      h.sink.post({ kind: "state", state: state([link("c1", { peerPresence: "active" })]) });
+      expect(events.map(({ type, chat, status, presence }) => ({ type, chat, status, presence }))).toEqual([
+        { type: "chat.status", chat: "c1", status: null, presence: "active" },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("a contact's proof back at a status it had before is a new fact, with its own id and the reason", async () => {
@@ -648,6 +716,18 @@ describe("the event stream", () => {
     const again = await hub("late-mention.jsonl");
     again.h.baseline(state([], [g1]), new Map([["group:g1", [{ ...whole, edit: { seq: 2, at: 3, history: [] } }, message("group:g1", "y", { member: "k1", mentioned: true })]]]));
     expect(again.events).toEqual([]);
+  });
+
+  it("an edit that names me in a group message that was no turn yet is its one agent turn, and later edits none", async () => {
+    const g1 = { id: "g1", name: "G", members: [], isAdmin: false, canSend: true, lastMessageAt: 0, profile: "mesh", invited: [], memberLinks: {}, createdAt: 1 };
+    const { h, events } = await hub("edit-mention.jsonl");
+    h.baseline(state([], [g1]), new Map([["group:g1", []]]));
+    const plain = message("group:g1", "x", { member: "k1", text: "look" });
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [plain] });
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [{ ...plain, text: "@me look", mentioned: true, mentions: [{ k: "me", o: 0, l: 3 }], edit: { seq: 1, at: 2, history: [] } }] });
+    h.sink.post({ kind: "messages", linkId: "group:g1", messages: [{ ...plain, text: "@me look here", mentioned: true, mentions: [{ k: "me", o: 0, l: 3 }], edit: { seq: 2, at: 3, history: [] } }] });
+    expect(events.map((e) => e.id)).toEqual(["group.message:g1:x", "group.mentioned:g1:x", "group.message.edited:g1:x:1", "group.message.edited:g1:x:2"]);
+    expect(events.map((e) => toTurn(e)?.source ?? null)).toEqual([null, "group.mentioned", null, null]);
   });
 
   it("a seen set from before mentions were noted reports none of its old mentions again", async () => {
@@ -1233,6 +1313,15 @@ describe("the event stream", () => {
       expect(events[3]).toMatchObject({ chat: "c1", file: "c1-out-w", error: "Cancelled", retry: true });
     });
 
+    it("file.failed of a received file this device had no room for says so in the CLI's words, with reason no_space", async () => {
+      const { h, events } = await hub("f5.jsonl");
+      h.baseline(state([link("c1")]), new Map([["c1", [message("c1", "peer_v", { file: voice })]]]));
+      h.sink.post({ kind: "state", state: transfers({
+        "c1-in-v": { state: "failed", transferred: 5, size: 900, direction: "in", error: "Could not store the file: QuotaExceededError: ENOSPC: no space left on device, write" },
+      }) });
+      expect(events.filter((e) => e.type === "file.failed")).toMatchObject([{ chat: "c1", file: "c1-in-v", messageId: "peer_v", error: "No room left on the disk for this file: free some space, then ask the contact to send it again", reason: "no_space", retry: false }]);
+    });
+
     it("a file of a message older than the baseline read names its message: the history's file rows are read then, once", async () => {
       const older = message("c1", "peer_v", { file: voice }), other = message("c1", "peer_w", { file: { ...voice, id: "c1-in-w" } }), last = message("c1", "m9");
       const first = await hub("f4.jsonl");
@@ -1317,6 +1406,27 @@ describe("the event stream", () => {
         again.h.baseline(state([link("c1")]), history());
         await again.h.ended(async () => ({ direction: "in", transfer: { state: "done", transferred: 900, size: 900 } }) as never);
         expect(again.events).toEqual([]);
+      });
+
+      /**
+       * A 1:1 file that ended failed, declined or cancelled before this start has no transfer in the engine's state (its
+       * record alone says how): its end is told from the record as the view built at start told it, with whether it can
+       * be sent again.
+       */
+      it("a sent file that failed while it stopped, with no transfer at the next start, is told as its view told it", async () => {
+        const view = { transferred: 4, size: 9, direction: "out", state: "failed", error: "Connection lost", retry: true } as const;
+        const told = (e: Record<string, unknown>) => [e.type, e.chat, e.file, e.direction, e.size, e.transferred, e.error, e.messageId, e.retry];
+        await underWay("ended-view.jsonl");
+        const viewed = await hub("ended-view.jsonl");
+        viewed.h.baseline(transfers({ "c1-out-w": view }), history());
+        await underWay("ended-record.jsonl");
+        const { h, events } = await hub("ended-record.jsonl");
+        h.baseline(state([link("c1")]), history());
+        const wire3 = { id: "w", direction: "out", state: "failed", confirmed: 4, since: 1, error: "Connection lost", file: { id: "w", name: "a", size: 9, mime: "text/plain", timestamp: 1 } };
+        const record = { direction: "out", transfer: { state: "failed", transferred: 4, size: 9, error: "Connection lost" }, wire3 };
+        await h.ended(async (id) => (id === "c1-out-w" ? record : undefined) as never);
+        expect(events.map(told)).toEqual([["file.failed", "c1", "c1-out-w", "out", 9, 4, "Connection lost", "me_8", true]]);
+        expect(events.map(told)).toEqual(viewed.events.map(told));
       });
 
       /**

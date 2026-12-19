@@ -30,14 +30,16 @@ describe("a community's fleeting frames write its counter's row, not the record"
     const raw = alice.store as Required<GroupStore>;
     const records = vi.spyOn(raw, "putGroup"), counters = vi.spyOn(raw, "putCommunitySeq");
     const before = alice.groups.communities.session(id)!.state.seq;
+    const recorded = (await raw.getGroups()).find(g => g.id === id)!.community!;
     for (let i = 0; i < 50; i++) await alice.groups.communities.sendApp(id, { t: GROUP_HAVE_FRAME, ids: [`photo-${i}`] });
     expect(records.mock.calls.filter(([g]) => g.id === id).length).toBeLessThanOrEqual(1);
     expect(counters.mock.calls.filter(([g]) => g === id).length).toBeGreaterThanOrEqual(49);
     const spent = alice.groups.communities.session(id)!.state.seq;
     expect(spent).toBe(before + 50);
     expect(counters.mock.calls.at(-1)![1].seq).toBe(spent);
-    // The record is behind: what the frames spent is in the counter's row alone.
-    expect((await raw.getGroups()).find(g => g.id === id)!.community!.seq).toBeLessThan(spent);
+    // The record is as it was (its counter the numbers it reserves, `groupRows.ts`): what the frames spent is in the
+    // counter's row alone.
+    expect((await raw.getGroups()).find(g => g.id === id)!.community!).toEqual(recorded);
 
     // Killed: nothing more is written; the next run reads the record and the row.
     await world.restart(alice, true);
@@ -62,7 +64,9 @@ describe("a community's fleeting frames write its counter's row, not the record"
     // A call's heartbeat every 10 s: carol hears each one, in the call or not. What she would save within a second
     // (`persistSoon`, on a real timer the world's clock does not move) is written by the flush after each.
     const records = vi.spyOn(carol.store as Required<GroupStore>, "putGroup");
+    const rows = vi.spyOn(carol.store as Required<GroupStore>, "putGroupLive");
     const saves = () => records.mock.calls.filter(([g]) => g.id === id).length;
+    const rowSaves = () => rows.mock.calls.filter(([groupId]) => groupId === id).length;
     // Both kinds of hint: the call's presence (a join, then heartbeats) and a member saying which photos it holds.
     for (let i = 0; i < 30; i++) {
       if (i % 2) expect(alice.groups.sendP2PCallPresence(id, { action: i === 1 ? "join" : "heartbeat", sessionId: "alice-call", mic: true, camera: false, screen: false })).toBe(true);
@@ -71,13 +75,16 @@ describe("a community's fleeting frames write its counter's row, not the record"
       await carol.groups.flush();
     }
     expect(saves()).toBe(0);
+    expect(rowSaves()).toBe(0);
 
-    // A hint that brings a new name for its sender is saved: the name stays across the kill.
+    // A hint that brings a new name for its sender is saved, in the small row with the time it came from: the name
+    // stays across the kill.
     alice.nick = "Alice Lima";
     await alice.groups.communities.sendApp(id, { t: GROUP_HAVE_FRAME, ids: ["photo-named"] });
     await world.run(10_000);
     await carol.groups.flush();
-    expect(saves()).toBe(1);
+    expect(saves()).toBe(0);
+    expect(rowSaves()).toBe(1);
 
     // Killed: the numbers those frames spent were never written here, like those of a member away during the call.
     await world.restart(carol, true);

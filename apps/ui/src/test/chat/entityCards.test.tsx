@@ -501,6 +501,39 @@ describe("identity cards", () => {
     await waitFor(() => expect(screen.getByTestId("entity-identity-badge")).toHaveTextContent("Your Ghostly DID"));
   });
 
+  it("draws its pill's words in the bubble's own text colour on my own message, forwarded too, and only there", async () => {
+    // On the sent bubble the pills' accent, amber and grey words read at 2.7-4.2:1 (ui/mutedInk.test.ts); the card on a
+    // contact's message keeps them.
+    const ink = () => screen.getByTestId("entity-identity-badge").getAttribute("class")!.split(" ").filter(c => /^text-(?!\[)/.test(c));
+    const dht = `did:dht:${toZ32(randomBytes(32))}`;
+    const own = bubble(dht, { mine: true });
+    act(() => own.engine.update({ did: { id: dht } as never }));
+    await waitFor(() => expect(screen.getByTestId("entity-identity-badge")).toHaveTextContent("Your Ghostly DID"));
+    expect(ink()).toEqual(["text-text-primary"]);
+    own.unmount();
+    for (const shown of [{ mine: true }, { mine: true, forwarded: 1 }]) {
+      const { unmount } = bubble(DID_KEY, shown);
+      expect(screen.getByTestId("entity-identity-badge")).toHaveTextContent("Not proved in your chats");
+      expect(ink()).toEqual(["text-text-primary"]);
+      unmount();
+    }
+    const theirs = bubble(dht);
+    act(() => theirs.engine.update({ did: { id: dht } as never }));
+    await waitFor(() => expect(screen.getByTestId("entity-identity-badge")).toHaveTextContent("Your Ghostly DID"));
+    expect(ink()).toEqual(["text-accent"]);
+    theirs.unmount();
+    const unproved = bubble(DID_KEY);
+    expect(ink()).toHaveLength(1);
+    expect(ink()).not.toContain("text-text-primary");
+    unproved.unmount();
+    // A contact's proof of it, on my own message (last: the chat it makes stays for the rest of the test).
+    const proved = bubble(DID_KEY, { mine: true });
+    proved.engine.update({ links: [linkView({ peerPubKeyZ32: "peer", identities: { support: true, shared: [], received: [receivedView({ provider: "did", subject: DID_KEY })] } })] });
+    ensureSession({ seedB64: "s", peerPubKeyB64: "peer", encKeyB64: "k" });
+    await waitFor(() => expect(screen.getByTestId("entity-identity")).toHaveAttribute("data-standing", "verified"));
+    expect(ink()).toEqual(["text-text-primary"]);
+  });
+
   it("asks nothing for a Pubky key until the tap, and then only the Pkarr relays", async () => {
     const key = toZ32(randomBytes(32));
     const asked: string[] = [];
@@ -571,6 +604,31 @@ describe("identity cards", () => {
     act(() => engine.update({ settings: { ...engine.state.settings, relayOnly: true } }));
     expect(within(screen.getByTestId("entity-identity")).getByTestId("entity-identity-resolve")).toBeInTheDocument();
   });
+
+  it.each([["did:web:contact.example.com"], [`did:dht:${toZ32(randomBytes(32))}`], [`pubky://${toZ32(randomBytes(32))}`]])("with Ghostly's network off, Look up on %s asks nothing", async (subject) => {
+    const asked: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async input => { asked.push(String(input)); throw new TypeError("offline in tests"); });
+    const { engine, user } = bubble(subject);
+    act(() => engine.update({ settings: { ...engine.state.settings, online: false } }));
+    const card = screen.getByTestId("entity-identity");
+    await user.click(within(card).getByTestId("entity-identity-resolve"));
+    expect(await within(card).findByTestId("entity-identity-error")).toBeInTheDocument();
+    expect(asked).toEqual([]);
+  });
+
+  it.each([["did:web:contact.example.com"], [`pubky://${toZ32(randomBytes(32))}`]])("Look up on %s goes through the host's identity fetch (Ghostly Desktop's), never the page's", async (subject) => {
+    const page = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("the page's fetch"));
+    const host = vi.fn<typeof fetch>().mockRejectedValue(new TypeError("refused: not a public address"));
+    (fakeEngine as { identityFetch?: typeof fetch }).identityFetch = host;
+    try {
+      const { user } = bubble(subject);
+      const card = screen.getByTestId("entity-identity");
+      await user.click(within(card).getByTestId("entity-identity-resolve"));
+      expect(await within(card).findByTestId("entity-identity-error")).toBeInTheDocument();
+      expect(host).toHaveBeenCalled();
+      expect(page).not.toHaveBeenCalled();
+    } finally { delete (fakeEngine as { identityFetch?: typeof fetch }).identityFetch; }
+  });
 });
 
 // covers: app.accessibility
@@ -620,6 +678,47 @@ describe("EntityCardFrame: the label and the subtitle", () => {
       const back = over(rgb(text), alpha(card, "bg"), rgb(bubble));
       for (const line of [label, subtitle])
         expect(contrast(over(rgb(text), alpha(line, "text"), back), back), `${line.textContent} on ${bubble}`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  /**
+   * The cards' own small lines under the frame: where a lookup goes, what it found, where a Nostr profile or note came
+   * from and how old it is. At 65% they read 3.5:1 on classic dark's sent bubble and 4.1-4.4:1 on both of cyan light's.
+   */
+  it("so do the identity and Nostr cards' lines under them, on every theme's bubbles", async () => {
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(private fire: IntersectionObserverCallback) {}
+      observe() { queueMicrotask(() => this.fire([{ isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver)); }
+      disconnect() {}
+    });
+    const tinted: Element[] = [];
+    const keep = (card: HTMLElement) => tinted.push(...[...card.querySelectorAll("*")].filter(el => /(?:^|\s)text-text-primary\/\d+(?:\s|$)/.test(el.getAttribute("class") ?? "")));
+    const now = Math.floor(Date.now() / 1000), id = hex(), author = hex();
+    try {
+      const did = bubble(DID_KEY);
+      const identity = screen.getByTestId("entity-identity");
+      await within(identity).findByTestId("entity-identity-facts");
+      keep(identity);
+      did.unmount();
+      const where = bubble(npubEncode(hex()));
+      keep(screen.getByTestId("entity-nostr"));
+      where.engine.on("nostrLookup", () => ({ fetchedAt: now, relays: ["wss://relay.one.example"], found: true, profile: { name: "Alice", nip05: "_@example.com", hasPicture: false, eventAt: 0, eventId: "e" } }));
+      await where.user.click(screen.getByTestId("entity-nostr-load"));
+      await screen.findByTestId("entity-nostr-source");
+      keep(screen.getByTestId("entity-nostr"));
+      where.unmount();
+      const note = bubble(neventEncode({ id, author }));
+      note.engine.on("nostrLookup", () => ({ fetchedAt: now, relays: ["wss://relay.one.example"], found: true, note: { id, author, createdAt: now - 60, reply: false, content: "hi", muted: false } }));
+      await note.user.click(screen.getByTestId("entity-nostr-load"));
+      await screen.findByTestId("entity-nostr-age");
+      keep(screen.getByTestId("entity-nostr"));
+    } finally { vi.unstubAllGlobals(); }
+    // The identity card's facts and where, the Nostr card's where, source, NIP-05 and age: each tinted line once at least.
+    expect(new Set(tinted.map(el => el.textContent)).size).toBeGreaterThanOrEqual(6);
+    for (const [name, { text, received, sent }] of themes()) for (const bubbleBg of [received, sent]) {
+      const back = over(rgb(text), alpha(card, "bg"), rgb(bubbleBg));
+      for (const line of tinted)
+        expect(contrast(over(rgb(text), alpha(line, "text"), back), back), `"${line.textContent}" on ${name} ${bubbleBg}`).toBeGreaterThanOrEqual(4.5);
     }
   });
 });
