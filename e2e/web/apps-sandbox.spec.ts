@@ -656,6 +656,25 @@ test("an app that opens its document again keeps the runner's listeners: no othe
   expect.soft(await status(page, handle)).toEqual({ phase: "stopped", stopped: "navigated" });
 });
 
+test("an app's scripts run in the order the Desktop runner gives them: classic ones first, then modules, then DOMContentLoaded and the load", {
+  tag: ["@feature:apps.web-sandbox"],
+}, async ({ page }) => {
+  await appPage(page);
+  const ref = "honestpublisherkey/module-ready";
+  // As the Desktop runner writes the entry (one document.write), the parser runs a classic script where it stands and
+  // a module once the document is parsed, before DOMContentLoaded: an app that starts on DOMContentLoaded from a
+  // module starts.
+  await open(page, ref, `<!doctype html><title>order</title><script>window.seen = ["classic"];</script><body><p>order</p>
+    <script type="module">
+      seen.push("module");
+      document.addEventListener("DOMContentLoaded", () => seen.push("DOMContentLoaded"));
+      addEventListener("load", () => { seen.push("load"); window.ghostly.storage.set("seen", seen); });
+    </script>
+    <script type="module">seen.push("second module");</script>
+    <script>seen.push("second classic");</script>`);
+  await expect.poll(() => stored(page, ref)).toEqual({ seen: ["classic", "second classic", "module", "second module", "DOMContentLoaded", "load"] });
+});
+
 test("Chess, as it is built, runs under the runner's lock", {
   tag: ["@feature:apps.web-sandbox", "@feature:apps.chess"],
 }, async ({ page }) => {
