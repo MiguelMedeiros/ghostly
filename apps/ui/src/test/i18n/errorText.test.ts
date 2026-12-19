@@ -384,6 +384,8 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["This message is too old to edit: its epoch's key is gone", `${CORE}/groupSession.ts`],
   ["An edit cannot be empty", `${CORE}/groupSession.ts`],
   ["Too long to edit in this group", `${CORE}/groupCommunity.ts`],
+  // An admin's edit adding @everyone to a message it sent before it was the admin: the composer offers @everyone.
+  ["This message was sent before you were the group's admin: an edit of it cannot mention everyone. Send a new message to mention everyone.", `${BROWSER}/engine/groupEdits.ts`],
   ["Only the admin can invite", `${BROWSER}/engine/groups.ts`],
   ["Managing this group is off on this device. Turn on Manage groups from this device first.", `${CORE}/groupCommits.ts`],
   ["This contact is already a member", `${BROWSER}/engine/groups.ts`],

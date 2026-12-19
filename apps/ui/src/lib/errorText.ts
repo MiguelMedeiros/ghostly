@@ -541,6 +541,8 @@ const RULES: readonly Rule[] = [
   exact("This message is too old to edit: its epoch's key is gone", "errors.group.editTooOld"),
   exact("An edit cannot be empty", "errors.group.editEmpty"),
   exact("Too long to edit in this group", "errors.group.editTooLong"),
+  // An admin's edit adding @everyone to a message sent before it was the admin (engine/groupEdits.ts).
+  exact("This message was sent before you were the group's admin: an edit of it cannot mention everyone. Send a new message to mention everyone.", "errors.group.editEveryoneBeforeAdmin", "errors.group.editEveryoneBeforeAdminNext"),
   exact("Only the admin can invite", "errors.group.adminInvites"),
   // An Invite, Remove, Hand over or Rotate on a device where managing the group is off (packages/core/src/groupCommits.ts).
   exact("Managing this group is off on this device. Turn on Manage groups from this device first.", "errors.group.adminOff", "errors.group.adminOffNext"),

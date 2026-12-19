@@ -288,6 +288,8 @@ export class StateSnapshot {
       // The pinned message was deleted for everyone: nothing of it stays, its pin neither, as in a group (`Groups.pinned`).
       // The pin is kept as it came, so the same pin said again is no newer; one kept before it was marked, by `removedRefs`.
       ...(stored.pin && { pin: pinView(linkPinShown(stored)) }),
+      // A count, not the ids: what Delete chat says needs no more, and every state push carries every link.
+      ...(stored.removals?.length && { removalsPending: stored.removals.length }),
       participationKey: participationKeyOf(live),
       peerParticipationKey: stored.pairedPeerKey,
       publicProfiles: EXTERNAL_IDENTITIES_ENABLED ? stored.publicProfiles : undefined,
