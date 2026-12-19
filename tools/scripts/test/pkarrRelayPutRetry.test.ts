@@ -55,7 +55,13 @@ afterEach(async () => {
   while (closers.length) await closers.pop()!();
 });
 
-async function boot(opts: { fetchFn: typeof fetch; sleepFn: (ms: number) => Promise<void>; limits?: Record<string, number> }) {
+async function boot(opts: {
+  fetchFn: typeof fetch;
+  sleepFn: (ms: number) => Promise<void>;
+  putClock?: () => number;
+  timeoutSignal?: (ms: number) => AbortSignal;
+  limits?: Record<string, number>;
+}) {
   const lines: string[] = [];
   const relay = await startRelay({
     port: 0,
@@ -122,11 +128,11 @@ describe("Pkarr relay: an upstream PUT answered 500 is tried once more", () => {
     expect(sleep.waits).toEqual([]);
   });
 
-  it("skips the retry when its wait and a whole upstream timeout no longer fit the PUT's budget", async () => {
+  it("skips the retry when less than upstreamPutRetryMinMs of the budget is left after its wait", async () => {
     const upstream = fakeUpstream((_call, n) => (n === 1 ? { status: 500 } : { status: 204 }));
     const sleep = fakeSleep();
-    // 1500 ms wait + 5000 ms timeout > 6000 ms budget, however fast the first answer came.
-    const { base } = await boot({ fetchFn: upstream.fetchFn, sleepFn: sleep.sleepFn, limits: { upstreamPutBudgetMs: 6_000 } });
+    // 1500 ms wait + 4000 ms least retry > 5000 ms budget, however fast the first answer came.
+    const { base } = await boot({ fetchFn: upstream.fetchFn, sleepFn: sleep.sleepFn, limits: { upstreamPutBudgetMs: 5_000 } });
 
     expect((await put(base, makePacket())).status).toBe(502);
     expect(upstream.puts()).toHaveLength(1);
@@ -202,6 +208,116 @@ describe("Pkarr relay: an upstream PUT answered 500 is tried once more", () => {
     answerNewer({ status: 204 });
     expect((await newerRes).status).toBe(204);
     expect(upstream.puts()).toHaveLength(2);
+  });
+});
+
+describe("Pkarr relay: a PUT retry is fit in the client's time, whatever the upstream timeout", () => {
+  /**
+   * A relay whose PUT budget runs on a clock the test moves: the first upstream PUT answers 500 after `firstMs`, the
+   * wait before the retry takes `waitMs` (default: the wait asked), and the retry answers `retry` or, when `"hang"`,
+   * only fails when its timeout signal fires (`expire`). Each upstream PUT's timeout is recorded in `timeouts`.
+   */
+  async function budgetRelay(opts: { firstMs: number; waitMs?: number; retry: { status: number } | "hang"; limits?: Record<string, number> }) {
+    let now = 0;
+    const timeouts: number[] = [];
+    const signals: AbortController[] = [];
+    const waits: number[] = [];
+    let puts = 0;
+    let retryAsked: () => void = () => {};
+    const retrySent = new Promise<void>((resolve) => { retryAsked = resolve; });
+    const fetchFn = (async (_url: string | URL, init: RequestInit = {}) => {
+      if (init.method !== "PUT") return new Response(null, { status: 404 });
+      puts++;
+      if (puts === 1) {
+        now += opts.firstMs;
+        return new Response("DHT query timed out", { status: 500 });
+      }
+      retryAsked();
+      if (opts.retry !== "hang") return new Response(null, { status: opts.retry.status });
+      const signal = init.signal!;
+      return new Promise<Response>((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    }) as unknown as typeof fetch;
+    const { base } = await boot({
+      fetchFn,
+      sleepFn: async (ms) => { waits.push(ms); now += opts.waitMs ?? ms; },
+      putClock: () => now,
+      timeoutSignal: (ms) => {
+        timeouts.push(ms);
+        const controller = new AbortController();
+        signals.push(controller);
+        return controller.signal;
+      },
+      limits: opts.limits,
+    });
+    return {
+      base,
+      timeouts,
+      waits,
+      puts: () => puts,
+      retrySent,
+      expire: (i: number) => signals[i].abort(new DOMException("The operation was aborted due to timeout", "TimeoutError")),
+    };
+  }
+
+  it("retries a 500 that came after 2 s with a 25 s upstream timeout, giving the retry what is left of the budget", async () => {
+    const relay = await budgetRelay({ firstMs: 2_000, retry: { status: 204 }, limits: { upstreamTimeoutMs: 25_000 } });
+
+    expect((await put(relay.base, makePacket())).status).toBe(204);
+    expect(relay.puts()).toBe(2);
+    expect(relay.waits).toEqual([1500]);
+    // The first PUT keeps the whole upstream timeout; the retry gets 9000 - 2000 - 1500.
+    expect(relay.timeouts).toEqual([25_000, 5_500]);
+  });
+
+  it("aborts that retry where the budget ends: the client gets 502 without waiting for the upstream timeout", async () => {
+    const relay = await budgetRelay({ firstMs: 2_000, retry: "hang", limits: { upstreamTimeoutMs: 25_000 } });
+
+    const res = put(relay.base, makePacket());
+    await relay.retrySent;
+    expect(relay.timeouts).toEqual([25_000, 5_500]);
+    relay.expire(1);
+    const answered = await res;
+    expect(answered.status).toBe(502);
+    expect(await answered.json()).toEqual({ error: "Upstream relay unavailable" });
+    expect(relay.puts()).toBe(2);
+  });
+
+  it.each([
+    // [first answer after (ms), retried, the retry's timeout]
+    [3_500, true, 4_000],
+    [3_600, false, undefined],
+    [6_000, false, undefined],
+  ])("a 500 after %i ms with a 25 s upstream timeout: retried %s", async (firstMs, retried, retryTimeout) => {
+    const relay = await budgetRelay({ firstMs, retry: { status: 204 }, limits: { upstreamTimeoutMs: 25_000 } });
+
+    expect((await put(relay.base, makePacket())).status).toBe(retried ? 204 : 502);
+    expect(relay.puts()).toBe(retried ? 2 : 1);
+    expect(relay.waits).toEqual(retried ? [1500] : []);
+    expect(relay.timeouts).toEqual(retried ? [25_000, retryTimeout] : [25_000]);
+  });
+
+  it("drops the retry when its wait ran long and less than upstreamPutRetryMinMs is left", async () => {
+    // 9000 - 2000 - 3100 = 3900 left after the wait, under the 4000 a retry needs.
+    const relay = await budgetRelay({ firstMs: 2_000, waitMs: 3_100, retry: { status: 204 }, limits: { upstreamTimeoutMs: 25_000 } });
+
+    expect((await put(relay.base, makePacket())).status).toBe(502);
+    expect(relay.waits).toEqual([1500]);
+    expect(relay.puts()).toBe(1);
+  });
+
+  it("with the default 5 s upstream timeout, the retry gets at most that timeout", async () => {
+    const relay = await budgetRelay({ firstMs: 500, retry: { status: 204 } });
+
+    expect((await put(relay.base, makePacket())).status).toBe(204);
+    expect(relay.timeouts).toEqual([5_000, 5_000]);
+  });
+
+  it("asks a retry for no more than the upstream timeout when that is under upstreamPutRetryMinMs", async () => {
+    // 9000 - 4000 - 1500 = 3500 left: under the 4000 least retry, but a 2000 ms upstream timeout fits.
+    const relay = await budgetRelay({ firstMs: 4_000, retry: { status: 204 }, limits: { upstreamTimeoutMs: 2_000 } });
+
+    expect((await put(relay.base, makePacket())).status).toBe(204);
+    expect(relay.timeouts).toEqual([2_000, 2_000]);
   });
 });
 

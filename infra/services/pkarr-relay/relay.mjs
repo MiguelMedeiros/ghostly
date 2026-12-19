@@ -153,10 +153,15 @@ export const DEFAULT_LIMITS = Object.freeze({
    */
   upstreamPutRetryMs: 1_500,
   /**
-   * Time (ms) one client PUT may spend on upstream writes, retry included: the retry runs only when its wait and a whole
-   * upstreamTimeoutMs still fit since the request arrived (under the app's 10 s request timeout).
+   * Time (ms) one client PUT may spend on upstream writes, retry included, counted from when its body arrived: the retry
+   * is cut at its end, so the answer comes inside the app's request timeout (10 s, `RelayTransport`'s `timeoutMs`).
    */
   upstreamPutBudgetMs: 9_000,
+  /**
+   * Least time (ms) a PUT retry must still have in upstreamPutBudgetMs after its wait (capped at upstreamTimeoutMs); with
+   * less left, the upstream's 500 goes to the client as it is.
+   */
+  upstreamPutRetryMinMs: 4_000,
   /** Maximum concurrent in-flight HTTP requests to upstream Pkarr relays. */
   upstreamConcurrency: 8,
   /** Maximum queued upstream fetches waiting for a concurrency slot (503 + Retry-After past this). */
@@ -992,6 +997,10 @@ export function startRelay ({
   fetchFn = globalThis.fetch,
   // The wait before a PUT retry (`upstreamPutRetryMs`); tests pass one they release themselves.
   sleepFn = ms => new Promise(resolve => setTimeout(resolve, ms).unref()),
+  // The clock of a PUT's upstream budget (`upstreamPutBudgetMs`); tests pass one they move themselves.
+  putClock = monotonicNow,
+  // The abort signal of one upstream PUT that may take `ms`; tests pass one that records `ms` and aborts on cue.
+  timeoutSignal = ms => AbortSignal.timeout(ms),
   log = () => {},
 } = {}) {
   const limits = { ...DEFAULT_LIMITS, ...customLimits }
@@ -1473,11 +1482,13 @@ export function startRelay ({
 
   /**
    * Puts `verified` on every upstream. An upstream that answers 500 (a Pkarr relay's answer when no DHT node confirmed
-   * the store) gets the same bytes once more after `upstreamPutRetryMs`, unless the wait and a whole upstream timeout no
-   * longer fit in `upstreamPutBudgetMs` since `startedAt`, another upstream took the packet meanwhile, or a newer packet
-   * for the key came in (then the answer is `stale`, as the upstream's own 409 would be). Other statuses are never retried.
+   * the store) gets the same bytes once more after `upstreamPutRetryMs`, when `upstreamPutBudgetMs` (counted on
+   * `putClock` from `startedAt`) still holds `upstreamPutRetryMinMs` after the wait. The retry is aborted where the budget
+   * ends (or at `upstreamTimeoutMs`, if sooner), so the client hears within its own request timeout; the first PUT keeps
+   * the whole `upstreamTimeoutMs`. No retry once another upstream took the packet, or a newer packet for the key came in
+   * (then the answer is `stale`, as the upstream's own 409 would be). Other statuses are never retried.
    */
-  async function forwardPutToUpstreams (key, verified, ifMatch = null, startedAt = monotonicNow()) {
+  async function forwardPutToUpstreams (key, verified, ifMatch = null, startedAt = putClock()) {
     if (breakers.length === 0) return { status: 'ok' }
     const payload = verified.payload
     let accepted = false
@@ -1490,10 +1501,13 @@ export function startRelay ({
     if (ifMatch && ifMatch.kind !== 'none') {
       headers['If-Match'] = ifMatch.header
     }
-    // One PUT to upstream `b`; true when it answered 500.
-    const putOnce = async b => {
+    // One PUT to upstream `b`, aborted after `timeoutMs`; true when it answered 500.
+    const putOnce = async (b, timeoutMs = () => limits.upstreamTimeoutMs) => {
       if (!breakerReady(b, monotonicNow())) return false
       const semResult = await upstreamSem.run(async () => {
+        // Taken after the wait for a slot: a retry gets what is left of the budget then.
+        const ms = timeoutMs()
+        if (ms <= 0) return false
         if (!breakerClaim(b, monotonicNow())) return false
         attempted++
         try {
@@ -1502,7 +1516,7 @@ export function startRelay ({
             headers,
             body: payload,
             redirect: 'error',
-            signal: AbortSignal.timeout(limits.upstreamTimeoutMs),
+            signal: timeoutSignal(ms),
           })
           if (response.status >= 200 && response.status < 300) {
             response.body?.cancel().catch(() => {})
@@ -1540,8 +1554,11 @@ export function startRelay ({
       }
       return semResult.value
     }
-    const retryFits = wait => limits.upstreamPutRetryMs > 0 &&
-      monotonicNow() - startedAt + wait + limits.upstreamTimeoutMs <= limits.upstreamPutBudgetMs
+    // Budget left after waiting `wait` more; a retry runs only while it holds retryMinMs.
+    const budgetLeft = (wait = 0) => limits.upstreamPutBudgetMs - (putClock() - startedAt) - wait
+    const retryMinMs = Math.min(limits.upstreamPutRetryMinMs, limits.upstreamTimeoutMs)
+    const retryFits = wait => limits.upstreamPutRetryMs > 0 && budgetLeft(wait) >= retryMinMs
+    const retryTimeoutMs = () => Math.min(limits.upstreamTimeoutMs, budgetLeft())
     const forwarding = putsForwarding.get(key) ?? []
     forwarding.push(verified.seq)
     putsForwarding.set(key, forwarding)
@@ -1555,7 +1572,7 @@ export function startRelay ({
           sawConflict = true
           return
         }
-        await putOnce(b)
+        await putOnce(b, retryTimeoutMs)
       }))
     } finally {
       forwarding.splice(forwarding.indexOf(verified.seq), 1)
@@ -2094,6 +2111,7 @@ export function startRelay ({
       return
     }
     const nowPutBudget = monotonicNow()
+    const startedAt = putClock()
     const budget = byteBuckets.spend(ip, read.body.length, nowPutBudget)
     if (!budget.ok) {
       return refuse('byte rate', 429, { error: 'Bandwidth limit exceeded' }, undefined, { 'Retry-After': String(budget.retryAfterSec) })
@@ -2143,7 +2161,7 @@ export function startRelay ({
         )
       }
     }
-    const upstream = await forwardPutToUpstreams(key, verified, ifMatch, nowPutBudget)
+    const upstream = await forwardPutToUpstreams(key, verified, ifMatch, startedAt)
     if (upstream.status === 'stale') {
       return refuse('stale', 409, { error: 'Stale packet' })
     }
@@ -2323,8 +2341,8 @@ export function startRelay ({
       if (read.reason === 'size') return refuse('size', 413, { error: 'Request too large' })
       return
     }
-    const startedAt = monotonicNow()
-    const budget = byteBuckets.spend(ip, read.body.length, startedAt)
+    const startedAt = putClock()
+    const budget = byteBuckets.spend(ip, read.body.length, monotonicNow())
     if (!budget.ok) {
       return refuse('byte rate', 429, { error: 'Bandwidth limit exceeded' }, undefined, { 'Retry-After': String(budget.retryAfterSec) })
     }
