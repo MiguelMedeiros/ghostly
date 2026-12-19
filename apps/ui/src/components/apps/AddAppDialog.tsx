@@ -34,7 +34,7 @@ function hostOf(url: string): string {
  * `onStoreAdded`: the stores changed, read them again. With the store when Add store added it (the page says so as the
  * focus goes back to Add); without, a preview only marked one held.
  */
-export function AddAppDialog({ onClose, onStoreAdded, onInstalled }: { onClose: () => void; onStoreAdded: (added?: AppStorePreview, before?: number) => void; onInstalled?: (app: InstalledAppView) => void }) {
+export function AddAppDialog({ onClose, onStoreAdded, onInstalled }: { onClose: () => void; onStoreAdded: (added?: AppStorePreview, before?: number) => void; onInstalled?: (app: InstalledAppView, update: boolean) => void }) {
   const [app, setApp] = useState<{ url: string; preview: AppPreview } | null>(null);
   // An app found: its install screen takes Add's place, and Add goes, its Back and Escape with it. Left open under the
   // install screen, unseen, a second Back went to Add and closed the install screen while it installed.

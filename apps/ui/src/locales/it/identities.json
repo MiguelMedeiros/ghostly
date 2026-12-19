@@ -159,6 +159,7 @@
     "published": "Pubblicato {{time}}. Viene ripubblicato ogni ora mentre l'app è aperta.",
     "publishing": "Pubblicazione…",
     "qrTitle": "Codice QR del tuo DID",
+    "refreshFailed": "Pubblicato {{time}}. L'ultimo rinnovo non è partito; nuovo tentativo tra qualche minuto.",
     "showQr": "Mostra codice QR",
     "title": "DID pubblico",
     "updating": "Pubblicazione della modifica…",
@@ -913,6 +914,7 @@
     "rejected": "Non verificata dal tuo contatto",
     "stopping": "Interruzione…"
   },
+  "signInWindowOpen": "La finestra di accesso è ancora aperta: chiudila. Accedere lì ora non serve a nulla.",
   "status": {
     "expired": "Scaduta",
     "previousKey": "Da una chiave precedente",

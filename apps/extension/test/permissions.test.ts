@@ -187,6 +187,54 @@ describe("sign-in for an identity proof", () => {
     world.webAuthFlow = async () => undefined;
     await expect(session.authorize("https://accounts.example/", new AbortController().signal)).rejects.toThrow("Sign-in was cancelled.");
   });
+
+  it("tells the page Chrome's window is still open after a cancel, until Chrome answers or the person closes it", async () => {
+    const oidc = await load();
+    const { extensionAtproto } = await world.load("page", () => import("../src/atproto.ts"));
+    const { signInWindowOpen } = await world.load("page", () => import("../src/webAuthWindow.ts"));
+    const { extensionHost } = await world.load("page", () => import("../src/host.ts"));
+    expect(extensionHost.signInWindowOpen).toBe(signInWindowOpen);
+    const answer: ((url: string | undefined) => void)[] = [], shut: ((e: Error) => void)[] = [];
+    world.webAuthFlow = () => new Promise((resolve, reject) => { answer.push(resolve); shut.push(reject); });
+    expect(signInWindowOpen()).toBe(false);
+
+    // Answered: the window is gone with the answer.
+    const session = await oidc.open();
+    const answered = session.authorize("https://accounts.example/", new AbortController().signal);
+    await settle();
+    expect(signInWindowOpen()).toBe(true);
+    answer[0](`${session.redirectUri}#id_token=t&state=s`);
+    expect(await answered).toBe(`${session.redirectUri}#id_token=t&state=s`);
+    expect(signInWindowOpen()).toBe(false);
+
+    // Cancelled in Ghostly: the wait ends at once, but close() cannot close Chrome's window. Finishing there then
+    // reaches nothing, and the window is gone.
+    const stop = new AbortController();
+    const cancelled = session.authorize("https://accounts.example/", stop.signal);
+    await settle();
+    stop.abort();
+    await expect(cancelled).rejects.toThrow("Sign-in cancelled");
+    session.close();
+    expect(signInWindowOpen()).toBe(true);
+    answer[1](`${session.redirectUri}#id_token=late&state=s`);
+    await settle();
+    expect(signInWindowOpen()).toBe(false);
+
+    // The same for an AT Protocol server's sign-in, closed by the person this time.
+    const server = await extensionAtproto.open();
+    const stopServer = new AbortController();
+    const waiting = server.authorize("https://pds.example/oauth/authorize", "s", stopServer.signal);
+    await settle();
+    expect(signInWindowOpen()).toBe(true);
+    stopServer.abort();
+    await expect(waiting).rejects.toThrow("Sign-in cancelled");
+    server.close();
+    expect(signInWindowOpen()).toBe(true);
+    shut[2](new Error("The user did not approve access."));
+    await settle();
+    expect(signInWindowOpen()).toBe(false);
+    expect(world.callsTo("identity.launchWebAuthFlow")).toHaveLength(3);
+  });
 });
 
 describe("updates", () => {

@@ -695,7 +695,7 @@ describe("the forced takeover", () => {
 
   it("on a phone its × is 44 px, as the device dialogs' buttons are", () => {
     renderApp(<TakeoverDialog device="iPhone" password onClose={() => {}} />);
-    expect(screen.getByRole("button", { name: "Close" })).toHaveClass("max-md:h-[44px]", "max-md:w-[44px]");
+    expect(screen.getByRole("button", { name: "Close" })).toHaveClass("touch:h-[44px]", "touch:w-[44px]");
   });
 });
 
@@ -745,7 +745,9 @@ describe("the standby screen", () => {
     fakeEngine.on("deviceHandoffView", () => null);
     fakeEngine.on("deviceTakeoverInfo", () => ({ offered: false }));
     renderApp(<DeviceStandby gate={{ state: "standby", activeDevice: "MacBook" }} />);
-    expect(await screen.findByTestId("device-standby-check")).toHaveClass("max-md:min-h-11");
+    const check = await screen.findByTestId("device-standby-check");
+    expect(check).toHaveClass("touch:min-h-11");
+    expect(check.className).not.toContain("max-md:");
   });
 
   it("is a landmark, not a live region: only the state is read when it changes, and no live part sits in another", async () => {

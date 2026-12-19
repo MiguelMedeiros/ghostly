@@ -273,12 +273,13 @@ describe("the Bark wallet", () => {
     expect((readableBarkError(new Error("x".repeat(500))) as Error).message).toHaveLength(240);
     const wrong = new WrongNetworkError("mainnet", "Bitcoin is a Mainnet network");
     expect(readableBarkError(wrong), "short errors and their kind are kept").toBe(wrong);
-    // Through a creation: the server's chain source refuses, and what the person reads is short.
+    // Through a creation: the server's chain source could not be reached, and the person reads which host, as the
+    // other wallets say it (said in the app's language), never the SDK's words.
     const main = new FakeBarkServer("03" + "cd".repeat(32), "bitcoin", "main");
     const sdk = main.sdk();
     const failing = new BarkWallet("mainnet", vi.fn(), async () => ({ ...sdk, open: async () => { throw new Error(raw); } }));
     await failing.start();
-    await expect(failing.createDefaultNow()).rejects.toThrow(/^Failed to create chain source: error sending request$/);
+    await expect(failing.createDefaultNow()).rejects.toThrow(/^Could not reach mempool\.second\.tech$/);
   });
 
   it("networks never mix: Mainnet refuses a test server or backup, Testnet refuses Bitcoin, and nothing is half made", async () => {

@@ -158,6 +158,7 @@
     "published": "{{time}}に公開しました。アプリの実行中は1時間ごとに再公開します。",
     "publishing": "公開しています…",
     "qrTitle": "あなたのDIDのQRコード",
+    "refreshFailed": "{{time}}に公開しました。前回の再公開は届きませんでした。数分後に再試行します。",
     "showQr": "QRコードを表示",
     "title": "公開DID",
     "updating": "変更を公開しています…",
@@ -911,6 +912,7 @@
     "rejected": "連絡先が確認できませんでした",
     "stopping": "停止中…"
   },
+  "signInWindowOpen": "サインインのウィンドウがまだ開いています。閉じてください。今そこでサインインしても何も起こりません。",
   "status": {
     "expired": "期限切れ",
     "previousKey": "以前の鍵によるもの",

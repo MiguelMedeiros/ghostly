@@ -1,6 +1,7 @@
 import { iceServerProblem } from "../shared/ice";
 import { intentRepository } from "./paymentAdapters/persistence";
 import { CASHU_CARD } from "./paymentAdapters/providers/lightningCards";
+import { DEFAULT_WALLETS } from "./walletSetup";
 import { testSwitch } from '../shared/features';
 import { parseCallSignal, nextPinNumber } from "@ghostly/core";
 import { FILE_LIMITS } from "@ghostly/core";
@@ -565,7 +566,7 @@ export class DeviceOps {
       // Wallets that started already (the engine went limited when the person turned the network on) start once.
       if (!this.node.walletsStarted) {
         await this.node.startWallets();
-        this.node.openStartedWallets(false);
+        this.node.openStartedWallets();
       }
     } catch (error) { failure = error ?? new Error("The wallets did not start"); }
     // Companion sync, which the limited start left out as it did the wallets.
@@ -1985,9 +1986,10 @@ export class DeviceOps {
 
   /**
    * Whether this profile holds anything a person would lose if it became a standby here: a chat, a group, an identity,
-   * money or a payment, or a wallet with keys of its own. The wallets a new profile gets by itself (Mainnet Cashu, with
-   * the Cashu mints' Lightning card, and USDT, `walletSetup.ts`) count only once they hold, wait for or have moved
-   * money: otherwise no new install could join. `loading`: what they hold is not known yet (the engine is starting, or the USDT balance was not read).
+   * money or a payment, or a wallet with keys of its own. The wallets every profile gets by itself (the default
+   * Mainnet ones, `walletSetup.ts`, with the Cashu mints' Lightning card) count only once they hold, wait for or have
+   * moved money: otherwise no new install could join. `loading`: what they hold is not known yet (the engine is
+   * starting, or one of their balances was not read).
    */
   inUse(): "in-use" | "loading" | null {
     if (this.node.links.size > 0 || this.node.groups.views().length > 0 || this.node.identities.views().length > 0) return "in-use";
@@ -1996,20 +1998,25 @@ export class DeviceOps {
     if ((this.node.walletView.intents ?? []).length > 0) return "in-use";
     const networks = [this.node.walletView, ...Object.values(this.node.walletView.networks ?? {})];
     // Any money a network's wallets hold or wait for: ecash, sats a payment or a swap set aside, a paid quote not
-    // claimed yet, and the first-run USDT wallet's tokens and gas.
+    // claimed yet, and what the default USDT, Ark, Bark and Spark wallets hold (tokens and gas, coins on their way). An
+    // Ark wallet sealed with a password is one the person made (the setup's open with a device key).
     const holds = (network: NetworkWalletsView | undefined) => !!network && (
       money(network.balance) || (network.history?.length ?? 0) > 0 || (network.awaiting?.length ?? 0) > 0
       || money(network.setAside) || money(network.openSwaps) || money(network.swapsAmount) || money(network.unconfirmed)
       || (network.pendingOnchainSwaps?.length ?? 0) > 0
-      || (!!network.usdt?.configured && (money(network.usdt.balance) || money(network.usdt.gasBalance))));
+      || (!!network.usdt?.configured && (money(network.usdt.balance) || money(network.usdt.gasBalance)))
+      || (!!network.ark?.configured && (network.ark.automatic === false || [network.ark.balance, network.ark.incoming, network.ark.recoverable, network.ark.sweeping, network.ark.small].some(money)))
+      || (!!network.bark?.configured && [network.bark.balance, network.bark.pending, network.bark.exiting, network.bark.onchain].some(money))
+      || (!!network.spark?.configured && (money(network.spark.balance) || (network.spark.history?.length ?? 0) > 0)));
     if (networks.some(holds)) return "in-use";
     // The Cashu wallet brings the Cashu mints' Lightning card with it: Lightning through those mints, no keys of its own.
-    // Without it here every profile that ran its first-run setup counted as in use, and no new install could join.
-    const firstRun = (wallet: { type: string; network: string; card?: string }) => wallet.network === "mainnet"
-      && (wallet.type === "cashu" || wallet.type === "usdt" || (wallet.type === "lightning" && wallet.card === CASHU_CARD));
-    if ((this.node.walletView.wallets ?? []).some((wallet) => !firstRun(wallet))) return "in-use";
-    // A USDT balance not read yet says 0 for tokens it never read.
-    return networks.some((network) => !!network?.usdt?.configured && (network.usdt.locked || !network.usdt.read)) ? "loading" : null;
+    // Without it here every profile that ran its setup counted as in use, and no new install could join.
+    const byItself = (wallet: { type: string; network: string; card?: string }) => wallet.network === "mainnet"
+      && ((DEFAULT_WALLETS as readonly string[]).includes(wallet.type) || (wallet.type === "lightning" && wallet.card === CASHU_CARD));
+    if ((this.node.walletView.wallets ?? []).some((wallet) => !byItself(wallet))) return "in-use";
+    // A balance not read yet says 0 for what it never read.
+    const unread = (view: { configured: boolean; locked: boolean; read?: true } | undefined) => !!view?.configured && (view.locked || !view.read);
+    return networks.some((network) => !!network && [network.usdt, network.ark, network.bark, network.spark].some(unread)) ? "loading" : null;
   }
 
 

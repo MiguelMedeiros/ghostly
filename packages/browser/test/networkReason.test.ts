@@ -17,6 +17,16 @@ describe("a wallet that could not be made says why in a person's words", () => {
       expect(networkReason(error, "rpc.example")).toBe("Could not reach rpc.example");
   });
 
+  it("the Ark SDK's failed request names the host it asked, from its URL", () => {
+    const failed = (cause?: unknown) => Object.assign(new Error("Network request failed: GET https://arkade.computer/v1/info"), { name: "FetchError", cause });
+    expect(networkReason(failed(new TypeError("Failed to fetch")))).toBe("Could not reach arkade.computer");
+    expect(networkReason(failed(named("TimeoutError", "signal timed out")))).toBe("arkade.computer did not answer in time");
+    // Its cause lost on the way (a wrapper kept the words only): still out of reach.
+    expect(networkReason(failed())).toBe("Could not reach arkade.computer");
+    expect(createFailure("Mainnet Ark", failed(new TypeError("Failed to fetch"))))
+      .toBe("Could not create the Mainnet Ark wallet: Could not reach arkade.computer. Nothing was saved; try again.");
+  });
+
   it("anything else keeps its own words", () => {
     expect(networkReason(new Error("Could not reach testnut.cashu.space."))).toBeNull();
     expect(networkReason(new Error("RPC chain does not match this wallet"))).toBeNull();

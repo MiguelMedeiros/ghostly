@@ -1215,6 +1215,19 @@ html[data-standalone="true"] {
   html[data-keyboard="true"] .composer-quote .quote-body > :last-child { min-width: 0; flex: 1; }
 }
 
+/* There too, at a larger browser text size: the chat's header's 3.5rem floor is 112px at 200 %, and with the composer
+   (16 + 70 + 20px) it took all 175px the keyboard leaves at 667×375: the message list was 0px tall, what came in out
+   of sight. The header is its one line (the back button's 44px), the composer a thin band around a field one line of
+   text tall, and the list's last message ends at its bottom, not 52px of margins above it: a message at 200 % (62px)
+   shows whole. */
+@media (pointer: coarse) and (width < 768px) and (max-height: 500px) {
+  html[data-keyboard="true"] .header-safe { min-height: env(safe-area-inset-top); }
+  html[data-keyboard="true"] .composer-safe { padding-block: 4px; }
+  html[data-keyboard="true"] .composer-row { --composer-inner: max(44px, calc(var(--composer-line) + 6px)); }
+  html[data-keyboard="true"] [data-message-list] > div { padding-bottom: 0; }
+  html[data-keyboard="true"] [data-message-list] > div > :last-child > [data-message-row]:last-child { margin-bottom: 4px; }
+}
+
 @keyframes fade-in {
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }
