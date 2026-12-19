@@ -5,7 +5,7 @@ import {
   GROUP_HAVE_FRAME, GROUP_VERSION_FILES, GROUP_WANT_FRAME, GROUP_WANT_NO_FRAME, type GroupFileMeta,
   type GhostRecord, type PeerPresence, type PollIntervals, type GroupEdit, type GroupIncomingEdit, type GroupMention, type WireReply, type StatusCard, type WireReaction, type WirePin, type GroupPinFrame, type GroupCommit, type GroupEdgeFrame, type GroupEntryLink, type GroupMeta, type GroupMetaChange, type GroupState, type Identity, type Roster, type TypingActivity,
 } from "@ghostly/core";
-import type { CommunitySeq, GroupEvent, GroupJoinStage, GroupLight, GroupLive, GroupP2PCallPresence, GroupP2PCallSignal, GroupP2PCallSignalIn, GroupView, MessagePage, OtherGroup, StoredGroup, StoredLeftCommunity, StoredMessage, StoredPin } from "../shared/types";
+import type { CommunitySeq, GroupEvent, GroupJoinStage, GroupLight, GroupLive, GroupP2PCallPresence, GroupP2PCallRefusal, GroupP2PCallSignal, GroupP2PCallSignalIn, GroupView, MessagePage, OtherGroup, StoredGroup, StoredLeftCommunity, StoredMessage, StoredPin } from "../shared/types";
 import { isHiddenPlsEscrowProtocolMessage } from "../shared/plsEscrowFilter";
 import type { Removal } from "./removals";
 import { groupReply } from "../shared/replies";
@@ -2047,18 +2047,39 @@ export class Groups {
 
   /**
    * This side came into the call of a group without a call node, is still in it, or left it (WISP 603). False when a
-   * join finds it full, or the group cannot carry it (not active, a community whose admin named a call node). Nothing
-   * is stored.
+   * join finds it full, or the group cannot carry it (not active, a community whose admin named a call node, a private
+   * group on hubs: `p2pCallRefusal`). Nothing is stored.
    */
   sendP2PCallPresence(groupId: string, presence: GroupP2PCallPresence): boolean {
     const group = this.callGroup(groupId);
-    return !!group && this.meshCalls.presence(group, presence);
+    if (!group) return false;
+    if (presence.action !== "leave" && this.p2pCallRefusal(groupId)) {
+      // A place held from before the group moved onto hubs goes, said on the edges still up: the call's frames no longer
+      // reach the members this side has no edge with, so it would fall apart unsaid (WISP 603 § The call, Hubs).
+      this.meshCalls.giveUp(group);
+      return false;
+    }
+    return this.meshCalls.presence(group, presence);
   }
 
   /** A WebRTC signal for one member in that call, to it alone. False when it did not go. */
   sendP2PCallSignal(groupId: string, signal: GroupP2PCallSignal): boolean {
     const group = this.callGroup(groupId);
-    return !!group && this.meshCalls.signal(group, signal);
+    return !!group && !this.p2pCallRefusal(groupId) && this.meshCalls.signal(group, signal);
+  }
+
+  /**
+   * Why this side cannot be in the group's call without a call node now, whatever the call holds, or undefined:
+   * `hubs`, a private group that runs on hubs (`MeshHubs.active`, the same test that puts `hubs` in its view). A member
+   * keeps edges with its hubs alone there, and a hub does not pass a `group-call-p2p` frame on (sealed with its sender
+   * in the additional data, WISP 603), so two members that are not hubs would never hear each other in the call. Back
+   * at 16 members or fewer, or with no hub known, the group is a full mesh and the call can be joined again. A
+   * community's call is carried by its hubs and is never refused here.
+   */
+  p2pCallRefusal(groupId: string): GroupP2PCallRefusal | undefined {
+    if (this.isCommunity(groupId)) return undefined;
+    const session = this.sessions.get(groupId);
+    return session?.status === "active" && this.hubs.active(groupId, session, this.now()) ? "hubs" : undefined;
   }
 
   /** The group as its call without a node sees it: a private group's edges, or a community naming no call node. */

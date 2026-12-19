@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom";
 import { callRtcConfig } from "@ghostly/core";
 import { endOtherCalls, otherCallOn, setCallOn } from "@ghostly/react";
-import type { GroupMemberView, GroupView } from "@ghostly/browser/shared/types";
+import type { GroupMemberView, GroupP2PCallRefusal, GroupView } from "@ghostly/browser/shared/types";
 import { useI18n } from "../contexts/I18nContext";
 import { useSettings } from "../contexts/SettingsContext";
 import { useBackCloses, useBackdropDismiss, useQuestionDialog } from "../hooks/useDismiss";
@@ -44,9 +44,10 @@ export interface P2PGroupCallOptions {
 /**
  * Why the engine took this side out of the call: `full`, the others hold every place (a join that crossed this one took
  * its place, or the call filled before this join); `elsewhere`, another page of the same engine is in the call (another
- * tab of the extension); `refused`, a join it did not take for another reason (the group's secret not there for a moment).
+ * tab of the extension); `hubs`, the private group runs on hubs now, where the engine keeps everyone out of the call
+ * (`GroupP2PCallRefusal`); `refused`, a join it did not take for another reason (the group's secret not there for a moment).
  */
-export type P2PGroupCallOut = "full" | "elsewhere" | "refused";
+export type P2PGroupCallOut = "full" | "elsewhere" | GroupP2PCallRefusal | "refused";
 
 /**
  * The call itself, asked for on every draw as a hook is: `active` from Join call or Start call until it is left (by
@@ -114,9 +115,13 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
   const appSupport = useGroupCallSupport();
   // A private group on hubs (past 16 members, WISP 902 § Hubs): a member keeps edges with its hubs alone, and the
   // call's frames go on edges only, so two members that are not hubs would never see each other in it. Off, saying
-  // why, as an app that cannot call; a call joined before the group moved onto hubs goes on.
-  const onHubs: Problem | null = group.hubs && !active && appSupport.supported
-    ? { tone: "warning", title: t("calls.group.p2p.hubs"), next: t("calls.group.p2p.hubsInfo") } : null;
+  // why, as an app that cannot call; the engine refuses the join there too (`GroupP2PCallRefusal`). A call this side
+  // is in when the group moves onto hubs ends, saying why (below).
+  const hubsProblem: Problem = { tone: "warning", title: t("calls.group.p2p.hubs"), next: t("calls.group.p2p.hubsInfo") };
+  const onHubs: Problem | null = group.hubs && !active && appSupport.supported ? hubsProblem : null;
+  // The call ended for it (the group moved onto hubs, or the engine refused this side for it): one notice, whichever
+  // of the two came first.
+  const hubsEnded: Problem = { ...hubsProblem, title: t("calls.group.p2p.hubsEnded") };
   const support = onHubs ? { supported: false, reason: null } : appSupport;
   const unsupported: Problem | null = onHubs ?? (support.reason === null ? null : { tone: "error", title: support.reason });
 
@@ -201,6 +206,16 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only what lets this device in changing ends the call
   }, [active, noTurn, relayOnly, member]);
 
+  // The group moved onto hubs during the call: its frames no longer reach the members this device has no edge with, and
+  // the engine says this side's leave at its next heartbeat. The call ends at once, saying why, rather than fall apart.
+  const movedOntoHubs = !!group.hubs;
+  useEffect(() => {
+    if (!active || !movedOntoHubs) return;
+    leave();
+    ended(hubsEnded);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only the group moving onto hubs ends it
+  }, [active, movedOntoHubs]);
+
   // The call ended by itself (left from elsewhere) or could not connect: the window goes, and a failed one says so,
   // with the next step a 1:1 call's note gives (`CallNoPathNotice`): a TURN server, or a look at the one set.
   useEffect(() => {
@@ -218,7 +233,7 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
     if (!active) return;
     leave();
     ended(out === "elsewhere" ? awayProblem : out === "full" ? { ...fullProblem, title: t("calls.group.p2p.full", { n: max, max }) }
-      : { tone: "warning", title: t("calls.group.p2p.refused"), next: t("calls.group.p2p.refusedInfo") });
+      : out === "hubs" ? hubsEnded : { tone: "warning", title: t("calls.group.p2p.refused"), next: t("calls.group.p2p.refusedInfo") });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only the engine's word ends it
   }, [out]);
 

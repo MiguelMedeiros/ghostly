@@ -657,6 +657,12 @@ export interface GroupP2PCallPresence {
   screenSound?: boolean;
 }
 
+/**
+ * Why the engine keeps this side out of a group's call without a call node whatever the call holds (`Groups.p2pCallRefusal`):
+ * `hubs`, a private group that runs on hubs (WISP 603 § The call, Hubs). The group's view says it as `hubs`.
+ */
+export type GroupP2PCallRefusal = "hubs";
+
 /** A WebRTC signal for one member in a group's call: `offer` and `answer` carry an SDP, `restart` carries an SDP or asks for one without it, and `candidates` carry their lines. */
 export interface GroupP2PCallSignal {
   to: string;
