@@ -8,7 +8,10 @@ import { startRelay as startHyperdhtRelay } from "../../../infra/services/hyperd
 
 /**
  * The app's clients send each WebSocket message whole, so a relay takes only a few fragments of one message and closes
- * (1008) a socket that keeps sending the pieces of a message it never finishes.
+ * (1008) a socket that keeps sending the pieces of a message it never finishes. A message past the largest one is
+ * closed too (1009). The operator's log says which limit cut the client and the setting that moves it, as for every
+ * other limit: before, the HyperDHT relay wrote `dropped socket error`, as for a broken connection, and the Pkarr
+ * relay nothing.
  */
 
 /** A raw WebSocket on the relay at `path`, upgraded. */
@@ -33,6 +36,9 @@ const unfinished = (count: number, opcode: number) => {
   return Buffer.concat(frames);
 };
 
+/** One whole masked message of `bytes` spaces (a 16-bit length). */
+const whole = (bytes: number, opcode: number) => Buffer.concat([Buffer.from([0x80 | opcode, 0xfe, bytes >> 8, bytes & 0xff, 0, 0, 0, 0]), Buffer.alloc(bytes, 0x20)]);
+
 /** The close code the relay sent on `socket` within `ms`, or undefined. */
 const closeCode = (socket: Socket, ms: number) => new Promise<number | undefined>(resolve => {
   let seen = Buffer.alloc(0);
@@ -47,33 +53,55 @@ const closeCode = (socket: Socket, ms: number) => new Promise<number | undefined
   socket.on("close", () => { clearTimeout(timer); resolve(undefined); });
 });
 
-it("the Pkarr relay closes a socket that sends the pieces of a message it never finishes", async () => {
-  const relay = await startPkarrRelay({});
+/** The close code and the relay's log lines once `frames` went out on a fresh socket at `path`. */
+async function cut(relay: { port: number; close(): Promise<void> }, lines: string[], path: string, frames: Buffer) {
   let socket: Socket | undefined;
   try {
-    socket = await upgraded(relay.port, "/subscribe");
+    socket = await upgraded(relay.port, path);
     socket.on("error", () => {});
     const code = closeCode(socket, 2_000);
-    socket.write(unfinished(1_000, 0x01));
-    // Before: ws took up to 16,384 fragments of one message and kept the socket open.
-    expect(await code).toBe(1008);
+    socket.write(frames);
+    return { code: await code, lines };
   } finally {
     socket?.destroy();
     await relay.close();
   }
+}
+
+const pkarr = async (frames: Buffer) => {
+  const lines: string[] = [];
+  const relay = await startPkarrRelay({ limits: { wsMaxPayloadBytes: 1024, wsMaxFragments: 4 }, log: (...words: unknown[]) => { lines.push(words.join(" ")); } });
+  return cut(relay, lines, "/subscribe", frames);
+};
+
+const hyperdht = async (frames: Buffer) => {
+  const lines: string[] = [];
+  const relay = await startHyperdhtRelay({ testnet: 2, limits: { payloadBytes: 1024, messageFragments: 4 }, log: (...words: unknown[]) => { lines.push(words.join(" ")); } });
+  const result = await cut(relay, lines, "/", frames);
+  return { ...result, lines: result.lines.filter(line => line.startsWith("dropped")) };
+};
+
+it("the Pkarr relay closes a socket that sends the pieces of a message it never finishes, and says which limit", async () => {
+  const { code, lines } = await pkarr(unfinished(1_000, 0x01));
+  // Before: ws took up to 16,384 fragments of one message and kept the socket open.
+  expect(code).toBe(1008);
+  expect(lines).toContain("refused ws message fragments (4 fragments a message)");
 });
 
-it("the HyperDHT relay closes a socket that sends the pieces of a message it never finishes", async () => {
-  const relay = await startHyperdhtRelay({ testnet: 2 });
-  let socket: Socket | undefined;
-  try {
-    socket = await upgraded(relay.port, "/");
-    socket.on("error", () => {});
-    const code = closeCode(socket, 2_000);
-    socket.write(unfinished(1_000, 0x02));
-    expect(await code).toBe(1008);
-  } finally {
-    socket?.destroy();
-    await relay.close();
-  }
+it("the Pkarr relay closes a socket that sends a message past the largest one, and says which limit", async () => {
+  const { code, lines } = await pkarr(whole(2_048, 0x01));
+  expect(code).toBe(1009);
+  expect(lines).toContain("refused ws message size (1024 bytes a message)");
+});
+
+it("the HyperDHT relay closes a socket that sends the pieces of a message it never finishes, and says which limit", async () => {
+  const { code, lines } = await hyperdht(unfinished(1_000, 0x02));
+  expect(code).toBe(1008);
+  expect(lines).toEqual(["dropped message fragments: 4 fragments of one message (GHOSTLY_RELAY_MESSAGE_FRAGMENTS)"]);
+}, 30_000);
+
+it("the HyperDHT relay closes a socket that sends a message past the largest one, and says which limit", async () => {
+  const { code, lines } = await hyperdht(whole(2_048, 0x02));
+  expect(code).toBe(1009);
+  expect(lines).toEqual(["dropped message size: 1024 bytes in one message (GHOSTLY_RELAY_PAYLOAD_BYTES)"]);
 }, 30_000);
