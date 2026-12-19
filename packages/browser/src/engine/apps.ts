@@ -1973,7 +1973,8 @@ export class Apps {
    * removals each made 7.6 MB (~44 ms) to write and read again at each read of the Apps page, though most find nothing
    * changed; 1.6 KB now.
    */
-  async listStores({ held }: { held?: unknown } = {}): Promise<AppStoreSummary[]> {
+  async listStores(params?: { held?: unknown } | null): Promise<AppStoreSummary[]> {
+    const held = params?.held;
     const names = new Set(Array.isArray(held) ? held.filter((name) => typeof name === "string") : []);
     return (await this.stores()).sort((a, b) => a.addedAt - b.addedAt).map((s) => this.summary(s, names));
   }

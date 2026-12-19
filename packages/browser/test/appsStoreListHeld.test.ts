@@ -63,5 +63,6 @@ describe("the stores read with the lists the page holds", () => {
     for (const held of [whole!.lists, { [whole!.lists!]: true }, [1], null] as never[]) {
       expect(await store.listStores({ held }), JSON.stringify(held)).toEqual([whole]);
     }
+    expect(await store.listStores(null)).toEqual([whole]);
   });
 });
