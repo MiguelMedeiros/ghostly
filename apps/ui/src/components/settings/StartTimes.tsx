@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { bootLine, bootListMs, bootSteps } from "@ghostly/browser/shared/bootMarks";
+import { Fragment, useState } from "react";
+import { bootListMs, bootSteps } from "@ghostly/browser/shared/bootMarks";
 import { Row } from "../layout";
 import { useI18n } from "../../contexts/I18nContext";
 
@@ -21,7 +21,10 @@ export function StartTimesRow() {
       value={seconds === null ? undefined : <span data-testid="settings-start-time">{seconds}</span>}
       info={<>
         <span className="block">{t("settings.startTimeInfo")}</span>
-        <code dir="ltr" className="block mt-1.5 font-mono text-[11px] break-all select-all" data-testid="settings-start-steps">{bootLine(steps)}</code>
+        <code dir="ltr" className="block mt-1.5 font-mono text-[11px] select-all" data-testid="settings-start-steps">
+          {/* A line breaks between steps, never inside one. */}
+          {steps.map(({ step, ms }, i) => <Fragment key={step}>{i > 0 && " · "}<span className="whitespace-nowrap">{`${step} ${ms}`}</span></Fragment>)}
+        </code>
       </>}
       testId="settings-about-start"
     />

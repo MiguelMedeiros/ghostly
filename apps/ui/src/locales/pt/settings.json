@@ -210,7 +210,7 @@
   "shareProfile": "Compartilhar meu nome e foto com contatos",
   "shareProfileHint": "Seus contatos veem o nome e a foto deste perfil. Desligado, veem “Contato” e um padrão no lugar.",
   "startTime": "Tempo de abertura",
-  "startTimeInfo": "Quanto o Ghostly levou para mostrar suas conversas ao abrir, e quando veio cada etapa dessa abertura, em milissegundos. Só tempos: nada das suas conversas nem das suas chaves.",
+  "startTimeInfo": "Tempo até mostrar suas conversas ao abrir o Ghostly, e cada etapa dessa abertura em milissegundos. Só tempos, nada das suas conversas nem das suas chaves.",
   "stayConnected": "Manter conectado em segundo plano",
   "stayConnectedHint": "Conversas e grupos continuam conectados enquanto o Ghostly está fora de vista, com uma notificação discreta. Usa mais bateria.",
   "stayConnectedStopped": "O Android parou o Ghostly em segundo plano",

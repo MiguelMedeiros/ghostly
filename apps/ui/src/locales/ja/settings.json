@@ -210,7 +210,7 @@
   "shareProfile": "名前と写真を連絡先と共有",
   "shareProfileHint": "連絡先にはこのプロフィールの名前と写真が表示されます。オフにすると「連絡先」と模様が代わりに表示されます。",
   "startTime": "起動時間",
-  "startTimeInfo": "Ghostly を開いてからチャットが表示されるまでの時間と、起動の各ステップの時刻（ミリ秒）。時間だけで、チャットや鍵の内容は含まれません。",
+  "startTimeInfo": "Ghostly を開いてからチャットが表示されるまでの時間と、起動の各ステップ（ミリ秒）。時間だけで、チャットや鍵の内容は含まれません。",
   "stayConnected": "バックグラウンドで接続を維持",
   "stayConnectedHint": "Ghostly が画面に出ていない間も、控えめな通知とともにチャットとグループの接続を保ちます。バッテリーの消費が増えます。",
   "stayConnectedStopped": "Android がバックグラウンドで Ghostly を停止しました",

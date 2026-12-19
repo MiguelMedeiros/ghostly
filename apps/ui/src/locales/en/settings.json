@@ -210,7 +210,7 @@
   "shareProfile": "Share my name and picture with contacts",
   "shareProfileHint": "Your contacts see this profile's name and picture. Off, they see “Contact” and a pattern instead.",
   "startTime": "Start-up time",
-  "startTimeInfo": "How long Ghostly took to show your chats when it opened, and when each step of that start came, in milliseconds. Only times: nothing of your chats or keys.",
+  "startTimeInfo": "Time to show your chats as Ghostly opened, and each step of that start in milliseconds. Only times, nothing of your chats or keys.",
   "stayConnected": "Stay connected in the background",
   "stayConnectedHint": "Chats and groups stay connected while Ghostly is out of sight, with a quiet notification. Uses more battery.",
   "stayConnectedStopped": "Android stopped Ghostly in the background",
