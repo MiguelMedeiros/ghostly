@@ -40,7 +40,7 @@ const LEAVES: ReadonlySet<string> = new Set(["group.leave", "group.forget"]);
 function adminAlone(ctx: ApiContext, method: string, params: Params, ms: number): CliError {
   const group = groupOf(ctx, params), shown = shellWord(str(params, "group", true), group.id);
   const verb = method === "group.forget" ? "forget" : "leave";
-  return new CliError("engine", `You are the admin and no other member of ${groupCalled(group)} came online within ${Math.round(ms / 1000)} s to take over, and a command without a daemon has no connection before it runs: keep this profile online (ghostly daemon --detach) and ${verb} once a member is, or make one the admin first (ghostly group admin ${shown} <member key>)`);
+  return new CliError("unavailable", `You are the admin and no other member of ${groupCalled(group)} came online within ${Math.round(ms / 1000)} s to take over, and a command without a daemon has no connection before it runs: keep this profile online (ghostly daemon --detach) and ${verb} once a member is, or make one the admin first (ghostly group admin ${shown} <member key>)`);
 }
 
 /**

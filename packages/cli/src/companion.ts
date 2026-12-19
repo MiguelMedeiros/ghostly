@@ -49,7 +49,7 @@ import {
   type Signer,
 } from "@ghostly/core";
 import type { EngineState, GroupView, LinkView, PinView, Settings, StoredMessage, StoredPin } from "@ghostly/browser/shared/types";
-import { bool, callGone, list, num, onlyKeys, optStr, type Method } from "./apiKit";
+import { bool, callGone, given, list, num, onlyKeys, optStr, type Method } from "./apiKit";
 import { CliError, shownValue } from "./errors";
 import type { EventHub, GhostlyEvent } from "./events";
 import type { Runtime } from "./runtime/engine";
@@ -2751,7 +2751,7 @@ export const COMPANION_METHODS: Record<string, Method> = {
 
   async "companion.sync"(ctx, params) {
     onlyKeys(params, "companion.sync", ["device", "scopes", "timeout"]);
-    const timeout = params.timeout === undefined ? undefined : num(params, "timeout", DEFAULT_SYNC_TIMEOUT_S, { min: 1, max: 3600 });
+    const timeout = !given(params, "timeout") ? undefined : num(params, "timeout", DEFAULT_SYNC_TIMEOUT_S, { min: 1, max: 3600 });
     return ctx.companion.sync({
       device: optStr(params, "device"),
       scopes: list(params, "scopes"),

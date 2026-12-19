@@ -87,14 +87,18 @@ describe("reading a store's index", () => {
     expect(await store.refreshStores()).toMatchObject([{ sequence: 2 }]);
     expect(verifies, "the new revocation and the index").toHaveBeenCalledTimes(2);
 
-    // A revocation that does not verify is never remembered as checked: it refuses the index at every read.
+    // A revocation that does not verify is never remembered as checked: it refuses every index that carries it.
     const forged = { ...held[0]!, statement: { ...held[0]!.statement, upTo: 9 } };
-    await net.putStore(await signedAsIs(3, [...held, forged]));
-    for (let i = 0; i < 2; i++) {
+    for (const sequence of [3, 4]) {
+      await net.putStore(await signedAsIs(sequence, [...held, forged]));
       verifies.mockClear();
       expect(await store.refreshStores()).toMatchObject([{ sequence: 2, problem: "bad-revocation" }]);
-      expect(verifies, "the index and the forged one, each time").toHaveBeenCalledTimes(2);
+      expect(verifies, "the index and the forged one, each index").toHaveBeenCalledTimes(2);
     }
+    // The same refused bytes again: refused by their digest, nothing checked.
+    verifies.mockClear();
+    expect(await store.refreshStores()).toMatchObject([{ sequence: 2, problem: "bad-revocation" }]);
+    expect(verifies).not.toHaveBeenCalled();
   });
 
   it("Add takes the index the preview just read: no second download or check, unless it is another URL or key, or minutes old", async () => {

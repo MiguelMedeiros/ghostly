@@ -128,7 +128,7 @@ function OwnKey({ view, several, publish, onPublish, onError }: { view: NostrOwn
       </div>
       {mode === "note" && (
         <form className="space-y-2" onSubmit={e => { e.preventDefault(); onPublish({ subject: view.subject, action: "note", content: note }); setMode(""); setNote(""); }}>
-          <textarea data-testid="nostr-post-text" value={note} dir={draftDirection(note)} onChange={e => setNote(e.target.value)} rows={3} maxLength={4000} placeholder={t("identities.nostr.postPlaceholder")} className={input} />
+          <textarea data-testid="nostr-post-text" aria-label={t("identities.nostr.postLabel")} value={note} dir={draftDirection(note)} onChange={e => setNote(e.target.value)} rows={3} maxLength={4000} placeholder={t("identities.nostr.postPlaceholder")} className={input} />
           <div className="flex justify-end"><Button type="submit" variant="primary" data-testid="nostr-post-submit" disabled={!note.trim()}>{t("identities.nostr.review")}</Button></div>
         </form>
       )}

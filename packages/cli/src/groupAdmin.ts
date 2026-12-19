@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { MAX_AVATAR_LENGTH, MAX_AVATAR_SIDE, MAX_GROUP_CALL_SFU, NO_PICTURE_METADATA, sanitizeAvatar, stripPictureMetadata } from "@ghostly/core";
 import type { GroupView } from "@ghostly/browser/shared/types";
@@ -105,11 +105,34 @@ export async function pictureFrom(path: string): Promise<string> {
   return checked;
 }
 
+/** The picture `params` names, checked as a contact would (`pictureFrom`), or null for `clear`; also run before a one-shot's chats start (`pictureShape`). */
 async function picture(params: Params): Promise<string | null> {
   // Refused as the command line refuses `--clear` with a <jpeg>: before, `clear` won and the picture went, exit 0.
   if (bool(params, "clear") && str(params, "path") !== undefined) throw new CliError("bad_request", "clear removes the picture: not with path");
   if (bool(params, "clear")) return null;
   return pictureFrom(str(params, "path", true));
+}
+
+/** A path under /dev or /proc: `/dev/stdin`, `/dev/fd/N`, `/proc/self/fd/N`, whatever file they stand for. */
+const SPECIAL_FILES = /^\/(dev|proc)\//;
+
+/**
+ * `profile.picture`'s check before a one-shot's chats start (api.ts `refuseBeforeStart`). A pipe or a device
+ * (`/dev/stdin`, `<(curl …)`) can be read only once, so it is left to the handler, which reads it then. So is any path
+ * under /dev or /proc, by its name and where it leads: `/dev/stdin < me.jpg` is a regular file to `stat`, but macOS
+ * opens `/dev/fd/0` again at the offset the first read left, its end.
+ */
+export async function pictureShape(params: Params): Promise<void> {
+  const path = params.path;
+  if (typeof path === "string" && !bool(params, "clear")) {
+    const full = resolve(path);
+    if (SPECIAL_FILES.test(full)) return;
+    const real = await realpath(full).catch(() => null);
+    if (real && SPECIAL_FILES.test(real)) return;
+    const kind = await stat(full).catch(() => null);
+    if (kind && (kind.isFIFO() || kind.isCharacterDevice() || kind.isSocket())) return;
+  }
+  await picture(params);
 }
 
 /**
@@ -274,7 +297,8 @@ export const GROUP_ADMIN_METHODS: Record<string, Method> = {
     // A member removed (or gone) is refused (`joined`): before, it got the link it held when it was removed, exit 0,
     // though `group show` said link null and the admin may have reset it or turned it off since.
     const group = joined(ctx, params);
-    // On unless `on` says otherwise; an `on` that is no boolean ("false", 0) is refused, never read as on.
+    // On unless `on` says otherwise (save a community's link its admin turned off, below); an `on` that is no boolean
+    // ("false", 0) is refused, never read as on.
     const on = params.on === undefined || bool(params, "on"), reset = bool(params, "reset");
     if (!on && reset) throw new CliError("bad_request", "on: false turns the link off: not with reset");
     // A community's link replaced or turned off reaches the members as a commit, through an edge: until one takes it they
@@ -296,6 +320,11 @@ export const GROUP_ADMIN_METHODS: Record<string, Method> = {
     // the group's link" answered what it had not asked. Said as the app says it (`group.link.offMember`).
     if (group.profile === "community" && !group.isAdmin && !group.entryLink && !reset)
       throw new CliError("refused", "The admin turned the link off: nobody can join with it, and the link shared before will not work again. Only the admin can make a new one.");
+    // A community's link is on from its creation, so one that is off was turned off: a look at it (`on` left out) made a
+    // new link and let people in again, without a word. Only --reset, or `on: true`, turns it on again, as the app's own
+    // "Turn on the link" button does. A private group starts with none, and is turned on this way.
+    if (group.profile === "community" && group.isAdmin && !group.entryLink && !reset && params.on === undefined)
+      throw new CliError("refused", `The link is off: nobody can join with it, and the link shared before will not work again. ghostly group link ${group.id} --reset makes a new one to share (reset: true over the socket)`);
     const { link } = await node(ctx).enableGroupLink({ groupId: group.id, ...(reset ? { reset: true } : {}) });
     return taken(withUrl(group.id, link));
   },

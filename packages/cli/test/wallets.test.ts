@@ -9,7 +9,7 @@ import { parseArgs } from "../src/args";
 import { COMMANDS, idSlot, positionals } from "../src/commands";
 import { pairs } from "../src/commands/shared";
 import { asCliError, EXIT } from "../src/errors";
-import { paymentJson } from "../src/wallets";
+import { payShape, paymentJson } from "../src/wallets";
 import { chatViewOf, deskOf } from "./support/chatView";
 // covers: headless.wallets, headless.payments, headless.engine-passthrough
 
@@ -571,7 +571,26 @@ describe("real money", () => {
     const received = { id: "p", linkId: "l", kind: "payment", direction: "in", amount: 1_200, unit: "sat", state: "settled", createdAt: 1, federation: "f" } as const;
     expect(paymentJson({ ...received, network: "testnet" })).toMatchObject({ network: "testnet", method: "fedimint" });
     expect(paymentJson({ ...received, network: "mainnet" })).toMatchObject({ network: "mainnet", method: "fedimint" });
-    expect(paymentJson({ id: "r", linkId: "l", kind: "request", direction: "out", amount: 5, unit: "sat", state: "pending", createdAt: 1, federations: ["f"], invoice: "lntbs1x", network: "testnet" }).method).toBe("fedimint");
+    expect(paymentJson({ id: "r", linkId: "l", kind: "request", direction: "out", amount: 5, unit: "sat", state: "pending", createdAt: 1, federations: ["f"], network: "testnet" }).method).toBe("fedimint");
+  });
+
+  // A request with no --rail, which carries mints and an invoice and is paid in ecash by a plain `chat pay-request`,
+  // was listed as `lightning`, even once paid in ecash.
+  it("a request names every way it can be paid, first the one chat pay-request uses", () => {
+    const request = { id: "r", linkId: "l", kind: "request", direction: "in", amount: 50, unit: "sat", state: "settled", createdAt: 1, network: "testnet" } as const;
+    expect(paymentJson({ ...request, mints: ["https://mint.test"], invoice: "lntbs1x" })).toMatchObject({ method: "cashu", methods: ["cashu", "lightning"] });
+    expect(paymentJson({ ...request, mints: ["https://mint.test"] })).toMatchObject({ method: "cashu", methods: ["cashu"] });
+    expect(paymentJson({ ...request, invoice: "lntbs1x" })).toMatchObject({ method: "lightning", methods: ["lightning"] });
+    // Paid over Lightning, a request carries the card's mint: that is not a way to pay it in ecash.
+    expect(paymentJson({ ...request, invoice: "lntbs1x", mint: "https://mint.test" })).toMatchObject({ method: "lightning", methods: ["lightning"] });
+    // A Lightning-only request (`--rail lightning`, or a received invoice-only one) is stored with no mints: `mints: []`.
+    expect(paymentJson({ ...request, invoice: "lntbs1x", mints: [] })).toMatchObject({ method: "lightning", methods: ["lightning"] });
+    expect(paymentJson({ ...request, invoice: "lntbs1x", mints: [], mint: "https://mint.test" })).toMatchObject({ method: "lightning", methods: ["lightning"] });
+    expect(paymentJson({ ...request, kind: "payment", invoice: "lntbs1x", mints: [] })).toMatchObject({ method: "lightning" });
+    // A Fedimint request names no mint: a plain `chat pay-request` pays its invoice, its federation's ecash only through a review.
+    expect(paymentJson({ ...request, federations: ["f"], invoice: "lntbs1x" })).toMatchObject({ method: "lightning", methods: ["lightning", "fedimint"] });
+    // A payment row is paid one way: it has no list.
+    expect(paymentJson({ ...request, kind: "payment", mint: "https://mint.test" })).not.toHaveProperty("methods");
   });
 
   it("no spend on Mainnet without confirmReal, and confirmedReal only with it", async () => {
@@ -704,5 +723,39 @@ describe("payments in one millisecond", () => {
     const times = [...node.sendPayment.mock.calls.slice(0, 2), node.requestPayment.mock.calls[0]!, node.sendPayment.mock.calls[2]!].map(([p]) => p.timestamp);
     expect(new Set(times).size).toBe(4);
     expect(times[3]).toBeGreaterThan(Math.max(...times.slice(0, 3)));
+  });
+});
+
+describe("a wallet or payment param sent as null", () => {
+  // A null went past an `undefined` check to `oneOf` and `num`, read as Testnet, Cashu, Lightning or 0: a null network
+  // listed Testnet only, a null maxFee refused any fee, a null via paid over Lightning.
+  it("is left out, as on the command line", async () => {
+    const { ctx, node } = fake();
+    const listed = await callApi(ctx, "wallet.list", { network: null }) as { offers: { type: string; network: string }[] };
+    expect(listed.offers).toContainEqual(expect.objectContaining({ type: "spark", network: "mainnet" }));
+    expect((await callApi(ctx, "payment.list", { chat: null }) as { payments: { id: string }[] }).payments.map((p) => p.id)).toEqual(["req", "test"]);
+
+    await callApi(ctx, "chat.accept", { chat: "Alice", method: "cashu", networks: null });
+    expect(node.setChatPaymentMethods).toHaveBeenLastCalledWith({ linkId: "chat-one", methods: { cashu: true } });
+    // No method is what the chat takes, nothing changed: it turned Cashu on (or off with on: false).
+    expect(await callApi(ctx, "chat.accept", { chat: "Alice", method: null })).toMatchObject({ chat: "chat-one" });
+    await expect(callApi(ctx, "chat.accept", { chat: "Alice", method: null, on: false })).rejects.toThrow("on and networks change one method: name it");
+    // A null on or networks next to no method is left out too: a read, not refused.
+    expect(await callApi(ctx, "chat.accept", { chat: "Alice", on: null })).toMatchObject({ chat: "chat-one" });
+    expect(await callApi(ctx, "chat.accept", { chat: "Alice", networks: null })).toMatchObject({ chat: "chat-one" });
+    expect(node.setChatPaymentMethods).toHaveBeenCalledTimes(1);
+
+    await expect(callApi(ctx, "pay", { target: "lntbs10u1pxyz", maxFee: null })).resolves.toMatchObject({ feeReserve: 3, paid: true });
+    // A null chat names none: it was looked up as a chat (refused), and next to an address refused as an invoice's chat.
+    await expect(callApi(ctx, "pay", { target: "lntbs10u1pxyz", chat: null })).resolves.toMatchObject({ paid: true });
+    expect(payShape({ target: "bob@example.com", chat: null })).toMatchObject({ text: "bob@example.com" });
+
+    await callApi(ctx, "chat.request", { chat: "Alice", amount: 10, method: null, rail: null });
+    expect(node.requestPayment.mock.lastCall![0]).not.toHaveProperty("method");
+    expect(node.requestPayment.mock.lastCall![0]).not.toHaveProperty("rail");
+
+    await callApi(ctx, "chat.payRequest", { chat: "Alice", payment: "test", via: null, maxFee: null });
+    expect(node.payRequest.mock.lastCall![0]).not.toHaveProperty("via");
+    expect(node.payRequest.mock.lastCall![0]).not.toHaveProperty("maxFee");
   });
 });

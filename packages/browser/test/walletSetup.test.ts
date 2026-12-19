@@ -246,6 +246,72 @@ describe("a default wallet the person removes is remembered, and never made agai
   });
 });
 
+describe("the kind being made now, for the Wallet page's rows", () => {
+  /** What the page had heard last when each `create` began, and the view then. */
+  function watched(options: Parameters<typeof profile>[0] = {}) {
+    const p = profile(options);
+    const heard: (WalletType | undefined)[] = [];
+    const atCreate: (WalletType | undefined)[] = [];
+    const views: ReturnType<WalletSetup["view"]>[] = [];
+    (p.host.changed as ReturnType<typeof vi.fn>).mockImplementation(() => { heard.push(p.setup.view()?.making); });
+    const make = p.host.create;
+    p.host.create = async (type: WalletType) => { atCreate.push(heard.at(-1)); views.push(p.setup.view()); return make(type); };
+    return { ...p, heard, atCreate, views };
+  }
+
+  it("names each kind while it is made, in turn, the page hearing of it first; none at the end", async () => {
+    const { setup, state, heard, atCreate } = watched();
+    await setup.begin();
+    expect(atCreate).toEqual(["cashu", "usdt", "arkade", "bark"]);
+    expect(heard.at(-1)).toBeUndefined();
+    expect(setup.view()).toBeUndefined();
+    expect(state.record).toEqual({ version: WALLET_SETUP_VERSION, left: [] });
+  });
+
+  it("a kind that failed is not named any more while the run makes the next ones, nor once it has ended", async () => {
+    const { setup, views } = watched({ broken: ["cashu", "bark"] });
+    await setup.begin();
+    // While Bark is made, Cashu's row is there with its reason, and Bark is the kind named.
+    expect(views.at(-1)).toMatchObject({ running: true, making: "bark", failed: [{ type: "cashu" }] });
+    expect(views.map((view) => view?.making)).toEqual(["cashu", "usdt", "arkade", "bark"]);
+    const after = setup.view();
+    expect(after?.running).toBe(false);
+    expect(after?.failed.map((f) => f.type)).toEqual(["cashu", "bark"]);
+    expect(after).not.toHaveProperty("making");
+  });
+
+  it("a Try again names its kind while it is made, and not after it fails again", async () => {
+    const { setup, atCreate } = watched({ record: { version: WALLET_SETUP_VERSION, left: ["cashu"], failed: { cashu: "Could not reach mint.example" } }, broken: ["cashu"] });
+    await setup.run("cashu");
+    expect(atCreate).toEqual(["cashu"]);
+    expect(setup.view()).toEqual({ running: false, failed: [{ type: "cashu", network: "mainnet", reason: expect.stringContaining("Could not create") }] });
+  });
+
+  it("is never stored: no save holds it, and a restart in the middle of a run names no kind", async () => {
+    const p = profile({ record: { version: WALLET_SETUP_VERSION, left: ["cashu", "usdt"], failed: { usdt: "Could not reach rpc.example" } } });
+    const saved: WalletSetupRecord[] = [];
+    const save = p.host.save;
+    p.host.save = async (next) => { saved.push(structuredClone(next)); await save(next); };
+    let release: () => void = () => {};
+    const make = p.host.create;
+    let held = false;
+    p.host.create = async (type: WalletType) => {
+      if (!held) { held = true; await new Promise<void>((resolve) => { release = resolve; }); }
+      return make(type);
+    };
+    const run = p.setup.begin();
+    await vi.waitFor(() => expect(p.setup.view()?.making).toBe("cashu"));
+    // The app restarts here: a new setup over the same stored record.
+    const restarted = new WalletSetup(p.host);
+    expect(restarted.view()).toEqual({ running: false, failed: [{ type: "usdt", network: "mainnet", reason: "Could not reach rpc.example" }] });
+    release();
+    await run;
+    expect(saved.length).toBeGreaterThan(0);
+    expect(saved.every((record) => !("making" in record))).toBe(true);
+    expect(JSON.stringify(p.state.record)).not.toContain("making");
+  });
+});
+
 describe("where the setup runs", () => {
   afterEach(() => { vi.unstubAllGlobals(); });
   const webdriver = (on: boolean) => vi.stubGlobal("navigator", { webdriver: on });

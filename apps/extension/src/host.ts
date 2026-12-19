@@ -5,6 +5,7 @@ import { uiPortName, type RuntimeMessage, type ViewerPage } from "./messages";
 import { extensionUpdates } from "./updates";
 import { extensionOidc } from "./oidc";
 import { extensionAtproto } from "./atproto";
+import { signInWindowOpen } from "./webAuthWindow";
 import { loadSettings } from "../../ui/src/lib/settings";
 import { languageTag, textDirection } from "../../ui/src/lib/documentLanguage";
 import { translatorFor } from "../../ui/src/locales";
@@ -95,6 +96,7 @@ export const extensionHost: BrowserHost = {
   updates: extensionUpdates,
   oidc: extensionOidc,
   atproto: extensionAtproto,
+  signInWindowOpen,
 
   async connect(onMessage, onDisconnect, since) {
     // Another tab switched profiles since this page started: it starts again as that one (ui/main.tsx)

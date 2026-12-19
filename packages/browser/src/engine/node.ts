@@ -21,7 +21,7 @@ import { type GroupCallModerationAct, type GroupCallSource } from "@ghostly/core
 import { type WakeKind, type WakeTarget } from "@ghostly/core";
 import { type WirePin } from "@ghostly/core";
 import { type DhtFileAnnouncement, type DhtPacketFacts, type CapsRecord } from "@ghostly/core";
-import { type WireReply, type LinkPreview, MAX_ICE_SERVERS, MAX_PKARR_RELAYS, normalizeRelayUrl, sanitizeAvatar, type ProofChallenge, type ProofEvidence, type ProofAdapter, type PaymentMethodName } from "@ghostly/core";
+import { type WireReply, type LinkPreview, MAX_ICE_SERVERS, MAX_NETWORK_ADDRESS_LENGTH, MAX_PKARR_RELAYS, normalizeRelayUrl, sanitizeAvatar, type ProofChallenge, type ProofEvidence, type ProofAdapter, type PaymentMethodName } from "@ghostly/core";
 import { currentRelays, GhostLink, type DeliveryMode, RELAY_POLL_INTERVALS, type DeviceKind, RelayTransport, webLocalFetch, type ClientRequest, type ClientResponse, type FileSink, type HostedHttpService, type LinkParams, type LocalFetch, type PkarrTransport, type PollIntervals, type ServiceAd, type NativeEndpoint, type NativeTransport, type PairedTransport, type GroupEntryLink } from "@ghostly/core";
 import type { AttentionCue, AttentionEvent, EngineImplementation } from "../shared/rpc";
 import { clearProfileStores } from "../shared/idb";
@@ -54,6 +54,7 @@ import { type Cue } from "./cues";
 import { CATCH_UP_SLACK_MS, CLOCK_SAMPLES, messageAttention, writtenAt } from "./attention";
 import { DEFAULT_HYPERDHT_RELAY, hyperdhtRelayProblem } from "../shared/hyperdhtRelay";
 import { pushRelayProblem } from "../shared/pushRelay";
+import { shownAddress } from "../shared/shownAddress";
 import { MAX_IROH_RELAYS, irohRelayProblem } from "../platform/irohWeb";
 import { CLEAR_WITHDRAW_MS, LINK_OUT_MS, DEFAULT_SETTINGS, FEEDBACK_KEPT, type LiveLink, LinkMap, linkFilesFrom, type SpareInvite, STARTUP_QUIET_MS, newLiveLink, type NodeOptions, type NodeEvents, refusingWhileLimited, blockedKeys, outgoingFileId } from "./nodeTypes";
 import { StateSnapshot } from "./stateSnapshot";
@@ -464,6 +465,8 @@ export class GhostlyNode implements EngineImplementation {
       this.chatOps.stopOutboxes().then(() => this.hold.stop()),
     ]);
     await this.chatOps.waitDeletions();
+    // A state asked for while it stopped would reach the pages after the engine stopped.
+    this.stateSnapshot.stop();
   }
 
   /** Waits up to `ms` until an edge took every community link change made here (`Groups.linksUntaken`). */
@@ -536,6 +539,8 @@ export class GhostlyNode implements EngineImplementation {
     for (const network of WALLET_NETWORKS) for (const wallets of [this.arkWallets, this.barkWallets, this.sparkWallets, this.fedimintWallets]) wallets[network].wake();
     // A wallet source that could not be reached at start-up (no network yet, a server asleep) tries again.
     for (const network of WALLET_NETWORKS) { this.lightnings[network].wake(); this.bitcoins[network].sources.wake(); this.usdtWallets[network].wake(); }
+    // An Ark, Bark, Spark or USDT read that came due while the window was hidden or the network switch off: once now.
+    this.walletOps.walletPace.catchUp();
   }
 
   /** An e2e run playing an app from before forward secrecy (WISP 4xx): no ratchet/1, no ratchet, as that app. A release build ignores the key. */
@@ -587,6 +592,9 @@ export class GhostlyNode implements EngineImplementation {
     // servers kept now, sent again (in any order), are not new: a list saved over the cap before keeps working.
     if (settings.iceServers && settings.iceServers.length > MAX_ICE_SERVERS && !sameItems(settings.iceServers, this.settings.iceServers ?? [])) throw new Error(`Use at most ${MAX_ICE_SERVERS} ICE servers`);
     for (const server of settings.iceServers ?? []) { const problem = iceServerProblem(server); if (problem) throw new Error(problem); }
+    // Nor addresses longer than the copy holds: the new device refused the grant, so adding one always failed. A server
+    // whose addresses are kept now, sent again, is not new.
+    if (settings.iceServers?.some((server) => server.urls.length > MAX_NETWORK_ADDRESS_LENGTH && !(this.settings.iceServers ?? []).some((saved) => saved.urls === server.urls))) throw new Error("Use a shorter TURN server address");
     // "Hide my IP from contacts" needs the TURN server every connection to a contact then goes through: it is not
     // turned on without one, and the one it has is not taken away while it is on.
     if (settings.relayOnly !== undefined && typeof settings.relayOnly !== "boolean") throw new Error("relayOnly is on or off");
@@ -603,6 +611,10 @@ export class GhostlyNode implements EngineImplementation {
       const kept = (list: readonly string[]) => this.relays || this.transport.configure ? [...new Set(list.map(normalizeRelayUrl).filter((relay) => relay !== null))] : list;
       const relays = kept(settings.relays);
       if (relays.length > MAX_PKARR_RELAYS && !sameItems(relays, kept(this.settings.relays ?? []))) throw new Error(`Use at most ${MAX_PKARR_RELAYS} Pkarr relays`);
+      // Nor one longer than the copy holds: it refused the whole copy, and the new device the grant. One kept now is not new.
+      const saved = kept(this.settings.relays ?? []);
+      const long = relays.find((relay) => relay.length > MAX_NETWORK_ADDRESS_LENGTH && !saved.includes(relay));
+      if (long) throw new Error(`Use a shorter relay address: ${shownAddress(long)}`);
     }
     if (settings.readRelays !== undefined && typeof settings.readRelays !== "boolean") throw new Error("readRelays is on or off");
     if (settings.irohRelays) {
@@ -772,6 +784,8 @@ export class GhostlyNode implements EngineImplementation {
     if (relayOnlyChanged && this.settings.relayOnly !== true) this.hold.wake();
     if (wasOnline && !this.networkOn) this.transportOps.stopGroupEntries();
     if (wasOnline && !this.networkOn) await this.hold.stop();
+    // On again: each wallet read that came due while it was off, once.
+    if (!wasOnline && this.networkOn) this.walletOps.walletPace.catchUp();
     // A profile with a device set: its standbys go through these relays and servers, and stay off with the network.
     const gate = knownDeviceGate();
     if (((gate && gate.state !== "single") || this.deviceLinks) && (["online", "relays", "readRelays", "irohRelays", "iceServers", "pushRelay", "hyperdhtRelay", "relayOnly"] as const).some((key) => key in settings)) {
@@ -847,6 +861,7 @@ export class GhostlyNode implements EngineImplementation {
   requestClosed(paymentId: string): boolean { return this.walletOps.requestClosed(paymentId); }
   providers(): ProviderRegistry { return this.walletOps.providers(); }
   loadWalletProviders(): Promise<void> { return this.walletOps.loadWalletProviders(); }
+  walletPage(params: { open: boolean; wallet?: string }): void { this.walletOps.walletPage(params); }
   get lightnings(): PerNetwork<LightningCards> { return this.walletOps.lightnings; }
   get bitcoins(): PerNetwork<BitcoinService> { return this.walletOps.bitcoins; }
   get desk(): PaymentDesk { return this.walletOps.desk; }
