@@ -17,6 +17,12 @@ function container(): ServiceWorkerContainer | null {
   try { return "serviceWorker" in navigator && window.isSecureContext ? navigator.serviceWorker ?? null : null; } catch { return null; }
 }
 
+// Whether a service worker controls this page. Reading `navigator.serviceWorker` can throw (some privacy modes and
+// sandboxed frames), so this goes through `container()` like every other read here.
+export function controlledByServiceWorker(): boolean {
+  try { return Boolean(container()?.controller); } catch { return false; }
+}
+
 function tell(worker: ServiceWorker | null | undefined, message: ToWorker): void {
   worker?.postMessage(message);
 }
