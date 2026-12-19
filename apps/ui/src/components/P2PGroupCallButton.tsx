@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom";
 import { callRtcConfig } from "@ghostly/core";
 import { endOtherCalls, otherCallOn, setCallOn } from "@ghostly/react";
-import type { GroupMemberView, GroupP2PCallRefusal, GroupView } from "@ghostly/browser/shared/types";
+import type { GroupMemberView, GroupView } from "@ghostly/browser/shared/types";
 import { useI18n } from "../contexts/I18nContext";
 import { useSettings } from "../contexts/SettingsContext";
 import { useBackCloses, useBackdropDismiss, useQuestionDialog } from "../hooks/useDismiss";
@@ -45,9 +45,10 @@ export interface P2PGroupCallOptions {
  * Why the engine took this side out of the call: `full`, the others hold every place (a join that crossed this one took
  * its place, or the call filled before this join); `elsewhere`, another page of the same engine is in the call (another
  * tab of the extension); `hubs`, the private group runs on hubs now, where the engine keeps everyone out of the call
- * (`GroupP2PCallRefusal`); `refused`, a join it did not take for another reason (the group's secret not there for a moment).
+ * (the engine's `GroupP2PCallRefusal`); `refused`, a join it did not take for another reason (the group's secret not
+ * there for a moment).
  */
-export type P2PGroupCallOut = "full" | "elsewhere" | GroupP2PCallRefusal | "refused";
+export type P2PGroupCallOut = "full" | "elsewhere" | "hubs" | "refused";
 
 /**
  * The call itself, asked for on every draw as a hook is: `active` from Join call or Start call until it is left (by
