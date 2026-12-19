@@ -367,6 +367,7 @@
     "edit": "تعديل",
     "editPending": "لم تظهر لجهة الاتصال بعد",
     "editPendingGroup": "لم تُرسل إلى المجموعة بعد",
+    "editUnconfirmedGroup": "لم تؤكّدها المجموعة",
     "edited": "معدّلة",
     "editedAt": "عُدّلت {{time}}",
     "keysHint": "لا تُعرض المفاتيح هنا أبدًا.",

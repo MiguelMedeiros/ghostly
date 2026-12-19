@@ -48,6 +48,11 @@ export interface GroupEditsHost {
   /** Says an edit to the group (a private group's: to member `to` alone, when given). An error when it could not go now. */
   send(groupId: string, edit: GroupEdit, to?: string): Promise<string | null>;
   /**
+   * Whether a member's edge took this edit of mine once it was said (`Groups.taken`): false when every edge was down, and
+   * it then waits for `resend`. Not given: always.
+   */
+  taken?(groupId: string, edit: GroupEdit): boolean;
+  /**
    * The open edge of a private group to a member, as what tells one connection from the next; undefined while it is
    * down. `resend` says nothing to an edge that is down and goes on only while it is the same. Not given: always up.
    */
@@ -236,7 +241,8 @@ export class GroupEdits {
   private async run(groupId: string): Promise<void> {
     clearTimeout(this.timers.get(groupId));
     this.timers.delete(groupId);
-    if (this.stopped || !this.host.membership(groupId)) return;
+    const membership = this.host.membership(groupId);
+    if (this.stopped || !membership) return;
     const chat = chatOf(groupId), now = this.now();
     const due = (await this.pending(groupId)).sort((a, b) => a.edit!.at - b.edit!.at);
     let pace = this.sendPace.get(groupId);
@@ -244,12 +250,17 @@ export class GroupEdits {
     let retry = Infinity;
     for (const message of due) {
       const edit = message.edit!;
-      // Not said for as long as a message is tried: given up on, the text stays as it is here.
-      if (now - edit.at >= RESEND_POLICY.windowMs) { await this.settle(chat, message.id, edit.seq); continue; }
+      // Not said for as long as a message is tried: given up on, the text stays as it is here, not confirmed.
+      if (now - edit.at >= RESEND_POLICY.windowMs) { await this.settle(chat, message.id, edit.seq, true); continue; }
+      // Waiting since before I was removed and invited back: its session refuses it under the key I hold now, and every
+      // member would drop it. Tried every `RETRY_MS` for days, it never went; it stops here, not confirmed.
+      if (underOldKey(message, membership)) { await this.settle(chat, message.id, edit.seq, true); continue; }
       if (!pace.take()) { retry = Math.min(retry, pace.wait()); break; }
-      const error = await this.host.send(groupId, said(message));
+      const saying = said(message);
+      const error = await this.host.send(groupId, saying);
       if (error) { retry = Math.min(retry, RETRY_MS); continue; }
-      await this.settle(chat, message.id, edit.seq);
+      // Said with every edge down: an edge that opens hears it (`resend`), and until one takes it, it is not confirmed.
+      await this.settle(chat, message.id, edit.seq, this.host.taken?.(groupId, saying) === false);
     }
     if (Number.isFinite(retry) && !this.stopped) this.timers.set(groupId, setTimeout(() => { void this.flush(groupId).catch(() => {}); }, Math.max(50, retry)));
   }
@@ -336,10 +347,21 @@ export class GroupEdits {
     return this.host.message ? this.host.message(chat, id) : (await this.host.messages(chat)).find(m => m.id === id);
   }
 
-  private async settle(chat: string, id: string, seq: number): Promise<void> {
+  /** My edit `seq` waits no more: said, or given up on. `unconfirmed`: no edge took it (`MessageEdit.unconfirmed`). */
+  private async settle(chat: string, id: string, seq: number, unconfirmed = false): Promise<void> {
     const updated = await this.host.patch(chat, id, current => {
       if (!current.edit?.pending || current.edit.seq !== seq) return null;
       const { pending: _said, ...edit } = current.edit;
+      return { edit: { ...edit, ...(unconfirmed && { unconfirmed: true as const }) } };
+    });
+    if (updated) await this.host.changed(chat, id);
+  }
+
+  /** An edge took my edit `seq` that none had taken: it is confirmed by a member now. */
+  private async confirmed(chat: string, id: string, seq: number): Promise<void> {
+    const updated = await this.host.patch(chat, id, current => {
+      if (!current.edit?.unconfirmed || current.edit.pending || current.edit.seq !== seq) return null;
+      const { unconfirmed: _taken, ...edit } = current.edit;
       return { edit };
     });
     if (updated) await this.host.changed(chat, id);
@@ -519,7 +541,9 @@ export class GroupEdits {
         return;
       }
       // One that cannot go (its epoch's key is gone) does not hold the others back.
-      await this.host.send(groupId, said(m), to);
+      const saying = said(m);
+      await this.host.send(groupId, saying, to);
+      if (m.edit!.unconfirmed && this.host.taken?.(groupId, saying)) await this.confirmed(chat, m.id, m.edit!.seq);
       // Heard only when the edge that took it is still the one that was open.
       if (open() !== edge) return;
       if (after(m)) this.heard.set(key, { at: m.edit!.at, id: m.id });

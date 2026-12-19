@@ -61,6 +61,14 @@ describe("the edited mark", () => {
     expect(screen.queryByTestId("message-edited")).not.toBeInTheDocument();
   });
 
+  it("a group's edit of mine no member's edge took says it is not confirmed, beside the time and in the details", () => {
+    renderApp(<MessageBubble message={mine({ text: "Done", edit: edited({ unconfirmed: true }) })} peerPubKey="peer" />);
+    expect(screen.getByTestId("message-edited")).toHaveAttribute("data-unconfirmed", "true");
+    expect(screen.getByTestId("message-edited")).toHaveAttribute("title", "Not confirmed by the group");
+    expect(buildDetails(mine({ edit: edited({ unconfirmed: true }) }), null).sections.find(s => s.id === "edits")!.rows[1])
+      .toMatchObject({ label: "Group", value: "Not confirmed: members may still see the earlier text" });
+  });
+
   // A picture link draws its time on a chip over the picture, not beside a text: the mark goes there too.
   const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 

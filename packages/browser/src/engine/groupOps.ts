@@ -250,6 +250,8 @@ export class GroupOps {
     // Removed, say: an edit or a removal is refused with the reason the group shows, as a reaction or a pin is.
     notMember: groupId => this.groups.view(groupId)?.statusReason,
     send: (groupId, edit, to) => this.groups.sendEdit(groupId, edit, to),
+    // A private group's edges each take it or not; a community's go through its relays like any frame.
+    taken: (groupId, edit) => this.groups.isCommunityGroup(groupId) || this.groups.taken(groupId, edit.id, edit.e) > 0,
     keptPending: groupId => this.groups.pendingEdits(groupId),
     newest: async chat => [...(await this.node.storage.getMessagePage(chat, { limit: GROUP_BOOT_WINDOW })).messages, ...this.groupRemovalRows(chat)],
     keepPending: (groupId, ids) => this.groups.keepPendingEdits(groupId, ids),

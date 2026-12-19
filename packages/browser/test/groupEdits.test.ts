@@ -214,6 +214,63 @@ describe("GroupEdits on its own", () => {
     edits.stop();
   });
 
+  it("stops trying an edit and a removal of mine that waited since before I was removed and invited back, the edit not confirmed", async () => {
+    vi.useFakeTimers();
+    // Made while I was out of the group, or while it took none: both still wait when I come back under a new member key.
+    // Its session refuses them under that key, and each was tried again every 10 s for a week, saying nothing.
+    const before = createIdentity().pubKeyZ32;
+    const old = (n: number, text: string): StoredMessage => ({ linkId: chat, id: `${before}:1:${n}`, text, sender: "me", member: before, timestamp: n + 1, via: "datalink" });
+    const history = [{ at: 1, text: "typo" }];
+    const messages: StoredMessage[] = [{ ...old(0, "fixed"), edit: { seq: 1, at: 999_000, history, pending: true } }, removalRow(chat, { id: old(1, "secret").id, e: 1, at: 999_500, pending: true })];
+    const sent: GroupEdit[] = [];
+    const edits = new GroupEdits({
+      ...rows(messages),
+      changed: () => {},
+      membership: () => ({ me, members: new Set([me, bob]), community: false }),
+      // As its session does: an edit of a message under the key I held before is not mine to say.
+      send: async (_g, edit) => { sent.push(edit); return edit.id.startsWith(`${me}:`) ? null : "Only your own messages can be edited"; },
+      now: () => 1_000_000,
+    });
+    await edits.flush("g1");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sent).toEqual([]);
+    expect(messages[0].edit).toEqual({ seq: 1, at: 999_000, history, unconfirmed: true });
+    expect(messages[1].edit).not.toHaveProperty("pending");
+    expect(vi.getTimerCount()).toBe(0);
+    edits.stop();
+  });
+
+  it("marks an edit of mine said while every member's edge was down not confirmed, until an edge that opens takes it, also after a restart", async () => {
+    // As the group's edges do: each one up takes what is said on it (`Groups.taken` counts them).
+    const messages = [mine(0, "typo")], taken = new Set<string>();
+    let up: string[] = [];
+    const host = (): GroupEditsHost => ({
+      ...rows(messages),
+      changed: () => {},
+      membership: () => ({ me, members: new Set([me, bob, carol]), community: false }),
+      send: async (_g, edit, to) => { if ((to ? [to] : up).some(k => up.includes(k))) taken.add(`${edit.id}/${edit.e}`); return null; },
+      taken: (_g, edit) => taken.has(`${edit.id}/${edit.e}`),
+      edge: (_g, member) => up.includes(member) ? member : undefined,
+    });
+    let edits = new GroupEdits(host());
+    expect(await edits.edit("g1", mine(0).id, "fixed")).toEqual({ error: null, messageId: mine(0).id });
+    // Said, so not tried again: an edge that opens hears it. Until one does, nobody confirmed it.
+    expect(messages[0].edit).toMatchObject({ seq: 1, unconfirmed: true });
+    expect(messages[0].edit).not.toHaveProperty("pending");
+    // The app restarts, then Bob's edge opens: he takes it.
+    await edits.stop();
+    edits = new GroupEdits(host());
+    up = [bob];
+    await edits.resend("g1", bob);
+    expect(taken).toEqual(new Set([`${mine(0).id}/1`]));
+    expect(messages[0].edit).not.toHaveProperty("unconfirmed");
+    // Said while his edge is up: confirmed at once.
+    await edits.edit("g1", mine(0).id, "fixed again");
+    expect(messages[0].edit?.seq).toBe(2);
+    expect(messages[0].edit).not.toHaveProperty("unconfirmed");
+    await edits.stop();
+  });
+
   it("a community: refuses to edit or delete for everyone a text of mine under the member key I had before I was let back in by a new link", async () => {
     vi.useFakeTimers();
     // Let back in by a link the admin replaced, I knock with a new member key: every member drops an edit of a line
