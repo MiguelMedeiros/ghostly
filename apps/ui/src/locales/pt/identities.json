@@ -913,6 +913,7 @@
     "rejected": "Não verificada pelo seu contato",
     "stopping": "Parando…"
   },
+  "signInWindowOpen": "A janela de login ainda está aberta: feche-a. Entrar por ela agora não faz nada.",
   "status": {
     "expired": "Expirada",
     "previousKey": "De uma chave anterior",
