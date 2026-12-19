@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { MAX_PKARR_RELAYS, irohRelayUrl, normalizeRelayUrl, relayUrlProblem } from "@ghostly/core";
+import { MAX_NETWORK_ADDRESS_LENGTH, MAX_PKARR_RELAYS, irohRelayUrl, normalizeRelayUrl, relayUrlProblem } from "@ghostly/core";
 import { shownAddress } from "@ghostly/browser/shared/shownAddress";
 import { iceServerProblem } from "@ghostly/browser/shared/ice";
 import { hyperdhtRelayProblem } from "@ghostly/browser/shared/hyperdhtRelay";
@@ -173,9 +173,11 @@ export function NetworkSettings() {
     const keptRelays = new Set(relayList.map(normalizeRelayUrl).filter((url) => url !== null));
     const savedRelays = new Set(network.relays.map(normalizeRelayUrl).filter((url) => url !== null));
     const tooManyRelays = keptRelays.size > MAX_PKARR_RELAYS && (keptRelays.size !== savedRelays.size || [...keptRelays].some((url) => !savedRelays.has(url)));
+    // Nor one longer than the copy holds (one saved now is not new).
+    const longRelay = [...keptRelays].find((url) => url.length > MAX_NETWORK_ADDRESS_LENGTH && !savedRelays.has(url));
     const badLine = badRelayLine?.trim().split(/\s+/) ?? [];
     const queried = badLine.every(normalizeRelayUrl) && !badLine.some(withLogin) ? badLine.find(withQuery) : undefined;
-    const relaysProblem = badRelayLine === undefined ? (tooManyRelays ? `Use at most ${MAX_PKARR_RELAYS} Pkarr relays` : null)
+    const relaysProblem = badRelayLine === undefined ? (tooManyRelays ? `Use at most ${MAX_PKARR_RELAYS} Pkarr relays` : longRelay ? `Use a shorter relay address: ${shownAddress(longRelay)}` : null)
       : queried ? `Not a relay address: ${queried}`
       : badLine.every(normalizeRelayUrl) ? "Leave the user and password out of the address" : relayUrlProblem(badRelayLine);
     if (relaysProblem) refused.relays = errorText(relaysProblem, t);
@@ -183,7 +185,9 @@ export function NetworkSettings() {
     if (relayProblem) refused.hyperdht = errorText(relayProblem, t);
     const pushProblem = push ? pushRelayProblem(push, network.pushRelay) : null;
     if (pushProblem) refused.push = errorText(pushProblem, t);
-    const serverProblem = server ? iceServerProblem(server) : null;
+    // Nor addresses longer than the device record's copy holds (the one saved now is not new): adding a device failed.
+    const serverProblem = !server ? null : iceServerProblem(server)
+      ?? (server.urls.length > MAX_NETWORK_ADDRESS_LENGTH && server.urls !== network.turn?.urls ? "Use a shorter TURN server address" : null);
     if (server && serverProblem) refused[turnField(serverProblem, server)] = errorText(serverProblem, t);
     if (Object.keys(refused).length) { refuse(refused); return; }
     const irohRelays = iroh.split(/\s+/).filter(Boolean);

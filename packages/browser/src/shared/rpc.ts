@@ -315,6 +315,11 @@ export interface EngineApi {
   checkPayment(params: { linkId: string; paymentId: string }): void;
   /** Loads the optional wallet provider descriptors so Wallet pickers list every built-in source. */
   loadWalletProviders(): void;
+  /**
+   * The Wallet page opened, showing the card `wallet` (a wallet's id), or closed (`open` false): a default wallet that
+   * is empty and was never opened is read only while it is open, and the one whose card it shows is opened for good.
+   */
+  walletPage(params: { open: boolean; wallet?: string }): void;
   /** Makes a provider a network's Lightning source. `values`: its form; secret fields are sealed, never returned. */
   /** `card`: a Lightning card of the network (its id); absent, the network's default for receiving. */
   lightningSetSource(params: { providerId: string; values: Record<string, string>; network?:WalletNetwork; card?: string }): void;

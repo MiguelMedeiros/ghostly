@@ -1,6 +1,7 @@
 // covers: chat.edit.wire, chat.status-cards.wire, chat.paired.delete-message
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CARD_RESTORE_GAP_MS, EditQueue } from "../src/engine/edits";
+import { RESEND_POLICY } from "../src/engine/outbox";
 import { QUOTE_SWEEP_MS, QuoteSweeps } from "../src/engine/removals";
 import { ChatOps } from "../src/engine/chatOps";
 import { CARD_RESTORE_EVERY_MS } from "../src/engine/nodeTypes";
@@ -83,6 +84,140 @@ describe("an edit said once with no confirmation (its frame lost)", () => {
       });
       expect(sends).toEqual({ first: ["me_1"], beforeGap: ["me_1"], atGap: ["me_1", "me_2"] });
     }
+  });
+});
+
+describe("an edit not confirmed within the resend window", () => {
+  const DAY = 24 * HOUR, WINDOW = RESEND_POLICY.windowMs;
+  const row = (at = T0): StoredMessage => ({ id: "me_1", linkId: "l", sender: "me", text: "v2", timestamp: at - 60_000, via: "datalink", delivery: "delivered", wireId: "W".repeat(22), edit: { seq: 1, at, history: [], pending: true } });
+
+  /** A queue on the default clocks, Date and performance faked: the contact away until `ready.now` is set. */
+  function edits(message: StoredMessage) {
+    const sent: number[] = [], settled: string[] = [], ready = { now: false };
+    const queue = new EditQueue({ read: async () => [message], send: () => { sent.push(Date.now()); return null; }, ready: () => ready.now, settle: async id => { settled.push(id); message.edit = { ...message.edit!, pending: undefined }; }, receiptMs: 20_000 });
+    return { queue, sent, settled, ready };
+  }
+
+  it("made just before the clock jumped ahead past the window, still goes, and is given up a window later", async () => {
+    await scenario(0, async () => {
+      const { queue, sent, settled, ready } = edits(row());
+      vi.setSystemTime(Date.now() + WINDOW + DAY);
+      ready.now = true;
+      await queue.flush();
+      expect([sent.length, settled]).toEqual([1, []]);
+      ready.now = false;
+      await vi.advanceTimersByTimeAsync(WINDOW);
+      ready.now = true;
+      await queue.flush();
+      queue.stop();
+      expect(settled).toEqual(["me_1"]);
+    });
+  });
+
+  it("is given up a window after it was made when the clock was set back meanwhile, not the window plus the step", async () => {
+    await scenario(0, async () => {
+      const { queue, settled, ready } = edits(row());
+      ready.now = true;
+      await queue.flush();
+      ready.now = false;
+      vi.setSystemTime(Date.now() - 3 * DAY);
+      await vi.advanceTimersByTimeAsync(WINDOW - 60_000);
+      ready.now = true;
+      await queue.flush();
+      expect(settled).toEqual([]);
+      ready.now = false;
+      await vi.advanceTimersByTimeAsync(60_000);
+      ready.now = true;
+      await queue.flush();
+      queue.stop();
+      expect(settled).toEqual(["me_1"]);
+    });
+  });
+
+  it("is given up a window after it was made when the clock was set back before the queue first looked at it", async () => {
+    await scenario(0, async () => {
+      const { queue, sent, settled, ready } = edits(row());
+      await vi.advanceTimersByTimeAsync(DAY);
+      vi.setSystemTime(Date.now() - 3 * DAY);
+      ready.now = true;
+      await queue.flush();
+      expect([sent.length, settled]).toEqual([1, []]);
+      ready.now = false;
+      await vi.advanceTimersByTimeAsync(WINDOW - DAY - 60_000);
+      ready.now = true;
+      await queue.flush();
+      expect(settled).toEqual([]);
+      ready.now = false;
+      await vi.advanceTimersByTimeAsync(60_000);
+      ready.now = true;
+      await queue.flush();
+      queue.stop();
+      expect(settled).toEqual(["me_1"]);
+    });
+  });
+
+  for (const [name, back] of [["3 days", 3 * DAY], ["a window and a day", WINDOW + DAY]] as const) {
+    it(`made after the clock was set back ${name} in this session, goes, and is given up a window after it was made`, async () => {
+      await scenario(0, async () => {
+        const message = row(), { queue, sent, settled, ready } = edits(message);
+        message.edit = { ...message.edit!, pending: undefined };
+        await queue.flush();
+        vi.setSystemTime(Date.now() - back);
+        await vi.advanceTimersByTimeAsync(HOUR);
+        Object.assign(message, row(Date.now()));
+        queue.edited(message.id, message.edit!.at);
+        ready.now = true;
+        await queue.flush();
+        expect([sent.length, settled]).toEqual([1, []]);
+        ready.now = false;
+        await vi.advanceTimersByTimeAsync(WINDOW - 60_000);
+        ready.now = true;
+        await queue.flush();
+        expect(settled).toEqual([]);
+        ready.now = false;
+        await vi.advanceTimersByTimeAsync(60_000);
+        ready.now = true;
+        await queue.flush();
+        queue.stop();
+        expect(settled).toEqual(["me_1"]);
+      });
+    });
+  }
+
+  for (const [name, step] of [["jumped a window and a day ahead", WINDOW + DAY], ["set back 3 days", -3 * DAY]] as const) {
+    it(`told again (a delete here, a card look) after the clock ${name}, is still given up a window after it was made`, async () => {
+      await scenario(0, async () => {
+        const message = row(), { queue, sent, settled, ready } = edits(message);
+        queue.edited(message.id, message.edit!.at);
+        await vi.advanceTimersByTimeAsync(DAY);
+        vi.setSystemTime(Date.now() + step);
+        queue.edited(message.id);
+        ready.now = true;
+        await queue.flush();
+        expect([sent.length, settled]).toEqual([1, []]);
+        ready.now = false;
+        await vi.advanceTimersByTimeAsync(WINDOW - DAY - 60_000);
+        ready.now = true;
+        await queue.flush();
+        expect(settled).toEqual([]);
+        ready.now = false;
+        await vi.advanceTimersByTimeAsync(2 * 60_000);
+        ready.now = true;
+        await queue.flush();
+        queue.stop();
+        expect(settled).toEqual(["me_1"]);
+      });
+    });
+  }
+
+  it("one made longer ago than the window is given up at once, the clock not stepped", async () => {
+    await scenario(0, async () => {
+      const { queue, sent, settled, ready } = edits(row(T0 - WINDOW - 1));
+      ready.now = true;
+      await queue.flush();
+      queue.stop();
+      expect([sent, settled]).toEqual([[], ["me_1"]]);
+    });
   });
 });
 

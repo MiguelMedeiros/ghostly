@@ -25,6 +25,9 @@ export class StateSnapshot {
   /** When the snapshot `stateTimer` waits for is due (`emitState`). */
   stateDue = 0;
 
+  /** The engine stopped (`stop`): no state is pushed on a timer any more. */
+  private stopped = false;
+
   /** One chat's view as `getState().links` has it (none for a group's edge), without building every chat's. */
   chatView(linkId: string): LinkView | undefined {
     const live = this.node.links.get(linkId);
@@ -423,7 +426,7 @@ export class StateSnapshot {
 
   scheduleState(delayMs: number): void {
     // Another device took the turn (WISP 06): the pages show the standby screen, and hear nothing more of this engine.
-    if (this.node.deviceOps.gatedOut) return;
+    if (this.node.deviceOps.gatedOut || this.stopped) return;
     const due = Date.now() + delayMs;
     if (this.stateTimer) {
       if (due >= this.stateDue) return;
@@ -474,7 +477,9 @@ export class StateSnapshot {
     if (this.node.deviceLinks) this.node.syncDeviceTokens();
   }
 
+  /** The engine stopped: the state waiting is dropped, and a change asked for later pushes none. */
   stop(): void {
+    this.stopped = true;
     if (this.stateTimer) { clearTimeout(this.stateTimer); this.stateTimer = null; }
   }
 }

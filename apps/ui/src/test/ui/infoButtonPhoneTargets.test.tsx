@@ -47,7 +47,8 @@ describe("an ⓘ on a phone", () => {
       expect(info, line).toHaveClass("before:absolute", PHONE_44);
       // The two lines sit one under the other: 20 px tall, their ⓘ areas would overlap by 20 px and the lower ⓘ would
       // take the band. Each line holds its own ⓘ's 44 px.
-      expect(screen.getByTestId(line), line).toHaveClass("max-md:min-h-[44px]");
+      expect(screen.getByTestId(line), line).toHaveClass("touch:min-h-[44px]");
+      expect(screen.getByTestId(line).className, line).not.toContain("max-md:");
       await user.click(info);
       expect(screen.getByTestId(`${line}-text`), line).toHaveAttribute("id", info.getAttribute("aria-controls"));
     }
