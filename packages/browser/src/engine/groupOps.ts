@@ -81,7 +81,7 @@ export class GroupOps {
       live.link.sendGroupFrame(frame);
     },
     linkReady: (linkId, version = 1) => !!this.node.links.get(linkId)?.link?.supportsGroupVersion(version),
-    linkHandled: linkId => this.node.links.get(linkId)?.link?.handled() ?? Promise.resolve(false),
+    linkHandled: linkId => this.node.links.get(linkId)?.link?.handled?.() ?? Promise.resolve(false),
     linkWaiting: linkId => this.node.links.get(linkId)?.link?.framesWaiting() ?? 0,
     linkOpen: linkId => !!this.node.links.get(linkId)?.link?.isDataLinkOpen,
     loaded: async (groupId, history, partial) => {
