@@ -4,7 +4,7 @@ import { chatOnCall, declineRingIn, useChatOnCall } from "../lib/chatsOnCall";
 import { useUsageByPeer } from "../hooks/useUsage";
 import { useWorkingByPeer } from "../hooks/useWorking";
 import { useChatsFound } from "../hooks/useChatsFound";
-import { ChatRow, GroupRow, type ListedGroup } from "./ChatRow";
+import { ChatRow, GroupRow, LoadingRows, type ListedGroup } from "./ChatRow";
 import { ChatFolderHeader, OtherChatsHeader } from "./ChatFolderHeader";
 import { OTHER_CHATS_ID, createFolder, folderChatsId, inOrder, movePinnedBeside, setChatFolder, setFolderFolded, setOthersFolded, setSectionOrder, useChatFolders } from "../lib/chatFolders";
 import { FolderNameDialog } from "./chat/ChatFolderDialogs";
@@ -609,7 +609,8 @@ export function Sidebar() {
 
       {/* Chat List */}
       <div ref={rowsRef} className="flex-1 overflow-y-auto" data-testid="chat-list" data-drag-scroll="" aria-busy={!listReady || undefined}>
-        <ListRows hidden={listHidden} ready={listReady} order={rowOrder} rows={() => listReady && <>
+        {/* Until the rows are read, rows' shapes stand where they will be: the list never looks like one with no chats. */}
+        <ListRows hidden={listHidden} ready={listReady} order={rowOrder} rows={() => !listReady ? <LoadingRows density={density} /> : <>
         {shownFolders.map((folder, index) => {
           const itsGroups = shownGroups.filter(g => folderOfGroup(g) === folder.id);
           const itsChats = filtered.filter(s => folderOf(s.id) === folder.id);

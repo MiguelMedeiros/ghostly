@@ -1237,6 +1237,11 @@ html[data-standalone="true"] {
   animation: fade-in 0.2s ease-out forwards;
 }
 
+/* The chat list's stand-in rows (ChatRow.tsx `LoadingRows`) come only once the list has kept them a quarter second:
+   a list read at once never flashes them. Reduced motion keeps the wait and drops the fade. */
+@keyframes chat-list-loading-in { from { opacity: 0; } }
+.chat-list-loading { animation: chat-list-loading-in 0.2s ease-out 0.25s both; }
+
 /* The floating card (components/ui/Toast.tsx): bottom centre over the content on a desktop; on a phone above the tab
    bar, and above the keyboard while it is open (the tab bar is hidden then, and `--app-height` is what the keyboard
    leaves). On a page (`toast-place-page`) it is centred over the page's column, whose bottom already sits above the
