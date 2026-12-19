@@ -2523,6 +2523,9 @@ export class CashuWallet {
             await rollbackSplit();
             throw error;
           }
+          // Its request goes right after this: whether one can still reach the mint is counted from here on the
+          // monotonic clock (`passed`), not by the wall clock up to the first recovery pass.
+          this.keepWritten(built.swap.createdAt, performance.now());
 
           try {
             await this.sealedTransact(

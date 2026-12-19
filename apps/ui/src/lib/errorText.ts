@@ -1007,6 +1007,8 @@ const RULES: readonly Rule[] = [
   exact("Enter the TURN server address", "errors.turn.enterAddress"),
   { match: /^“(?<address>\S+)” is not a TURN or STUN address \(turn:host:port\)$/, key: "errors.turn.notAddress" },
   exact("A TURN server needs its username and credential", "errors.turn.needsLogin"),
+  // Addresses longer than the device record's copy of the settings holds (`MAX_NETWORK_ADDRESS_LENGTH`).
+  exact("Use a shorter TURN server address", "errors.turn.useShorter"),
   // A read that no Nostr relay answered: offline, or the relays blocked (engine/nostrSocial.ts, profiles/activity.ts, readers.ts).
   exact("No relay answered", "errors.relays.noneAnswered", "errors.relays.noneAnsweredNext"),
   exact("Choose a picture", "errors.picture.choose"),
