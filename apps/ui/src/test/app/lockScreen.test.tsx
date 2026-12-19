@@ -345,8 +345,11 @@ describe("a contact's app window open when the profile locks", () => {
     const other = new BroadcastChannel("ghostly-lock");
     other.postMessage("lock");
     other.close();
-    await waitFor(() => expect(screen.getByTestId("lock").textContent).toBe("true"));
-    expect(close).toHaveBeenCalledExactlyOnceWith("profile");
+    // Heard outside act(): the screen shows the lock as it renders, the windows close in its effect, a task later.
+    await waitFor(() => {
+      expect(screen.getByTestId("lock").textContent).toBe("true");
+      expect(close).toHaveBeenCalledExactlyOnceWith("profile");
+    });
   });
 
   it("a page that starts locked closes them as this page's lock only: another tab may be unlocked and using them", () => {

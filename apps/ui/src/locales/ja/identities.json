@@ -298,6 +298,7 @@
     "pictureHost": "写真は Ghostly が取得しないホストにあります。",
     "picturePlaceholder": "画像 https://… (空なら変更なし)",
     "post": "ノートを投稿",
+    "postLabel": "ノート",
     "postPlaceholder": "いま何を考えていますか? これは公開されます。",
     "preparing": "準備中…",
     "profileFrom": "プロフィール: {{relays}} から {{time}}。",

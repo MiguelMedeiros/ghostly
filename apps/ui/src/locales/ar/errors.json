@@ -1031,7 +1031,8 @@
   "turn": {
     "enterAddress": "أدخل عنوان خادم TURN",
     "needsLogin": "يحتاج خادم TURN إلى اسم المستخدم وبيانات الاعتماد",
-    "notAddress": "ليس عنوان TURN أو STUN (مثل \u2066turn:host:port\u2069): \u2066{{address}}\u2069"
+    "notAddress": "ليس عنوان TURN أو STUN (مثل \u2066turn:host:port\u2069): \u2066{{address}}\u2069",
+    "useShorter": "استخدم عنوان خادم TURN أقصر"
   },
   "verify": {
     "closed": "أُغلق الاتصال",

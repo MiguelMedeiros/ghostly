@@ -298,6 +298,7 @@
     "pictureHost": "对方的照片位于 Ghostly 不会获取的主机上。",
     "picturePlaceholder": "图片 https://…（留空则不变）",
     "post": "发布笔记",
+    "postLabel": "笔记",
     "postPlaceholder": "你在想什么？这将是公开的。",
     "preparing": "正在准备…",
     "profileFrom": "资料来自 {{relays}}，{{time}}。",

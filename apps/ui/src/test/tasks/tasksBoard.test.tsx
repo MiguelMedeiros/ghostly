@@ -556,10 +556,10 @@ describe("richer task cards on the board", () => {
     const card = screen.getByTestId("tasks-board").querySelector<HTMLElement>('[data-testid="board-card"][data-card-id="b"]')!;
     // An 18 px pill in a transparent 3 px border on each side: the box is 24 px, the colour stays on the pill.
     for (const target of [within(card).getByTestId("board-card-tag"), within(card).getByTestId("board-card-pr")]) {
-      expect(target).toHaveClass("max-md:border-y-[3px]", "border-transparent", "bg-clip-padding");
+      expect(target).toHaveClass("touch:border-y-[3px]", "border-transparent", "bg-clip-padding");
       expect(target).not.toHaveClass("border-none");
     }
-    expect(within(card).getByTestId("board-card-stack-toggle")).toHaveClass("min-h-6", "max-md:min-h-8");
+    expect(within(card).getByTestId("board-card-stack-toggle")).toHaveClass("min-h-6", "touch:min-h-8");
   });
 
   it("stacks a task's parts under it with how many are done; a part opens its own message", async () => {

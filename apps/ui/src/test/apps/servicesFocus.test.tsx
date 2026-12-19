@@ -46,6 +46,13 @@ describe("the Services page by keyboard", () => {
     expect(screen.getByTestId("toast-region")).toHaveTextContent("Atlas added. Choose who can open it under People.");
   });
 
+  it("names the form's two fields, not only by placeholders that go once something is typed", async () => {
+    const { user } = page();
+    await user.click(await screen.findByTestId("add-service"));
+    expect(screen.getByRole("textbox", { name: "Name" })).toBe(screen.getByTestId("service-name"));
+    expect(screen.getByRole("textbox", { name: "Local address" })).toBe(screen.getByTestId("service-target"));
+  });
+
   it("after Cancel, gives the focus back to Share a local service", async () => {
     const { user } = page();
     await user.click(await screen.findByTestId("add-service"));

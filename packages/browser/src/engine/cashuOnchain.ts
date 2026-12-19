@@ -3150,19 +3150,19 @@ export class CashuOnchainManager {
       });
     }
 
+    // UNPAID is final once no request of this melt can reach the mint any more (`settleNut05MeltUnpaid` waits for that
+    // on this device's own running time), as a Lightning payment's is: never by the quote's expiry against the device
+    // clock, which held the sats a day longer on a clock a day behind the mint's, and let them go after a step forward
+    // while the request could still land.
     if (parsed.quote.state === "UNPAID") {
-      const nowSec = Math.floor(Date.now() / 1000);
-      const expired = parsed.quote.expiry <= nowSec;
-      if (forceUnpaid || expired) {
-        return this.host.settleNut05MeltUnpaid({
-          mint: swap.mint,
-          swap,
-          storageKey: swapStorageKey(swap.id),
-          secrets,
-          error: fallbackError ?? "On-chain melt quote expired unpaid",
-          forceUnpaid: forceUnpaid || expired,
-        });
-      }
+      return this.host.settleNut05MeltUnpaid({
+        mint: swap.mint,
+        swap,
+        storageKey: swapStorageKey(swap.id),
+        secrets,
+        error: fallbackError ?? "On-chain melt quote unpaid at the mint",
+        forceUnpaid,
+      });
     }
     return swap;
   }
