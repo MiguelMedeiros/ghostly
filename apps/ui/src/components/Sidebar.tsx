@@ -68,6 +68,7 @@ import { useComposition } from "../hooks/useComposition";
 import { draftDirection } from "../lib/documentLanguage";
 import { useEngineValue } from "../lib/engineState";
 import { areSessionsHydrated } from "../lib/sessionHydration";
+import { bootMark } from "@ghostly/browser/shared/bootMarks";
 
 const NO_GROUPS: ListedGroup[] = [];
 /**
@@ -211,6 +212,8 @@ export function Sidebar() {
   // ...and for its rows to be read after that: the chats read before their histories came said "No messages" until the
   // sync's `session-updated`, 50 ms later (read again below, before the list is painted).
   const listReady = hydrated && readHydrated;
+  // The start-up times' last step (shared/bootMarks.ts): the list drawn with its chats.
+  useEffect(() => { if (listReady) bootMark("list"); }, [listReady]);
   // A phone shows the list alone, at "/": anywhere else it is hidden under the open chat or page (App.tsx).
   const listHidden = isMobile && location.pathname !== "/";
   const activeGroupId = groupRouteId(location.pathname);

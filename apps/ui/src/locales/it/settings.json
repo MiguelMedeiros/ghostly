@@ -209,6 +209,8 @@
   "sharePresenceHint": "I contatti vedono un punto mentre usi Ghostly. Uno stato impostato si vede comunque.",
   "shareProfile": "Condividi il mio nome e la mia foto con i contatti",
   "shareProfileHint": "I tuoi contatti vedono il nome e la foto di questo profilo. Se disattivato, vedono “Contatto” e un motivo al loro posto.",
+  "startTime": "Tempo di avvio",
+  "startTimeInfo": "Quanto ha impiegato Ghostly a mostrare le tue chat all'apertura, e quando è arrivato ogni passaggio di questo avvio, in millisecondi. Solo tempi: niente delle tue chat né delle tue chiavi.",
   "stayConnected": "Resta connesso in background",
   "stayConnectedHint": "Chat e gruppi restano connessi quando Ghostly non è in primo piano, con una notifica discreta. Consuma più batteria.",
   "stayConnectedStopped": "Android ha interrotto Ghostly in background",

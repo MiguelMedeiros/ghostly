@@ -21,6 +21,7 @@ import { BlockedContacts } from "../components/settings/BlockedContacts";
 import { ProtectedPaymentsSettings } from "../components/settings/ProtectedPaymentsSettings";
 import { GroupDownloadsRow } from "../components/settings/GroupDownloads";
 import { StayConnectedRow } from "../components/settings/StayConnected";
+import { StartTimesRow } from "../components/settings/StartTimes";
 import { androidApp } from "../lib/touchOnly";
 import { TranslateSettings } from "../components/settings/TranslateSettings";
 import { TextSizeSetting } from "../components/settings/TextSize";
@@ -983,6 +984,7 @@ export function Settings() {
       <SettingsGroup id="about" view={view}>
       <Section title={t("settings.about")}>
         <Row label={t("settings.version")} value={<span className="font-mono">{appVersion}</span>} testId="settings-about-version" />
+        <StartTimesRow />
         <Row label={t("settings.website")} value={
           <a {...externalLinkProps(APP_WEBSITE)} className="tap-target inline-flex items-center gap-1 min-h-10 text-accent hover:text-accent-hover transition-colors">
             GitHub
