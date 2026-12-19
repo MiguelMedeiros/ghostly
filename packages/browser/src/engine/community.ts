@@ -288,6 +288,13 @@ const LEFT_FOLLOW_MS = 10 * 60_000;
  */
 const LEAVE_AGAIN_MS = 30_000;
 /**
+ * The safety-net sync on an edge that stays up and quiet goes after these waits, one step further each time (WISP 903
+ * § Messages and catch-up): an idle member sent its hub a full `group-sync` every 30 s, whose `have` grows with the
+ * members who wrote (163 MB an idle hour at 96 members). Back to the first on anything new that edge carries, its
+ * reopening, a secret or epoch waited for, or the app back after a while away.
+ */
+const QUIET_SYNC_MS = [30_000, 60_000, 120_000, 300_000];
+/**
  * How long ago something last went at `at` (a leave said, a look, a farewell). One later than `now` went before the
  * device clock was set back (an automatic time correction, a wrong date put right): long ago. Read as "not yet", what
  * waits on it stayed shut for as long as the clock went back.
@@ -446,6 +453,8 @@ interface Live {
   syncHeads?: Map<string, number>;
   forceHub?: boolean;
   lastCatchUp?: number;
+  /** The safety-net sync on each edge (link id): when it last went, and how far it backed off (`QUIET_SYNC_MS`). */
+  quietSyncs?: Map<string, { at: number; step: number }>;
   /** Hubs as last seen in the beacon: an edge to one stays while it is up, even if a reading of the beacon missed it. */
   seenHubs: Map<string, number>;
   /**
@@ -1361,7 +1370,8 @@ export class Communities {
     // Back after a while away (the app was closed or asleep): knocks left meanwhile may be in any record.
     // And what changed meanwhile (the admin replaced the link, took someone out) is not known yet: answered now, a knock on
     // a link replaced while I was away was let in with the group's secrets, as of before (`doorHeld`).
-    if (live.lastTick !== undefined && now - live.lastTick > 10_000) { live.knocksScanned = false; live.back ??= { since: live.lastTick, at: now }; }
+    // Each edge's safety-net sync goes at its first pace again (`QUIET_SYNC_MS`).
+    if (live.lastTick !== undefined && now - live.lastTick > 10_000) { live.knocksScanned = false; live.back ??= { since: live.lastTick, at: now }; live.quietSyncs = undefined; }
     // A window set before the device clock went back ends further ahead than its whole length: it counts from now.
     live.warmUntil = Math.min(live.warmUntil, now + this.timings.knockWarmMs);
     live.crowdUntil = Math.min(live.crowdUntil, now + CROWD_MS);
@@ -1649,12 +1659,23 @@ export class Communities {
     }
     // Missing a secret or waiting on an epoch: ask whoever I am connected to, now and then, until it
     // comes. And every half minute anyway: a commit or a message that went by while an edge was
-    // down leaves nothing waiting here to ask about, and the other side's sync says what it has.
-    const caughtUp = sinceLast(live.lastCatchUp ?? 0, now);
-    if (((s.needsCatchUp || live.tipCheck?.upAt) && caughtUp >= 5_000) || caughtUp >= 30_000) {
-      live.lastCatchUp = now;
-      const ready = [...this.host.edges(groupId)].filter(([key, id]) => this.host.linkReady(id, 2) && !s.wasRemoved(key)).map(([key]) => key);
-      for (const key of ready.slice(0, 3)) s.catchUp(key);
+    // down leaves nothing waiting here to ask about, and the other side's sync says what it has. That one backs off on
+    // an edge that stays up and quiet (`QUIET_SYNC_MS`).
+    const caughtUp = sinceLast(live.lastCatchUp ?? 0, now), waits = s.needsCatchUp || !!live.tipCheck?.upAt;
+    if ((waits && caughtUp >= 5_000) || caughtUp >= 30_000) {
+      const edges = [...this.host.edges(groupId)], quiet = live.quietSyncs ??= new Map();
+      if (waits) quiet.clear();
+      const up = new Set(edges.map(([, id]) => id));
+      for (const id of quiet.keys()) if (!up.has(id)) quiet.delete(id);
+      const due = (id: string) => { const q = quiet.get(id); return !q || sinceLast(q.at, now) >= QUIET_SYNC_MS[q.step]; };
+      // A hub has more edges than the three asked each time: an edge that just carried something goes first.
+      const ready = edges.filter(([key, id]) => this.host.linkReady(id, 2) && !s.wasRemoved(key) && due(id))
+        .sort(([, a], [, b]) => (quiet.get(a)?.step ?? -1) - (quiet.get(b)?.step ?? -1));
+      if (ready.length) live.lastCatchUp = now;
+      for (const [key, id] of ready.slice(0, 3)) {
+        s.catchUp(key);
+        quiet.set(id, { at: now, step: Math.min((quiet.get(id)?.step ?? -1) + 1, QUIET_SYNC_MS.length - 1) });
+      }
     }
     // A text of mine an app killed mid-send saved but did not store or say (WISP 903 § Messages).
     await s.resume().catch(() => {});
@@ -2722,6 +2743,7 @@ export class Communities {
       for (const [key, id] of edges) if (key !== peerKey && this.peerIsHub(live, key)) this.sendTo(id, routed);
       return;
     }
+    this.stirred(live, this.host.edges(groupId).get(peerKey), f);
     const fresh = await live.session.handle(peerKey, frame);
     if (!fresh || !live.hub) return;
     // Relay: to every edge but the one it came on. Each hub passes a frame on once (the session says
@@ -2746,7 +2768,21 @@ export class Communities {
     if (!linkId || !this.host.linkReady(linkId, 2)) return false;
     try { this.host.sendOnLink(linkId, frame); } catch { return false; /* down: the next sync carries it */ }
     this.noteTaken(frame);
+    const g = (frame as { g?: unknown }).g;
+    if (typeof g === "string") this.stirred(this.live.get(g), linkId, frame);
     return true;
+  }
+
+  /**
+   * A frame went over an edge, either way: its safety-net sync goes at the first pace again (`QUIET_SYNC_MS`), as one
+   * lost on the way leaves nothing waiting to ask about. Not the sync itself, nor the seed every answer carries: an idle
+   * edge carries those alone.
+   */
+  private stirred(live: Live | undefined, linkId: string | undefined, frame: object): void {
+    const t = (frame as { t?: unknown }).t;
+    if (t === "group-sync" || t === "group-entry" || !linkId) return;
+    const q = live?.quietSyncs?.get(linkId);
+    if (q) q.step = 0;
   }
 
   /**
@@ -2778,6 +2814,8 @@ export class Communities {
     if (!live && left && ls && rosterHas(ls.roster, ls.myKey) && rosterHas(ls.roster, peerKey)) { this.sendTo(linkId, ls.syncFrame(peerKey)); this.sendTo(linkId, left.frame); return; }
     if (!live || live.session.wasRemoved(peerKey)) return;
     if (live.hub && !this.peerIsHub(live, peerKey) && rosterHas(live.session.roster, peerKey)) live.members.set(peerKey, this.now());
+    // Its safety-net sync starts over from the first pace (`QUIET_SYNC_MS`), from this one.
+    (live.quietSyncs ??= new Map()).set(linkId, { at: this.now(), step: 0 });
     this.sendTo(linkId, live.session.syncFrame(peerKey));
     // My name record: a hub passes it on to the members I have no edge with (WISP 903 § Messages, "The name record").
     if (rosterHas(live.session.roster, peerKey)) { const name = live.session.nameFrame(); if (name) this.sendTo(linkId, name); }
