@@ -29,7 +29,7 @@ export interface BarkMovement {
 export interface BarkWalletHandle {
   /** Empty until the wallet has reached its server (right after an open, for a few seconds). */
   arkInfo(): Promise<{ network: string; serverPubkey: string; vtxoLifetime?: number } | undefined>;
-  refreshServer(): Promise<void>;
+  reconnectServer(): Promise<void>;
   balance(): Promise<BarkBalance>;
   peekAddress(index: number): Promise<string>;
   newAddressWithIndex(): Promise<{ address: string; index: number }>;
