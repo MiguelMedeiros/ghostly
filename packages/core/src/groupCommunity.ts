@@ -164,8 +164,10 @@ const ASK_BACK_MS = 5 * 60_000;
 /**
  * After the admin role moved to me: how long I still take the statement of the admin I took it from (WISP 903
  * § Metadata), one that was on its way while the commit reached me first. Past it, condition 4 holds as for anyone.
+ * None (revision 2026-12-19; 10 minutes before): nothing a member holds tells one on its way from one that admin signed
+ * after the hand-over under its last commit, so theirs is refused as soon as the role moves (`takesOver`).
  */
-export const COMMUNITY_TAKEOVER_META_MS = 10 * 60_000;
+export const COMMUNITY_TAKEOVER_META_MS = 0;
 
 /** What every member should know about who can read what, and what the link does, in the words the apps show. */
 export const GROUP_READ_NOTE_COMMUNITY = `Anyone with the group's link can join, and any member can let people in. Everyone in the group can read everything sent while they are a member; someone removed cannot read what comes after, someone who joins later cannot read what came before. Members who were away get the last ${COMMUNITY_LIMITS.store} messages from whoever is there when they return.`;
@@ -4306,7 +4308,7 @@ export class CommunitySession {
    */
   private takesOver(s: GroupMetaStatement): boolean {
     const t = this.takeover;
-    return !!t && this.isAdmin && s.by === t.from && (this.hooks.clock?.() ?? Date.now()) <= t.until && groupMetaNewer(s, t.base);
+    return !!t && this.isAdmin && s.by === t.from && (this.hooks.clock?.() ?? Date.now()) < t.until && groupMetaNewer(s, t.base);
   }
 
   /**

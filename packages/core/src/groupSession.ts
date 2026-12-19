@@ -349,8 +349,10 @@ const UNNAMED_KEPT_MS = 60_000;
 /**
  * After the admin role moved to me: how long I still take the statement of the admin I took it from (WISP 902
  * § Metadata), one that was on its way while the commit reached me first. Past it, only the admin's is taken, as for anyone.
+ * None (revision 2026-12-19; 10 minutes before): nothing a member holds tells one on its way from one that admin signed
+ * after the hand-over under its last commit, so theirs is refused as soon as the role moves (`takesOver`).
  */
-export const GROUP_TAKEOVER_META_MS = 10 * 60_000;
+export const GROUP_TAKEOVER_META_MS = 0;
 /**
  * One member's messages (or edits) taken: its whole log handed back at once twice over (`AUTHOR_BURST`: an edge opening
  * hears it, with what the member says live beside it, and the edits its app says again), then
@@ -677,9 +679,10 @@ export class GroupSession {
   /**
    * After the admin role moved to me (`metaFollowsChain`): whom from, until when I take their statement, and the last
    * one of theirs I signed again (what I held then, until one of theirs comes). `vouched`: the latest of theirs another
-   * member's sync said it holds; `held`: the latest of theirs no other member has shown it holds yet. In memory only.
+   * member's sync said it holds; `held`: the latest of theirs no other member has shown it holds yet. `members`: the
+   * roster while they were still the admin, the only members whose word vouches for theirs. In memory only.
    */
-  private takeover: { from: string; until: number; base: GroupMeta | undefined; vouched?: { e: number; r: number }; held?: { from: string; raw: unknown; s: GroupMetaStatement } } | undefined;
+  private takeover: { from: string; until: number; base: GroupMeta | undefined; members: Roster | undefined; vouched?: { e: number; r: number }; held?: { from: string; raw: unknown; s: GroupMetaStatement } } | undefined;
   /** While `handle` runs: the frames it took that a hub passes on (`handle`'s result). */
   private passOn: GroupEdgeFrame[] | null = null;
   /** The frames kept to hand on that the app holds with its messages, oldest first; undefined when the state holds them all. */
@@ -2819,17 +2822,24 @@ export class GroupSession {
    */
   private takesOver(s: GroupMetaStatement): boolean {
     const t = this.takeover;
-    return !!t && this.isAdmin && s.by === t.from && this.clock() <= t.until && groupMetaNewer(s, t.base);
+    return !!t && this.isAdmin && s.by === t.from && this.clock() < t.until && groupMetaNewer(s, t.base);
   }
 
   /**
    * Whether a statement I would take (`takesOver`) was on its way when the role moved, as far as I can tell: a member
    * other than its signer handed it to me, or said in a sync it holds that one or a later one under the same commit.
-   * The former admin alone could sign new ones after the hand-over, each taken for the whole group.
+   * The former admin alone could sign new ones after the hand-over, each taken for the whole group; so could a key of
+   * theirs let in since, so only a member already in when the role moved vouches.
    */
   private vouches(from: string, s: GroupMetaStatement): boolean {
     const v = this.takeover?.vouched;
-    return from !== s.by || (!!v && v.e === s.e && v.r >= s.r);
+    return (from !== s.by && this.vouchesFrom(from)) || (!!v && v.e === s.e && v.r >= s.r);
+  }
+
+  /** Whether a member other than the admin before me was in the roster while they were still the admin (`takeover.members`). */
+  private vouchesFrom(key: string): boolean {
+    const t = this.takeover;
+    return !!t && key !== t.from && rosterHas(t.members ?? [], key);
   }
 
   /** The former admin's statement nobody else has shown it holds: the latest is kept until a sync does (`vouch`). */
@@ -2844,7 +2854,7 @@ export class GroupSession {
    */
   private async vouch(from: string, tag: unknown): Promise<void> {
     const t = this.takeover, v = parseGroupMetaTag(tag);
-    if (!t || !v || from === t.from || !this.state.chain[v.e] || rosterAdmin(this.state.chain[v.e].m) !== t.from) return;
+    if (!t || !v || !this.vouchesFrom(from) || !this.state.chain[v.e] || rosterAdmin(this.state.chain[v.e].m) !== t.from) return;
     if (t.vouched && !groupMetaNewer(v, t.vouched)) return;
     t.vouched = v;
     const held = t.held;
@@ -2890,12 +2900,18 @@ export class GroupSession {
     return moved === undefined || s.ts > chain[moved].ts ? s.by : undefined;
   }
 
+  /** The roster after the last commit of my chain under which `admin` was the admin. */
+  private rosterWhileAdmin(admin: string): Roster | undefined {
+    for (let e = this.state.chain.length - 1; e >= 0; e--) if (rosterAdmin(this.state.chain[e].m) === admin) return this.state.chain[e].m;
+    return undefined;
+  }
+
   /** After the chain or my secrets moved: the waiting statement, and, if I became the admin, the name and picture signed again as mine. */
   private async metaFollowsChain(): Promise<void> {
     if (this.admin !== this.adminSeen) {
       // The role moved to me: what the admin before me signed may still be on its way (`takesOver`).
       const from = this.adminSeen;
-      this.takeover = this.isAdmin && from && from !== this.myKey ? { from, until: this.clock() + GROUP_TAKEOVER_META_MS, base: this.state.meta } : undefined;
+      this.takeover = this.isAdmin && from && from !== this.myKey ? { from, until: this.clock() + GROUP_TAKEOVER_META_MS, base: this.state.meta, members: this.rosterWhileAdmin(from) } : undefined;
       this.adminSeen = this.admin;
     }
     const { admin, other } = this.pendingMeta;
