@@ -38,6 +38,10 @@ describe("the periodic community sync on a quiet edge", { timeout: 240_000 }, ()
 
     // Backed off, a member's message whose every copy to its hubs is lost still reaches everyone, at the 30 s pace.
     const author = members[0];
+    // Right after its backed-off sync to a hub went: the next is minutes away unless the lost copy brings it back.
+    let synced = false;
+    world.drop = (from, to, frame) => { if (frame.t === "group-sync" && from === author && hubs.has(to)) synced = true; return false; };
+    await world.until(() => synced, 6 * 60_000);
     // Its live copies only: the first seconds.
     let lost = 0;
     const until = world.now + 3_000;
@@ -54,6 +58,10 @@ describe("the periodic community sync on a quiet edge", { timeout: 240_000 }, ()
     // And one a hub relays that is lost on the way to a member.
     const hub = [...hubs][0], writer = peers.find(p => p !== hub && p !== members.at(-1))!, reader = members.at(-1)!;
     await world.run(15 * 60_000);
+    // Right after the hub's backed-off sync to the reader went, as above.
+    let hubSynced = false;
+    world.drop = (from, to, frame) => { if (frame.t === "group-sync" && from === hub && to === reader) hubSynced = true; return false; };
+    await world.until(() => hubSynced, 6 * 60_000);
     let gone = 0;
     world.drop = (_from, to, frame) => frame.t === "group-msg" && to === reader && gone++ === 0;
     await writer.groups.send(id, "lost on the last hop");
