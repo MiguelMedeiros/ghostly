@@ -983,9 +983,10 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
   const { t, language, dir } = useI18n();
   const memberText = useMemberText();
   const chat = useCueChat();
-  // Only what arrives while you watch moves; history is just there.
+  // Only what arrives while you watch moves; history is just there. A row is dated by this clock when it came, so one
+  // well ahead of it came before the clock went back: history too, not a whole chat sliding in at each open.
   const [enter] = useState(() =>
-    Date.now() - message.timestamp < 5000
+    Math.abs(Date.now() - message.timestamp) < 5000
       ? message.sender === "me"
         ? "animate-bubble-in-right"
         : "animate-bubble-in-left"

@@ -1598,3 +1598,19 @@ describe("MessageBubble: a payment's \"just arrived\" marks", () => {
     expect(screen.getByTestId("payment-bubble")).not.toHaveClass("animate-sats-shine");
   });
 });
+
+// A row's timestamp is when it came to this device (its clock then): only one that came just now slides in.
+describe("MessageBubble: the entry of a message", () => {
+  const row = (container: HTMLElement) => container.querySelector("[data-message-row]")!;
+
+  it("plays for a message that just came, and not for history", () => {
+    expect(row(bubble({ timestamp: Date.now() }).container).className).toContain("animate-bubble-in-left");
+    expect(row(bubble({ id: "m2", timestamp: Date.now() - 60_000 }).container).className).not.toContain("animate-bubble-in");
+  });
+
+  it("does not play for history after the device clock was set back", () => {
+    // Came an hour ago by the clock then; the clock has since gone back a day, so it reads as a day ahead.
+    expect(row(bubble({ timestamp: Date.now() + 86_400_000 - 3_600_000 }).container).className).not.toContain("animate-bubble-in");
+    expect(row(bubble({ id: "m2", sender: "me", timestamp: Date.now() + 60_000 }).container).className).not.toContain("animate-bubble-in");
+  });
+});
