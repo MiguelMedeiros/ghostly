@@ -6,6 +6,7 @@ import { applyMessageChanges, type MessageChanges } from "../shared/messageChang
 import { identityPicture, nostrPicture, picturesBack } from "../shared/keptPictures";
 import type { ProfileOpenFailure } from "../shared/idb";
 import type { DeviceGateView } from "../devices/gate";
+import { bootMark } from "../shared/bootMarks";
 
 type Result<M extends EngineMethod> = Awaited<ReturnType<EngineApi[M]>>;
 
@@ -499,6 +500,8 @@ class EngineClient {
         for (const listener of this.stateListeners) listener();
         break;
       case "state":
+        if (message.state.groupsLoaded) bootMark("engine-state");
+        if (message.state.transfersRestored) bootMark("engine-state-chats");
         // A peer that runs (the extension's, started again) takes the notice away.
         this.startFailure = null;
         this.deviceGate = null;
