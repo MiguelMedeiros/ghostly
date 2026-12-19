@@ -89,6 +89,10 @@ export const WEBSITE_INPUTS = [
   "docs/TRANSPORTS.md",
   "docs/WALLETS.md",
   "docs/WEB.md",
+  // escrow-shipped.test.mjs checks WISP 208's header against the release that shipped escrow, its CLI and its card.
+  "CHANGELOG.md",
+  "packages/cli/src/commands/escrow.ts",
+  "apps/ui/src/components/EscrowCard.tsx",
   "e2e/README.md",
   "packages/browser/src/engine/paymentAdapters/PROVIDERS.md",
   "packages/browser/src/proofs/PROOFS.md",
