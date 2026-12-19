@@ -677,7 +677,7 @@ export function Apps() {
   // Refresh read every store again, and a store's block draws its listings again only when its own list changed.
   // Of two reads on their way at once, the one asked last is what shows.
   // Each read names the lists of every store held (`lists`), and a store whose lists are still those comes without them:
-  // in Ghostly Browser every answer crosses a port as JSON, 4 stores of 4,096 listings ~17 MB each read. The lists named
+  // in Ghostly Browser every answer crosses a port as JSON, 4 stores of 4,096 listings 7.6 MB each read. The lists named
   // are taken as the read is asked: a store drawn anew meanwhile does not change what was named.
   const storesHeld = useRef(stores);
   useEffect(() => { storesHeld.current = stores; }, [stores]);

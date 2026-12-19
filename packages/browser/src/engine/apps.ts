@@ -295,8 +295,8 @@ export interface AppStoreSummary {
   /** The versions its index revokes (absent: none): the Apps page leaves them out of its listing, as the website's store page does. */
   revoked?: SignedAppRevocation[];
   /**
-   * Names `apps`, `removed` and `revoked` as this engine holds them, until they change (absent: no index). Another
-   * engine never names other lists so: the name is drawn at random.
+   * `appStoreList`'s answer only: names `apps`, `removed` and `revoked` as this engine holds them, until they change
+   * (absent: no index). Another engine never names other lists so: the name is drawn at random.
    */
   lists?: string;
   /** `appStoreList`'s answer only: these lists are the ones the page named it (`held`), and are left out (`apps`, `removed` empty). */
@@ -1946,9 +1946,10 @@ export class Apps {
     return name;
   }
 
+  /** `held`: `listStores`' answer, whose lists are named, and left out when they are the ones the page named. */
   private summary(s: AddedAppStore, held?: ReadonlySet<string>): AppStoreSummary {
     const index = s.index;
-    const lists = index && this.listsName(index);
+    const lists = held && index && this.listsName(index);
     const listsHeld = lists !== undefined && !!held?.has(lists);
     return {
       key: s.key, fingerprint: appFingerprint(s.key), url: s.url, preloaded: !!s.preloaded,
@@ -1968,11 +1969,12 @@ export class Apps {
 
   /**
    * `held`: the `lists` the asking page holds. A store whose lists are still those is answered without them
-   * (`listsHeld`): in Ghostly Browser every answer crosses a port as JSON, and 4 stores of 4,096 listings, removals and
-   * revocations each made ~17 MB to write and read again at each read of the Apps page, though most find nothing changed.
+   * (`listsHeld`): in Ghostly Browser every answer crosses a port as JSON, and 4 stores of 4,096 listings and 4,096
+   * removals each made 7.6 MB (~44 ms) to write and read again at each read of the Apps page, though most find nothing
+   * changed; 1.6 KB now.
    */
   async listStores({ held }: { held?: unknown } = {}): Promise<AppStoreSummary[]> {
-    const names = Array.isArray(held) ? new Set(held.filter((name) => typeof name === "string")) : undefined;
+    const names = new Set(Array.isArray(held) ? held.filter((name) => typeof name === "string") : []);
     return (await this.stores()).sort((a, b) => a.addedAt - b.addedAt).map((s) => this.summary(s, names));
   }
 

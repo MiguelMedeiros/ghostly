@@ -36,7 +36,7 @@ describe("the stores read with the lists the page holds", () => {
     expect(await store.listStores({})).toEqual([first]);
 
     // An index read again with nothing new keeps the lists' name; a newer one names new lists, and they come whole.
-    await store.refreshStores();
+    expect((await store.refreshStores())[0], "a Refresh answers as before").not.toHaveProperty("lists");
     expect((await store.listStores({ held: [first!.lists!] }))[0]).toMatchObject({ listsHeld: true });
     await net.putStore(await storeFiles({ sequence: 2, apps: [] }));
     await store.refreshStores();

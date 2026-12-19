@@ -721,7 +721,7 @@ describe("stores", () => {
     await net.putStore(await storeFiles({ sequence: 6 }), COPY_URL);
     expect(await store.previewStore({ url: COPY_URL })).toMatchObject({ sequence: 6, held: { sequence: 5 } });
     // The same index again is nothing to do: the held record is not written.
-    const before = (await store.listStores())[0]!;
+    const { lists: _lists, ...before } = (await store.listStores())[0]!;
     await store.previewStore({ url: STORE_URL });
     expect(await store.addStore({ url: STORE_URL })).toEqual(before);
     await store.removeStore({ key: keyOf(STORE_KEY) });
