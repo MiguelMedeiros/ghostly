@@ -32,8 +32,8 @@ function Listed({ items }: { items: readonly string[] }) {
 }
 
 const chip = "inline-flex min-w-0 items-center gap-1 rounded-full bg-text-primary/[0.07] px-1.5 py-px text-[11px] leading-4 text-text-secondary";
-/** A chip that takes a tap: on a phone a clear 3 px border above and below makes its box 24 px tall; the pill keeps its look. */
-const chipTarget = "pointer-events-auto relative z-10 border-transparent bg-clip-padding max-md:border-y-[3px] hover:bg-text-primary/[0.14] hover:text-text-primary focus-visible:outline-2 focus-visible:outline-accent";
+/** A chip that takes a tap: on a touch screen a clear 3 px border above and below makes its box 24 px tall; the pill keeps its look. */
+const chipTarget = "pointer-events-auto relative z-10 border-transparent bg-clip-padding touch:border-y-[3px] hover:bg-text-primary/[0.14] hover:text-text-primary focus-visible:outline-2 focus-visible:outline-accent";
 
 export function BoardCard({ task, grouping, face, now, onOpen, onOpenPart, onKeys, onTag }: {
   task: BoardTask;
@@ -131,7 +131,7 @@ export function BoardCard({ task, grouping, face, now, onOpen, onOpenPart, onKey
           <div data-testid="board-card-chips" className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">{chips}</div>
           <button type="button" data-testid="board-card-details-toggle" aria-expanded={open} aria-controls={detailsId} onClick={() => setOpen(!open)}
             aria-label={t("cards.board.card.details")} title={t("cards.board.card.details")}
-            className="pointer-events-auto relative z-10 -my-1 -me-1 grid h-6 w-6 shrink-0 cursor-pointer place-items-center rounded-full text-text-muted hover:bg-text-primary/10 hover:text-text-primary focus-visible:outline-2 focus-visible:outline-accent max-md:h-8 max-md:w-8">
+            className="pointer-events-auto relative z-10 -my-1 -me-1 grid h-6 w-6 shrink-0 cursor-pointer place-items-center rounded-full text-text-muted hover:bg-text-primary/10 hover:text-text-primary focus-visible:outline-2 focus-visible:outline-accent touch:h-8 touch:w-8">
             <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"
               className={`transition-transform motion-reduce:transition-none ${open ? "rotate-180" : ""}`}><path d="m6 9 6 6 6-6" /></svg>
           </button>
@@ -159,7 +159,7 @@ export function BoardCard({ task, grouping, face, now, onOpen, onOpenPart, onKey
           <div data-testid="board-card-stack" data-open={stackOpen ? "" : undefined} className="mt-1.5 ps-4">
             {/* The tasks that are parts of this one, stacked under it: how many are done, and the parts on a tap. */}
             <button type="button" data-testid="board-card-stack-toggle" aria-expanded={stackOpen} aria-controls={stackId} onClick={() => setStackOpen(!stackOpen)}
-              className="pointer-events-auto relative z-10 -ms-1 inline-flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-[11px] font-medium text-text-secondary hover:bg-text-primary/10 hover:text-text-primary focus-visible:outline-2 focus-visible:outline-accent min-h-6 max-md:min-h-8">
+              className="pointer-events-auto relative z-10 -ms-1 inline-flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-[11px] font-medium text-text-secondary hover:bg-text-primary/10 hover:text-text-primary focus-visible:outline-2 focus-visible:outline-accent min-h-6 touch:min-h-8">
               <svg aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"
                 className={`transition-transform motion-reduce:transition-none ${stackOpen ? "rotate-90" : "rtl:-scale-x-100"}`}><path d="m9 6 6 6-6 6" /></svg>
               <span data-testid="board-card-parts">{t("cards.board.card.parts", parts)}</span>
@@ -169,7 +169,7 @@ export function BoardCard({ task, grouping, face, now, onOpen, onOpenPart, onKey
                 {task.parts.map((part) => (
                   <li key={part.key} className="m-0">
                     <button type="button" data-testid="board-card-part" data-card-id={part.card.id} data-status={part.card.status} onClick={() => onOpenPart?.(part)} title={part.card.title}
-                      className="pointer-events-auto relative z-10 flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded px-1 py-0.5 text-start text-[12px] text-text-primary hover:bg-text-primary/10 focus-visible:outline-2 focus-visible:outline-accent max-md:min-h-8">
+                      className="pointer-events-auto relative z-10 flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded px-1 py-0.5 text-start text-[12px] text-text-primary hover:bg-text-primary/10 focus-visible:outline-2 focus-visible:outline-accent touch:min-h-8">
                       <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${STATUS_TONE[part.card.status].dot}`} />
                       <bdi className="min-w-0 flex-1 truncate">{part.card.title}</bdi>
                       <span className={`shrink-0 text-[11px] ${STATUS_TONE[part.card.status].label}`}>{t(`cards.task.status.${part.card.status}`)}</span>

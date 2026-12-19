@@ -83,9 +83,9 @@ tools, run Ghostly as an OS user of its own ([threat model](https://ghostly.tool
 | `--profile <name>` or `GHOSTLY_PROFILE` | Run one command on another profile |
 | `--home <dir>` or `GHOSTLY_HOME` | Move the whole `~/.ghostly` folder |
 | `profile set --name <name>`, `profile picture <jpeg>` | What contacts see |
-| `status set [text…] [--emoji <emoji>] [--availability available\|busy\|away\|dnd] [--until <time>] [--force]`, `status show`, `status clear` | The status paired contacts see: up to 60 characters, one emoji, an availability (`dnd`: Do not disturb), until a time. A daemon says it at once; without one it goes on each chat's next live session. `status show` also says `presence`: `active` while a daemon shows the profile online (`settings set daemonPresence true`), else null, also while the profile is offline (`settings set online false`) |
+| `status set [text…] [--emoji <emoji>] [--availability available\|busy\|away\|dnd] [--until <time>] [--force]`, `status show`, `status clear` | The status paired contacts see: up to 60 characters, one emoji, an availability (`dnd`: Do not disturb), until a time. A daemon says it at once; without one it goes on each chat's next live session. `status show` also says `presence`: `active` while a daemon shows the profile online (`settings set daemonPresence true`), else null, also while the profile is offline (`settings set online false`). A contact's own is `status` in `chat show` and `chat list` (null when none or ended), with `presence` (`active` or `idle`) when they share it |
 | `profile backup --out <file>`, `profile restore <file> <name>` | A backup of the headless profile, encrypted with a passphrase (`--no-passphrase`: not encrypted, by explicit choice); the `group auto` and `call auto` settings and the chats' holds (`chat disconnect --hold`) travel with it. `--light` leaves out files over 1 MiB (voice messages over 4 MiB): in the restored profile, `file list` shows each with `leftOut: true` and `transfer: null`, and the file commands refuse it as not in this backup (`not_found`) |
-| `ghostly device` | None: a CLI profile is on this one device only. It cannot be added to another device, moved or taken over, and the app's Add a device cannot add it; to run it on another machine, back it up here, restore it there and stop using it here. `ghostly device …` says so as a usage error (exit 2) |
+| `ghostly device` | None: a CLI profile is on this one device only. It cannot be added to another device, moved or taken over, and the app's Add a device cannot add it; to run it on another machine, back it up here, restore it there and stop using it here. `ghostly device …` says so as a usage error (exit 2), and the engine's `device*` calls that would do it are `refused` (exit 1) |
 
 Only one process opens a profile at a time.
 
@@ -200,11 +200,12 @@ call of the app's engine. `ghostly engine --list` and `ghostly engine <method> '
   meanwhile (past 10,000 events or 16 MiB, an `events.gap` says what was dropped).
 
 Main types: `message.received`, `message.sent`, `message.delivery`, `message.edited`, `chat.pairing`, `chat.connection`, `chat.joined`, `chat.notice` (this app could not receive a contact's payment: its own line, with `notice`, not a message),
+`chat.status` (a contact's `status` or `presence` changed, as `chat show` has them; live only, never replayed),
 `typing.started` (with `kind` and `status`) and `typing.stopped` (`group.typing.started` and `group.typing.stopped` in a private group, with `member`; all live only, never replayed), `message.reaction` and `group.reaction`, `group.message.edited`,
 `group.message` and `group.sent` (with `messageId`, `member`, `nick` from the roster, and `mentioned`), `group.mentioned`
 (a mention of this profile learned after its `group.message`, once, and only while the message was not for this
 profile already: not after a press of its button), `group.members`,
-`file.offered`, `file.done` and `file.failed` (with the file's `messageId`), `payment.created`, `payment.updated`,
+`file.offered`, `file.done` and `file.failed` (with the file's `messageId`; `reason: "no_space"` when this device had no room for it), `payment.created`, `payment.updated`,
 `identity.received`, `call.incoming`, `call.outgoing`, `call.connected`, `call.stalled`, `call.resumed`, `call.ended`. The full list is in the
 [package README](../packages/cli/README.md#events).
 
@@ -349,7 +350,7 @@ Safety rules the CLI enforces:
 - **Secrets stay hidden.** Seeds, keys, wallet phrases, backups, group entry links and a pending chat's invite code are printed only with `--show-secret` (or `group create` and `group link`, for a group's link, and `invite create`, for the invite it makes).
 
 Errors print `{"error":{"code","message"}}` and exit with 1 (failed), 2 (usage), 3 (not found), 4 (timed out),
-5 (needs `--force`, `--yes` or `--confirm-real`) or 130 (stopped with Ctrl-C, `interrupted`). A daemon that does not answer a read or `daemon status` within 15
+5 (needs `--force`, `--yes`, `--confirm-real`, `--grant` or `--copy`) or 130 (stopped with Ctrl-C, `interrupted`). A daemon that does not answer a read or `daemon status` within 15
 seconds (`daemon status --timeout s` sets its own), or a command that waits (`chat wait`, `file wait`, `--wait`)
 within its `--timeout` (or the default, 60, 300 and 30 s) plus 10 seconds, is a timeout too (exit 4,
 `details.method`). Any other command (`send`, `react`, `invite create`, `settings set` and the like) is sent only

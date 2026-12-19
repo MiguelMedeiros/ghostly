@@ -423,6 +423,8 @@ export interface WalletPlatform {
   checkPayment(peerPubKeyZ32: string, paymentId: string): Promise<void>;
   /** Loads built-in optional wallet provider descriptors when the Wallet page opens. */
   loadProviders?(): Promise<void>;
+  /** The Wallet page opened showing the card `wallet` (its id), or closed: a quiet default wallet is read only while it is open. */
+  walletPage?(open: boolean, wallet?: string): Promise<void>;
   /** Makes a provider this mode's Lightning source, with the values typed in its form. */
   lightningSetSource(providerId: string, values: Record<string, string>): Promise<void>;
   /** Back to the Cashu mints. */

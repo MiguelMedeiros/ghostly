@@ -1,8 +1,8 @@
-import { readFile } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { MAX_AVATAR_LENGTH, MAX_AVATAR_SIDE, MAX_GROUP_CALL_SFU, NO_PICTURE_METADATA, sanitizeAvatar, stripPictureMetadata } from "@ghostly/core";
 import type { GroupView } from "@ghostly/browser/shared/types";
-import { bool, contactKeyOf, groupById, groupNameOf, groupOf, node, nobodyJoined, notInYet, num, oneOf, ownChatOf, settingsOf, str, type ApiContext, type Method, type Params } from "./apiKit";
+import { bool, contactKeyOf, groupById, groupNameOf, groupOf, node, nobodyJoined, notInYet, num, oneOf, ownChatOf, settingsOf, str, type ApiContext, type Lookup, type Method, type Params } from "./apiKit";
 import { callNodeProblem } from "./callNode";
 import { CliError, localFileError, shownRelay, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
@@ -105,11 +105,34 @@ export async function pictureFrom(path: string): Promise<string> {
   return checked;
 }
 
+/** The picture `params` names, checked as a contact would (`pictureFrom`), or null for `clear`; also run before a one-shot's chats start (`pictureShape`). */
 async function picture(params: Params): Promise<string | null> {
   // Refused as the command line refuses `--clear` with a <jpeg>: before, `clear` won and the picture went, exit 0.
   if (bool(params, "clear") && str(params, "path") !== undefined) throw new CliError("bad_request", "clear removes the picture: not with path");
   if (bool(params, "clear")) return null;
   return pictureFrom(str(params, "path", true));
+}
+
+/** A path under /dev or /proc: `/dev/stdin`, `/dev/fd/N`, `/proc/self/fd/N`, whatever file they stand for. */
+const SPECIAL_FILES = /^\/(dev|proc)\//;
+
+/**
+ * `profile.picture`'s check before a one-shot's chats start (api.ts `refuseBeforeStart`). A pipe or a device
+ * (`/dev/stdin`, `<(curl …)`) can be read only once, so it is left to the handler, which reads it then. So is any path
+ * under /dev or /proc, by its name and where it leads: `/dev/stdin < me.jpg` is a regular file to `stat`, but macOS
+ * opens `/dev/fd/0` again at the offset the first read left, its end.
+ */
+export async function pictureShape(params: Params): Promise<void> {
+  const path = params.path;
+  if (typeof path === "string" && !bool(params, "clear")) {
+    const full = resolve(path);
+    if (SPECIAL_FILES.test(full)) return;
+    const real = await realpath(full).catch(() => null);
+    if (real && SPECIAL_FILES.test(real)) return;
+    const kind = await stat(full).catch(() => null);
+    if (kind && (kind.isFIFO() || kind.isCharacterDevice() || kind.isSocket())) return;
+  }
+  await picture(params);
 }
 
 /**
@@ -176,6 +199,31 @@ const MEMBER_LEFT = "This member has left the group. Make someone else the admin
 
 const view = (ctx: ApiContext, id: string, params: Params) => groupJson(groupOf(ctx, { group: id }), bool(params, "showSecret"));
 
+/** The member `group remove` names, in a group this profile administers: a profile out of it or no admin is refused first. */
+function toRemove(ctx: ApiContext, params: Params): { group: GroupView; removed: GroupView["members"][number] } {
+  const group = joined(ctx, params);
+  adminOnly(group, "Only the admin can change the members of this group");
+  return { group, removed: member(ctx, group, params) };
+}
+
+/** The member `group admin` hands the role to, by its key, in a group this profile administers, as `toRemove` checks. */
+function toGrant(ctx: ApiContext, params: Params): { group: GroupView; chosen: GroupView["members"][number] } {
+  const group = joined(ctx, params);
+  adminOnly(group, "Only the admin can hand the admin role over");
+  return { group, chosen: member(ctx, group, params, true) };
+}
+
+/**
+ * What a one-shot looks up before any chat starts (api.ts `startOnceFound`): the group, the admin check, and the chat
+ * or member each names, in the order its handler makes them. An invitation over a chat nobody joined yet starts nothing
+ * (`false`): there is no contact to send it to, and the engine refuses it whatever starts.
+ */
+export const GROUP_LOOKUPS: Record<string, Lookup> = {
+  "group.invite": (ctx, params) => { joined(ctx, params); return !nobodyJoined(ownChatOf(ctx, params)); },
+  "group.remove": (ctx, params) => { toRemove(ctx, params); },
+  "group.admin": (ctx, params) => { toGrant(ctx, params); },
+};
+
 export const GROUP_ADMIN_METHODS: Record<string, Method> = {
   async "group.invite"(ctx, params) {
     const group = joined(ctx, params);
@@ -192,9 +240,7 @@ export const GROUP_ADMIN_METHODS: Record<string, Method> = {
     return view(ctx, group.id, params);
   },
   async "group.remove"(ctx, params) {
-    const group = joined(ctx, params);
-    adminOnly(group, "Only the admin can change the members of this group");
-    const removed = member(ctx, group, params);
+    const { group, removed } = toRemove(ctx, params);
     await node(ctx).removeGroupMember({ groupId: group.id, key: removed.key });
     // While the link is on, whoever holds it joins (WISP 902 § Entry link), the member just removed too: said as the
     // app's Remove dialog says it.
@@ -203,9 +249,7 @@ export const GROUP_ADMIN_METHODS: Record<string, Method> = {
       ...(linkOn && { warning: `${removed.nick ?? "They"} can still join again with the group's link: ghostly group link ${group.id} --reset gives it a new one and keeps them out` }) };
   },
   async "group.admin"(ctx, params) {
-    const group = joined(ctx, params);
-    adminOnly(group, "Only the admin can hand the admin role over");
-    const chosen = member(ctx, group, params, true);
+    const { group, chosen } = toGrant(ctx, params);
     // A community member whose signed leave this admin holds (no hub committed it yet) is still listed, and the engine
     // refuses it in words that name nobody: said as a refusal naming the member. Before, `engine`, read as a fault.
     try {
@@ -253,7 +297,8 @@ export const GROUP_ADMIN_METHODS: Record<string, Method> = {
     // A member removed (or gone) is refused (`joined`): before, it got the link it held when it was removed, exit 0,
     // though `group show` said link null and the admin may have reset it or turned it off since.
     const group = joined(ctx, params);
-    // On unless `on` says otherwise; an `on` that is no boolean ("false", 0) is refused, never read as on.
+    // On unless `on` says otherwise (save a community's link its admin turned off, below); an `on` that is no boolean
+    // ("false", 0) is refused, never read as on.
     const on = params.on === undefined || bool(params, "on"), reset = bool(params, "reset");
     if (!on && reset) throw new CliError("bad_request", "on: false turns the link off: not with reset");
     // A community's link replaced or turned off reaches the members as a commit, through an edge: until one takes it they
@@ -275,6 +320,11 @@ export const GROUP_ADMIN_METHODS: Record<string, Method> = {
     // the group's link" answered what it had not asked. Said as the app says it (`group.link.offMember`).
     if (group.profile === "community" && !group.isAdmin && !group.entryLink && !reset)
       throw new CliError("refused", "The admin turned the link off: nobody can join with it, and the link shared before will not work again. Only the admin can make a new one.");
+    // A community's link is on from its creation, so one that is off was turned off: a look at it (`on` left out) made a
+    // new link and let people in again, without a word. Only --reset, or `on: true`, turns it on again, as the app's own
+    // "Turn on the link" button does. A private group starts with none, and is turned on this way.
+    if (group.profile === "community" && group.isAdmin && !group.entryLink && !reset && params.on === undefined)
+      throw new CliError("refused", `The link is off: nobody can join with it, and the link shared before will not work again. ghostly group link ${group.id} --reset makes a new one to share (reset: true over the socket)`);
     const { link } = await node(ctx).enableGroupLink({ groupId: group.id, ...(reset ? { reset: true } : {}) });
     return taken(withUrl(group.id, link));
   },

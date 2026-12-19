@@ -80,6 +80,7 @@ function course(seed: number, old: boolean) {
     openSource: async (record) => ({ read: async (offset, length) => new Uint8Array(Math.max(0, Math.min(length, record.file.size - offset))), digest: async () => "A".repeat(43) }),
     changed: (record, transferred, progress) => { log.push(["changed", record, transferred, progress]); },
     now: () => clock,
+    elapsed: () => clock,
   };
   const files = new ChatFiles(host);
   if (old) readEveryFile(files);

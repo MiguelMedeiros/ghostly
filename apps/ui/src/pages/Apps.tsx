@@ -148,7 +148,7 @@ const InstalledRow = memo(function InstalledRow({ app, shared, onDetails, onOpen
   return (
     // Open goes under the name when both don't fit (a large text size on a phone), as in a built-in app's row.
     <div ref={rowRef} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3" data-testid="installed-app" data-ref={app.ref}>
-      <button ref={details} type="button" data-testid="installed-app-details" onClick={() => onDetails(app.ref)} className="flex items-center gap-3 min-w-0 flex-[1_1_12rem] max-md:min-h-11 text-start cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      <button ref={details} type="button" data-testid="installed-app-details" onClick={() => onDetails(app.ref)} className="flex items-center gap-3 min-w-0 flex-[1_1_12rem] touch:min-h-11 text-start cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         aria-label={t("apps.page.details", { title: shown })}>
         <AppIcon installed={app} />
         <span className="min-w-0">
@@ -448,7 +448,7 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
     <div data-testid="app-store" data-key={store.key}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
         <button type="button" aria-expanded={open} onClick={toggle} disabled={!read}
-          className="flex-[1_1_12rem] min-w-0 max-md:min-h-11 text-start cursor-pointer disabled:cursor-default rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+          className="flex-[1_1_12rem] min-w-0 touch:min-h-11 text-start cursor-pointer disabled:cursor-default rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
           <span className="flex items-center gap-1.5">
             {/* Its link wraps whole: cut, a phone showed only its host, and the owner, repository and file that tell two
                 stores apart were the part cut. */}
@@ -505,7 +505,7 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
         <div className="border-t border-border px-4 py-2">
           <input type="search" data-testid="app-store-filter" value={filter} dir={draftDirection(filter)} onChange={(e) => { setFilter(e.target.value); setLimit(LISTING_PAGE); setAdded(null); }}
             placeholder={t("apps.store.filter")} aria-label={t("apps.store.filter")}
-            className="w-full max-md:min-h-11 rounded-lg border border-field-border bg-search-bg px-2.5 py-1.5 text-sm text-text-primary placeholder-text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-accent" />
+            className="w-full touch:min-h-11 rounded-lg border border-field-border bg-search-bg px-2.5 py-1.5 text-sm text-text-primary placeholder-text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-accent" />
           <SearchStatus testId="app-store-found" text={!filter.trim() ? "" : matching.length ? t("apps.store.count", { count: matching.length }) : t("apps.store.noMatch")} />
         </div>
       )}
@@ -520,7 +520,7 @@ const StoreBlock = memo(function StoreBlock({ store, alone, installed, onInstall
           {matching.length > limit && (
             <li>
               <button type="button" data-testid="app-store-more" onClick={() => { setAdded(limit); setLimit(limit + LISTING_PAGE); }}
-                className="w-full max-md:min-h-11 cursor-pointer px-4 py-2.5 text-xs font-medium text-accent hover:bg-surface-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent">
+                className="w-full touch:min-h-11 cursor-pointer px-4 py-2.5 text-xs font-medium text-accent hover:bg-surface-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent">
                 {t("apps.store.showMore", { count: matching.length - limit })}
               </button>
             </li>
@@ -594,7 +594,10 @@ export function Apps() {
     setJustInstalled(null);
     if (justInstalled.said) said(justInstalled.said);
   }, [justInstalled, installing, first, picking, installed, said]);
-  const installedHere = useCallback((app: InstalledAppView) => setJustInstalled({ ref: app.ref, said: t("apps.install.installed", { title: isolate(app.title) }) }), [t]);
+  // A store's or a link's newer version of an installed app (its Update): said as the app's own Update says it.
+  const installedHere = useCallback((app: InstalledAppView, update: boolean) => setJustInstalled({ ref: app.ref, said: update
+    ? t("apps.app.updated", { title: isolate(app.title), version: `⁦${app.version}⁩` })
+    : t("apps.install.installed", { title: isolate(app.title) }) }), [t]);
   // An app uninstalled or a store removed: the control that had the focus went with its row, so the focus goes to Add
   // rather than being lost on the page. Only once the row is gone and its screen closed, and only if nothing has it.
   // A row gone from under the focus otherwise (another tab uninstalled, allowed or removed its app) is gone already (an

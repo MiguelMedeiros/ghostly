@@ -90,7 +90,7 @@ describe("a daemon that accepts the socket but never answers", () => {
     writeFileSync(paths.lock, String(process.pid));
     let bytes = 0;
     const server: Server = createServer((connection) => { connection.on("error", () => {}); connection.on("data", (chunk) => { bytes += chunk.length; }); });
-    await new Promise<void>((resolve) => server.listen(paths.socket, resolve));
+    await new Promise<void>((resolve) => server.listen(daemonSocket(paths), resolve));
     cleanups.push(() => { server.close(); rmSync(paths.socket, { force: true }); });
     const started = Date.now();
     const failure = error(await within(25_000, ["--home", dir, "send", "bob", "hi", "--wait", "none"]), "timeout", 4);

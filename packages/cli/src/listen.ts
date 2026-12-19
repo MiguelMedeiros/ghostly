@@ -349,7 +349,19 @@ class NoEventNumber extends CliError {}
 export function readCursor(path: string | undefined): number | undefined {
   if (!path || !existsSync(path)) return undefined;
   let text: string;
-  try { text = readFileSync(path, "utf8"); } catch (error) { throw localFileError(error, path) ?? error; }
+  // Opened without waiting (`O_NONBLOCK`) and looked at before it is read: a pipe left where the cursor goes held the
+  // start forever, with no word, waiting for a writer (the writes already refuse it). A folder is the read's to refuse.
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+    const stat = fstatSync(fd);
+    if (!stat.isFile() && !stat.isDirectory()) throw new CliError("bad_request", `${path} is not a file: name a file`);
+    text = readFileSync(fd, "utf8");
+  } catch (error) {
+    throw error instanceof CliError ? error : localFileError(error, path) ?? error;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
   const trimmed = text.trim();
   const value = trimmed === "" ? NaN : Number(trimmed);
   if (Number.isSafeInteger(value) && value >= 0 && /^\d+$/.test(trimmed)) return value;
@@ -481,7 +493,7 @@ export const EVENT_TYPES: readonly string[] = [
   "app.closed", "app.message", "app.opened",
   "button.pressed",
   "call.connected", "call.ended", "call.incoming", "call.outgoing", "call.resumed", "call.stalled",
-  "chat.announced", "chat.connection", "chat.created", "chat.held", "chat.joined", "chat.notice", "chat.pairing", "chat.pinned", "chat.released", "chat.removed", "chat.renamed",
+  "chat.announced", "chat.connection", "chat.created", "chat.held", "chat.joined", "chat.notice", "chat.pairing", "chat.pinned", "chat.released", "chat.removed", "chat.renamed", "chat.status",
   "companion.connected", "companion.disabled", "companion.disconnected", "companion.enabled", "companion.revoked", "companion.synced",
   "daemon.started",
   "escrow.cancelled", "escrow.cosign_requested", "escrow.disputed", "escrow.funded", "escrow.joined", "escrow.proposed", "escrow.settled",

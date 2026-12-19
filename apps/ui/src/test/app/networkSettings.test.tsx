@@ -160,6 +160,26 @@ describe("Settings, Network: Pkarr relays", () => {
     expect(screen.getByTestId("network-saved")).toBeInTheDocument();
   });
 
+  it("takes a relay address as long as the device record holds, and asks for a shorter one past it, in the app's language", async () => {
+    const { engine, user } = renderApp(<NetworkSettings />, { language: "pt" });
+    act(() => engine.update({ transport: { protocol: "Pkarr relays (HTTP) → Mainline DHT (BEP44)", relays: RELAYS }, settings: { relays: RELAYS } }));
+    engine.on("updateSettings", () => undefined);
+    const base = "https://r.example.org/";
+    const relay = (length: number) => base + "a".repeat(length - base.length);
+    const field = screen.getByTestId("network-relays");
+    await user.clear(field);
+    await user.click(field);
+    await user.paste([RELAYS[0], relay(2049)].join("\n"));
+    await user.click(screen.getByTestId("network-save"));
+    expect(screen.getByTestId("network-error").textContent).toBe(`Use um endereço de relay mais curto: ${base}${"a".repeat(18)}…`);
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(engine.callsTo("updateSettings")).toEqual([]);
+    await user.clear(field);
+    await user.paste([RELAYS[0], relay(2048)].join("\n"));
+    await user.click(screen.getByTestId("network-save"));
+    expect(engine.callsTo("updateSettings").slice(-1)[0]).toMatchObject({ settings: { relays: [RELAYS[0], relay(2048)] } });
+  });
+
   it("an engine refusal of too many relays marks the relay list", async () => {
     const { engine, user } = renderApp(<NetworkSettings />);
     act(() => engine.update({ transport: { protocol: "Pkarr relays (HTTP) → Mainline DHT (BEP44)", relays: RELAYS }, settings: { relays: RELAYS } }));
@@ -387,6 +407,44 @@ describe("Settings, Network: Iroh relays", () => {
     await user.click(screen.getByTestId("network-save"));
     expect(field).toHaveAccessibleDescription("Não é um endereço de relay: https://a.example,https://b.example");
     expect(field).toHaveFocus();
+  });
+
+  // Said as "Not a relay address" with the address without them, which is one the field takes: a typo looked for in vain.
+  it("says to leave the user and password out of an Iroh or HyperDHT relay, under that field, and never says the password", async () => {
+    const { engine, user } = renderApp(<NetworkSettings />, { language: "pt" });
+    act(() => engine.update({ transport, settings: { relays: RELAYS } }));
+    engine.on("updateSettings", ({ settings }) => {
+      const problem = (settings as { irohRelays?: string[] }).irohRelays?.map(irohRelayProblem).find(Boolean);
+      if (problem) throw new Error(problem);
+    });
+    const noLogin = lookup("pt", "errors.relays.noLogin")!;
+    const field = screen.getByTestId("network-iroh-relays");
+    await user.clear(field);
+    await user.type(field, `${DEFAULTS[0]}\nhttps://me:secret@relay.example.org`);
+    await user.click(screen.getByTestId("network-save"));
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(field).toHaveAccessibleDescription(noLogin);
+    expect(field).toHaveFocus();
+    expect(screen.queryByTestId("network-saved")).toBeNull();
+    // Another problem in it is said as before, the address named without its user and password.
+    await user.clear(field);
+    await user.type(field, "https://me:secret@relay,example.org");
+    await user.click(screen.getByTestId("network-save"));
+    expect(field).toHaveAccessibleDescription("Não é um endereço de relay: https://relay,example.org");
+    await user.clear(field);
+    await user.type(field, DEFAULTS.join("\n"));
+    const hyperdht = screen.getByTestId("network-hyperdht-relay");
+    const calls = engine.callsTo("updateSettings").length;
+    await user.type(hyperdht, "wss://me:secret@relay.example.org");
+    await user.click(screen.getByTestId("network-save"));
+    expect(hyperdht).toHaveAccessibleDescription(noLogin);
+    expect(hyperdht).toHaveFocus();
+    expect(engine.callsTo("updateSettings")).toHaveLength(calls);
+    await user.clear(hyperdht);
+    await user.type(hyperdht, "wss://me:secret@relay,example.org");
+    await user.click(screen.getByTestId("network-save"));
+    expect(hyperdht).toHaveAccessibleDescription("Não é um endereço de relay: wss://relay,example.org");
+    for (const line of screen.getAllByTestId("network-error")) expect(line.textContent).not.toContain("secret");
   });
 });
 
@@ -632,6 +690,40 @@ describe("Settings, Network: TURN server", () => {
     await user.click(screen.getByTestId("network-save"));
     expect(screen.getByTestId("network-error")).toHaveTextContent("is not a TURN or STUN address");
     expect(engine.callsTo("updateSettings")).toEqual([]);
+  });
+
+  // The device record's copy and a new device's grant hold 2,048 characters: past them, adding a device always failed.
+  it("takes addresses as long as the device record holds, and asks for shorter ones past it, in the app's language", async () => {
+    const { engine, user } = renderApp(<NetworkSettings />, { language: "pt" });
+    act(() => engine.update({ transport, settings: { relays: RELAYS } }));
+    engine.on("updateSettings", () => undefined);
+    const base = "turn:t.example.org:3478, turn:";
+    const urls = (length: number) => base + "a".repeat(length - base.length - ".example.org".length) + ".example.org";
+    const field = screen.getByLabelText("URL do servidor TURN");
+    await user.click(field);
+    await user.paste(urls(2049));
+    await user.type(screen.getByLabelText("Usuário TURN"), "ghost");
+    await user.type(screen.getByLabelText("Credencial TURN"), "c");
+    await user.click(screen.getByTestId("network-save"));
+    expect(screen.getByTestId("network-error").textContent).toBe("Use um endereço de servidor TURN mais curto");
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(field).toHaveFocus();
+    expect(engine.callsTo("updateSettings")).toEqual([]);
+    await user.clear(field);
+    await user.paste(urls(2048));
+    await user.click(screen.getByTestId("network-save"));
+    expect(engine.callsTo("updateSettings").slice(-1)[0]).toMatchObject({ settings: { iceServers: [{ urls: urls(2048), username: "ghost", credential: "c" }] } });
+  });
+
+  it("a longer address saved before is taken again with a new credential", async () => {
+    const urls = `turn:${"a".repeat(2100)}.example.org:3478`;
+    fakeEngine.setState({ transport, settings: { relays: RELAYS, iceServers: [{ urls, username: "ghost", credential: "c" }] } } as never);
+    const { engine, user } = renderApp(<NetworkSettings />);
+    engine.on("updateSettings", () => undefined);
+    await user.type(screen.getByLabelText("TURN credential"), "2");
+    await user.click(screen.getByTestId("network-save"));
+    expect(screen.queryByTestId("network-error")).toBeNull();
+    expect(engine.callsTo("updateSettings").slice(-1)[0]).toMatchObject({ settings: { iceServers: [{ urls, username: "ghost", credential: "c2" }] } });
   });
 
   it("a server restored from a backup asks for its credential again", async () => {

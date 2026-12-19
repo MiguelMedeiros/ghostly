@@ -16,6 +16,7 @@ import { shellWord } from "./shellWord";
 import {
   bool,
   chatOrGroup,
+  given,
   keptForJoin,
   list,
   node,
@@ -41,6 +42,20 @@ function requiredScopeLinkId(ctx: ApiContext, params: Params): string {
   return chatOrGroup(ctx, ref).linkId;
 }
 
+/**
+ * A spend's `feeRate` (release, refund, arbitrate, sweep), in sat/vB. One under the relay floor is refused as the engine
+ * refuses it (`refused`, `fee_below_relay_floor`), before the engine is asked anything; one that is not a number is a
+ * `bad_request`, as before.
+ */
+function spendFeeRate(params: Params): number | undefined {
+  if (!given(params, "feeRate")) return undefined;
+  const floor = ESCROW_LIMITS.minRelaySatPerVb;
+  if (typeof params.feeRate === "number" && Number.isFinite(params.feeRate) && params.feeRate < floor) {
+    throw new CliError("refused", `feeRate must be >= ${floor} sat/vB`, { reason: "fee_below_relay_floor" });
+  }
+  return num(params, "feeRate", 1.2, { min: floor });
+}
+
 function toEscrowCliError(error: unknown): never {
   if (error instanceof CliError) throw error;
   if (error instanceof PlsEscrowError) {
@@ -51,7 +66,7 @@ function toEscrowCliError(error: unknown): never {
       "invalid_transition",
       "invalid_signature",
       "incomplete_signatures",
-      "fee_below_floor",
+      "fee_below_relay_floor",
       "fee_above_cap",
       "mismatched_outputs",
       "invalid_timelock",
@@ -206,10 +221,10 @@ export const ESCROW_METHODS: Record<string, Method> = {
         network: str(params, "network") as Parameters<ReturnType<typeof node>["escrowPropose"]>[0]["network"],
         collateralType: collateralRaw as EscrowCollateralType | undefined,
         amountSats: num(params, "amount", 0, { min: 1, whole: true }),
-        sellerBondSats: params.sellerBond !== undefined ? num(params, "sellerBond", 0, { min: 0, whole: true }) : undefined,
-        minConfirmations: params.minConfirmations !== undefined ? num(params, "minConfirmations", 1, { ...PROPOSE_LIMITS.minConfirmations, whole: true }) : undefined,
-        timelockBlocks: params.timelockBlocks !== undefined ? num(params, "timelockBlocks", 0, { ...PROPOSE_LIMITS.timelockBlocks, whole: true }) : undefined,
-        deadlineAt: params.deadlineAt !== undefined ? num(params, "deadlineAt", 0, { min: 0, whole: true }) : undefined,
+        sellerBondSats: given(params, "sellerBond") ? num(params, "sellerBond", 0, { min: 0, whole: true }) : undefined,
+        minConfirmations: given(params, "minConfirmations") ? num(params, "minConfirmations", 1, { ...PROPOSE_LIMITS.minConfirmations, whole: true }) : undefined,
+        timelockBlocks: given(params, "timelockBlocks") ? num(params, "timelockBlocks", 0, { ...PROPOSE_LIMITS.timelockBlocks, whole: true }) : undefined,
+        deadlineAt: given(params, "deadlineAt") ? num(params, "deadlineAt", 0, { min: 0, whole: true }) : undefined,
         terms,
         termsHash: str(params, "termsHash"),
         termsFileId: str(params, "termsFileId"),
@@ -286,25 +301,25 @@ export const ESCROW_METHODS: Record<string, Method> = {
   },
 
   async "escrow.fund"(ctx, params) {
-    // A misspelt `feeRate`, `autoApproveSats` or `waitApproval` is refused, naming it: dropped, the call went on with the default.
+    // A misspelt `maxFee`, `autoApproveSats` or `waitApproval` is refused, naming it: dropped, the call went on with the
+    // default. So is `feeRate`: the connected wallet prices the deposit, and a rate given here was never used.
     takesOnly(params, "escrow.fund");
     const id = str(params, "escrow", true);
     const linkId = optionalScopeLinkId(ctx, params);
-    const timeoutSec = params.timeout !== undefined ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
+    const timeoutSec = given(params, "timeout") ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
     try {
       const res = await node(ctx).escrowFund({
         id,
         linkId,
-        amountSats: params.amount !== undefined ? num(params, "amount", 0, { min: 1, whole: true }) : undefined,
+        amountSats: given(params, "amount") ? num(params, "amount", 0, { min: 1, whole: true }) : undefined,
         txHex: str(params, "txHex"),
-        feeRate: params.feeRate !== undefined ? num(params, "feeRate", 1.2, { min: 1 }) : undefined,
         allowSharedAddress: bool(params, "allowSharedAddress"),
         esploraUrl: str(params, "esplora"),
         ownerLinkId: str(params, "ownerChat"),
-        autoApproveSats: params.autoApproveSats !== undefined ? num(params, "autoApproveSats", 0, { min: 0, whole: true }) : undefined,
+        autoApproveSats: given(params, "autoApproveSats") ? num(params, "autoApproveSats", 0, { min: 0, whole: true }) : undefined,
         approvalId: str(params, "approvalId"),
         confirmedOwner: bool(params, "confirm"),
-        maxFeeSats: params.maxFee !== undefined ? num(params, "maxFee", 0, { min: 0, whole: true }) : undefined,
+        maxFeeSats: given(params, "maxFee") ? num(params, "maxFee", 0, { min: 0, whole: true }) : undefined,
         waitForApproval: bool(params, "waitApproval"),
         approvalTimeoutMs: timeoutSec * 1000,
       });
@@ -318,7 +333,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
     takesOnly(params, "escrow.release");
     const id = str(params, "escrow", true);
     const linkId = optionalScopeLinkId(ctx, params);
-    const timeoutSec = params.timeout !== undefined ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
+    const timeoutSec = given(params, "timeout") ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
     try {
       const res = await node(ctx).escrowRelease({
         id,
@@ -326,11 +341,11 @@ export const ESCROW_METHODS: Record<string, Method> = {
         proposalId: str(params, "proposalId"),
         deliveryDigest: str(params, "deliveryDigest"),
         deliveryFileId: str(params, "deliveryFileId"),
-        feeRate: params.feeRate !== undefined ? num(params, "feeRate", 1.2, { min: 1 }) : undefined,
-        maxFeePercent: params.maxFeePercent !== undefined ? num(params, "maxFeePercent", 10, { min: 0.1, max: 10 }) : undefined,
+        feeRate: spendFeeRate(params),
+        maxFeePercent: given(params, "maxFeePercent") ? num(params, "maxFeePercent", 10, { min: 0.1, max: 10 }) : undefined,
         esploraUrl: str(params, "esplora"),
         ownerLinkId: str(params, "ownerChat"),
-        autoApproveSats: params.autoApproveSats !== undefined ? num(params, "autoApproveSats", 0, { min: 0, whole: true }) : undefined,
+        autoApproveSats: given(params, "autoApproveSats") ? num(params, "autoApproveSats", 0, { min: 0, whole: true }) : undefined,
         approvalId: str(params, "approvalId"),
         confirmedOwner: bool(params, "confirm"),
         waitForApproval: bool(params, "waitApproval"),
@@ -346,18 +361,18 @@ export const ESCROW_METHODS: Record<string, Method> = {
     takesOnly(params, "escrow.refund");
     const id = str(params, "escrow", true);
     const linkId = optionalScopeLinkId(ctx, params);
-    const timeoutSec = params.timeout !== undefined ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
+    const timeoutSec = given(params, "timeout") ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
     try {
       const res = await node(ctx).escrowRefund({
         id,
         linkId,
         proposalId: str(params, "proposalId"),
-        feeRate: params.feeRate !== undefined ? num(params, "feeRate", 1.2, { min: 1 }) : undefined,
-        maxFeePercent: params.maxFeePercent !== undefined ? num(params, "maxFeePercent", 10, { min: 0.1, max: 10 }) : undefined,
+        feeRate: spendFeeRate(params),
+        maxFeePercent: given(params, "maxFeePercent") ? num(params, "maxFeePercent", 10, { min: 0.1, max: 10 }) : undefined,
         useCsvRecovery: bool(params, "csvRecovery"),
         esploraUrl: str(params, "esplora"),
         ownerLinkId: str(params, "ownerChat"),
-        autoApproveSats: params.autoApproveSats !== undefined ? num(params, "autoApproveSats", 0, { min: 0, whole: true }) : undefined,
+        autoApproveSats: given(params, "autoApproveSats") ? num(params, "autoApproveSats", 0, { min: 0, whole: true }) : undefined,
         approvalId: str(params, "approvalId"),
         confirmedOwner: bool(params, "confirm"),
         waitForApproval: bool(params, "waitApproval"),
@@ -402,7 +417,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
       throw new CliError("bad_request", "award must be buyer or seller");
     }
     const outputs = parseOutputSpecs(list(params, "output"));
-    const timeoutSec = params.timeout !== undefined ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
+    const timeoutSec = given(params, "timeout") ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
     try {
       const res = await node(ctx).escrowArbitrate({
         id,
@@ -411,11 +426,11 @@ export const ESCROW_METHODS: Record<string, Method> = {
         ...(outputs.length > 0 && { outputs }),
         restTo: str(params, "restTo"),
         proposalId: str(params, "proposalId"),
-        feeRate: params.feeRate !== undefined ? num(params, "feeRate", 1.2, { min: 1 }) : undefined,
-        maxFeePercent: params.maxFeePercent !== undefined ? num(params, "maxFeePercent", 10, { min: 0.1, max: 10 }) : undefined,
+        feeRate: spendFeeRate(params),
+        maxFeePercent: given(params, "maxFeePercent") ? num(params, "maxFeePercent", 10, { min: 0.1, max: 10 }) : undefined,
         esploraUrl: str(params, "esplora"),
         ownerLinkId: str(params, "ownerChat"),
-        autoApproveSats: params.autoApproveSats !== undefined ? num(params, "autoApproveSats", 0, { min: 0, whole: true }) : undefined,
+        autoApproveSats: given(params, "autoApproveSats") ? num(params, "autoApproveSats", 0, { min: 0, whole: true }) : undefined,
         approvalId: str(params, "approvalId"),
         confirmedOwner: bool(params, "confirm"),
         waitForApproval: bool(params, "waitApproval"),
@@ -445,17 +460,17 @@ export const ESCROW_METHODS: Record<string, Method> = {
     const id = str(params, "escrow", true);
     const toAddress = str(params, "toAddress", true);
     const linkId = optionalScopeLinkId(ctx, params);
-    const timeoutSec = params.timeout !== undefined ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
+    const timeoutSec = given(params, "timeout") ? num(params, "timeout", 60, { min: 1, max: 3600 }) : 60;
     try {
       const res = await node(ctx).escrowSweepPayout({
         id,
         linkId,
         toAddress,
-        feeRate: params.feeRate !== undefined ? num(params, "feeRate", 1.2, { min: 1 }) : undefined,
-        maxFeePercent: params.maxFeePercent !== undefined ? num(params, "maxFeePercent", 10, { min: 0.1, max: 10 }) : undefined,
+        feeRate: spendFeeRate(params),
+        maxFeePercent: given(params, "maxFeePercent") ? num(params, "maxFeePercent", 10, { min: 0.1, max: 10 }) : undefined,
         esploraUrl: str(params, "esplora"),
         ownerLinkId: str(params, "ownerChat"),
-        autoApproveSats: params.autoApproveSats !== undefined ? num(params, "autoApproveSats", 0, { min: 0, whole: true }) : undefined,
+        autoApproveSats: given(params, "autoApproveSats") ? num(params, "autoApproveSats", 0, { min: 0, whole: true }) : undefined,
         approvalId: str(params, "approvalId"),
         confirmedOwner: bool(params, "confirm"),
         waitForApproval: bool(params, "waitApproval"),
@@ -490,7 +505,7 @@ export const ESCROW_METHODS: Record<string, Method> = {
         title,
         summary,
         description,
-        priceSats: params.priceSats !== undefined ? num(params, "priceSats", 0, { min: 0, whole: true }) : undefined,
+        priceSats: given(params, "priceSats") ? num(params, "priceSats", 0, { min: 0, whole: true }) : undefined,
       });
       return { ...posted, ...keptForJoin(ctx, linkId, "the listing") };
     } catch (error) {

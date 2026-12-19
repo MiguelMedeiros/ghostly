@@ -111,7 +111,7 @@ describe("one-shot group accept and invite over a paired chat", { timeout: 240_0
     expect(ok(await D(["group", "show", "Desk2"])).members).toHaveLength(1);
     // An admin's leave and forget with the member away: refused after the wait, with what a one-shot can do about it.
     for (const verb of ["leave", "forget"]) {
-      const refused = error(await D(["group", verb, "Lead3", "--yes"], short), "engine", 1);
+      const refused = error(await D(["group", verb, "Lead3", "--yes"], short), "unavailable", 1);
       expect(refused.message).toBe(`You are the admin and no other member of Lead3 came online within 3 s to take over, and a command without a daemon has no connection before it runs: keep this profile online (ghostly daemon --detach) and ${verb} once a member is, or make one the admin first (ghostly group admin Lead3 <member key>)`);
     }
     expect(ok(await D(["group", "show", "Lead3"])).members).toHaveLength(2);

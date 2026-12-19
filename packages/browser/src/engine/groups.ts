@@ -231,10 +231,11 @@ export const pinKey = (n: number) => `#p${n}`;
 export const metaKey = (e: number, r: number) => `#m${e}.${r}`;
 
 /**
- * Which of my frames an edge took (handed to an open session), per group: what `ghostly group send --wait sent` waits
- * for. A message by its id, an edit by `editKey`, a reaction by `reactionKey`, a pin by `pinKey`, a rename (or any
- * statement of the group's metadata) by `metaKey`: what a one-shot `group rename` waits for. A group has no
- * receipts: this is as far as the author can see.
+ * Which of my frames an edge took (handed to an open session; a private group's messages, edits and metadata once the
+ * member's app handled them, `HandledTakes`), per group: what `ghostly group send --wait sent` waits for. A message by
+ * its id, an edit by `editKey`, a reaction by `reactionKey`, a pin by `pinKey`, a rename (or any statement of the
+ * group's metadata) by `metaKey`: what a one-shot `group rename` waits for. A group has no receipts: this is as far as
+ * the author can see.
  */
 export class FramesTaken {
   private readonly counts = new Map<string, number>();
@@ -247,6 +248,42 @@ export class FramesTaken {
     this.taken?.(groupId, key);
   }
   count(groupId: string, key: string): number { return this.counts.get(`${groupId}\n${key}`) ?? 0; }
+}
+
+/**
+ * My frames on each edge of a private group, counted in `FramesTaken` once the member's app said it handled them (a
+ * ping it answered after them, `GroupsHost.linkHandled`), not when the edge's channel took them: a one-shot leaves as
+ * soon as one is counted, and a frame its transport had not had acknowledged yet (UDX, SCTP and QUIC resend from the
+ * process itself) left with it. `file send <group>` answered `sent: true`, `edges: 1`, and the member never heard of
+ * it. One ping at a time per edge covers every frame said before it; those said while it is out wait for the next.
+ */
+export class HandledTakes {
+  private readonly waiting = new Map<string, { groupId: string; key: string }[]>();
+  constructor(private readonly frames: FramesTaken, private readonly host: Pick<GroupsHost, "linkHandled" | "linkOpen">) {}
+
+  took(linkId: string, groupId: string, key: string): void {
+    if (!this.host.linkHandled) { this.frames.add(groupId, key); return; }
+    const waiting = this.waiting.get(linkId);
+    if (waiting) { waiting.push({ groupId, key }); return; }
+    this.waiting.set(linkId, [{ groupId, key }]);
+    void this.ask(linkId);
+  }
+
+  private async ask(linkId: string): Promise<void> {
+    const ask = () => this.host.linkHandled!(linkId).catch(() => false as const);
+    try {
+      for (let these = this.waiting.get(linkId)!.splice(0); these.length; these = this.waiting.get(linkId)!.splice(0)) {
+        let answer = await ask();
+        // Late: its app is still handling what came before (a phone with a long history), so it is asked again.
+        while (answer === "late") answer = await ask();
+        // No answer can come: its session ended first (what was on its way goes again with the edge's next sync, and
+        // counts then), or the app there answers no ping, which says nothing either way, so it counts as before.
+        if (answer || this.host.linkOpen?.(linkId)) for (const { groupId, key } of these) this.frames.add(groupId, key);
+      }
+    } finally {
+      this.waiting.delete(linkId);
+    }
+  }
 }
 
 /** Where groups and their history are kept: the engine's database, or a test's memory. */
@@ -1172,6 +1209,8 @@ export class Groups {
   readonly communities: Communities;
   /** My messages and edits an edge of a private group took. */
   private readonly frames = new FramesTaken((groupId, key) => this.frameTaken(groupId, key));
+  /** Of those, the ones said on an edge: counted once the member's app handled them. */
+  private readonly handledTakes: HandledTakes;
   /** Each member's messages in the order that member wrote them, though catch-up answers race (WISP 400, requirement 10). */
   private readonly authorOrder: GroupAuthorOrder;
   /** The lines of each history among the messages of their moment (`GroupLineOrder`). */
@@ -1207,6 +1246,7 @@ export class Groups {
   constructor(private readonly host: GroupsHost, store: GroupStore = db, private readonly timings: EntryTimings = ENTRY_TIMINGS, communityTimings: CommunityTimings = COMMUNITY_TIMINGS, random?: () => number, hubTimings: MeshHubTimings = MESH_HUB_TIMINGS) {
     this.rows = new GroupRows(store);
     this.store = this.rows.store;
+    this.handledTakes = new HandledTakes(this.frames, host);
     this.communities = new Communities(host, this.store, communityTimings, random);
     this.hubs = new MeshHubs(host, { stored: id => this.stored.get(id), save: group => { if (this.stored.get(group.id) === group) void this.store.putGroup(group).catch(() => {}); } }, hubTimings);
     this.typings = new GroupTypings(host);
@@ -1469,7 +1509,16 @@ export class Groups {
    * handed while no edge was open (`Removal.reached`). A removal kept before that flag counts as reached.
    */
   removalsPending(groupId: string): number {
-    return this.removals(groupId).filter(r => r.pending || r.reached === false).length;
+    return this.removalsWaiting(groupId).length;
+  }
+
+  /**
+   * `removalsPending`'s removals: in a private group, only those a member still in it can take (`editHasReaders`). One
+   * nobody left can open (deleted while alone in the group, its readers gone, its epoch's key gone) waits for nothing.
+   */
+  private removalsWaiting(groupId: string): Removal[] {
+    const session = this.isCommunity(groupId) ? undefined : this.sessions.get(groupId);
+    return this.removals(groupId).filter(r => (r.pending || r.reached === false) && (!session || session.editHasReaders(r.id)));
   }
 
   /**
@@ -2224,6 +2273,18 @@ export class Groups {
   /** My removals on their way in a group (`engine/removals.ts`), a private group's or a community's. */
   removals(groupId: string): readonly Removal[] {
     return this.record(groupId)?.removals ?? [];
+  }
+
+  /**
+   * My removals no member took yet, by id, as `removalsPending` counts them, while I am in the group with others in it:
+   * leaving or forgetting the group now drops them, and the members keep the message. Out of it, or alone in it (as
+   * LeaveGroupDialog says nothing then), nobody is left to take them, and nothing waits on their going.
+   */
+  removalIdsPending(groupId: string): string[] {
+    const pending = this.removalsWaiting(groupId).map(r => r.id);
+    if (!pending.length) return [];
+    const view = this.view(groupId);
+    return view?.status === "active" && view.members.some(m => !m.me) ? pending : [];
   }
 
   async setRemovals(groupId: string, removals: Removal[]): Promise<void> {
@@ -4179,15 +4240,15 @@ export class Groups {
           if (entry) { try { this.host.sendOnLink(entry, frame); } catch { /* closed: the edge's sync carries it */ } }
           return false;
         }
-        // Mine, taken by an edge (the first time, or again in a catch-up): what `--wait sent` waits for. A frame said
-        // again (I was behind when I wrote it) counts for the message it first was.
+        // Mine, taken by an edge (the first time, or again in a catch-up), once the member's app handled it: what
+        // `--wait sent` waits for. A frame said again (I was behind when I wrote it) counts for the message it first was.
         if ((frame.t === "group-msg" || frame.t === GROUP_EDIT_FRAME) && frame.s === session.myKey) {
           const id = session.messageIdOf(frame);
-          this.frames.add(state.id, frame.t === GROUP_EDIT_FRAME ? editKey(id, frame.v) : id);
+          this.handledTakes.took(edge, state.id, frame.t === GROUP_EDIT_FRAME ? editKey(id, frame.v) : id);
         }
         // My statement of the group's name (or picture, or hubs), said when it was made or handed again to an edge whose
         // sync holds an older one: what a one-shot `group rename` waits for, or it ends before any edge was open.
-        if (frame.t === "group-meta" && frame.by === session.myKey) this.frames.add(state.id, metaKey(frame.e, frame.r));
+        if (frame.t === "group-meta" && frame.by === session.myKey) this.handledTakes.took(edge, state.id, metaKey(frame.e, frame.r));
         return true;
       },
       message: async m => {

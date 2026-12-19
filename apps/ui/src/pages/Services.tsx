@@ -152,8 +152,8 @@ export function Services() {
           <Block>
             <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); void shareThenLand(); }}>
               <FieldGrid>
-                <input data-testid="service-name" autoFocus value={name} dir={draftDirection(name)} onChange={(e) => setName(e.target.value)} placeholder={t("services.namePlaceholder")} maxLength={48} className={input} />
-                <input data-testid="service-target" value={target} onChange={(e) => setTarget(e.target.value)} placeholder="localhost:3400" className={`${input} font-mono`} />
+                <input data-testid="service-name" aria-label={t("services.nameLabel")} autoFocus value={name} dir={draftDirection(name)} onChange={(e) => setName(e.target.value)} placeholder={t("services.namePlaceholder")} maxLength={48} className={input} />
+                <input data-testid="service-target" aria-label={t("services.targetLabel")} value={target} onChange={(e) => setTarget(e.target.value)} placeholder="localhost:3400" className={`${input} font-mono`} />
               </FieldGrid>
               <Notice>{t("services.nobodyYet")}</Notice>
               {error && <Notice tone="error">{error}</Notice>}

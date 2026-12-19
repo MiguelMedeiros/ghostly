@@ -608,7 +608,7 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
           data-card-id={featured.id}
           data-state={effectiveState}
           onClick={handleRestore}
-          className="tap-target inline-flex min-h-8 max-md:min-h-[44px] max-w-full items-center gap-1.5 rounded-full border border-border bg-surface-alt/90 px-3 py-1 text-[11px] font-semibold text-text-secondary hover:border-accent/40 hover:text-accent cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
+          className="tap-target inline-flex min-h-8 touch:min-h-[44px] max-w-full items-center gap-1.5 rounded-full border border-border bg-surface-alt/90 px-3 py-1 text-[11px] font-semibold text-text-secondary hover:border-accent/40 hover:text-accent cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
         >
           <span aria-hidden="true">
             {effectiveState === "settled" ? "✓" : "🔒"}
@@ -660,7 +660,7 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
           data-testid="active-escrow-summary-btn"
           aria-expanded={expanded}
           onClick={() => setExpanded((prev) => !prev)}
-          className="tap-target flex min-w-0 flex-[1_1_9.5rem] max-md:min-h-[44px] items-center gap-2 overflow-hidden rounded-lg px-1 py-0.5 text-start hover:bg-surface-hover transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
+          className="tap-target flex min-w-0 flex-[1_1_9.5rem] touch:min-h-[44px] items-center gap-2 overflow-hidden rounded-lg px-1 py-0.5 text-start hover:bg-surface-hover transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
         >
           <span
             aria-hidden="true"
@@ -726,7 +726,7 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
                 aria-label={e("bar.prevEscrow")}
                 title={e("bar.prevEscrow")}
                 onClick={() => handleCycleEscrow(-1)}
-                className="tap-target grid h-7 w-6 max-md:h-[44px] max-md:w-8 place-items-center rounded-s-lg hover:bg-surface-hover hover:text-text-primary cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
+                className="tap-target grid h-7 w-6 touch:h-[44px] touch:w-8 place-items-center rounded-s-lg hover:bg-surface-hover hover:text-text-primary cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
               >
                 <span aria-hidden="true">‹</span>
               </button>
@@ -745,7 +745,7 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
                 aria-label={e("bar.nextEscrow")}
                 title={e("bar.nextEscrow")}
                 onClick={() => handleCycleEscrow(1)}
-                className="tap-target grid h-7 w-6 max-md:h-[44px] max-md:w-8 place-items-center rounded-e-lg hover:bg-surface-hover hover:text-text-primary cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
+                className="tap-target grid h-7 w-6 touch:h-[44px] touch:w-8 place-items-center rounded-e-lg hover:bg-surface-hover hover:text-text-primary cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
               >
                 <span aria-hidden="true">›</span>
               </button>
@@ -761,7 +761,7 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
                   field: "settings-escrow-mainnet-beta",
                 })
               }
-              className="tap-target inline-flex min-h-8 max-md:min-h-[40px] shrink-0 items-center justify-center rounded-lg border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 text-xs font-semibold text-warn-ink hover:bg-amber-500/25 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
+              className="tap-target inline-flex min-h-8 touch:min-h-[40px] shrink-0 items-center justify-center rounded-lg border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 text-xs font-semibold text-warn-ink hover:bg-amber-500/25 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
             >
               {e("bar.enableInSettings")}
             </button>
@@ -773,7 +773,7 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
               type="button"
               data-testid="active-escrow-choose-role"
               onClick={() => setExpanded(true)}
-              className={`tap-target min-[480px]:hidden inline-flex min-h-8 max-md:min-h-[40px] shrink-0 items-center justify-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-on-accent hover:bg-accent-hover cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${FILLED_FORCED_COLORS}`}
+              className={`tap-target min-[480px]:hidden inline-flex min-h-8 touch:min-h-[40px] shrink-0 items-center justify-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-on-accent hover:bg-accent-hover cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${FILLED_FORCED_COLORS}`}
             >
               <span>{e("bar.chooseRole")}</span>
               <span aria-hidden="true">▾</span>
@@ -786,7 +786,7 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
               data-testid="active-escrow-join-buyer"
               disabled={joiningRole !== null}
               onClick={() => void handleQuickJoin("buyer")}
-              className={`tap-target min-h-8 max-md:min-h-[40px] shrink-0 items-center justify-center rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-on-accent hover:bg-accent-hover disabled:opacity-50 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${FILLED_FORCED_COLORS} ${
+              className={`tap-target min-h-8 touch:min-h-[40px] shrink-0 items-center justify-center rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-on-accent hover:bg-accent-hover disabled:opacity-50 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${FILLED_FORCED_COLORS} ${
                 openJoinCount > 1 ? "hidden min-[480px]:inline-flex" : "inline-flex"
               }`}
             >
@@ -799,7 +799,7 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
               data-testid="active-escrow-join-seller"
               disabled={joiningRole !== null}
               onClick={() => void handleQuickJoin("seller")}
-              className={`tap-target min-h-8 max-md:min-h-[40px] shrink-0 items-center justify-center rounded-lg px-2.5 py-1 text-xs font-semibold disabled:opacity-50 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${
+              className={`tap-target min-h-8 touch:min-h-[40px] shrink-0 items-center justify-center rounded-lg px-2.5 py-1 text-xs font-semibold disabled:opacity-50 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${
                 openJoinCount > 1 ? "hidden min-[480px]:inline-flex " : "inline-flex "
               }${
                 canJoinBuyer
@@ -816,7 +816,7 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
               data-testid="active-escrow-join-arbitrator"
               disabled={joiningRole !== null}
               onClick={() => void handleQuickJoin("arbitrator")}
-              className={`tap-target min-h-8 max-md:min-h-[40px] shrink-0 items-center justify-center rounded-lg px-2.5 py-1 text-xs font-semibold disabled:opacity-50 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${
+              className={`tap-target min-h-8 touch:min-h-[40px] shrink-0 items-center justify-center rounded-lg px-2.5 py-1 text-xs font-semibold disabled:opacity-50 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${
                 openJoinCount > 1 ? "hidden min-[480px]:inline-flex " : "inline-flex "
               }${
                 canJoinBuyer || canJoinSeller
@@ -832,7 +832,7 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
               type="button"
               data-testid="active-escrow-cta-fund"
               onClick={() => triggerCardAction("fund")}
-              className={`tap-target inline-flex min-h-8 max-md:min-h-[40px] shrink-0 items-center justify-center rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-on-accent hover:bg-accent-hover cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${FILLED_FORCED_COLORS}`}
+              className={`tap-target inline-flex min-h-8 touch:min-h-[40px] shrink-0 items-center justify-center rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-on-accent hover:bg-accent-hover cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${FILLED_FORCED_COLORS}`}
             >
               {e("bar.ctaFund")}
             </button>
@@ -842,7 +842,7 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
               type="button"
               data-testid="active-escrow-cta-cosign"
               onClick={() => triggerCardAction("cosign")}
-              className={`tap-target inline-flex min-h-8 max-md:min-h-[40px] shrink-0 items-center justify-center rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-on-accent hover:bg-accent-hover cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${FILLED_FORCED_COLORS}`}
+              className={`tap-target inline-flex min-h-8 touch:min-h-[40px] shrink-0 items-center justify-center rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-on-accent hover:bg-accent-hover cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${FILLED_FORCED_COLORS}`}
             >
               {e("bar.ctaCosign")}
             </button>
@@ -852,7 +852,7 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
               type="button"
               data-testid="active-escrow-cta-release"
               onClick={() => triggerCardAction("release")}
-              className={`tap-target inline-flex min-h-8 max-md:min-h-[40px] shrink-0 items-center justify-center rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-on-accent hover:bg-accent-hover cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${FILLED_FORCED_COLORS}`}
+              className={`tap-target inline-flex min-h-8 touch:min-h-[40px] shrink-0 items-center justify-center rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-on-accent hover:bg-accent-hover cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${FILLED_FORCED_COLORS}`}
             >
               {e("bar.ctaRelease")}
             </button>
@@ -862,7 +862,7 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
               type="button"
               data-testid="active-escrow-cta-refund"
               onClick={() => triggerCardAction("refund")}
-              className={`tap-target inline-flex min-h-8 max-md:min-h-[40px] shrink-0 items-center justify-center rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-on-accent hover:bg-accent-hover cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${FILLED_FORCED_COLORS}`}
+              className={`tap-target inline-flex min-h-8 touch:min-h-[40px] shrink-0 items-center justify-center rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-on-accent hover:bg-accent-hover cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${FILLED_FORCED_COLORS}`}
             >
               {e("bar.ctaRefund")}
             </button>
@@ -872,7 +872,7 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
               type="button"
               data-testid="active-escrow-cta-arbitrate"
               onClick={() => setExpanded(true)}
-              className={`tap-target inline-flex min-h-8 max-md:min-h-[40px] shrink-0 items-center justify-center rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-on-accent hover:bg-accent-hover cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${FILLED_FORCED_COLORS}`}
+              className={`tap-target inline-flex min-h-8 touch:min-h-[40px] shrink-0 items-center justify-center rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-on-accent hover:bg-accent-hover cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${FILLED_FORCED_COLORS}`}
             >
               {e("bar.ctaArbitrate")}
             </button>
@@ -882,7 +882,7 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
               type="button"
               data-testid="active-escrow-cta-sweep"
               onClick={() => triggerCardAction("sweep")}
-              className={`tap-target inline-flex min-h-8 max-md:min-h-[40px] shrink-0 items-center justify-center rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-on-accent hover:bg-accent-hover cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${FILLED_FORCED_COLORS}`}
+              className={`tap-target inline-flex min-h-8 touch:min-h-[40px] shrink-0 items-center justify-center rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-on-accent hover:bg-accent-hover cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${FILLED_FORCED_COLORS}`}
             >
               {e("bar.ctaSweep")}
             </button>
@@ -896,7 +896,7 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
             aria-label={expanded ? e("bar.collapse") : e("bar.expand")}
             title={expanded ? e("bar.collapse") : e("bar.expand")}
             onClick={() => setExpanded((prev) => !prev)}
-            className="tap-target grid h-8 w-8 max-md:h-[44px] max-md:w-[44px] shrink-0 place-items-center rounded-full text-text-secondary hover:bg-surface-hover hover:text-accent transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
+            className="tap-target grid h-8 w-8 touch:h-[44px] touch:w-[44px] shrink-0 place-items-center rounded-full text-text-secondary hover:bg-surface-hover hover:text-accent transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
           >
             <span aria-hidden="true" className="text-xs leading-none">
               {expanded ? "▴" : "▾"}
@@ -909,7 +909,7 @@ export function ActiveEscrowBar({ linkId, returnFocus }: ActiveEscrowBarProps) {
             aria-label={e("bar.minimize")}
             title={e("bar.minimize")}
             onClick={handleMinimize}
-            className="tap-target grid h-8 w-8 max-md:h-[44px] max-md:w-[44px] shrink-0 place-items-center rounded-full text-text-secondary hover:bg-surface-hover hover:text-accent transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
+            className="tap-target grid h-8 w-8 touch:h-[44px] touch:w-[44px] shrink-0 place-items-center rounded-full text-text-secondary hover:bg-surface-hover hover:text-accent transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
           >
             <svg
               width="14"

@@ -3,7 +3,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { pacer } from "./bytes";
 import { concatBytes, fromBase64Url, isZ32Key, randomBytes, toBase64Url, utf8Decode, utf8Encode } from "./bytes";
 import { identityFromSeed, identityFromSeedB64, publicKeyFromZ32, sign, verify, verifyAsync } from "./identity";
-import { sanitizeNick, unwrapPasted } from "./text";
+import { MAX_NICK_LENGTH, sanitizeNick, unwrapPasted } from "./text";
 import {
   confirmationMatches, confirmationTag, decryptText, encryptText, epochKeys, groupCallKey, newEpochSecret, openPair, openSecret, sealPair, sealSecret, sha256Hex,
   type SealedSecret,
@@ -124,6 +124,8 @@ export const COMMUNITY_LIMITS = {
    */
   syncAnswers: 16,
   syncWindowMs: 60_000,
+  /** New name records of one member taken per `syncWindowMs`, once its signature holds (`receiveName`). As a private group's. */
+  namesPerMember: 4,
   /**
    * Messages of one member taken per `messageWindowMs`, and the bytes of their sealed bodies, past what one catch-up
    * answer holds (a whole store, and the lasting frames): anyone with the link is a member, and each message taken is a
@@ -963,7 +965,15 @@ export interface CommunityCommitFrame { t: "group-commit"; v: 2; g: string; comm
 export interface CommunitySecretFrame { t: "group-secret"; v: 2; g: string; to: string; h: string; s: SealedSecret }
 export interface CommunitySecretsFrame { t: "group-secrets"; v: 2; g: string; secrets: { h: string; s: SealedSecret }[] }
 /** `loc`: hashes of my branch at 1, 2, 4, 8… commits back from my tip, so whoever is on another branch finds where we part. */
-export interface CommunitySyncFrame { t: "group-sync"; v: 2; g: string; e: number; h: string; loc?: string[]; have: Record<string, Record<string, number>>; secrets: string[]; mt?: string }
+/** `nt`: a tag of the name records I hold (`namesTag`). */
+export interface CommunitySyncFrame { t: "group-sync"; v: 2; g: string; e: number; h: string; loc?: string[]; have: Record<string, Record<string, number>>; secrets: string[]; mt?: string; nt?: string }
+/**
+ * A member's name record (`k`, version `nv`), sealed under the epoch of commit `e`/`h` (WISP 903 § Messages, "The name
+ * record"): the box opens to `{ nm, sig }`, `sig` the member's signature over the name, which names no epoch.
+ */
+export interface CommunityNameFrame { t: "group-name"; v: 2; g: string; e: number; h: string; k: string; nv: number; nn: string; c: string }
+/** A member's name as it signed it: `nf`, on my own, the floor it was signed under (`CommunitySessionHooks.seqFloor`). */
+export interface CommunityNameRecord { v: number; nm: string; sig: string; nf?: number }
 export interface CommunityLeaveFrame { t: "group-leave"; v: 2; g: string; s: string; ls: string; ls3?: string }
 /**
  * The mark of a leave (`h`, the commit's full hash), signed by the member who committed it: how far it had heard the
@@ -979,7 +989,7 @@ export interface CommunityWelcomeFrame {
   checkpoint?: CommunityCheckpoint;
   secrets: { h: string; s: SealedSecret }[]; rv: SealedSecret; entry: SealedSecret;
 }
-export type CommunityFrame = CommunityMessageFrame | CommunityCommitFrame | CommunitySecretFrame | CommunitySecretsFrame | CommunitySyncFrame | CommunityLeaveFrame | CommunityLeftFrame | CommunityEntryFrame | GroupMetaFrame;
+export type CommunityFrame = CommunityMessageFrame | CommunityCommitFrame | CommunitySecretFrame | CommunitySecretsFrame | CommunitySyncFrame | CommunityLeaveFrame | CommunityLeftFrame | CommunityEntryFrame | CommunityNameFrame | GroupMetaFrame;
 
 export type CommunityStatus = "active" | "left" | "removed" | "forked" | "lost";
 
@@ -1020,6 +1030,8 @@ export interface CommunityState {
    * gives way to a frame within it. Absent in older states.
    */
   nickAt?: Record<string, number>;
+  /** Member → the latest name record it signed that I hold, mine included (`receiveName`). Absent in older states. */
+  names?: Record<string, CommunityNameRecord>;
   /** Recent frames from everyone (mine included), oldest first. */
   store: CommunityMessageFrame[];
   /**
@@ -1151,6 +1163,8 @@ export interface CommunitySessionHooks {
   relay?(frame: CommunityFrame): void;
   /** The engine's clock, for how often a member is asked for what I lack (defaults to Date.now). */
   clock?(): number;
+  /** The name my app shares, for my name record (`sayName`); none: I say no record. */
+  nick?(): string | undefined;
   /**
    * The lowest sequence number this member sends at, under any head (WISP 06 § Raised counters): 0 for a profile that
    * never took over or was never restored. A copy started from older state sends above every number the copy it
@@ -1194,6 +1208,18 @@ const pairAad = (f: Pick<CommunityMessageFrame, "g" | "e" | "h" | "s" | "n" | "t
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const messageSigned = (f: Omit<CommunityMessageFrame, "sig" | "t" | "v">) => utf8Encode(JSON.stringify(["ghostly-group/2 msg", f.g, f.e, f.h, f.s, f.n, f.ts, f.nn, f.c]));
 export const communityMessageId = (sender: string, epoch: number, h: string, seq: number) => `${sender}:${epoch}:${h}:${seq}`;
+/** A name record's box: the name as JSON (each character escaped at worst) and the signature. */
+const MAX_NAME_BOX = Math.ceil((MAX_NICK_LENGTH * 12 + 128 + 16) * 4 / 3) + 4;
+/** Names no epoch: any member can seal the record again under its own to hand it over. */
+const nameSigned = (g: string, k: string, v: number, nm: string) => utf8Encode(JSON.stringify(["ghostly-group/2 name", g, k, v, nm]));
+const nameAad = (f: Pick<CommunityNameFrame, "g" | "e" | "h" | "k" | "nv">) => JSON.stringify(["ghostly-group/2 name", f.g, f.e, f.h, f.k, f.nv]);
+/** A name record's frame, its own fields alone and checked, or null. */
+function readNameFrame(f: Record<string, unknown>): CommunityNameFrame | null {
+  if (f.t !== "group-name" || f.v !== 2 || typeof f.g !== "string" || !GROUP_ID.test(f.g) || !Number.isSafeInteger(f.e) || (f.e as number) < 0 ||
+    typeof f.h !== "string" || !/^[a-f0-9]{16}$/.test(f.h) || typeof f.k !== "string" || !MEMBER_KEY.test(f.k) || !Number.isSafeInteger(f.nv) || (f.nv as number) <= 0 ||
+    typeof f.nn !== "string" || f.nn.length !== 32 || !B64.test(f.nn) || typeof f.c !== "string" || f.c.length > MAX_NAME_BOX || !B64.test(f.c)) return null;
+  return { t: "group-name", v: 2, g: f.g, e: f.e as number, h: f.h, k: f.k, nv: f.nv as number, nn: f.nn, c: f.c };
+}
 const seenKey = (e: number, h: string) => `${e}:${h}`;
 
 /**
@@ -1399,10 +1425,18 @@ export class CommunitySession {
   private readonly answering = new Map<string, number>();
   /**
    * Per member asked: what my sync said I have (`have`), the highest number its answer handed per author and commit
-   * (`top`), and whether anything of the answer came (`heard`). Once the answer is over (`settleGaps`), what it did
-   * not fill below those is nobody's to hand (a hint, never kept; a frame out of every store). In memory only.
+   * (`top`), the lowest, not live (`low`, for `lowOf`), and whether anything of the answer came (`heard`). Once the
+   * answer is over (`settleGaps`), what it did not fill below those is nobody's to hand (a hint, never kept; a frame out
+   * of every store). In memory only.
    */
-  private readonly answerOf = new Map<string, { have: Record<string, Record<string, number>>; top: Record<string, Record<string, number>>; heard: boolean }>();
+  private readonly answerOf = new Map<string, { have: Record<string, Record<string, number>>; top: Record<string, Record<string, number>>; low: Record<string, Record<string, number>>; heard: boolean }>();
+  /**
+   * Per member asked, author and commit: the lowest number its last answer handed, and whether the answer before it
+   * handed the same lowest (`sure`). Then what is below it is not in that member's store, and my syncs to that member only
+   * stop asking for it (`haveOf`); to the others they still ask, and `GAP_ASKS` still gives it up for good. One answer
+   * can't tell a frame out of its member's store from one lost on the way. In memory only.
+   */
+  private readonly lowOf = new Map<string, Record<string, Record<string, { low: number; sure: boolean }>>>();
   /** Author → `e:h16` → the number up to which a gap is gone (`settleGaps`), not on its way: `missing` leaves it out. In memory only. */
   private readonly gapsGone: Record<string, Record<string, number>> = {};
   /** The message frames given to `handle` that came live here (`CommunityIncomingMessage.live`): `passOn` marks them. */
@@ -1411,6 +1445,10 @@ export class CommunitySession {
   private syncsAnswered = new Map<string, RateWindow>();
   /** Per member: when my answer to its sync last asked back with my own (`ASK_BACK_MS`). In memory only. */
   private readonly askedBack = new Map<string, number>();
+  /** The version of my name record last said on my edges (`sayName`). In memory only: said again once per start. */
+  private nameSaid: number | undefined;
+  /** New name records taken per member, a few a minute (`COMMUNITY_LIMITS.namesPerMember`). In memory only. */
+  private readonly namesTaken = new Map<string, RateWindow>();
   /** Messages taken per author, a few a second (`MessagePace`). In memory only. */
   private messagePace = new Map<string, MessagePace>();
   /** The entry seed sealed to each member, for the seed it seals (`entryFrame`): every sync answer carries it. In memory only. */
@@ -1826,6 +1864,13 @@ export class CommunitySession {
       for (const key of Object.keys(byKey)) if (!this.state.seen[sender]?.[key]) delete byKey[key];
       if (!Object.keys(byKey).length) delete this.gapsGone[sender];
     }
+    for (const [from, lows] of this.lowOf) {
+      for (const [sender, byKey] of Object.entries(lows)) {
+        for (const key of Object.keys(byKey)) if (!this.state.seen[sender]?.[key]) delete byKey[key];
+        if (!Object.keys(byKey).length) delete lows[sender];
+      }
+      if (!Object.keys(lows).length) this.lowOf.delete(from);
+    }
     return changed;
   }
 
@@ -1838,6 +1883,17 @@ export class CommunitySession {
       if ((this.answering.get(from) ?? 0) > now) continue;
       this.answerOf.delete(from);
       if (!answer.heard) continue;
+      // An answer hands every frame its member holds above my mark: twice nothing below the same lowest, and what is
+      // still not here below it is out of that member's store (`lowOf`). Asked for until given up after `GAP_ASKS`
+      // syncs, each answer handed that member's whole store again: a member back after the store rolled was handed 256
+      // frames 4 times by each member it synced with (3,840 with 4, 2026-11-08).
+      const lows = this.lowOf.get(from) ?? {};
+      for (const [sender, byKey] of Object.entries(answer.low)) for (const [key, low] of Object.entries(byKey)) {
+        if (!this.state.seen[sender]?.[key]) continue;
+        const was = lows[sender]?.[key];
+        (lows[sender] ??= {})[key] = { low, sure: was !== undefined && low === was.low };
+      }
+      if (Object.keys(lows).length) this.lowOf.set(from, lows);
       for (const marks of [answer.have, answer.top]) for (const [sender, byKey] of Object.entries(marks)) for (const [key, upTo] of Object.entries(byKey)) {
         if (!this.state.seen[sender]?.[key] || upTo <= (this.gapsGone[sender]?.[key] ?? -1)) continue;
         (this.gapsGone[sender] ??= {})[key] = upTo;
@@ -3335,13 +3391,15 @@ export class CommunitySession {
    * what was left of the first from its start: a member back after 256 messages was handed 288 (2026-10-14).
    */
   syncFrame(to?: string): CommunitySyncFrame {
+    // What the answers now over handed first: `have` below asks `to` no more for what rolled out of its store.
+    this.settleAnswers();
     if (to) { const now = this.hooks.clock?.() ?? Date.now(); this.asked.set(to, now); this.answering.set(to, now + ANSWER_WINDOW_MS); }
     // To a key no commit I hold names (a hub's edge to a key in its lobby or the beacon, which anyone once given the
     // rendezvous secret can write): my tip only. A member ahead of me answers it with the commits I lack, and nobody
     // else learns who said what here, how much, or the commits before it.
     if (to && !rosterHas(this.roster, to) && !this.isRecentMember(to) && !this.lostAt(to)) {
       const open = this.answerOf.get(to);
-      this.answerOf.set(to, { have: {}, top: open?.top ?? {}, heard: open?.heard ?? false });
+      this.answerOf.set(to, { have: {}, top: open?.top ?? {}, low: open?.low ?? {}, heard: open?.heard ?? false });
       return { t: "group-sync", v: 2, g: this.id, e: this.epoch, h: this.topHash, have: {}, secrets: [] };
     }
     const have: Record<string, Record<string, number>> = {};
@@ -3349,7 +3407,7 @@ export class CommunitySession {
     const now = this.hooks.clock?.() ?? Date.now();
     for (const [sender, byKey] of Object.entries(this.state.seen)) for (const [key, entry] of Object.entries(byKey)) {
       if (!recent.has(key)) continue;
-      (have[sender] ??= {})[key] = this.haveOf(entry, now);
+      (have[sender] ??= {})[key] = this.haveOf(entry, now, to ? this.lowOf.get(to)?.[sender]?.[key] : undefined);
     }
     // The lasting frames I hold too: once their epoch has no frame left in the store, every answer handed me the pin
     // again, dropped as a duplicate (2026-10-16).
@@ -3359,12 +3417,115 @@ export class CommunitySession {
     }
     if (to) {
       const open = this.answerOf.get(to);
-      this.answerOf.set(to, { have: Object.fromEntries(Object.entries(have).map(([sender, byKey]) => [sender, { ...byKey }])), top: open?.top ?? {}, heard: open?.heard ?? false });
+      this.answerOf.set(to, { have: Object.fromEntries(Object.entries(have).map(([sender, byKey]) => [sender, { ...byKey }])), top: open?.top ?? {}, low: open?.low ?? {}, heard: open?.heard ?? false });
     }
     const secrets = this.state.chain.slice(-COMMUNITY_LIMITS.window - 1).map(c => this.hashOf(c)).filter(h => this.state.secrets[h]).map(shortHash);
     const loc: string[] = [];
     for (let back = 1; back < this.state.chain.length && loc.length < 12; back *= 2) loc.push(this.hashOf(this.state.chain[this.state.chain.length - 1 - back]));
-    return { t: "group-sync", v: 2, g: this.id, e: this.epoch, h: this.topHash, loc, have, secrets, mt: groupMetaTag(this.state.meta) };
+    this.ownName();
+    return { t: "group-sync", v: 2, g: this.id, e: this.epoch, h: this.topHash, loc, have, secrets, mt: groupMetaTag(this.state.meta), nt: this.namesTag() };
+  }
+
+  // -- name records (WISP 903 § Messages, "The name record") ---------------------------------------
+
+  /** Which name records I hold, of members in the roster: a sync whose tag differs is answered with them all. */
+  private namesTag(): string {
+    const held = Object.entries(this.state.names ?? {}).filter(([key]) => rosterHas(this.roster, key)).map(([key, r]) => `${key}.${r.v}`).sort();
+    return sha256Hex(utf8Encode(held.join(","))).slice(0, 16);
+  }
+
+  /**
+   * My name record, signed again when the name my app shares changed since, and once after my counters were raised (WISP
+   * 06 § Raised counters): a copy from older state holds the record from before any rename the device it replaces made
+   * since, which every other member holds newer. None while my app shares no name, or I am not in the roster.
+   */
+  private ownName(): CommunityNameRecord | undefined {
+    const nm = sanitizeNick(this.hooks.nick?.());
+    if (this.state.status !== "active" || nm === undefined || !rosterHas(this.roster, this.myKey)) return undefined;
+    const raised = this.hooks.seqFloor?.() ?? 0, floor = Number.isSafeInteger(raised) && raised > 0 ? raised : 0;
+    const held = this.state.names?.[this.myKey];
+    if (held?.nm === nm && (held.nf ?? 0) >= floor) return held;
+    const v = Math.max(this.hooks.clock?.() ?? Date.now(), (held?.v ?? 0) + 1);
+    const record = { v, nm, sig: toBase64Url(sign(nameSigned(this.id, this.myKey, v, nm), this.identity.seed)), ...(floor ? { nf: floor } : {}) };
+    (this.state.names ??= {})[this.myKey] = record;
+    this.persistSoon();
+    return record;
+  }
+
+  /** `key`'s record sealed under my current epoch, or none while I lack its secret. */
+  private nameFrameOf(key: string, record: CommunityNameRecord): CommunityNameFrame | undefined {
+    const secret = this.state.secrets[this.topHash];
+    if (!secret) return undefined;
+    const header = { g: this.id, e: this.epoch, h: shortHash(this.topHash), k: key, nv: record.v };
+    const { n: nn, c } = encryptText(epochKeys(fromBase64Url(secret), this.id, this.epoch).message, nameAad(header), JSON.stringify({ nm: record.nm, sig: record.sig }));
+    return { t: "group-name", v: 2, ...header, nn, c };
+  }
+
+  /** My name record, for an edge that just opened; none while my app shares no name. */
+  nameFrame(): CommunityNameFrame | undefined {
+    const record = this.ownName();
+    return record && this.nameFrameOf(this.myKey, record);
+  }
+
+  /**
+   * On each tick: my name record on every edge, once per start and again when the name my app shares changes. Most
+   * members have no edge with me: hubs pass it on, and whoever holds it hands it over at sync. Not said while no edge
+   * took it: the next tick tries again.
+   */
+  sayName(): Promise<void> {
+    return this.serialize(async () => {
+      const record = this.ownName();
+      if (!record || record.v === this.nameSaid) return;
+      const frame = this.nameFrameOf(this.myKey, record);
+      if (frame && this.hooks.broadcast(frame) !== 0) this.nameSaid = record.v;
+    });
+  }
+
+  /** Every record I hold of members in the roster but `to`, sealed under my current epoch, for a sync whose tag differs from mine. */
+  private namesFor(to: string, theirTag: unknown): CommunityNameFrame[] {
+    if (typeof theirTag !== "string") return [];
+    this.ownName();
+    if (theirTag === this.namesTag()) return [];
+    return Object.entries(this.state.names ?? {}).filter(([key]) => key !== to && rosterHas(this.roster, key))
+      .map(([key, record]) => this.nameFrameOf(key, record)).filter((f): f is CommunityNameFrame => !!f);
+  }
+
+  /**
+   * A member's name record, from its edge or handed on: taken when it is newer than the one I hold, both the member and
+   * whoever handed it are in the roster, its box opens and the member's signature holds. Its name shows when it is newer
+   * than the last one a message or an edge said (as a message's, `receiveMessage`). A few new ones a minute per member.
+   * Returns whether it was taken, so a hub passes it on the first time only.
+   */
+  private receiveName(from: string, raw: Record<string, unknown>): boolean {
+    const frame = readNameFrame(raw);
+    if (!frame || frame.k === this.myKey || !rosterHas(this.roster, from) || !rosterHas(this.roster, frame.k) || frame.e > this.epoch) return false;
+    if (frame.nv <= (this.state.names?.[frame.k]?.v ?? 0)) return false;
+    const found = this.commitByShort(frame.e, frame.h), secret = found && this.state.secrets[found.hash];
+    if (!secret) return false;
+    const plain = decryptText(epochKeys(fromBase64Url(secret), this.id, frame.e).message, nameAad(frame), frame.nn, frame.c);
+    if (plain === null) return false;
+    let body: { nm?: unknown; sig?: unknown };
+    try { body = JSON.parse(plain) as typeof body; } catch { return false; }
+    if (!isObject(body) || typeof body.nm !== "string" || sanitizeNick(body.nm) !== body.nm || typeof body.sig !== "string" || !SIG.test(body.sig)) return false;
+    try { if (!verify(fromBase64Url(body.sig), nameSigned(this.id, frame.k, frame.nv, body.nm), publicKeyFromZ32(frame.k))) return false; } catch { return false; }
+    // Counted once the member's signature holds: any member can seal a record of another, and one that fails would
+    // otherwise take that member's places and keep its own records out.
+    const now = this.hooks.clock?.() ?? Date.now();
+    let taken = this.namesTaken.get(frame.k);
+    if (!taken) this.namesTaken.set(frame.k, taken = new RateWindow(COMMUNITY_LIMITS.namesPerMember, COMMUNITY_LIMITS.syncWindowMs, () => this.hooks.clock?.() ?? Date.now()));
+    if (!taken.take()) return false;
+    // Kept for the members in the roster: those out of it go.
+    const names = (this.state.names ??= {});
+    for (const key of Object.keys(names)) if (!rosterHas(this.roster, key)) delete names[key];
+    names[frame.k] = { v: frame.nv, nm: body.nm, sig: body.sig };
+    // A version further ahead of my clock than `lastingAheadMs` gives way to a message or a record within it, as a message's time.
+    const bound = now + COMMUNITY_LIMITS.lastingAheadMs, at = this.state.nickAt?.[frame.k] ?? 0;
+    if (frame.nv > at || (at > bound && frame.nv <= bound)) {
+      (this.state.nickAt ??= {})[frame.k] = frame.nv;
+      if (this.state.nicks[frame.k] !== body.nm) { this.state.nicks[frame.k] = body.nm; this.hooks.changed(); }
+    }
+    this.persistSoon();
+    return true;
   }
 
   // -- frames from others --------------------------------------------------------------------------
@@ -3414,6 +3575,7 @@ export class CommunitySession {
           return took;
         }
         case "group-left": return this.receiveLeft(frame);
+        case "group-name": return this.receiveName(from, frame);
         case "group-entry": {
           if (frame.to !== this.myKey || !isSealed(frame.s) || frame.x !== this.currentEntryKey()) return false;
           // Every sync answer carries it: the seed of that key, held already, is not opened again (a key has one seed).
@@ -3497,6 +3659,7 @@ export class CommunitySession {
         return { t: "group-left", v: 2, g: this.id, h, hi: Object.fromEntries(Object.entries(hi)), sig };
       }
       case "group-secret": case "group-entry": return routedCommunityFrame(f) ?? frame;
+      case "group-name": return readNameFrame(f) ?? frame;
       default: return frame;
     }
   }
@@ -3516,7 +3679,7 @@ export class CommunitySession {
     if (live) this.cameLive.add(input);
     // One I took already (from a second hub, or in a catch-up answer) is dropped before its signature is checked: it
     // would be dropped below whether the signature holds or not.
-    if (this.isDuplicate(raw)) { this.handedInAnswer(from, raw, now); return false; }
+    if (this.isDuplicate(raw)) { this.handedInAnswer(from, raw, now, live); return false; }
     // Signed by its author before anything else, so a frame no member wrote takes no member's place among those waiting
     // (`park`). By the host's async check where it gives one (a page's WebCrypto): inside `serialize`, nothing else of
     // this session runs meanwhile.
@@ -3539,7 +3702,7 @@ export class CommunitySession {
       if (this.isFleeting(raw, found.hash, roster)) pace.letGo(seenKey(raw.e, raw.h), raw.n, had);
       return false;
     }
-    this.handedInAnswer(from, raw, now);
+    this.handedInAnswer(from, raw, now, live);
     // From before I was let in: nothing for me to read, but its author may have reached nobody else yet (it wrote
     // before it heard of me, with no edge up, and I am its hub). Kept and passed on like any frame, never opened, so
     // the members it was written for get it; the store hands it to those only.
@@ -3708,8 +3871,17 @@ export class CommunitySession {
    * answer never came (my app closed or my edge dropped, or the hub's app closed), every later sync said I had them:
    * they were lost for good (2026-10-18). A gap asked for by `GAP_ASKS` syncs at least `GAP_ASK_MS` apart that none
    * filled (the stores rolled past it, a leaver's frames) is given up: each answer hands what is stored above it again.
+   * `held`: what the member asked holds of that sender (`lowOf`): below a sure lowest, nothing is asked of it.
    */
-  private haveOf(entry: CommunityState["seen"][string][string], now: number): number {
+  private haveOf(entry: CommunityState["seen"][string][string], now: number, held?: { low: number; sure: boolean }): number {
+    const mark = this.gapMark(entry, now);
+    if (!held?.sure || held.low - 1 <= mark) return mark;
+    const got = new Set(entry.window);
+    for (let n = Math.max(held.low, entry.high - COMMUNITY_LIMITS.replay + 1); n < entry.high; n++) if (!got.has(n)) return n - 1;
+    return entry.high;
+  }
+  /** `haveOf` for any member: below the lowest number missing, counting the syncs that asked for it (`GAP_ASKS`). */
+  private gapMark(entry: CommunityState["seen"][string][string], now: number): number {
     const got = new Set(entry.window);
     let gap = -1;
     for (let n = Math.max(0, entry.high - COMMUNITY_LIMITS.replay + 1, (entry.floor ?? -1) + 1); n < entry.high; n++) if (!got.has(n)) { gap = n; break; }
@@ -3721,12 +3893,19 @@ export class CommunitySession {
     entry.gap = [gap, asked === gap ? times + 1 : 1, now];
     return gap - 1;
   }
-  /** A frame (known to be its author's) from a member whose answer to my sync is open: the highest it handed (`settleGaps`). */
-  private handedInAnswer(from: string, f: { s: string; e: number; h: string; n: number }, now: number): void {
+  /**
+   * A frame (known to be its author's) from a member whose answer to my sync is open: the highest it handed, and the
+   * lowest unless it came `live` (newer than the answer's, it says nothing of what that member's store holds), for
+   * `settleGaps`.
+   */
+  private handedInAnswer(from: string, f: { s: string; e: number; h: string; n: number }, now: number, live: boolean): void {
     const answer = (this.answering.get(from) ?? 0) > now ? this.answerOf.get(from) : undefined;
     if (!answer) return;
     const byKey = (answer.top[f.s] ??= {}), key = seenKey(f.e, f.h);
     byKey[key] = Math.max(f.n, byKey[key] ?? -1);
+    if (live) return;
+    const low = (answer.low[f.s] ??= {});
+    low[key] = Math.min(f.n, low[key] ?? f.n);
   }
   private markSeen(f: CommunityMessageFrame): void {
     const bySender = (this.state.seen[f.s] ??= {});
@@ -3903,6 +4082,9 @@ export class CommunitySession {
       this.askedBack.set(from, now);
       ask();
     }
+    // The name records I hold, when theirs differ, after everything else: a member back, or just let in, learns every
+    // name I hold, those of the members it has no edge with too.
+    if (rosterHas(this.roster, from)) answer.push(...this.namesFor(from, frame.nt));
     this.answers.handOut(from, answer);
   }
 

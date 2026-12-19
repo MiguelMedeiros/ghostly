@@ -41,6 +41,8 @@ class Disk {
   /** A copy of the bytes, for small files only. */
   bytes: number[] | null;
   failAt = Infinity;
+  /** What a write past `failAt` throws: "disk full" when unset. */
+  failWith?: unknown;
   discarded = false;
   /** The check of the digest waits for this, as one over a large file takes a while. */
   checking?: Promise<void>;
@@ -60,7 +62,7 @@ class Disk {
       offset: this.length,
       append: async (chunk) => {
         if (this.writeMs) await new Promise((resolve) => setTimeout(resolve, this.writeMs));
-        if (this.length + chunk.length > this.failAt) throw new Error("disk full");
+        if (this.length + chunk.length > this.failAt) throw this.failWith ?? new Error("disk full");
         this.hash.update(chunk);
         this.length += chunk.length;
         if (this.bytes) for (const b of chunk) this.bytes.push(b);
@@ -972,7 +974,7 @@ describe("files/3 between two chats", { timeout: 30_000 }, () => {
   });
 
   it("nothing arriving and the sender not offering again: the receiver asks by itself after a quiet spell", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     let lose = true, lost = 0;
     // The sender's own offers again never arrive (an older app, one stuck): only the receiver can put them back in step.
     // Data past 1.5 MiB is lost until the test lets it through.
@@ -1286,6 +1288,71 @@ describe("files/3 between two chats", { timeout: 30_000 }, () => {
     expect(w.b.records.get("in:full-001")?.error).toContain("disk full");
   });
 
+  it.each(["ENOSPC", "EDQUOT"])("a write the disk had no room for (Node's %s, as the CLI's file bytes pass it up) is stored as no room", async (code) => {
+    const id = `${code.toLowerCase()}-01`;
+    const w = wire();
+    w.attach();
+    send(w, file(id, 2 * 1024 * 1024));
+    await until(() => w.b.disks.has(id));
+    const disk = w.b.disks.get(id)!;
+    disk.failWith = Object.assign(new Error(`${code}: no space left on device, write`), { code, errno: -28, syscall: "write" });
+    disk.failAt = 500_000;
+    await until(() => state(w.b, "in", id) === "failed");
+    // Told by the error's code, never its words: named QuotaExceededError, as the app's matcher and the CLI read it.
+    expect(w.b.records.get(`in:${id}`)?.error).toBe(`Could not store the file: QuotaExceededError: ${code}: no space left on device, write`);
+    expect(w.b.sent).toContainEqual({ t: "pf-refuse", id, why: "no-room" });
+    expect(disk.discarded).toBe(true);
+  });
+
+  it("a write that failed for another reason (EIO, or words that only mention ENOSPC) keeps its words", async () => {
+    const w = wire();
+    w.attach();
+    send(w, file("eio-0001", 2 * 1024 * 1024));
+    await until(() => w.b.disks.has("eio-0001"));
+    const disk = w.b.disks.get("eio-0001")!;
+    disk.failWith = Object.assign(new Error("EIO: i/o error, write (not ENOSPC)"), { code: "EIO", syscall: "write" });
+    disk.failAt = 500_000;
+    await until(() => state(w.b, "in", "eio-0001") === "failed");
+    expect(w.b.records.get("in:eio-0001")?.error).toBe("Could not store the file: EIO: i/o error, write (not ENOSPC)");
+  });
+
+  it("a file whose last bytes the disk had no room for when they were flushed for the check ends as no room, not damaged", async () => {
+    const id = "tail-001";
+    const w = wire();
+    // The app's storage gathers writes up to 256 KiB (`FileAppender`): a smaller file, or a larger one's last part,
+    // first reaches the disk at the flush before the digest check.
+    const disk = new Disk(false);
+    const open = disk.target.bind(disk);
+    disk.target = () => ({ ...open(), flush: async () => { throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" }); } });
+    w.b.disks.set(id, disk);
+    w.attach();
+    send(w, file(id, 100_000));
+    await until(() => state(w.a, "out", id) === "failed");
+    expect(w.b.records.get(`in:${id}`)?.error).toBe("Could not store the file: QuotaExceededError: ENOSPC: no space left on device, write");
+    expect(w.b.sent).toContainEqual({ t: "pf-refuse", id, why: "no-room" });
+    expect(w.a.records.get(`out:${id}`)?.error).toBe("Not enough space on your contact's device");
+    expect(disk.discarded).toBe(true);
+  });
+
+  it("a file whose storage fails at close during the checksum check ends as no room, not damaged", async () => {
+    const id = "close-01";
+    const w = wire();
+    // The app's check closes the file before it reads its digest back (`FileDesk`): a close the storage has no room for
+    // is a write that fails, as the flush before it, not bytes that came damaged.
+    const disk = new Disk(false);
+    const open = disk.target.bind(disk);
+    disk.target = () => ({ ...open(), verify: async () => { throw Object.assign(new Error("The quota has been exceeded."), { name: "QuotaExceededError" }); } });
+    w.b.disks.set(id, disk);
+    w.attach();
+    send(w, file(id, 100_000));
+    await until(() => state(w.a, "out", id) === "failed");
+    expect(w.b.records.get(`in:${id}`)?.error).toBe("Could not store the file: QuotaExceededError: The quota has been exceeded.");
+    expect(w.b.sent).toContainEqual({ t: "pf-refuse", id, why: "no-room" });
+    expect(w.b.sent).not.toContainEqual({ t: "pf-refuse", id, why: "damaged" });
+    expect(w.a.records.get(`out:${id}`)?.error).toBe("Not enough space on your contact's device");
+    expect(disk.discarded).toBe(true);
+  });
+
   it("at most three files arrive at once from one contact; the others wait their turn", async () => {
     const w = wire();
     w.attach();
@@ -1529,7 +1596,7 @@ describe("files/3 between two chats", { timeout: 30_000 }, () => {
   it("a file taken here that waits its turn and never arrives ends after a week; offered again, it is taken again", async () => {
     let now = 1_000;
     const w = wire();
-    (w.b.files as unknown as { host: ChatFilesHost }).host.now = () => now;
+    Object.assign((w.b.files as unknown as { host: ChatFilesHost }).host, { now: () => now, elapsed: () => now });
     w.attach();
     const offer = (id: string, size = 0) => w.b.files.handle({ t: "pf-offer", id, name: `${id}.txt`, mime: "text/plain", size, ts: 1_700_000_000_000 });
     // Three take the turns; a sender that never sends leaves the fourth waiting.
@@ -1603,12 +1670,15 @@ describe("files/3 between two chats", { timeout: 30_000 }, () => {
 
   const DAY = 24 * 60 * 60 * 1000;
 
-  /** Two chats on a clock of the test's, the sender's bytes held back while `stalled` says so. */
+  /**
+   * Two chats on a clock of the test's, the sender's bytes held back while `stalled` says so. Time passes on both the
+   * device clock and the monotonic one (`pass`); `set` moves the device clock alone, as a person or a time server does.
+   */
   function idleWire() {
-    let now = 1_000;
-    const clock = { now: () => now, pass: (ms: number) => { now += ms; }, stalled: true };
+    let now = 1_000, stepped = 0;
+    const clock = { now: () => now + stepped, elapsed: () => now, pass: (ms: number) => { now += ms; }, set: (ms: number) => { stepped += ms; }, stalled: true };
     const w = wire({ drop: (frame, from) => clock.stalled && from === "a" && frame.t === "pf-data" });
-    const tick = () => { for (const side of [w.a, w.b]) (side.files as unknown as { host: ChatFilesHost }).host.now = clock.now; };
+    const tick = () => { for (const side of [w.a, w.b]) Object.assign((side.files as unknown as { host: ChatFilesHost }).host, { now: clock.now, elapsed: clock.elapsed }); };
     tick();
     return { w, clock, tick };
   }
@@ -1699,7 +1769,7 @@ describe("files/3 between two chats", { timeout: 30_000 }, () => {
     // The receiver alone, driven frame by frame: what it says goes nowhere.
     let now = 1_000;
     const w = wire({ drop: (_frame, from) => from === "b" });
-    (w.b.files as unknown as { host: ChatFilesHost }).host.now = () => now;
+    Object.assign((w.b.files as unknown as { host: ChatFilesHost }).host, { now: () => now, elapsed: () => now });
     w.attach();
     await w.b.files.handle({ t: "pf-offer", id: "slow-0001", name: "slow.bin", mime: "application/octet-stream", size: 1024 * 1024, ts: 1_700_000_000_000 });
     await until(() => state(w.b, "in", "slow-0001") === "active");
@@ -1712,6 +1782,40 @@ describe("files/3 between two chats", { timeout: 30_000 }, () => {
       expect(state(w.b, "in", "slow-0001")).toBe("active");
     }
     expect(w.b.sent.filter((f) => f.t === "pf-refuse")).toEqual([]);
+  });
+
+  it("a file arriving is not ended as expired when the device clock is set forward a week while it waits for its next byte", async () => {
+    const { w, clock } = idleWire();
+    w.attach();
+    send(w, file("ahead-001", 4 * 1024 * 1024));
+    await until(() => state(w.b, "in", "ahead-001") === "active" && state(w.a, "out", "ahead-001") === "active");
+    // A minute with no byte, then the device clock jumps a week ahead (a time server correcting a clock left behind).
+    clock.pass(60_000);
+    clock.set(FILE_LIMITS.offerTtlMs);
+    w.b.files.sweep();
+    expect(state(w.b, "in", "ahead-001")).toBe("active");
+    // Its idle time kept with the record is the minute it waited, not the week the clock moved: a session that opens again does not end it.
+    w.drop();
+    expect(w.b.records.get("in:ahead-001")?.idleMs).toBeLessThan(FILE_LIMITS.stallMs * 2);
+    w.attach();
+    expect(state(w.b, "in", "ahead-001")).toBe("active");
+    expect(w.b.sent.filter((f) => f.t === "pf-refuse")).toEqual([]);
+    expect(w.b.disks.get("ahead-001")?.discarded).toBe(false);
+  });
+
+  it("a file arriving that goes quiet is asked for again after its quiet spell, also when the device clock was set back an hour meanwhile", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    // The receiver alone, driven frame by frame: what it says goes nowhere.
+    let stepped = 0;
+    const w = wire({ drop: (_frame, from) => from === "b" });
+    (w.b.files as unknown as { host: ChatFilesHost }).host.now = () => Date.now() + stepped;
+    w.attach();
+    await w.b.files.handle({ t: "pf-offer", id: "back-0001", name: "back.bin", mime: "application/octet-stream", size: 1024 * 1024, ts: 1_700_000_000_000 });
+    await until(() => state(w.b, "in", "back-0001") === "active");
+    w.b.sent.length = 0;
+    stepped = -60 * 60 * 1000;
+    await vi.advanceTimersByTimeAsync(FILE_LIMITS.idleMs + 10);
+    expect(w.b.sent).toContainEqual({ t: "pf-accept", id: "back-0001", offset: 0 });
   });
 
   it("a sender that ignores the confirms has at most a window waiting to be written; the rest is asked for again", async () => {

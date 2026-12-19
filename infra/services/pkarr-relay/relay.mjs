@@ -147,6 +147,21 @@ export const DEFAULT_LIMITS = Object.freeze({
   wsQueuedBytes: 256 * 1024,
   /** Per-request timeout when talking to an upstream Pkarr relay (ms). */
   upstreamTimeoutMs: 5_000,
+  /**
+   * Wait (ms) before putting a packet again on an upstream that answered its PUT with 500 (0 disables). A Pkarr relay
+   * answers 500 when no DHT node confirmed the store; the next try, a moment later, asks the DHT afresh.
+   */
+  upstreamPutRetryMs: 1_500,
+  /**
+   * Time (ms) one client PUT may spend on upstream writes, retry included, counted from when its body arrived: the retry
+   * is cut at its end, so the answer comes inside the app's request timeout (10 s, `RelayTransport`'s `timeoutMs`).
+   */
+  upstreamPutBudgetMs: 9_000,
+  /**
+   * Least time (ms) a PUT retry must still have in upstreamPutBudgetMs after its wait (capped at upstreamTimeoutMs); with
+   * less left, the upstream's 500 goes to the client as it is.
+   */
+  upstreamPutRetryMinMs: 4_000,
   /** Maximum concurrent in-flight HTTP requests to upstream Pkarr relays. */
   upstreamConcurrency: 8,
   /** Maximum queued upstream fetches waiting for a concurrency slot (503 + Retry-After past this). */
@@ -165,7 +180,14 @@ export const DEFAULT_LIMITS = Object.freeze({
   upstreamRefreshMaxKeysPerCycle: 1024,
 })
 
-const ZERO_ALLOWED_LIMITS = new Set(['upstreamRefreshMs', 'negativeCacheTtlMs', 'snapshotCooldownMs', 'unsubscribedIdleMs'])
+const ZERO_ALLOWED_LIMITS = new Set(['upstreamRefreshMs', 'negativeCacheTtlMs', 'snapshotCooldownMs', 'unsubscribedIdleMs', 'upstreamPutRetryMs'])
+
+/** Bytes of an upstream 5xx answer read for its reason; the rest is cancelled. */
+const UPSTREAM_REASON_READ_BYTES = 200
+/** Longest upstream reason written to the log. */
+const UPSTREAM_REASON_LOG_CHARS = 80
+/** Distinct upstream reasons logged on a line of their own between two log flushes; past it they count under the status. */
+const UPSTREAM_REASON_KINDS_MAX = 8
 
 const Z32_ALPHABET = 'ybndrfg8ejkmcpqxot1uwisza345h769'
 const Z32_LOOKUP = new Int8Array(128).fill(-1)
@@ -816,6 +838,59 @@ async function readBoundedResponse (response, maxBytes) {
   return Buffer.concat(chunks, total)
 }
 
+/**
+ * The first bytes of an answer's body, the rest cancelled: `{ head, cut }`, `cut` when the answer went on past
+ * UPSTREAM_REASON_READ_BYTES or broke off (a timeout) after `head`.
+ */
+async function readResponseHead (response) {
+  if (!response.body) return { head: Buffer.alloc(0), cut: false }
+  const reader = response.body.getReader()
+  const chunks = []
+  let total = 0
+  let cut = false
+  try {
+    while (total <= UPSTREAM_REASON_READ_BYTES) {
+      const { done, value } = await reader.read()
+      if (done) break
+      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength))
+      total += value.byteLength
+    }
+    cut = total > UPSTREAM_REASON_READ_BYTES
+  } catch {
+    cut = true
+  } finally {
+    reader.cancel().catch(() => {})
+  }
+  return { head: Buffer.concat(chunks).subarray(0, UPSTREAM_REASON_READ_BYTES), cut }
+}
+
+/** A long run kept in an upstream reason: an error's CamelCase or snake_case name, which no key, hash or base64 takes. */
+const REASON_NAME = /^(?:(?:[A-Z][a-z]+){2,}|[a-z]+(?:_[a-z]+)+)$/
+/** Characters of a key, hash, packet (base64) or address: a run of them that the read cut is dropped whole. */
+const REASON_RUN_CHAR = /[A-Za-z0-9+/=_.:[\]-]/
+
+/**
+ * The reason an upstream gave in the first bytes of a 5xx answer (pkarr-relay: `DHT query timed out` style), fit for the
+ * log: one line of printable ASCII, at most UPSTREAM_REASON_LOG_CHARS, with anything shaped like an IP address or a
+ * key, hash or packet (a run of 16 or more key or base64 characters) taken out, since the log never carries those.
+ * When the answer went on past `bytes` (`cut`), the run the cut split is dropped too, so no short piece of a key slips
+ * under the 16. '' when nothing readable is left.
+ */
+export function upstreamReason (bytes, cut = false) {
+  let head = Buffer.from(bytes).subarray(0, UPSTREAM_REASON_READ_BYTES).toString('latin1')
+  if (cut || bytes.length > UPSTREAM_REASON_READ_BYTES) {
+    let end = head.length
+    while (end > 0 && REASON_RUN_CHAR.test(head[end - 1])) end--
+    head = head.slice(0, end)
+  }
+  const text = head
+    .replace(/[^\x20-\x7e]+/g, ' ')
+    .replace(/\d{1,3}(?:\.\d{1,3}){3}/g, ' ')
+    .replace(/\[?(?:[0-9a-f]{0,4}:){2,}[0-9a-f]*\]?/gi, ' ')
+    .replace(/[A-Za-z0-9+/=_-]{16,}/g, run => (run.length <= 40 && REASON_NAME.test(run) ? run : ' '))
+  return text.replace(/ {2,}/g, ' ').trim().slice(0, UPSTREAM_REASON_LOG_CHARS).trim()
+}
+
 /** Reads an IncomingMessage body up to `maxBytes`. Resolves `{ ok: true, body }` or `{ ok: false, reason }`. */
 function readRequestBody (req, maxBytes) {
   return new Promise(resolve => {
@@ -920,6 +995,12 @@ export function startRelay ({
   proxies = 0,
   cloudflare = false,
   fetchFn = globalThis.fetch,
+  // The wait before a PUT retry (`upstreamPutRetryMs`); tests pass one they release themselves.
+  sleepFn = ms => new Promise(resolve => setTimeout(resolve, ms).unref()),
+  // The clock of a PUT's upstream budget (`upstreamPutBudgetMs`); tests pass one they move themselves.
+  putClock = monotonicNow,
+  // The abort signal of one upstream PUT that may take `ms`; tests pass one that records `ms` and aborts on cue.
+  timeoutSignal = ms => AbortSignal.timeout(ms),
   log = () => {},
 } = {}) {
   const limits = { ...DEFAULT_LIMITS, ...customLimits }
@@ -966,7 +1047,9 @@ export function startRelay ({
 
   const refusals = refusalLog(log)
   const upstreamErrors = countedLog(log, 'upstream')
-  const flush = () => { refusals.flush(); upstreamErrors.flush() }
+  // Upstream 5xx reasons logged under their own kind since the last flush (UPSTREAM_REASON_KINDS_MAX at most).
+  const reasonKinds = new Set()
+  const flush = () => { refusals.flush(); upstreamErrors.flush(); reasonKinds.clear() }
 
   // Subscription state shared across WebSocket and SSE clients.
   // key (z32) -> Set<subscriber>
@@ -1148,6 +1231,24 @@ export function startRelay ({
     return error?.cause?.message === 'unexpected redirect' ? 'redirect' : 'error'
   }
 
+  /**
+   * The log kind of an upstream answer that failed: `base` (`put_http_500`), and for a 5xx the reason in its first bytes
+   * (`put_http_500 DHT query timed out`). Consumes the body either way.
+   */
+  async function failureKind (base, response) {
+    if (response.status < 500) {
+      response.body?.cancel().catch(() => {})
+      return base
+    }
+    const { head, cut } = await readResponseHead(response)
+    const reason = upstreamReason(head, cut)
+    if (!reason) return base
+    const kind = `${base} ${reason}`
+    if (!reasonKinds.has(kind) && reasonKinds.size >= UPSTREAM_REASON_KINDS_MAX) return base
+    reasonKinds.add(kind)
+    return kind
+  }
+
   /** Returns the monotonic guard state (high-water mark outliving TTL/eviction, or cached packet). */
   function knownGuard (key) {
     return highWater.get(key) ?? cache.peek(key)
@@ -1313,9 +1414,10 @@ export function startRelay ({
             breakerSuccess(b)
             return { kind: 'ok', verified }
           }
-          response.body?.cancel().catch(() => {})
           if (!(response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429)) {
-            breakerFail(b, monotonicNow(), `http_${response.status}`)
+            breakerFail(b, monotonicNow(), await failureKind(`http_${response.status}`, response))
+          } else {
+            response.body?.cancel().catch(() => {})
           }
           return { kind: 'error' }
         } catch (error) {
@@ -1368,8 +1470,27 @@ export function startRelay ({
     return { status: hadUpstreamError ? 'upstream_error' : 'not_found' }
   }
 
-  async function forwardPutToUpstreams (key, payload, ifMatch = null) {
+  // key -> seqs of the PUTs being forwarded upstream now: a retry yields to a newer packet for the same key.
+  const putsForwarding = new Map()
+
+  /** Whether `key` has a packet newer than `verified`, held here or being forwarded (a retry of it would be stale). */
+  function putSuperseded (key, verified) {
+    const guard = knownGuard(key)
+    if (guard && comparePacketSeq(guard, verified, wallNow()) === 'stale') return true
+    return (putsForwarding.get(key) ?? []).some(seq => seq > verified.seq)
+  }
+
+  /**
+   * Puts `verified` on every upstream. An upstream that answers 500 (a Pkarr relay's answer when no DHT node confirmed
+   * the store) gets the same bytes once more after `upstreamPutRetryMs`, when `upstreamPutBudgetMs` (counted on
+   * `putClock` from `startedAt`) still holds `upstreamPutRetryMinMs` after the wait. The retry is aborted where the budget
+   * ends (or at `upstreamTimeoutMs`, if sooner), so the client hears within its own request timeout; the first PUT keeps
+   * the whole `upstreamTimeoutMs`. No retry once another upstream took the packet, or a newer packet for the key came in
+   * (then the answer is `stale`, as the upstream's own 409 would be). Other statuses are never retried.
+   */
+  async function forwardPutToUpstreams (key, verified, ifMatch = null, startedAt = putClock()) {
     if (breakers.length === 0) return { status: 'ok' }
+    const payload = verified.payload
     let accepted = false
     let sawConflict = false
     let sawPreconditionFailed = false
@@ -1380,10 +1501,14 @@ export function startRelay ({
     if (ifMatch && ifMatch.kind !== 'none') {
       headers['If-Match'] = ifMatch.header
     }
-    await Promise.all(breakers.map(async b => {
-      if (!breakerReady(b, monotonicNow())) return
+    // One PUT to upstream `b`, aborted after `timeoutMs`; true when it answered 500.
+    const putOnce = async (b, timeoutMs = () => limits.upstreamTimeoutMs) => {
+      if (!breakerReady(b, monotonicNow())) return false
       const semResult = await upstreamSem.run(async () => {
-        if (!breakerClaim(b, monotonicNow())) return 'circuit_open'
+        // Taken after the wait for a slot: a retry gets what is left of the budget then.
+        const ms = timeoutMs()
+        if (ms <= 0) return false
+        if (!breakerClaim(b, monotonicNow())) return false
         attempted++
         try {
           const response = await fetchFn(upstreamKeyUrl(b, key, false), {
@@ -1391,36 +1516,68 @@ export function startRelay ({
             headers,
             body: payload,
             redirect: 'error',
-            signal: AbortSignal.timeout(limits.upstreamTimeoutMs),
+            signal: timeoutSignal(ms),
           })
-          response.body?.cancel().catch(() => {})
           if (response.status >= 200 && response.status < 300) {
+            response.body?.cancel().catch(() => {})
             breakerSuccess(b)
             accepted = true
           } else if (response.status === 409) {
+            response.body?.cancel().catch(() => {})
             breakerSuccess(b)
             sawConflict = true
           } else if (response.status === 412) {
+            response.body?.cancel().catch(() => {})
             breakerSuccess(b)
             sawPreconditionFailed = true
           } else if (response.status === 428) {
+            response.body?.cancel().catch(() => {})
             breakerSuccess(b)
             sawPreconditionRequired = true
           } else if (!(response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429)) {
-            breakerFail(b, monotonicNow(), `put_http_${response.status}`)
+            breakerFail(b, monotonicNow(), await failureKind(`put_http_${response.status}`, response))
+            return response.status === 500
+          } else {
+            response.body?.cancel().catch(() => {})
           }
         } catch (error) {
           breakerFail(b, monotonicNow(), `put_${classifyFetchError(error)}`)
         } finally {
           b.halfOpen = false
         }
-        return 'done'
+        return false
       })
       if (semResult.queuedOut) {
         hadOverload = true
         refusals.refuse('upstream queue full')
+        return false
       }
-    }))
+      return semResult.value
+    }
+    // Budget left after waiting `wait` more; a retry runs only while it holds retryMinMs.
+    const budgetLeft = (wait = 0) => limits.upstreamPutBudgetMs - (putClock() - startedAt) - wait
+    const retryMinMs = Math.min(limits.upstreamPutRetryMinMs, limits.upstreamTimeoutMs)
+    const retryFits = wait => limits.upstreamPutRetryMs > 0 && budgetLeft(wait) >= retryMinMs
+    const retryTimeoutMs = () => Math.min(limits.upstreamTimeoutMs, budgetLeft())
+    const forwarding = putsForwarding.get(key) ?? []
+    forwarding.push(verified.seq)
+    putsForwarding.set(key, forwarding)
+    try {
+      await Promise.all(breakers.map(async b => {
+        if (!await putOnce(b)) return
+        if (accepted || !retryFits(limits.upstreamPutRetryMs)) return
+        await sleepFn(limits.upstreamPutRetryMs)
+        if (stopping || accepted || !retryFits(0)) return
+        if (putSuperseded(key, verified)) {
+          sawConflict = true
+          return
+        }
+        await putOnce(b, retryTimeoutMs)
+      }))
+    } finally {
+      forwarding.splice(forwarding.indexOf(verified.seq), 1)
+      if (forwarding.length === 0) putsForwarding.delete(key)
+    }
     if (accepted) return { status: 'ok' }
     if (sawConflict) return { status: 'stale' }
     if (sawPreconditionFailed) return { status: 'precondition_failed' }
@@ -1954,6 +2111,7 @@ export function startRelay ({
       return
     }
     const nowPutBudget = monotonicNow()
+    const startedAt = putClock()
     const budget = byteBuckets.spend(ip, read.body.length, nowPutBudget)
     if (!budget.ok) {
       return refuse('byte rate', 429, { error: 'Bandwidth limit exceeded' }, undefined, { 'Retry-After': String(budget.retryAfterSec) })
@@ -2003,7 +2161,7 @@ export function startRelay ({
         )
       }
     }
-    const upstream = await forwardPutToUpstreams(key, verified.payload, ifMatch)
+    const upstream = await forwardPutToUpstreams(key, verified, ifMatch, startedAt)
     if (upstream.status === 'stale') {
       return refuse('stale', 409, { error: 'Stale packet' })
     }
@@ -2183,6 +2341,7 @@ export function startRelay ({
       if (read.reason === 'size') return refuse('size', 413, { error: 'Request too large' })
       return
     }
+    const startedAt = putClock()
     const budget = byteBuckets.spend(ip, read.body.length, monotonicNow())
     if (!budget.ok) {
       return refuse('byte rate', 429, { error: 'Bandwidth limit exceeded' }, undefined, { 'Retry-After': String(budget.retryAfterSec) })
@@ -2321,7 +2480,7 @@ export function startRelay ({
           const idx = cursor++
           if (idx >= validEntries.length) break
           const { key, verified, ifMatch } = validEntries[idx]
-          const upstream = await forwardPutToUpstreams(key, verified.payload, ifMatch)
+          const upstream = await forwardPutToUpstreams(key, verified, ifMatch, startedAt)
           if (upstream.status === 'stale') {
             results[key] = { status: 'stale' }
             continue
@@ -2609,7 +2768,13 @@ export function startRelay ({
 
       ws.on('pong', () => { alive = true })
       ws.on('close', () => unregisterSubscriber(sub))
-      ws.on('error', () => unregisterSubscriber(sub))
+      // ws closes a message past `wsMaxPayloadBytes` (1009) or in more than `wsMaxFragments` pieces (1008) with an error:
+      // counted as the other limits are, so an operator whose clients are cut reads which. Any other error says nothing.
+      ws.on('error', error => {
+        if (subscribers.has(sub) && error?.code === 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') refusals.refuse('ws message size', `(${limits.wsMaxPayloadBytes} bytes a message)`)
+        if (subscribers.has(sub) && error?.code === 'WS_ERR_TOO_MANY_BUFFERED_PARTS') refusals.refuse('ws message fragments', `(${limits.wsMaxFragments} fragments a message)`)
+        unregisterSubscriber(sub)
+      })
       ws.on('message', (data, isBinary) => {
         // A socket the relay already let go (idle, evicted, no room) is closing: a subscribe read now would hold keys
         // for its address that no close ever releases.

@@ -1426,7 +1426,7 @@ export class ChatOps {
     await this.notePendingEdit(linkId, message.id, true);
     await this.node.messagesChanged(linkId, [message.id]);
     const edits = this.node.editsFor(linkId);
-    edits.edited(message.id);
+    edits.edited(message.id, at);
     void edits.flush().catch(() => {});
     return { error: null, messageId: message.id, ...(tooBig && { note: DHT_EDIT_WAITS }) };
   }
@@ -1607,7 +1607,8 @@ export class ChatOps {
       if (patched?.edit?.pending) {
         await this.notePendingEdit(linkId, message.id, true);
         changed.push(message.id);
-        this.node.editsFor(linkId).edited(message.id);
+        // A restore just written has this `at`; an older pending edit left on the row (`done`) is the same one told again.
+        this.node.editsFor(linkId).edited(message.id, patched.edit.at === at ? at : undefined);
       }
     }
     if (changed.length) await this.node.messagesChanged(linkId, changed);
@@ -1675,6 +1676,8 @@ export class ChatOps {
           if (live && removal) {
             if (removal.e !== seq) return;
             live.stored = { ...live.stored, removals: live.stored.removals!.filter(r => r.id !== messageId) };
+            // The chat's view counts the removals on their way (Delete chat says so): one fewer now.
+            this.node.chatChanged(linkId);
             // Relaxed: a confirmation lost to a power cut only says the removal again, which the contact takes once.
             await this.writeDeletions(linkId, { removals: live.stored.removals }, true);
             return;
@@ -1983,7 +1986,7 @@ export class ChatOps {
     await written;
     await forgot;
     const edits = this.node.editsFor(linkId);
-    edits.edited(messageId);
+    edits.edited(messageId, removal.at);
     void edits.flush().catch(() => {});
     // A waiting file's offer leaves the DHT floor after its row went (`forgetMessage`), its removal already on its way:
     // the delete answers once it left, as before, so a one-shot that ends with this answer leaves no offer there.
@@ -2025,8 +2028,12 @@ export class ChatOps {
   }
 
 
-  /** The messages of a 1:1 chat whose removal of mine is still on its way to the contact, by id (`removeMessage`). */
+  /**
+   * The messages of a 1:1 chat whose removal of mine is still on its way to the contact, by id (`removeMessage`); of a
+   * group (`group:<id>`, as `removeMessage` takes it), those not said to the group yet while I am in it.
+   */
   removalsPending({ linkId }: { linkId: string }): string[] {
+    if (linkId.startsWith("group:")) return this.node.groups.removalIdsPending(linkId.slice("group:".length));
     return (this.node.links.get(linkId)?.stored.removals ?? []).map(r => r.id);
   }
 

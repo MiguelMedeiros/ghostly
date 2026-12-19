@@ -1035,8 +1035,10 @@ html[data-standalone="true"] {
     padding-top: 0;
   }
 
+  /* The home indicator's inset already keeps the composer clear of it: the inset alone, not 10px more on top of it (an
+     iPhone showed a 44px empty band under the field). Without an inset (Android, a browser tab) the 10px stay. */
   .composer-safe {
-    padding-bottom: calc(0.625rem + env(safe-area-inset-bottom));
+    padding-bottom: max(0.625rem, env(safe-area-inset-bottom));
   }
 
   html[data-keyboard="true"] .composer-safe {
@@ -1215,6 +1217,19 @@ html[data-standalone="true"] {
   html[data-keyboard="true"] .composer-quote .quote-body > :last-child { min-width: 0; flex: 1; }
 }
 
+/* There too, at a larger browser text size: the chat's header's 3.5rem floor is 112px at 200 %, and with the composer
+   (16 + 70 + 20px) it took all 175px the keyboard leaves at 667×375: the message list was 0px tall, what came in out
+   of sight. The header is its one line (the back button's 44px), the composer a thin band around a field one line of
+   text tall, and the list's last message ends at its bottom, not 52px of margins above it: a message at 200 % (62px)
+   shows whole. */
+@media (pointer: coarse) and (width < 768px) and (max-height: 500px) {
+  html[data-keyboard="true"] .header-safe { min-height: env(safe-area-inset-top); }
+  html[data-keyboard="true"] .composer-safe { padding-block: 4px; }
+  html[data-keyboard="true"] .composer-row { --composer-inner: max(44px, calc(var(--composer-line) + 6px)); }
+  html[data-keyboard="true"] [data-message-list] > div { padding-bottom: 0; }
+  html[data-keyboard="true"] [data-message-list] > div > :last-child > [data-message-row]:last-child { margin-bottom: 4px; }
+}
+
 @keyframes fade-in {
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }
@@ -1223,6 +1238,11 @@ html[data-standalone="true"] {
 .animate-fade-in {
   animation: fade-in 0.2s ease-out forwards;
 }
+
+/* The chat list's stand-in rows (ChatRow.tsx `LoadingRows`) come only once the list has kept them a quarter second:
+   a list read at once never flashes them. Reduced motion keeps the wait and drops the fade. */
+@keyframes chat-list-loading-in { from { opacity: 0; } }
+.chat-list-loading { animation: chat-list-loading-in 0.2s ease-out 0.25s both; }
 
 /* The floating card (components/ui/Toast.tsx): bottom centre over the content on a desktop; on a phone above the tab
    bar, and above the keyboard while it is open (the tab bar is hidden then, and `--app-height` is what the keyboard

@@ -589,6 +589,24 @@ function overflow(list: readonly Waiting<{ s: string }>[], max: number, heavy = 
   return list.findIndex(w => places.get(w.frame.s) === most);
 }
 
+/**
+ * Whether an edit of message `messageId` has someone to go to, as `sendEdit` picks them: a member of the current roster
+ * other than its author who can open the message or a copy of it said again (`sent`), its epoch key still held
+ * (`hasKey`: asked of the epoch alone, so that a reader of a sealed `secrets` can answer it without opening them).
+ * `GroupSession.editHasReaders`, and what a profile's storage says of it while that profile is not running.
+ */
+export function messageHasReaders(state: Pick<GroupState, "chain" | "sent">, messageId: string, hasKey: (epoch: number) => boolean): boolean {
+  const ref = meshMessageRef(messageId);
+  const roster = state.chain[state.chain.length - 1]?.m;
+  if (!ref || !roster) return false;
+  const others = roster.map(([k]) => k).filter(k => k !== ref.s);
+  const copies = [ref, ...(state.sent ?? []).filter(f => f.o && f.o.e === ref.e && f.o.n === ref.n)];
+  return copies.some(copy => {
+    const readers = state.chain[copy.e]?.m;
+    return !!readers && hasKey(copy.e) && others.some(k => rosterHas(readers, k));
+  });
+}
+
 /** The chain cut in consecutive pieces of at most `chainPiece` commits and `chainPieceBytes`: a roster of 32 makes a commit ~2.4 KB. */
 export function chainPieces(chain: GroupCommit[]): GroupCommit[][] {
   const pieces: GroupCommit[][] = [];
@@ -1728,6 +1746,15 @@ export class GroupSession {
       }
       return { sent: told.size };
     });
+  }
+
+  /**
+   * Whether an edit of my message `messageId` has someone to go to, as `sendEdit` picks them: a member still in the
+   * group who can open the message or a copy of it said again, its epoch key still here. Without one (I sent it alone
+   * in the group, its readers all left, its key is gone), no member will ever take it.
+   */
+  editHasReaders(messageId: string): boolean {
+    return meshMessageRef(messageId)?.s === this.myKey && messageHasReaders(this.state, messageId, e => !!this.secret(e));
   }
 
 
