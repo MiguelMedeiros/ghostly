@@ -255,10 +255,11 @@ export function MessageInput({
   /**
    * When a share last landed here (its text in the draft, its files on the sheet), the focus with it. As in the picker
    * it came from, Enter sends it only once it has settled: the press that picked the chat (a key held down, a double
-   * tap) never sends what nobody saw yet.
+   * tap) never sends what nobody saw yet. Timed by the steady clock: the device clock set back right after a share
+   * does not hold Enter for the length of the step. None yet: nothing settles (a page can be younger than the pause).
    */
-  const sharedAt = useRef(0);
-  const shareSettling = () => Date.now() - sharedAt.current < SEARCH_STATUS_SETTLE_MS;
+  const sharedAt = useRef(-Infinity);
+  const shareSettling = () => performance.now() - sharedAt.current < SEARCH_STATUS_SETTLE_MS;
   const [dragging, setDragging] = useState<HTMLElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -936,7 +937,7 @@ export function MessageInput({
    */
   const offerShared = (share: IncomingShare) => {
     shareFiles(share).then((files) => {
-      if (files.length && offerRef.current(files)) sharedAt.current = Date.now();
+      if (files.length && offerRef.current(files)) sharedAt.current = performance.now();
       else if (files.length && draftId) { keepShareFor(draftId, { title: "", text: "", url: "", files }); setShareWaits(true); }
     }, (error: unknown) => showToast(problemLine(error, t)));
   };
@@ -1043,7 +1044,7 @@ export function MessageInput({
       setShareWaits(!!waiting && editing);
       if (!waiting || editing || (waiting.files.length && !canAttach && !fileUnavailable)) return;
       const share = takeShareFor(draftId)!;
-      sharedAt.current = Date.now();
+      sharedAt.current = performance.now();
       const shared = shareText(share);
       // Longer than the field takes, or than one message can be once in the draft (counted in bytes, as Send counts):
       // whole, as a text file on the sheet, where files can go.
