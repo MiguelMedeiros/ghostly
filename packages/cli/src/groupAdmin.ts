@@ -105,7 +105,8 @@ export async function pictureFrom(path: string): Promise<string> {
   return checked;
 }
 
-async function picture(params: Params): Promise<string | null> {
+/** The picture `params` names, checked as a contact would (`pictureFrom`), or null for `clear`; also run before a one-shot's chats start (api.ts `refuseBeforeStart`). */
+export async function picture(params: Params): Promise<string | null> {
   // Refused as the command line refuses `--clear` with a <jpeg>: before, `clear` won and the picture went, exit 0.
   if (bool(params, "clear") && str(params, "path") !== undefined) throw new CliError("bad_request", "clear removes the picture: not with path");
   if (bool(params, "clear")) return null;

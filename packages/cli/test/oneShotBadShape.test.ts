@@ -1,5 +1,6 @@
 import { getEncodedToken } from "@cashu/cashu-ts";
 import { fakeInvoice } from "@ghostly/browser/engine/paymentAdapters/providers/testing";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { error, ghostly, home, localRelay, ok, type LocalRelay } from "./support/cli";
 // covers: headless.cli
@@ -33,6 +34,14 @@ describe("a one-shot with a malformed argument", { timeout: 120_000 }, () => {
   ])("%j is refused with no chat started", async (args, code, exit, message) => {
     relay.requests.length = 0;
     expect(error(await ghostly(["--home", dir, ...args], { env }), code, exit).message).toBe(message);
+    expect(relay.requests).toEqual([]);
+  });
+
+  // A picture goes out to every contact, so a JPEG starts the chats; a file that is none is refused before any starts.
+  it("a profile picture that is no JPEG is refused with no chat started", async () => {
+    relay.requests.length = 0;
+    const png = join(import.meta.dirname, "../../../e2e/support/avatar-fixtures/avatar.png");
+    expect(error(await ghostly(["--home", dir, "profile", "picture", png], { env }), "bad_request", 1).message).toBe(`${png} is not a JPEG: convert it to a JPEG of at most 512×512 px and about 35 KB (128×128 is what the app sends)`);
     expect(relay.requests).toEqual([]);
   });
 });
