@@ -1014,7 +1014,8 @@
   "turn": {
     "enterAddress": "Enter the TURN server address",
     "needsLogin": "A TURN server needs its username and credential",
-    "notAddress": "“{{address}}” is not a TURN or STUN address (turn:host:port)"
+    "notAddress": "“{{address}}” is not a TURN or STUN address (turn:host:port)",
+    "useShorter": "Use a shorter TURN server address"
   },
   "verify": {
     "closed": "The connection closed",
