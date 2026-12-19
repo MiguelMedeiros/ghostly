@@ -118,6 +118,8 @@
     "lockPassword": "Son mot de passe de verrouillage",
     "lockPasswordLabel": "Mot de passe de verrouillage de {{name}}",
     "reading": "Lecture…",
+    "removalsPending": "{{count}} messages que vous avez supprimés pour tous ne sont pas encore parvenus aux autres de leurs conversations : si vous supprimez le profil maintenant, ils les garderont.",
+    "removalsPending_one": "Un message que vous avez supprimé pour tous n’est pas encore parvenu aux autres de sa conversation : si vous supprimez le profil maintenant, ils le garderont.",
     "serviceCount": "{{count}} apps",
     "serviceOne": "1 app",
     "title": "Supprimer « {{name}} » ?",

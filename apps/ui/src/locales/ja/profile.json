@@ -118,6 +118,8 @@
     "lockPassword": "そのロックパスワード",
     "lockPasswordLabel": "{{name}} のロックパスワード",
     "reading": "読み込み中…",
+    "removalsPending": "全員から削除したメッセージ {{count}} 件がまだ相手に届いていません。今プロフィールを削除すると、相手の手元に残ります。",
+    "removalsPending_one": "全員から削除したメッセージがまだ相手に届いていません。今プロフィールを削除すると、相手の手元に残ります。",
     "serviceCount": "{{count}} 個のアプリ",
     "serviceOne": "1 個のアプリ",
     "title": "「{{name}}」を削除しますか？",

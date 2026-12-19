@@ -28,6 +28,11 @@ export interface ProfileSummary {
   withdrawalSats: number;
   /** Escrows that may still hold coins only this profile's escrow keys spend. */
   escrows: number;
+  /**
+   * My messages deleted for everyone whose removal has not reached the others yet: a 1:1 chat's, and a group's no member
+   * took while I am in it (`removalsPending` of the engine). Deleting the profile drops them, and the others keep the message.
+   */
+  removalsPending: number;
 }
 export type WalletName = "Ark" | "USDT" | "Bark" | "Spark" | "Fedimint" | "Lightning" | "Bitcoin";
 
@@ -58,18 +63,28 @@ function chatsOf(prefix: string): number {
   return count;
 }
 
+/** What a stored chat (`links`) or group (`groups`) record says of my removals on their way, as the engine keeps them. */
+interface PendingRemovalsRecord { removals?: { pending?: true; reached?: false }[]; state?: { status?: string }; community?: { status?: string } }
+
 export async function profileSummary(id: string): Promise<ProfileSummary> {
   const ns = namespaceOf(id);
-  const summary: ProfileSummary = { chats: chatsOf(`ghostly_${ns}_`), cashuSats: 0, wallets: [], services: 0, withdrawalSats: 0, escrows: 0 };
+  const summary: ProfileSummary = { chats: chatsOf(`ghostly_${ns}_`), cashuSats: 0, wallets: [], services: 0, withdrawalSats: 0, escrows: 0, removalsPending: 0 };
   // A profile this device is on standby for (WISP 06 § The gate): its database is not opened, even to count.
   if (!(await deviceStateOf(`ghostly_${ns}`).then(runsEngine, () => false))) return summary;
   const db = await openExisting(`ghostly_${ns}`);
   if (!db) return summary;
   try {
     const has = (name: string) => db.objectStoreNames.contains(name);
-    const tx = db.transaction(["proofs", "settings", "services", "groups"].filter(has), "readonly");
+    const tx = db.transaction(["proofs", "settings", "services", "groups", "links"].filter(has), "readonly");
     // Its groups are chats too, as the chat list shows them, and go with it.
-    if (has("groups")) summary.chats += await request(tx.objectStore("groups").count());
+    if (has("groups")) {
+      const groups = await request(tx.objectStore("groups").getAll()) as PendingRemovalsRecord[];
+      summary.chats += groups.length;
+      // A group's removal counts while I am in it: out of it, nobody is left to take it.
+      summary.removalsPending += groups.reduce((sum, g) => (g.state ?? g.community)?.status === "active" ? sum + (g.removals ?? []).filter((r) => r.pending || r.reached === false).length : sum, 0);
+    }
+    // A 1:1 chat keeps a removal until the contact confirms it.
+    if (has("links")) summary.removalsPending += (await request(tx.objectStore("links").getAll()) as PendingRemovalsRecord[]).reduce((sum, l) => sum + (l.removals?.length ?? 0), 0);
     if (has("proofs")) summary.cashuSats = (await request(tx.objectStore("proofs").getAll()) as { amount: number; reserved?: boolean }[]).reduce((sum, p) => sum + (p.reserved ? 0 : p.amount), 0);
     if (has("settings")) {
       const settings = tx.objectStore("settings");
