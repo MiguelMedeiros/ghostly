@@ -7,7 +7,7 @@ import { FocusSafeButton } from "./ui/FocusSafeButton";
 
 /** What can take the keys: an enabled button, field or link. */
 const CONTROL = "button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]";
-const button = "rounded-lg px-3 py-2 max-md:min-h-11 text-xs font-semibold bg-surface-hover text-text-primary focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40";
+const button = "rounded-lg px-3 py-2 touch:min-h-11 text-xs font-semibold bg-surface-hover text-text-primary focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40";
 
 /**
  * The second step before real money leaves: what goes out, in words, and "Send real money". Every Mainnet spend goes

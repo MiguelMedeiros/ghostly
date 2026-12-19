@@ -530,7 +530,7 @@ export function PlsEscrowStudio({
               aria-label={s("simple.devToolsLabel")}
               title={s("simple.devToolsLabel")}
               onClick={() => setMode("advanced")}
-              className="grid h-[36px] w-[36px] max-md:h-[44px] max-md:w-[44px] shrink-0 place-items-center rounded-full border border-border-bright bg-surface font-mono text-xs font-bold text-text-secondary hover:bg-surface-hover hover:text-text-primary cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+              className="grid h-[36px] w-[36px] touch:h-[44px] touch:w-[44px] shrink-0 place-items-center rounded-full border border-border-bright bg-surface font-mono text-xs font-bold text-text-secondary hover:bg-surface-hover hover:text-text-primary cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
             >
               <span aria-hidden="true">{"{}"}</span>
             </button>
@@ -539,7 +539,7 @@ export function PlsEscrowStudio({
               type="button"
               data-testid="pls-studio-dev-toggle"
               onClick={() => setMode("simple")}
-              className={`min-h-[36px] max-md:min-h-[44px] rounded-full border border-accent bg-accent/15 px-3 text-xs font-semibold text-accent hover:bg-accent/20 hover:text-accent-hover cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${chosenInForcedColors}`}
+              className={`min-h-[36px] touch:min-h-[44px] rounded-full border border-accent bg-accent/15 px-3 text-xs font-semibold text-accent hover:bg-accent/20 hover:text-accent-hover cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${chosenInForcedColors}`}
             >
               {s("simple.backToSimple")}
             </button>
@@ -550,7 +550,7 @@ export function PlsEscrowStudio({
             aria-label={t("common.close")}
             title={t("common.close")}
             onClick={onClose}
-            className="grid h-[36px] w-[36px] max-md:h-[44px] max-md:w-[44px] shrink-0 place-items-center rounded-full border border-border-bright bg-surface text-base font-semibold text-text-secondary hover:bg-surface-hover hover:text-text-primary cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+            className="grid h-[36px] w-[36px] touch:h-[44px] touch:w-[44px] shrink-0 place-items-center rounded-full border border-border-bright bg-surface text-base font-semibold text-text-secondary hover:bg-surface-hover hover:text-text-primary cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
           >
             <span aria-hidden="true">✕</span>
           </button>
@@ -666,7 +666,7 @@ export function PlsEscrowStudio({
                   onClick={() => setTab(id)}
                   // The focus: an accent outline 2px off the tab, so the list's surface shows between it and the chosen
                   // tab's accent fill (a ring on the edge read as the fill). Forced colors keep the offset (index.css).
-                  className={`min-w-0 min-h-10 max-md:min-h-11 rounded-lg px-2.5 py-2 text-xs font-semibold cursor-pointer break-words focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+                  className={`min-w-0 min-h-10 touch:min-h-11 rounded-lg px-2.5 py-2 text-xs font-semibold cursor-pointer break-words focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
                     selected
                       ? `bg-accent text-on-accent ${chosenInForcedColors}`
                       : "text-text-secondary hover:bg-surface-hover hover:text-text-primary"

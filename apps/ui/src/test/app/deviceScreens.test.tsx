@@ -745,7 +745,9 @@ describe("the standby screen", () => {
     fakeEngine.on("deviceHandoffView", () => null);
     fakeEngine.on("deviceTakeoverInfo", () => ({ offered: false }));
     renderApp(<DeviceStandby gate={{ state: "standby", activeDevice: "MacBook" }} />);
-    expect(await screen.findByTestId("device-standby-check")).toHaveClass("max-md:min-h-11");
+    const check = await screen.findByTestId("device-standby-check");
+    expect(check).toHaveClass("touch:min-h-11");
+    expect(check.className).not.toContain("max-md:");
   });
 
   it("is a landmark, not a live region: only the state is read when it changes, and no live part sits in another", async () => {

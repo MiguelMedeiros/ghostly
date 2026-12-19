@@ -52,7 +52,7 @@ export function PayExternally({ uri, value, testId, note, onPaid, size = 144, ac
       setError({ tone: "error", title: t("payments.external.copyError") });
     }
   };
-  const button = "px-3 py-1.5 min-h-9 max-md:min-h-11 rounded-lg text-xs font-bold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed";
+  const button = "px-3 py-1.5 min-h-9 touch:min-h-11 rounded-lg text-xs font-bold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed";
 
   return (
     <div className="flex flex-wrap gap-3 items-start justify-center" data-testid={`${testId}-external`}>
