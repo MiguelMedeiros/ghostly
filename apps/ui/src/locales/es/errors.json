@@ -1007,7 +1007,8 @@
   "turn": {
     "enterAddress": "Escribe la dirección del servidor TURN",
     "needsLogin": "Un servidor TURN necesita su usuario y su credencial",
-    "notAddress": "“{{address}}” no es una dirección TURN o STUN (turn:host:port)"
+    "notAddress": "“{{address}}” no es una dirección TURN o STUN (turn:host:port)",
+    "useShorter": "Usa una dirección de servidor TURN más corta"
   },
   "verify": {
     "closed": "La conexión se cerró",
