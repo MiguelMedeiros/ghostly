@@ -902,6 +902,54 @@ describe("stores", () => {
     store.stop();
   });
 
+  it("a newer index refused for its expires is not read whole again while its bytes stay the same; the clock set right reads it whole and takes it", async () => {
+    const chess = await bundle();
+    net.put(BUNDLE_URL, chess.bytes);
+    await net.putStore(await storeFiles({ apps: [listing(chess)] }));
+    let now = NOW_MS;
+    const store = apps(net, { now: () => now });
+    await store.addStore({ url: STORE_URL });
+    await store.preview({ store: keyOf(STORE_KEY), ref: chess.ref });
+    await store.install({ digest: chess.digest, grant: ["chat"] });
+    await net.putStore(await storeFiles({ sequence: 2, expires: NOW_S + 80 * 24 * 3600, removed: [{ ref: chess.ref, digest: chess.digest, reason: "Malware", at: NOW_S }] }));
+    now = NOW_MS - 11 * 24 * 3600 * 1000;
+    expect(await store.refreshStores()).toMatchObject([{ sequence: 1, problem: "expires-too-far" }]);
+    vi.mocked(readAppStoreSteps).mockClear();
+    for (const round of ["second refresh", "third refresh"]) {
+      expect(await store.refreshStores(), round).toMatchObject([{ sequence: 1, problem: "expires-too-far" }]);
+      expect((await store.list())[0]!.run.status, `${round}: what it removes still holds`).toBe("removed");
+    }
+    expect(readAppStoreSteps, "the same bytes refused again by their digest").not.toHaveBeenCalled();
+    // The clock set right: no longer too far ahead, so read whole (never taken from what was refused) and taken.
+    now = NOW_MS;
+    expect((await store.refreshStores())[0]).toMatchObject({ sequence: 2, apps: [] });
+    expect(readAppStoreSteps).toHaveBeenCalledTimes(1);
+    store.stop();
+  });
+
+  it("an index refused for its signature is refused again by its digest; a fixed signature or a changed index is read whole", async () => {
+    await net.putStore(await storeFiles());
+    const store = apps(net);
+    await store.addStore({ url: STORE_URL });
+    const two = await storeFiles({ sequence: 2 });
+    const other = await storeFiles({ sequence: 2, name: "Another store" });
+    await net.putStore({ indexBytes: two.indexBytes, sigBytes: other.sigBytes });
+    expect(await store.refreshStores()).toMatchObject([{ sequence: 1, problem: "bad-signature" }]);
+    vi.mocked(readAppStoreSteps).mockClear();
+    expect(await store.refreshStores()).toMatchObject([{ sequence: 1, problem: "bad-signature" }]);
+    expect(await store.refreshStores()).toMatchObject([{ sequence: 1, problem: "bad-signature" }]);
+    expect(readAppStoreSteps).not.toHaveBeenCalled();
+    // The same index with its own signature now: read whole and taken.
+    await net.putStore(two);
+    expect((await store.refreshStores())[0]).toMatchObject({ sequence: 2 });
+    expect((await store.listStores())[0]!.problem).toBeUndefined();
+    expect(readAppStoreSteps).toHaveBeenCalledTimes(1);
+    // Another index under a signature that does not hold: read whole too.
+    await net.putStore({ indexBytes: (await storeFiles({ sequence: 3 })).indexBytes, sigBytes: other.sigBytes });
+    expect(await store.refreshStores()).toMatchObject([{ sequence: 2, problem: "bad-signature" }]);
+    expect(readAppStoreSteps).toHaveBeenCalledTimes(2);
+  });
+
   it("reads at most 4 MiB of an index and stops there (WISP 1200 § Stores, Privacy), though the format allows 16 MiB", async () => {
     expect(APP_FETCH_LIMITS.storeIndexBytes).toBe(4 * 1024 * 1024);
     let read = 0, cancelled = false;

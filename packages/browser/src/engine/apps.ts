@@ -1006,6 +1006,14 @@ export class Apps {
    * commit): by store key, with that URL. The same bytes there again are not checked whole at every refresh.
    */
   private readonly behindReads = new Map<string, { url: string; index: AppStoreIndex; digest: string }>();
+  /**
+   * The index a held store's URL served at its last read when it was refused (a bad signature, dated too far ahead of a
+   * late clock...), by `<store key> <url>`, with its signature file: the same bytes under the same signature are refused
+   * again by their digest, not read whole at every refresh. One refused for its `expires` alone is refused so only while
+   * that is still too far ahead; then it is read whole, never taken from here. At most `REFUSED_READS_KEPT`, the oldest
+   * going first; a store's go when it is removed.
+   */
+  private readonly refusedIndexes = new Map<string, { digest: string; sig: string; read: Extract<AppStoreRead, { ok: false }> }>();
   /** `ghostly-revoke.json` files checked, by the SHA-256 of their bytes and the app read (`<digest> <ref>`): that app's revocations in it, and the bytes the list counts for. */
   private readonly revocationFiles = new Map<string, { revocations: SignedAppRevocation[]; bytes: number }>();
   /**
@@ -1753,18 +1761,37 @@ export class Apps {
     ]);
     // The index held, or the one this URL served last time it was behind (`behindReads`): checked whole then.
     const known = held?.index && held.digest !== undefined ? [{ index: held.index, digest: held.digest }, ...(behind ? [behind] : [])] : [];
-    if (known.length) {
-      const digest = toBase64Url(await sha256Paced(indexBytes));
+    // Or the one it served last time it was refused (`refusedIndexes`).
+    const refusedAt = held ? `${heldKey ?? ""} ${url}` : undefined;
+    let digest: string | undefined;
+    if (known.length || refusedAt !== undefined) {
+      digest = toBase64Url(await sha256Paced(indexBytes));
       const same = known.find((k) => k.digest === digest);
       if (same) return { ok: true, store: { index: same.index, digest, expired: same.index.expires < this.nowS() } };
+      const refused = refusedAt !== undefined ? this.refusedIndexes.get(refusedAt) : undefined;
+      if (refused?.digest === digest && refused.sig === toBase64Url(sigBytes)) {
+        const { read } = refused;
+        if (read.reason !== "expires-too-far" || read.signed!.index.expires > this.nowS() + APP_STORE_LIMITS.expiresAheadS) return read;
+      }
     }
     const steps = readAppStoreSteps(indexBytes, sigBytes, this.nowS(), heldKey, this.checkedRevocations);
     const pause = pacer(REVOCATIONS_SLICE_MS);
     for (;;) {
       const step = steps.next();
-      if (step.done) return step.value;
+      if (step.done) {
+        if (refusedAt !== undefined) this.keepRefusedIndex(refusedAt, digest!, sigBytes, step.value);
+        return step.value;
+      }
       await pause();
     }
+  }
+
+  /** `refusedIndexes`: keeps a refused read of `at`, or drops what was kept there when the read was taken. */
+  private keepRefusedIndex(at: string, digest: string, sigBytes: Uint8Array, read: AppStoreRead): void {
+    this.refusedIndexes.delete(at);
+    if (read.ok) return;
+    this.refusedIndexes.set(at, { digest, sig: toBase64Url(sigBytes), read });
+    if (this.refusedIndexes.size > REFUSED_READS_KEPT) this.refusedIndexes.delete(this.refusedIndexes.keys().next().value!);
   }
 
   /**
@@ -2050,6 +2077,7 @@ export class Apps {
     if (!held) return;
     this.behindReads.delete(key);
     for (const missed of this.listingMisses.keys()) if (missed.startsWith(`${key} `)) this.listingMisses.delete(missed);
+    for (const at of this.refusedIndexes.keys()) if (at.startsWith(`${key} `)) this.refusedIndexes.delete(at);
     // Its index's revocations stay with the apps they stop (an index held from before they were kept at each read).
     await this.keepStoreRevocations(held);
     // What it last took is judged at the write: a newer index a read or Add took meanwhile is the one an add-back may not
