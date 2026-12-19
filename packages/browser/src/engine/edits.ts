@@ -94,15 +94,15 @@ export class EditQueue {
   }
 
   /**
-   * Past the resend window: a window from when the edit was made, read off the wall clock (never ahead of the time that
-   * passed in this session) when the row is first seen, then counted on the session's own time. A clock set forward
-   * gave an edit up before it ever went, and one set back kept it pending for the window plus the step.
+   * Past the resend window: a window from when the edit was made, read off this session's clock (the wall clock as the
+   * queue began plus the time that passed) when the row is first seen, then counted on the session's own time. A clock
+   * set forward gave an edit up before it ever went, and one set back kept it pending for the window plus the step.
    */
   private givenUp(message: StoredMessage): boolean {
     const at = message.edit!.at, now = this.session();
     let held = this.deadlines.get(message.id);
     if (held?.at !== at) {
-      held = { at, until: now + Math.max(0, Math.min(this.policy.windowMs, at + this.policy.windowMs - Math.min(this.now(), now))) };
+      held = { at, until: now + Math.max(0, Math.min(this.policy.windowMs, at + this.policy.windowMs - now)) };
       this.deadlines.set(message.id, held);
     }
     return held.until <= now;

@@ -134,6 +134,28 @@ describe("an edit not confirmed within the resend window", () => {
     });
   });
 
+  it("is given up a window after it was made when the clock was set back before the queue first looked at it", async () => {
+    await scenario(0, async () => {
+      const { queue, sent, settled, ready } = edits(row());
+      await vi.advanceTimersByTimeAsync(DAY);
+      vi.setSystemTime(Date.now() - 3 * DAY);
+      ready.now = true;
+      await queue.flush();
+      expect([sent.length, settled]).toEqual([1, []]);
+      ready.now = false;
+      await vi.advanceTimersByTimeAsync(WINDOW - DAY - 60_000);
+      ready.now = true;
+      await queue.flush();
+      expect(settled).toEqual([]);
+      ready.now = false;
+      await vi.advanceTimersByTimeAsync(60_000);
+      ready.now = true;
+      await queue.flush();
+      queue.stop();
+      expect(settled).toEqual(["me_1"]);
+    });
+  });
+
   it("one made longer ago than the window is given up at once, the clock not stepped", async () => {
     await scenario(0, async () => {
       const { queue, sent, settled, ready } = edits(row(T0 - WINDOW - 1));
