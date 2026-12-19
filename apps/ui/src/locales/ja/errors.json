@@ -1014,7 +1014,8 @@
   "turn": {
     "enterAddress": "TURNサーバーのアドレスを入力してください",
     "needsLogin": "TURNサーバーにはユーザー名と認証情報が必要です",
-    "notAddress": "「{{address}}」はTURNやSTUNのアドレスではありません（turn:host:port）"
+    "notAddress": "「{{address}}」はTURNやSTUNのアドレスではありません（turn:host:port）",
+    "useShorter": "もっと短いTURNサーバーのアドレスを使ってください"
   },
   "verify": {
     "closed": "接続が閉じました",
