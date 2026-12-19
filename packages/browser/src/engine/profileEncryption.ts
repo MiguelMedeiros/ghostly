@@ -210,12 +210,15 @@ const RAILS: { prefix: string; rail?: NetworkRail; fields: Record<string, string
   { prefix: "sparkWallet", rail: "sparkWallet", fields: { seed: "spark.seed", apiKey: "spark.apiKey" } },
 ];
 
-/** The wallet a settings key holds, and the key its secrets are bound to; undefined for any other record. */
+/**
+ * The wallet a settings key holds, and the key its secrets are bound to; undefined for any other record. A record that
+ * does not say its chain (a bare key the network move left where it was) is bound to its own key: still sealed, and
+ * the walk back opens it with the same binding.
+ */
 function walletOf(name: string, saved: Row): { bindTo: string; fields: Record<string, string>; automatic: boolean } | undefined {
   for (const { prefix, rail, fields, automatic } of RAILS) {
     if (name !== prefix && !name.startsWith(`${prefix}-mode-`) && !name.startsWith(`${prefix}-retired-`)) continue;
-    const bindTo = walletKeyOf(rail!, saved);
-    return bindTo ? { bindTo, fields, automatic: !!automatic } : undefined;
+    return { bindTo: walletKeyOf(rail!, saved) ?? name, fields, automatic: !!automatic };
   }
   const fedimint = /^fedimintWallet-(?:retired-)?(mainnet|testnet)(?:-|$)/.exec(name);
   if (fedimint) return { bindTo: `fedimintWallet-${fedimint[1]}`, fields: { seed: "fedimint.seed" }, automatic: false };
