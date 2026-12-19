@@ -3,7 +3,7 @@ import { awayFrom, refuseAway, requireTurn } from "./away";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
 import type { PaymentTarget, WalletNetwork } from "@ghostly/core";
 import { store, STORES, transact, wrap } from "../../shared/idb";
-import { BARK_NETWORKS, BarkAdapter, barkDatabase, serverInfo, type BarkConfig, type BarkExpiry } from "./bark";
+import { BARK_NETWORKS, BarkAdapter, barkDatabase, barkOpenFailure, serverInfo, type BarkConfig, type BarkExpiry } from "./bark";
 import { loadBarkSdk, type BarkNetwork, type BarkSdk } from "./barkSdk";
 import { RETIRE_READ_MS, barkMode } from "./walletModes";
 import { ModeChanged, ModeGate, WrongNetworkError, networkLabel } from "./modeGate";
@@ -195,7 +195,8 @@ export class BarkWallet {
   }
   /** Opens the wallet (made just for this) with no key pinned yet, to read the server's. */
   private async serverKey(config: BarkConfig, mnemonic: string) {
-    const { wallet, onchain } = await (await this.sdk()).open({ network: config.network, mnemonic, server: config.provider, esplora: config.explorer, database: barkDatabase(config.walletId) });
+    const { wallet, onchain } = await (await this.sdk()).open({ network: config.network, mnemonic, server: config.provider, esplora: config.explorer, database: barkDatabase(config.walletId) })
+      .catch((error: unknown) => { throw barkOpenFailure(error, config); });
     try {
       const info = await serverInfo(wallet);
       const expected = { bitcoin: "Bitcoin", signet: "Signet", regtest: "Regtest" }[config.network];
