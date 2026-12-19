@@ -538,6 +538,8 @@ export class GhostlyNode implements EngineImplementation {
     for (const network of WALLET_NETWORKS) for (const wallets of [this.arkWallets, this.barkWallets, this.sparkWallets, this.fedimintWallets]) wallets[network].wake();
     // A wallet source that could not be reached at start-up (no network yet, a server asleep) tries again.
     for (const network of WALLET_NETWORKS) { this.lightnings[network].wake(); this.bitcoins[network].sources.wake(); this.usdtWallets[network].wake(); }
+    // An Ark, Bark, Spark or USDT read that came due while the window was hidden or the network switch off: once now.
+    this.walletOps.walletPace.catchUp();
   }
 
   /** An e2e run playing an app from before forward secrecy (WISP 4xx): no ratchet/1, no ratchet, as that app. A release build ignores the key. */
@@ -774,6 +776,8 @@ export class GhostlyNode implements EngineImplementation {
     if (relayOnlyChanged && this.settings.relayOnly !== true) this.hold.wake();
     if (wasOnline && !this.networkOn) this.transportOps.stopGroupEntries();
     if (wasOnline && !this.networkOn) await this.hold.stop();
+    // On again: each wallet read that came due while it was off, once.
+    if (!wasOnline && this.networkOn) this.walletOps.walletPace.catchUp();
     // A profile with a device set: its standbys go through these relays and servers, and stay off with the network.
     const gate = knownDeviceGate();
     if (((gate && gate.state !== "single") || this.deviceLinks) && (["online", "relays", "readRelays", "irohRelays", "iceServers", "pushRelay", "hyperdhtRelay", "relayOnly"] as const).some((key) => key in settings)) {
