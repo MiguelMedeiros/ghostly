@@ -964,6 +964,20 @@
     "unknown": "Couldn't read it now, not in the total",
     "waiting": "{{amount}} {{unit}} not spendable yet"
   },
+  "totalSend": {
+    "about": "Ghostly picks the card that pays it. You can change it.",
+    "continue": "Continue",
+    "named": "Amount: {{amount}} {{unit}}",
+    "none": "None of your cards on this network can pay this. Check it is meant for this network, or add a wallet that pays it.",
+    "notEnough": "{{name}} has {{balance}} ready, less than this payment. Pick another card or send less.",
+    "note": "The card reviews the payment before anything is sent.",
+    "open": "Send",
+    "short": "Not enough · {{balance}}",
+    "title": "Send",
+    "to": "What to pay",
+    "toPlaceholder": "Invoice, Lightning address or Bitcoin address",
+    "unknown": "Balance not known now"
+  },
   "ui": {
     "amountIn": "Amount in {{unit}}",
     "amountUnclear": "Unclear amount: write it like {{example}}",

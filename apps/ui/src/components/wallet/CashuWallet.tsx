@@ -17,6 +17,7 @@ import { PaymentReview } from "../PaymentReview";
 import { ConfirmRealMoney } from "../ConfirmRealMoney";
 import { Actions, Address, Amount, Block, Button, Notice, Row, Section, Signed, input, type Action } from "./ui";
 import { LightningAddressPay } from "./LightningAddressPay";
+import { useHandedSend, type HandedSend } from "./handedSend";
 import { SendScan } from "./SendScan";
 import { routeSend } from "../../lib/sendRoute";
 import { touchOnly } from "../../lib/touchOnly";
@@ -107,7 +108,7 @@ function CountUp({ value, children }: { value: number; children: (shown: number)
  * settings; the Lightning card is about invoices, and where they are paid into and from (its source).
  * `onRemoved` once its last mint's Remove took the wallet with it, as the wallet's own Remove does.
  */
-export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, onRemoved, focusAmount = false }: { wallet: WalletPlatform; state: WalletState; rail: "cashu" | "lightning"; sharedWith?: string; onOpenCashu: () => void; onRemoved?: () => void; focusAmount?: boolean }) {
+export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, onRemoved, focusAmount = false, send }: { wallet: WalletPlatform; state: WalletState; rail: "cashu" | "lightning"; sharedWith?: string; onOpenCashu: () => void; onRemoved?: () => void; focusAmount?: boolean; send?: HandedSend }) {
   const { t } = useI18n();
   // A card that spends another card's balance (Lightning through the mints, Breez on the Spark wallet): its number
   // stays, it is what it can spend, and a line says whose balance it is.
@@ -409,6 +410,14 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, onRe
   const newAmount = () => { setInvoice(null); setActionChosen(true); };
 
   const choose = (next: Action) => { setAction(next); setActionChosen(true); setSendOpened(next === "send"); setBdkSelected(false); setError(""); setNotice(""); setCopied(false); setInvoice(null); setQuote(null); setQuoted(null); setConfirming(false); setSent(null); };
+  // Handed by Send on the Bitcoin total: Send opens with it filled in (its camera not started), the amount chosen there
+  // on an invoice with none or on a Lightning address.
+  const [handedAmount, setHandedAmount] = useState<{ text: string; amount: string } | null>(null);
+  useHandedSend(send, action, (s) => {
+    choose("send"); setSendOpened(false); given(s.text);
+    setHandedAmount(s.amount ? { text: s.text, amount: String(s.amount) } : null);
+    if (s.amount) setPayAmount(String(s.amount));
+  });
 
   return (
     <div className="space-y-6">
@@ -556,7 +565,7 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, onRe
                   if (document.activeElement === sendSubmit.current) payField.current?.focus(); }, "send"); else if (route.kind === "invoice") quoteFor(route.invoice); else if (route.kind === "no-amount" && chosen) quoteFor(route.invoice, chosen); }}>
                 <textarea ref={payField} data-testid="wallet-pay-input" className={`${input} font-mono text-xs resize-none`} rows={3} {...exactText} autoFocus={!touchOnly()}
                   placeholder={rail === "cashu" ? t("wallet.cashu.pastePlaceholder") : t("wallet.lightning.pastePlaceholder")} value={payInput} onChange={(e) => { setNotice(""); setPayInput(e.target.value); setPayAmount(""); maxed.current = false; }} />
-                {destination && <div className="bg-surface-alt rounded-xl p-3 text-text-primary" data-testid="wallet-lnurl"><LightningAddressPay key={destination} wallet={wallet} text={destination} via={rail === "cashu" ? "cashu" : undefined} onDone={() => { setPayInput(""); payField.current?.focus(); }} /></div>}
+                {destination && <div className="bg-surface-alt rounded-xl p-3 text-text-primary" data-testid="wallet-lnurl"><LightningAddressPay key={destination} wallet={wallet} text={destination} via={rail === "cashu" ? "cashu" : undefined} initialAmount={handedAmount?.text === payInput ? handedAmount.amount : undefined} onDone={() => { setPayInput(""); payField.current?.focus(); }} /></div>}
                 {pasted && (
                   <p className="text-text-primary text-sm" data-testid="wallet-pay-preview">
                     <span className="text-accent">⚡</span> <b>{pasted.amountSat === null ? t("wallet.lightning.anyAmount") : sats(pasted.amountSat)}</b>

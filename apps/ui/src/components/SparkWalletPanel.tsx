@@ -8,6 +8,7 @@ import { BackupRows } from "./wallet/BackupRows";
 import { Actions, Address, Amount, Block, Button, Notice, Row, Section, Signed, input, type Action } from "./wallet/ui";
 import { useRun } from "./wallet/run";
 import { SendScan } from "./wallet/SendScan";
+import { useHandedSend, type HandedSend } from "./wallet/handedSend";
 import { useI18n, type Translate } from "../contexts/I18nContext";
 import { satsIn, unitFor } from "./NetworkTag";
 import { fillNodes } from "../lib/fillNodes";
@@ -42,7 +43,7 @@ const memoText = (memo: string | undefined) => {
  * Spark: wallet to wallet, instant and off-chain, through the Breez SDK. Its address is the wallet's identity, the
  * same every time; a chat request is paid on a Spark invoice made for it instead.
  */
-export function SparkWalletPanel({ wallet, state, backupNow = false }: { wallet: WalletPlatform; state: WalletState; backupNow?: boolean }) {
+export function SparkWalletPanel({ wallet, state, backupNow = false, send }: { wallet: WalletPlatform; state: WalletState; backupNow?: boolean; send?: HandedSend }) {
  const spark = state.spark;
  const { t } = useI18n();
  // The button pressed is busy while it works and keeps the keys (`loading`, by the key `run` was given); the others wait.
@@ -64,6 +65,7 @@ export function SparkWalletPanel({ wallet, state, backupNow = false }: { wallet:
  // Scanned, pasted or read from a picture: it fills the form, where it is shown, reviewed or refused as a typed one is. A
  // QR's text is often upper case, and Spark writes lower case. The amount typed for the last address is not for this one.
  const given = (text: string) => { setTo(text === text.toUpperCase() ? text.toLowerCase() : text); setAmount(""); };
+ const handed = useHandedSend(send, action, s => { setAction("send"); given(s.text); if (s.amount) setAmount(String(s.amount)); });
 
  if (spark?.needsKey) return <div className="space-y-4" data-testid="spark-wallet">
   <div className="bg-surface rounded-xl p-6 space-y-3" data-testid="spark-needs-key">
@@ -86,7 +88,7 @@ export function SparkWalletPanel({ wallet, state, backupNow = false }: { wallet:
     <Address value={spark.address} testId="spark-address" note={t("wallet.spark.addressNote")} />
    </div>}
    {action === "send" && <div className="bg-surface rounded-xl p-4 space-y-3 animate-fade-in">
-    <SendScan onText={given} disabled={busy} scanOnOpen>
+    <SendScan onText={given} disabled={busy} scanOnOpen={!handed}>
     <input aria-label={t("wallet.spark.to")} placeholder={t("wallet.spark.toPlaceholder", { prefix: mainnet ? "spark1…" : "sparkrt1…" })} {...exactText} className={`${input} font-mono text-xs`} value={to} onChange={e => setTo(e.target.value.trim())} />
     {to && (!kind || invoice?.token) && <Notice tone="warning" testId="spark-address-invalid">{invoice?.token ? t("wallet.spark.tokenInvoice") : mainnet ? t("wallet.spark.notMainnet") : t("wallet.spark.notRegtest")}</Notice>}
     {invoice && !invoice.token && invoice.amount !== undefined ? <p className="text-sm text-text-primary" data-testid="spark-invoice-summary">{fillNodes(memoText(invoice.memo) ? t("wallet.spark.invoiceForMemo", { unit: unitFor(t, unit, invoice.amount) }) : t("wallet.spark.invoiceFor", { unit: unitFor(t, unit, invoice.amount) }), { amount: <span className="font-semibold tabular-nums">{formatAmount(invoice.amount, t.language)}</span>, memo: <bdi>{memoText(invoice.memo)}</bdi> })}</p>

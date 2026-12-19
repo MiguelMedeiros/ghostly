@@ -964,6 +964,20 @@
     "unknown": "暂时无法读取，不计入总额",
     "waiting": "{{amount}} {{unit}} 暂不可用"
   },
+  "totalSend": {
+    "about": "Ghostly 会选出付款的卡片，你也可以更换。",
+    "continue": "继续",
+    "named": "金额：{{amount}} {{unit}}",
+    "none": "你在此网络上的卡片都无法支付。请确认它属于此网络，或添加一个能支付的钱包。",
+    "notEnough": "{{name}} 可用 {{balance}}，少于这笔付款。请换一张卡片或少付一些。",
+    "note": "发送前，卡片会先核对这笔付款。",
+    "open": "发送",
+    "short": "不足 · {{balance}}",
+    "title": "发送",
+    "to": "要支付的内容",
+    "toPlaceholder": "发票、闪电地址或比特币地址",
+    "unknown": "暂时不知道余额"
+  },
   "ui": {
     "amountIn": "以 {{unit}} 计的金额",
     "amountUnclear": "金额不明确：请写成 {{example}} 这样",
