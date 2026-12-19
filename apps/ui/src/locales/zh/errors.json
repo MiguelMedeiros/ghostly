@@ -1014,7 +1014,8 @@
   "turn": {
     "enterAddress": "请输入 TURN 服务器地址",
     "needsLogin": "TURN 服务器需要用户名和凭据",
-    "notAddress": "“{{address}}”不是 TURN 或 STUN 地址（turn:host:port）"
+    "notAddress": "“{{address}}”不是 TURN 或 STUN 地址（turn:host:port）",
+    "useShorter": "请使用更短的 TURN 服务器地址"
   },
   "verify": {
     "closed": "连接已关闭",

@@ -1014,7 +1014,8 @@
   "turn": {
     "enterAddress": "Saisissez l'adresse du serveur TURN",
     "needsLogin": "Un serveur TURN a besoin de son identifiant et de son mot de passe",
-    "notAddress": "« {{address}} » n'est pas une adresse TURN ou STUN (turn:host:port)"
+    "notAddress": "« {{address}} » n'est pas une adresse TURN ou STUN (turn:host:port)",
+    "useShorter": "Utilisez une adresse de serveur TURN plus courte"
   },
   "verify": {
     "closed": "La connexion s'est fermée",
