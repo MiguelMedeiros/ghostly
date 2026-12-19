@@ -988,8 +988,17 @@ export function limitReasons (limits) {
     ['refused handshake limit', `${counted(limits.handshakes, 'handshake')} waiting on one client (${limitVariable('handshakes')})`],
     ['refused handshake listen share', `${counted(Math.max(1, quarter), 'incoming handshake')} waiting on one key, a quarter of ${limitVariable('handshakes')}`],
     ['refused handshake incoming', `${counted(limits.handshakes - quarter, 'incoming handshake')} waiting on one client, the rest of ${limitVariable('handshakes')} kept for its dials`],
+    ['dropped message size', `${counted(limits.payloadBytes, 'byte')} in one message (${limitVariable('payloadBytes')})`],
+    ['dropped message fragments', `${counted(limits.messageFragments, 'fragment')} of one message (${limitVariable('messageFragments')})`],
   ])
 }
+
+/**
+ * The limit ws closed a client's socket for, as its drop's kind (limitReasons): a message past `payloadBytes` (1009),
+ * or in more than `messageFragments` pieces (1008). Undefined for any other error, a broken connection.
+ */
+const MESSAGE_LIMITS = { WS_ERR_UNSUPPORTED_MESSAGE_LENGTH: 'message size', WS_ERR_TOO_MANY_BUFFERED_PARTS: 'message fragments' }
+const messageLimit = error => Object.hasOwn(MESSAGE_LIMITS, error?.code) ? MESSAGE_LIMITS[error.code] : undefined
 
 /** How often one address may have a client dropped to make room for its own on a full relay (see makeRoom). */
 const ROOM_MS = 10_000
@@ -1388,7 +1397,7 @@ export async function startRelay(options = {}) {
       leave()
       release()
     })
-    ws.on('error', () => drop('socket error'))
+    ws.on('error', error => drop(messageLimit(error) ?? 'socket error'))
     const stream = new WsStream(false, ws)
     stream.on('error', () => drop('stream error'))
     // A client that resets right after its upgrade has a closed socket by the time the stream opens: dht-relay's open
