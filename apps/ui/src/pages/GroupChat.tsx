@@ -144,6 +144,8 @@ function toChatMessage(message: StoredMessage, names: RosterNames): ChatMessage 
     ...(mentions.length ? { mentions } : {}), ...(message.replyTo && { replyTo: message.replyTo }), ...(message.reactions && { reactions: message.reactions }),
     ...(message.edit && { edit: message.edit }), ...(message.forwarded && { forwarded: message.forwarded }), ...(message.card && { card: message.card }),
     ...(message.escrowProtocol !== undefined && { escrowProtocol: message.escrowProtocol }),
+    // A group has no receipts: the one state a row of mine says is that it reached nobody (I had been removed, say).
+    ...(message.delivery === "failed" && { delivery: message.delivery, ...(message.deliveryError && { deliveryError: message.deliveryError }) }),
     // A file or voice message a member announced (WISP 503): its bubble, its bytes fetched from whoever holds them.
     ...(message.file && { file: message.file }) };
 }

@@ -61,6 +61,7 @@
     "hint": {
       "delivered": "Your contact's app received it.",
       "failed": "Not sent. Tap to send again.",
+      "failedRemoved": "Not sent: you had been removed from the group. Nobody got it.",
       "held": "Kept for your contact until they are online.",
       "offline": "Sends by itself when you are back online.",
       "queued": "No receipt yet. Sends again by itself.",

@@ -22,6 +22,7 @@ import { GroupAuthorOrder } from "./groupAuthorOrder";
 import { GroupLineOrder } from "./groupLineOrder";
 import { MeshSignals } from "./meshSignals";
 import { GroupFileDesk, groupFileText, groupOfFile, type GroupFileMembership, type GroupFilesHost } from "./groupFiles";
+import { NotSent } from "./notSent";
 
 /** What the engine gives the groups: its links, its storage and its state emitter. */
 /**
@@ -135,6 +136,11 @@ export interface GroupsHost {
    * `place`: the one `placeAbove` gave it, else it goes where it comes.
    */
   storeMessage(message: StoredMessage, live?: boolean, place?: number): Promise<boolean | void>;
+  /**
+   * These rows of mine reached nobody, for `error`: they are marked not sent (`delivery` "failed"). Absent: they keep
+   * their mark.
+   */
+  notSent?(linkId: string, ids: readonly string[], error: string): Promise<void>;
   /** True when `EscrowOps` accepted `(linkId, id)` as a quiet WISP 208 protocol row so unread/mention marks stay unchanged. */
   isEscrowProtocol?(linkId: string, id: string): boolean;
   /**
@@ -4179,6 +4185,30 @@ export class Groups {
     return session;
   }
 
+  /**
+   * Out of a private group by the commit made at `removedAt` (its signer's clock): my lines written after it, while this
+   * app still held the group as active, reached nobody (the admin's edge kept to tell me reads my sync alone, the members
+   * closed theirs) and nothing says them again. They are marked not sent, not left "Sent" for a text nobody got. Read
+   * from the newest back, as far as that commit.
+   */
+  private async unsentAfterRemoval(groupId: string, me: string, removedAt: number): Promise<void> {
+    if (!this.host.notSent) return;
+    const linkId = MESSAGE_LINK(groupId), ids: string[] = [];
+    const take = (rows: readonly StoredMessage[]) => {
+      for (const m of rows) if (m.sender === "me" && !m.event && !m.delivery && m.timestamp > removedAt && meshMessageRef(m.id)?.s === me) ids.push(m.id);
+    };
+    if (this.store.getMessagePage) {
+      let page = await this.store.getMessagePage(linkId, { limit: 64 });
+      take(page.messages);
+      while (page.more && page.messages.length && page.messages[0]!.timestamp > removedAt) {
+        const oldest = page.messages[0]!;
+        page = await this.store.getMessagePage(linkId, { limit: 64, before: { timestamp: oldest.timestamp, id: oldest.id } });
+        take(page.messages);
+      }
+    } else take(await this.store.getMessages(linkId));
+    if (ids.length) await this.host.notSent(linkId, ids, NotSent.REMOVED);
+  }
+
   /** Tells a group's session the numbers its own rows hold (`GroupSession.ownRows`). */
   private ownRows(groupId: string, history: readonly StoredMessage[]): void {
     const session = this.sessions.get(groupId);
@@ -4346,7 +4376,11 @@ export class Groups {
     // When the change was made (its commit's time), not when it got here: a member back after a while reads each line
     // among the messages of its moment. Stamped on arrival, they all came after everything it had missed.
     const when = moved ? receivedTimestamp(top.ts) : Date.now();
-    if (session.status === "removed") { if (statusChanged) await this.event(groupId, "removed", session.state.statusReason ?? "You were removed from this group", when, session.epoch); }
+    if (session.status === "removed") {
+      if (statusChanged) await this.event(groupId, "removed", session.state.statusReason ?? "You were removed from this group", when, session.epoch);
+      // The commit that took me out is here (told out of band first, it may come later): what I wrote after it went nowhere.
+      if ((statusChanged || moved) && !rosterHas(top.m, session.myKey)) await this.unsentAfterRemoval(groupId, session.myKey, top.ts);
+    }
     else if (session.status === "forked") { if (statusChanged) await this.event(groupId, "forked", session.state.statusReason ?? "The membership history forked", when, session.epoch); }
     else if (session.status === "active" && moved) {
       for (const [key] of after) if (!rosterHas(before, key) && key !== session.myKey) await this.event(groupId, "joined", `${name(key)} joined`, when, top.e, key);
