@@ -448,6 +448,19 @@ describe("Fedimint in a chat", () => {
     expect(desk.payment("gone")!.network).toBeUndefined();
   });
 
+  it("a refusal after the notes were read says what they hold, not what the contact wrote; before, no amount", async () => {
+    const payee = { inspectNotes: async () => ({ federation: federation.id, amountMsats: 1_000 }),
+      redeemNotes: vi.fn(), redeemState: vi.fn(), federation: () => ({ network: "bitcoin" }), requestFederations: () => [federation.id] } as unknown as FedimintWallet;
+    const { desk, host } = chat(payee);
+    Object.assign(host, { acceptsNetwork: () => false });
+    const notices = () => (host.storeMessage.mock.calls as unknown as [{ notice: unknown }][]).map(([m]) => m.notice);
+    await desk.onPayment("l", { id: "p1", timestamp: 1, amount: { value: "1000000", asset: "sat" }, endpoint: [ENDPOINT.fedimint, "notes-1"] });
+    expect(notices()).toEqual([{ type: "paymentRefused", amount: 1, network: "mainnet", method: "fedimint", reason: "Mainnet Fedimint is off in this chat" }]);
+    const off = chat(payee, { fedimint: false });
+    await off.desk.onPayment("l", { id: "p3", timestamp: 3, amount: { value: "1000000", asset: "sat" }, endpoint: [ENDPOINT.fedimint, "notes-3"] });
+    expect((off.host.storeMessage.mock.calls as unknown as [{ notice: unknown }][]).map(([m]) => m.notice)).toEqual([{ type: "paymentRefused", method: "fedimint", reason: "Fedimint is off in this chat" }]);
+  });
+
   it("notes the contact refuses come back, and the review closes as failed", async () => {
     const payer = await funded(2_000);
     const { desk, host } = chat(payer);
