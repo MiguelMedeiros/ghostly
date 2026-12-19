@@ -35,6 +35,9 @@ export function WalletSetupStatus({ wallet, setup, showProgress }: { wallet: Wal
     try { await work(); } catch (e) { setError(problemText(e, t)); } finally { setBusy(null); }
   };
   const pressed = (type: WalletType, action: "retry" | "skip") => busy?.type === type && busy.action === action;
+  // "Creating…" only on the row whose wallet is being made: the one pressed, or the kind the setup is at. A row the
+  // run has passed keeps its Try again words, disabled until the run ends.
+  const creating = (type: WalletType) => pressed(type, "retry") || setup.making === type;
   const rows = setup.failed.map((f) => f.type).join(" ");
   const rowsBefore = useRef(rows);
   // Once nothing is at work any more: the next row's buttons are disabled until then, and take no focus.
@@ -64,7 +67,7 @@ export function WalletSetupStatus({ wallet, setup, showProgress }: { wallet: Wal
           <Notice tone="error" testId={`wallet-setup-error-${f.type}`} details={problemText(f.reason, t).detail}>{t("wallet.setup.failed", { wallet: walletLabel(f.type, f.network), reason: failedBecause(f.reason, t) })}</Notice>
           <div className="flex flex-wrap gap-2">
             <Button data-testid={`wallet-setup-retry-${f.type}`} disabled={!!busy || setup.running} loading={pressed(f.type, "retry")} onClick={() => void act(f.type, "retry", () => wallet.setupRetry(f.type))}>
-              {pressed(f.type, "retry") || setup.running ? t("wallet.first.creating") : t("wallet.setup.retry", { wallet: walletLabel(f.type, f.network) })}
+              {creating(f.type) ? t("wallet.first.creating") : t("wallet.setup.retry", { wallet: walletLabel(f.type, f.network) })}
             </Button>
             <Button data-testid={`wallet-setup-skip-${f.type}`} disabled={!!busy || setup.running} loading={pressed(f.type, "skip")} onClick={() => void act(f.type, "skip", () => wallet.setupDismiss(f.type))}>{t("wallet.setup.skip")}</Button>
           </div>

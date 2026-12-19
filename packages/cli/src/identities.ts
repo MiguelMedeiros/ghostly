@@ -5,7 +5,7 @@ import { DomainCheckError } from "@ghostly/browser/proofs/domain";
 import { SignerTimeout, type IdentityProofProvider, type IdentitySigner, type SignerField, type SignerInstructions } from "@ghostly/browser/proofs/contract";
 import type { IdentityProofView } from "@ghostly/browser/shared/types";
 import { IDENTITY_DRAFT_TTL_MS, IDENTITY_MAX_DRAFTS, IdentityDraftGone } from "@ghostly/browser/engine/identities";
-import { chatOf, node, num, ownChatOf, str, type ApiContext, type Lookup, type Method, type Params } from "./apiKit";
+import { chatOf, given, node, num, ownChatOf, str, type ApiContext, type Lookup, type Method, type Params } from "./apiKit";
 import { nearest, shownWord } from "./args";
 import { CliError, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
@@ -32,7 +32,27 @@ interface Draft { draftId: string; provider: string; signer: string; binding: Id
  * `identity add` promises still completes.
  */
 const drafts = new Map<string, Draft>();
+/** Drafts finished here, by the proof each became: a second `identity complete` (a retry after a lost answer) names it. */
+const finished = new Map<string, { proofId: string; at: number }>();
 const NO_DRAFT = `No such draft here: it is kept by the daemon that made it, for ${IDENTITY_DRAFT_TTL_MS / 60_000} minutes and while fewer than ${IDENTITY_MAX_DRAFTS} newer ones wait`;
+function noDraft(draftId: string): CliError {
+  const done = finished.get(draftId);
+  return new CliError("not_found", done ? `This draft is already finished: its proof is ${done.proofId} (ghostly identity list)` : NO_DRAFT);
+}
+
+/**
+ * A NIP-46 signer's own failure, before the engine was asked or while it signed: its relay not answering (nostr-tools'
+ * "subscription to the remote signer was closed", "failed to send … to any relay"), or the signer's refusal in its own
+ * words ("Not authorized", a wrong secret). The person's link or signer, not the engine: said with the way out.
+ */
+function remoteSignerError(error: unknown, relays: string[]): CliError | undefined {
+  if (!(error instanceof Error)) return undefined;
+  if (/^nostr-tools\/nip46: (subscription to the remote signer was closed|failed to send )/.test(error.message)) {
+    return new CliError("unavailable", `Could not reach the remote signer through its relay (${relays.join(", ")}): check the relay in the bunker link, or make a new link in your signer`, { rawError: error.message });
+  }
+  if (error.message.startsWith("nostr-tools/")) return undefined;
+  return new CliError("refused", "The remote signer refused the request: approve Ghostly in your signer, or make a new link there", { rawError: error.message });
+}
 
 /** The provider `id` names; a one-shot `identity add` asks before the profile opens (main.ts `identityAddCommand`). */
 export function identityProvider(id: string): IdentityProofProvider {
@@ -68,7 +88,8 @@ const keep = (verb: string) => (verb[0] === verb[0].toUpperCase() ? "Keep" : "ke
  */
 const APP_WORDS: [RegExp, (...m: string[]) => string][] = [
   [/press Check/g, () => "finish it with the last step"],
-  [/\b(paste|copy) (it|the [\w ]+?) into Ghostly/gi, (_, verb, what) => `${keep(verb)} ${what} for the last step`],
+  // What is pasted never runs past an "and": Electrum's "copy the Signature and paste it into Ghostly" keeps its copy.
+  [/\b(paste|copy) (it|the (?:(?! and )[\w ])+?) into Ghostly/gi, (_, verb, what) => `${keep(verb)} ${what} for the last step`],
   [/\b(paste) (?=what it prints|the whole signature it prints|the <file>\.sig it writes)/gi, (_, verb) => `${keep(verb)} `],
 ];
 const inCliWords = (text: string) => APP_WORDS.reduce((t, [pattern, words]) => t.replace(pattern, words), text);
@@ -121,7 +142,9 @@ function signerFields(signer: IdentitySigner<unknown>, given: unknown): Record<s
  * `bad_request` (exit 1), where every missing argument is a usage error (exit 2).
  */
 function noSubject(p: IdentityProofProvider): CliError {
-  const what = p.subject ? `, its ${p.subject.label.toLowerCase()}${p.subject.placeholder ? ` (${p.subject.placeholder})` : ""}` : "";
+  // One level of parentheses: SSH's "ssh-ed25519 AAAA… (or SHA256:…)" reads "(ssh-ed25519 AAAA…, or SHA256:…)".
+  const example = p.subject?.placeholder?.replace(/ \((.+)\)$/, ", $1");
+  const what = p.subject ? `, its ${p.subject.label.toLowerCase()}${example ? ` (${example})` : ""}` : "";
   return new CliError("usage", `${p.label} takes a subject${what}: ghostly identity add ${p.id} <subject>`);
 }
 
@@ -140,6 +163,7 @@ export function checkIdentityAdd(provider: string, signer: string | undefined, s
 
 function pruneDrafts(now = Date.now()) {
   for (const [id, draft] of drafts) if (now - draft.createdAt > IDENTITY_DRAFT_TTL_MS) drafts.delete(id);
+  for (const [id, done] of finished) if (now - done.at > IDENTITY_DRAFT_TTL_MS) finished.delete(id);
 }
 
 /**
@@ -182,6 +206,8 @@ type CheckedIdentityAdd =
     signer: Extract<IdentitySigner<unknown>, { kind: "in-app" }>;
     values: Record<string, string>;
     expected?: string;
+    /** A NIP-46 link's relays, named when nothing answers on them. */
+    relays?: string[];
     seconds: number;
     days?: number;
   }
@@ -202,23 +228,28 @@ function checkedIdentityAdd(params: Params): CheckedIdentityAdd {
     for (const field of signer.fields ?? []) if (!field.optional && !values[field.name]) throw new CliError("usage", `${signer.label} needs ${field.name} (${field.label}): ${howToGive(field)}`);
     // A NIP-46 link read as the signer will read it: one it refuses is the user's input, not an engine failure.
     const bunker = signer.fields?.find((f) => f.name === "bunker");
+    let relays: string[] | undefined;
     if (bunker && values.bunker) {
-      try { parseProofBunker(values.bunker); } catch (error) {
+      try { relays = parseProofBunker(values.bunker).relays; } catch (error) {
         throw new CliError("bad_request", `${bunker.name} (${bunker.label}): ${error instanceof Error ? error.message : String(error)}`);
       }
     }
     // The signer waits as long (a NIP-46 signer's own 2 minutes are the app's), or at most what it can (Pubky's relay).
     const most = signer.maxWaitMs ? Math.floor(signer.maxWaitMs / 1000) : 3600;
-    if (typeof params.timeout === "number" && params.timeout > most) throw new CliError("bad_request", `timeout must be a number from 5 to ${most}: ${signer.label} waits at most ${most} s for an approval`);
+    // A usage error naming the flag and this signer's own range, as `identity add` checks 5 to 3600 before the profile opens.
+    if (typeof params.timeout === "number" && !(params.timeout >= 5 && params.timeout <= most)) {
+      const why = signer.maxWaitMs ? ` for ${signer.label} (it waits at most ${most} s for an approval)` : "";
+      throw new CliError("usage", `--timeout takes a number of seconds from 5 to ${most}${why}, not ${params.timeout}`);
+    }
     const seconds = num(params, "timeout", Math.min(300, most), { min: 5, max: most });
-    const days = params.days === undefined ? undefined : num(params, "days", 0, { min: 1, max: p.validity.maxDays, whole: true });
-    return { kind: "in-app", p, signer, values, expected, seconds, days };
+    const days = !given(params, "days") ? undefined : num(params, "days", 0, { min: 1, max: p.validity.maxDays, whole: true });
+    return { kind: "in-app", p, signer, values, expected, relays, seconds, days };
   }
   if (signer.kind === "redirect") throw new CliError("unavailable", `${signer.label} needs a browser window: make this proof in the app`);
   const subject = str(params, "subject");
   if (!subject) throw noSubject(p);
   const normalized = canonical(p, subject);
-  const days = params.days === undefined ? undefined : num(params, "days", 0, { min: 1, max: p.validity.maxDays, whole: true });
+  const days = !given(params, "days") ? undefined : num(params, "days", 0, { min: 1, max: p.validity.maxDays, whole: true });
   return { kind: "two-step", p, signer, subject: normalized, days };
 }
 
@@ -233,7 +264,7 @@ export function checkOneShotIdentityAdd(params: Params): { inApp: boolean } {
 
 async function begin(ctx: ApiContext, p: IdentityProofProvider, subject: string, params: Params) {
   const normalized = canonical(p, subject);
-  const days = params.days === undefined ? undefined : num(params, "days", 0, { min: 1, max: p.validity.maxDays, whole: true });
+  const days = !given(params, "days") ? undefined : num(params, "days", 0, { min: 1, max: p.validity.maxDays, whole: true });
   return node(ctx).beginIdentityProof({ provider: p.id, subject: normalized, ...(days ? { validityDays: days } : {}) });
 }
 
@@ -322,7 +353,7 @@ export const IDENTITY_METHODS: Record<string, Method> = {
     const checked = checkedIdentityAdd(params);
     const { p } = checked;
     if (checked.kind === "in-app") {
-      const { signer, values, expected, seconds } = checked;
+      const { signer, values, expected, relays, seconds } = checked;
       const signal = AbortSignal.timeout(seconds * 1000);
       // Once the signer's last step answered, nothing waits on the person any more: what fails after it (the engine's
       // check, which runs to its end past the deadline) is said as it is, never as a wait that ran out.
@@ -330,6 +361,13 @@ export const IDENTITY_METHODS: Record<string, Method> = {
       // The caller's own id for this call, in each of its events: two proofs waiting on one daemon are told apart by it.
       const request = str(params, "request");
       const tag = { provider: p.id, ...(request ?{ request } : {}) };
+      // What fails while the signer is asked (its connect, its key, its signature) is the signer's; the engine's own
+      // steps between them keep their words.
+      let asking = true;
+      const ask = async <T>(step: () => Promise<T>): Promise<T> => {
+        asking = true;
+        try { return await step(); } finally { asking = false; }
+      };
       const proof = await signer.run({
         values, signal, waitMs: seconds * 1000,
         // A link or code to approve with holds the request's secret (contract.ts): to the listeners live, never the journal.
@@ -340,7 +378,7 @@ export const IDENTITY_METHODS: Record<string, Method> = {
         },
       }, async (session) => {
         // In the form `expected` is in: a signer may answer its key another way (a Pubky key in capitals).
-        const subject = canonical(p, await session.subject());
+        const subject = canonical(p, await ask(() => session.subject()));
         if (expected !== undefined && subject !== expected) {
           const shown = (key: string) => p.publicUri?.(key) ?? key;
           throw new CliError("bad_request", `${signer.label} holds ${shown(subject)}, not ${shown(expected)}: nothing was signed`);
@@ -348,7 +386,7 @@ export const IDENTITY_METHODS: Record<string, Method> = {
         const { draftId, binding } = await begin(ctx, p, subject, params);
         makeRoom();
         try {
-          const evidence = await session.sign(identityStatement(binding));
+          const evidence = await ask(() => session.sign(identityStatement(binding)));
           signed = true;
           return await completed(ctx, { draftId, evidence });
         } catch (error) {
@@ -358,7 +396,8 @@ export const IDENTITY_METHODS: Record<string, Method> = {
       }).catch((error: unknown) => {
         // The signer gives up with the signal's own words ("The operation was aborted due to timeout"), or its own wait's
         // at the same time ("Signer timed out"): an engine failure to a bot. Only while it was still waited on.
-        if (signed || !(signal.aborted || error instanceof SignerTimeout) || error instanceof CliError) throw error;
+        if (signed || error instanceof CliError) throw error;
+        if (!(signal.aborted || error instanceof SignerTimeout)) throw (relays && asking && remoteSignerError(error, relays)) || error;
         throw new CliError("timeout", `Timed out after ${seconds} s waiting for ${signer.label} to approve the ${p.label} proof: --timeout <seconds> waits longer`);
       });
       return { done: true, proof: proofJson(proof) };
@@ -369,17 +408,32 @@ export const IDENTITY_METHODS: Record<string, Method> = {
       subject: checked.subject,
       ...(checked.days ? { validityDays: checked.days } : {}),
     });
-    const statement = identityStatement(binding);
+    // The engine dropped its oldest draft as this one began, refused next or not: this map forgets it too.
     makeRoom();
+    const statement = identityStatement(binding);
+    const steps = signer.instructions(statement);
+    // A tool's steps with nothing to run or sign say why it cannot (a wallet and an address type it does not sign for):
+    // the app shows that beside its picker, the CLI refuses with the signers that can, and keeps no draft.
+    const signs = (i: SignerInstructions) => i.steps.some((s) => s.copy);
+    if (signer.kind === "external-tool" && !signs(steps)) {
+      try { await node(ctx).cancelIdentityProof({ draftId }); } catch { /* already gone */ }
+      const can = p.signers.filter((s) => {
+        if (s.kind !== "external-tool" || s.id === signer.id || !headless(s)) return false;
+        try { return signs(s.instructions(statement)); } catch { return false; }
+      });
+      const reason = inCliWords(steps.steps[0]?.text ?? `${signer.label} cannot make this proof`).replace(/\.$/, "");
+      throw new CliError("unavailable", `${reason}${can.length ? ` (here: --signer ${can.map((s) => s.id).join(" or ")})` : ""}`);
+    }
     drafts.set(draftId, { draftId, provider: p.id, signer: signer.id, binding, createdAt: Date.now() });
-    return { done: false, draft: draftId, provider: p.id, signer: signer.id, statement: statement.text, instructions: instructionsJson(signer, signer.instructions(statement), draftId), expiresInSeconds: IDENTITY_DRAFT_TTL_MS / 1000 };
+    return { done: false, draft: draftId, provider: p.id, signer: signer.id, statement: statement.text, instructions: instructionsJson(signer, steps, draftId), expiresInSeconds: IDENTITY_DRAFT_TTL_MS / 1000 };
   },
 
   /** Finishes a two-step proof: what the tool printed (external-tool), or nothing (publish: the engine looks it up). */
   async "identity.complete"(ctx, params) {
     pruneDrafts();
-    const draft = drafts.get(str(params, "draft", true));
-    if (!draft) throw new CliError("not_found", NO_DRAFT);
+    const draftId = str(params, "draft", true);
+    const draft = drafts.get(draftId);
+    if (!draft) throw noDraft(draftId);
     const p = identityProvider(draft.provider);
     const signer = signerOf(p, draft.signer);
     const statement: IdentityStatement = identityStatement(draft.binding);
@@ -388,7 +442,8 @@ export const IDENTITY_METHODS: Record<string, Method> = {
       if (signer.kind === "external-tool") {
         // Said where the CLI takes it, not as the API's `evidence`; `details.needs`: the CLI reads a pipe then.
         const output = str(params, "evidence");
-        if (!output?.trim()) throw new CliError("usage", `Missing what ${signer.label} printed: give it from a file (--evidence-file f) or on stdin (… | ghostly identity complete ${draft.draftId})`, { needs: "evidence" });
+        // The label is a name ("Sign with a key of the DID", "Another wallet"), not a noun to slot into a sentence.
+        if (!output?.trim()) throw new CliError("usage", `Missing the output of the signing step (${signer.label}): give it from a file (--evidence-file f) or on stdin (… | ghostly identity complete ${draft.draftId})`, { needs: "evidence" });
         evidence = await signer.parse(output, statement);
       } else if (signer.kind === "publish") evidence = await signer.evidence(statement);
       else throw new CliError("bad_request", "This draft needs no completion");
@@ -398,13 +453,14 @@ export const IDENTITY_METHODS: Record<string, Method> = {
     }
     const proof = await completed(ctx, { draftId: draft.draftId, evidence });
     drafts.delete(draft.draftId);
+    finished.set(draft.draftId, { proofId: proof.id, at: Date.now() });
     return { done: true, proof: proofJson(proof) };
   },
 
   async "identity.cancel"(ctx, params) {
     const draftId = str(params, "draft", true);
     // As `identity.complete` says it: a draft that is not here was never made, is done, or is another daemon's.
-    if (!drafts.delete(draftId)) throw new CliError("not_found", NO_DRAFT);
+    if (!drafts.delete(draftId)) throw noDraft(draftId);
     await node(ctx).cancelIdentityProof({ draftId });
     return { cancelled: draftId };
   },

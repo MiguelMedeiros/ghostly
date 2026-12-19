@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { NetworkWalletsView, WalletView } from "@ghostly/browser/shared/types";
-import { cardId, networkState, parseCardId, satsUnit, spendable, walletCard, walletCards, type WalletRail } from "../../components/walletCardData";
+import { cardId, networkState, parseCardId, spendable, walletCard, walletCards, type WalletRail } from "../../components/walletCardData";
 import { WALLET_RAILS } from "../../components/walletCardTypes";
 import type { WalletNetwork, WalletState } from "../../lib/platform";
 import { walletView } from "../fakeEngine";
@@ -96,11 +96,6 @@ describe("a test wallet's amounts always say test sats, a Mainnet one's plain sa
     expect(cardOf("arkade:testnet", { mode: "mainnet", ark: arkReady({ network: "mutinynet", balance: 5_000 }) }).balance).toBe("5,000 test sats");
     expect(cardOf("cashu:testnet", { mode: "testnet", mints: [mint(TEST_MINT, 500)], balance: 500 }).balance).toBe("500 test sats");
   });
-
-  it("satsUnit: the unit of a network's amounts", () => {
-    expect(satsUnit("testnet")).toBe("test sats");
-    expect(satsUnit("mainnet")).toBe("sats");
-  });
 });
 
 describe("a card's id", () => {
@@ -186,6 +181,11 @@ describe("Bark", () => {
     expect(faceOf("bark", "mainnet", { bark: { configured: true, locked: true, balance: 0, network: "bitcoin" } }))
       .toMatchObject({ balance: "Connecting…", status: "Experimental", detail: "Second's Ark · Bitcoin", ready: false });
   });
+
+  it("quiet (a default wallet, empty and never opened, closed until asked for): empty and ready, a request opens it", () => {
+    expect(faceOf("bark", "mainnet", { bark: { configured: true, locked: true, quiet: true, balance: 0, network: "bitcoin" } }))
+      .toMatchObject({ balance: "0 sats", status: "Real bitcoin", ready: true });
+  });
 });
 
 describe("Spark", () => {
@@ -199,6 +199,11 @@ describe("Spark", () => {
     expect(faceOf("spark", "mainnet", { spark: { configured: false, locked: true, balance: 0, network: "bitcoin", needsKey: true, unavailable: "key" } }))
       .toMatchObject({ balance: "Needs a key", status: "Set up", detail: "Spark · Bitcoin", ready: false });
     expect(cardOf("spark:mainnet", { spark: sparkReady({ network: "bitcoin", balance: 21 }) })).toMatchObject({ balance: "21 sats", status: "Real bitcoin", detail: "Spark · Bitcoin", ready: true });
+  });
+
+  it("quiet (a default wallet, empty and never opened, closed until asked for): empty and ready, a request opens it", () => {
+    expect(faceOf("spark", "mainnet", { spark: { configured: true, locked: true, quiet: true, balance: 0, network: "bitcoin" } }))
+      .toMatchObject({ balance: "0 sats", status: "Real bitcoin", ready: true });
   });
 });
 

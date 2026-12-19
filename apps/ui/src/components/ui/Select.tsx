@@ -34,6 +34,8 @@ export interface SelectProps<V extends string = string> {
   size?: "md" | "sm";
   /** As wide as its value (up to the line) instead of the whole line: for a `Row`'s control. */
   fit?: boolean;
+  /** The chosen label wraps onto more lines instead of ending in "…": for a choice of the app's own words in a narrow row. */
+  wrap?: boolean;
   "aria-label"?: string;
   "aria-labelledby"?: string;
   "aria-describedby"?: string;
@@ -59,7 +61,7 @@ type Place = { left: number; width: number; maxHeight: number } & ({ top: number
  * Enter/Space to choose, Escape to close without choosing, Tab to choose and move on).
  */
 export function Select<V extends string = string>({
-  value, options, onChange, placeholder = "", id, name, disabled = false, busy = false, size = "md", fit = false,
+  value, options, onChange, placeholder = "", id, name, disabled = false, busy = false, size = "md", fit = false, wrap = false,
   "aria-label": ariaLabel, "aria-labelledby": labelledBy, "aria-describedby": describedBy, "data-testid": testId, ref,
 }: SelectProps<V>) {
   const uid = useId();
@@ -95,6 +97,8 @@ export function Select<V extends string = string>({
 
   const show = (at: number) => {
     if (disabled || busy || !options.length) return;
+    // WebKit does not focus <button> on tap or click: take focus so an active phone field blurs and keys reach the list.
+    trigger.current?.focus({ preventScroll: true });
     setHost(trigger.current?.closest("dialog") ?? document.body);
     setPlace(null);
     setActive(at);
@@ -169,7 +173,9 @@ export function Select<V extends string = string>({
       // Clear of a phone's notch, status bar and home indicator too (the keyboard, when up, covers the last).
       const inset = safeAreaInsets();
       const minX = vLeft + inset.left + EDGE, maxX = vLeft + vw - inset.right - EDGE;
-      const coveredBottom = Math.max(0, window.innerHeight - (vTop + vh));
+      const coveredBottom = document.documentElement.dataset.keyboard === "true"
+        ? inset.bottom
+        : Math.max(0, window.innerHeight - (vTop + vh));
       const minY = vTop + inset.top + EDGE, maxY = vTop + vh - Math.max(0, inset.bottom - coveredBottom) - EDGE;
       const width = Math.max(0, Math.min(Math.max(r.width, MIN_WIDTH), maxX - minX));
       const rtl = getComputedStyle(button).direction === "rtl";
@@ -248,7 +254,14 @@ export function Select<V extends string = string>({
         aria-disabled={busy || undefined}
         aria-busy={busy || undefined}
         title={current ? [current.label, current.description].filter(Boolean).join(" — ") : undefined}
-        onClick={() => (open ? setOpen(false) : show(start()))}
+        onClick={() => {
+          if (open) {
+            setOpen(false);
+            trigger.current?.focus({ preventScroll: true });
+          } else {
+            show(start());
+          }
+        }}
         onKeyDown={onKeyDown}
         // Space would click the button again on release in some browsers, reopening what Space just closed.
         onKeyUp={e => { if (e.key === " ") e.preventDefault(); }}
@@ -258,7 +271,7 @@ export function Select<V extends string = string>({
         {/* A label is often not the app's words (a microphone's, a mint's, a card's name): laid out by its own letters, so
             a Latin one cut in Arabic keeps its start, and as wide as it is, so a short one stays at the line's start. */}
         <span className="flex min-w-0 flex-1">
-          {current ? <span dir="auto" className="min-w-0 truncate">{current.label}{current.description && <> <span className="ms-1 text-xs text-text-muted">{current.description}</span></>}</span>
+          {current ? <span dir="auto" className={`min-w-0 ${wrap ? "break-words" : "truncate"}`}>{current.label}{current.description && <> <span className="ms-1 text-xs text-text-muted">{current.description}</span></>}</span>
             : <span className="min-w-0 truncate text-text-muted">{placeholder}</span>}
         </span>
         <svg aria-hidden="true" width={small ? 12 : 14} height={small ? 12 : 14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"

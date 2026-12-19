@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { voiceLevel } from "@ghostly/core";
 import { useI18n } from "../contexts/I18nContext";
+import { useIsLocked } from "../contexts/LockScreenContext";
 import { NAME, withName } from "./apps/aroundName";
 import { openAppSettings } from "../desktop/androidCameraRefusal";
 import { useMediaDevices } from "../hooks/useMediaDevices";
+import { useMediaRef } from "../hooks/useMediaRef";
 import { applySpeaker, canPickSpeaker, captureCamera, chooseDevice, deviceSource, isMediaDenied, mediaDeniedText, resolveDevice, type DeviceKind, type DeviceList } from "../lib/mediaDevices";
 import { soundUrl } from "../lib/sounds";
 import { mediaDeniedOnAndroid } from "../desktop/androidMediaDenied";
@@ -42,6 +44,9 @@ export function MediaSettings() {
   const { t } = useI18n();
   const { supported, list, choices, allowNames, denied } = useMediaDevices();
   const [preview, setPreview] = useState(false);
+  // The lock stops the preview, the camera let go: the page stays mounted under it, the camera's light lit.
+  const locked = useIsLocked();
+  if (locked && preview) setPreview(false);
   if (!supported) return null;
 
   // Where a speaker can be picked, its row is there from the start, "System default" until the list arrives, as the
@@ -58,7 +63,7 @@ export function MediaSettings() {
           while its list is on the way and then goes, moving everything under it. */}
       {!source && !list.named && (
         <Row label={t("settings.media.names")} testId="settings-media-names"
-          hint={denied ? <span role="alert" data-testid="settings-media-denied" className="text-danger">{t(deniedText())}</span> : t("settings.media.namesHint")}>
+          hint={denied ? <span role="alert" data-testid="settings-media-denied" className="text-danger-ink">{t(deniedText())}</span> : t("settings.media.namesHint")}>
           <Button data-testid="settings-media-allow" onClick={() => void allowNames()}>{t("settings.media.allow")}</Button>
           {denied && <OpenSettings />}
         </Row>
@@ -122,7 +127,7 @@ function DeviceRow({ kind, list, choices, info, children, below }: {
     <div>
       <Row label={name} info={info} testId={`${TEST_ID[kind]}-row`}
         hint={missing ? <span role="status" data-testid={`${TEST_ID[kind]}-missing`}>{withName(t("settings.media.missing", { name: NAME }), missing)}</span>
-          : failed ? <span role="alert" data-testid={`${TEST_ID[kind]}-failed`} data-failure={failed} className="text-danger">{t(failed === "denied" ? deniedText() : "settings.media.failed")}</span> : undefined}>
+          : failed ? <span role="alert" data-testid={`${TEST_ID[kind]}-failed`} data-failure={failed} className="text-danger-ink">{t(failed === "denied" ? deniedText() : "settings.media.failed")}</span> : undefined}>
         <Select fit aria-label={name} data-testid={TEST_ID[kind]} value={id ?? ""} options={options} onChange={pick} />
         {children(id, setFailed)}
         {failed === "denied" && <OpenSettings />}
@@ -162,6 +167,9 @@ function MicrophoneTest({ id, fail }: { id: string | undefined; fail: (failure: 
   const { t } = useI18n();
   const [on, setOn] = useState(false);
   const [level, setLevel] = useState(0);
+  // The lock stops the test, the microphone let go, as it does the camera's preview.
+  const locked = useIsLocked();
+  if (locked && on) setOn(false);
 
   useEffect(() => {
     if (!on) return;
@@ -197,10 +205,11 @@ function MicrophoneTest({ id, fail }: { id: string | undefined; fail: (failure: 
   </>;
 }
 
-/** The chosen camera's picture, while it is shown. */
+/** The chosen camera's picture, while it is shown. Stopped, the <video> gives its stream back (`useMediaRef`). */
 function CameraPreview({ id, fail }: { id: string | undefined; fail: (failure: Failure) => void }) {
   const { t } = useI18n();
   const video = useRef<HTMLVideoElement>(null);
+  const media = useMediaRef(video);
   const failRef = useRef(fail);
   failRef.current = fail;
 
@@ -220,7 +229,7 @@ function CameraPreview({ id, fail }: { id: string | undefined; fail: (failure: F
   }, [id]);
 
   return (
-    <video ref={video} muted playsInline aria-label={t("settings.media.previewLabel")} data-testid="settings-camera-video"
+    <video ref={media} muted playsInline aria-label={t("settings.media.previewLabel")} data-testid="settings-camera-video"
       className="w-full max-w-sm aspect-video rounded-lg bg-black object-cover -scale-x-100" />
   );
 }

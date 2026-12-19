@@ -338,15 +338,24 @@ export class CallManager {
     this.held.delete(chat);
     this.bursts.delete(chat);
     const link = this.link(chat);
+    // The contact blocked, or the chat removed, while their call that this one replaces ended (`yieldTo`): endBlocked
+    // found no call to end then, and their hang-up is no longer heard. Nothing rings.
+    if (!link || link.blocked) return;
     // At the default rate: auto-answer's rate is its own answers' (below), not that of a call answered by hand.
     const call = this.add(chat, "in", DEFAULT_RATE);
     call.offer = offer;
     call.video = signalHasVideo(offer);
     // Unanswered, an offer goes stale: the contact's app has given up or will, and answering it would be refused.
     this.arm(call, Math.max(1000, callSignalHeardAt(offer) + CALL_SIGNAL_MAX_AGE_MS - this.now), "missed", false);
-    this.host.emit("call.incoming", `call.incoming:${call.id}`, { call: call.id, chat, name: link ? nameOf(link) : null, video: call.video, auto: this.autoFor(chat) });
+    // Hide my IP from contacts: no call is answered here (`callable`), so auto-answer answers none either. The event
+    // says `auto: false` then, and the daemon does not try: it said `auto: true` while its answer failed, and a program
+    // that trusted it neither answered nor declined a call left ringing.
+    const relayOnly = this.host.engine.getSettings()?.relayOnly === true;
+    const wanted = this.autoFor(chat), auto = wanted && !relayOnly;
+    if (this.host.answers !== false && wanted && relayOnly) process.stderr.write(`ghostly: call ${call.id}: not answered by itself: ${CALLS_OFF_RELAY_ONLY}\n`);
+    this.host.emit("call.incoming", `call.incoming:${call.id}`, { call: call.id, chat, name: nameOf(link), video: call.video, auto });
     this.prepare(call);
-    if (this.host.answers !== false && this.autoFor(chat)) {
+    if (this.host.answers !== false && auto) {
       void this.answer(call.id, { rate: this.auto.rate }).catch((error) => process.stderr.write(`ghostly: auto-answer failed: ${error instanceof Error ? error.message : String(error)}\n`));
     }
   }
@@ -602,7 +611,9 @@ export class CallManager {
   }
 
   async hangup(ref: string | undefined): Promise<Record<string, unknown>> {
-    const call = this.find(ref);
+    // A one-shot holds only a call that rang while it ran (and declines it): any other is the daemon's, or nobody's
+    // with none running. It said "No call is on" (exit 3), as if no call were, where `call answer` names the daemon.
+    const call = this.find(ref, undefined, this.host.answers === false ? CALLS_NEED_DAEMON : undefined);
     // As it was, but ended: its socket is gone and its connection closed, so no audio or stats are left to read.
     const { stats: _, ...view } = this.view(call);
     await this.end(call, "hangup", true);
@@ -965,30 +976,33 @@ export class CallManager {
    * call's id (`CALL_ID`) that names no call on now and no chat says so as a call: it ended (hung up twice, or a
    * command racing the call's end) or never was one. It said `No chat "<id>"`, sending a script to the chat list. A
    * chat whose id or label has that shape is still found as a chat first. An ended call is not kept (`end`), so
-   * whether it ended or never was is not known here.
+   * whether it ended or never was is not known here. Given `unavailable` (why this process holds no such call), no call
+   * found says that instead.
    */
-  private find(ref: string | undefined, prefer?: (call: Call) => boolean): Call {
+  private find(ref: string | undefined, prefer?: (call: Call) => boolean, unavailable?: string): Call {
+    const none = (message: string) => unavailable ? new CliError("unavailable", unavailable) : new CliError("not_found", message);
     if (ref) {
       const byId = this.calls.get(ref);
       if (byId) return byId;
-      const chat = this.chatOfCall(ref);
+      const chat = this.chatOfCall(ref, unavailable);
       const call = this.byChat(chat.id);
-      if (!call) throw new CliError("not_found", `No call in chat ${ref}`);
+      if (!call) throw none(`No call in chat ${ref}`);
       return call;
     }
     const all = [...this.calls.values()];
     const picked = prefer && all.filter(prefer).length === 1 ? all.filter(prefer) : all;
     if (picked.length === 1) return picked[0];
-    if (!picked.length) throw new CliError("not_found", "No call is on");
+    if (!picked.length) throw none("No call is on");
     throw new CliError("bad_request", "More than one call is on: name one (its id or its chat)", { calls: picked.map((c) => c.id) });
   }
 
-  /** The chat a ref that is no call's id names; one that names no chat either is no call. */
-  private chatOfCall(ref: string): LinkView {
+  /** The chat a ref that is no call's id names; one that names no chat either is no call (`unavailable`: as `find`). */
+  private chatOfCall(ref: string, unavailable?: string): LinkView {
     try {
       return this.chatOf(ref);
     } catch (error) {
       if (CALL_ID.test(ref) && error instanceof CliError && error.code === "not_found" && !error.details) {
+        if (unavailable) throw new CliError("unavailable", unavailable);
         throw new CliError("not_found", `No call ${ref}: it ended or never existed (ghostly call list)`);
       }
       throw error;
@@ -998,10 +1012,11 @@ export class CallManager {
   /**
    * Refuses a ref that names no call and no chat, as `find` does, before a one-shot starts its chats (api.ts
    * `startOnceFound`): a chat's call may still ring once they start, so one named by its chat is not looked for here.
-   * The chat's id, when the ref names a chat and no call: the one chat to start, where that call rings.
+   * The chat's id, when the ref names a chat and no call: the one chat to start, where that call rings. A one-shot holds
+   * no call by an id it was given (each gets a new one), so that names the daemon, as `hangup` does.
    */
   named(ref: string): string | undefined {
-    return this.calls.has(ref) ? undefined : this.chatOfCall(ref).id;
+    return this.calls.has(ref) ? undefined : this.chatOfCall(ref, this.host.answers === false ? CALLS_NEED_DAEMON : undefined).id;
   }
 
   private link(chat: string): LinkView | undefined {

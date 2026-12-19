@@ -460,7 +460,7 @@ describe("a push to dev whose tree a pull request already tested", () => {
 
   // agents#1830: lint and types ran again on a tree they had passed (2 to 3.5 min), and Tauri Backend built and tested
   // it (3 to 4 min) to save a Cargo cache that was already there on 29 of 33 pushes.
-  it("skips lint and types, and Tauri Backend stops at the cache lookup when dev's Cargo cache for its key is saved", () => {
+  it("skips lint and types but for their daily cache, and Tauri Backend stops at the cache lookup when dev's Cargo cache for its key is saved", () => {
     expect(plan(null, { draft: false }).lint).toBe(true);
     expect(plan(null, { draft: true }).lint).toBe(true);
     expect(plan(["docs/A.md"], { draft: false }).lint).toBe(true);
@@ -468,9 +468,33 @@ describe("a push to dev whose tree a pull request already tested", () => {
     const ci = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
     const job = (id: string) => ci.match(new RegExp(`^  ${id}:\n[\\s\\S]*?(?=^  [\\w-]+:\n|(?![\\s\\S]))`, "m"))?.[0] ?? "";
     expect(job("changes")).toContain("lint: ${{ steps.plan.outputs.lint }}");
-    expect(job("frontend-checks")).toMatch(/^ {4}needs: changes\n {4}if: needs\.changes\.outputs\.lint == 'true'$/m);
+    expect(job("frontend-checks")).toMatch(/^ {4}needs: changes\n {4}if: needs\.changes\.outputs\.lint == 'true' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/dev'\)$/m);
     expect(job("ci-success")).toContain("LINT: ${{ needs.changes.outputs.lint }}");
     expect(job("ci-success")).toContain('check "Frontend lint and types" "$FRONTEND_CHECKS" "$LINT"');
+
+    // A tested push runs Frontend lint and types only to fill dev's lint and types cache, once a day: it stops at the
+    // lookup when that day's is saved, and runs none of the job's other checks.
+    const lintSteps = job("frontend-checks").split(/^(?= {6}- name: )/m).slice(1);
+    const lintStep = (name: string) => lintSteps.findIndex((s) => s.startsWith(`      - name: ${name}\n`));
+    const lintLookup = lintSteps[lintStep("Is the lint and types cache saved already")] ?? "";
+    expect(lintLookup).toContain("if: needs.changes.outputs.tested == 'true'");
+    expect(lintLookup).toContain("lookup-only: true");
+    expect(lintLookup).toContain("key: ${{ steps.lint-key.outputs.key }}");
+    expect(lintLookup).not.toContain("restore-keys");
+    const restore = lintStep("Restore the lint and types cache");
+    const check = lintStep("ESLint and TypeScript check");
+    expect(restore).toBeGreaterThan(lintStep("Is the lint and types cache saved already"));
+    expect(check).toBeGreaterThan(restore);
+    for (const step of lintSteps.slice(restore, check + 1)) expect(step).toMatch(/^ {8}if: steps\.lint-saved\.outputs\.cache-hit != 'true'$/m);
+    expect(lintSteps[check]).toContain('--cache --cache-strategy content --cache-location "$RUNNER_TEMP/lint-types/eslint"');
+    expect(lintSteps[check]).toContain('--build-info "$RUNNER_TEMP/lint-types/tsc"');
+    const save = lintSteps[lintStep("Save the lint and types cache")] ?? "";
+    expect(save).toContain("steps.lint-types.outcome == 'success'");
+    expect(save).toContain("github.event_name == 'push' && github.ref == 'refs/heads/dev'");
+    expect(save).toContain("key: ${{ steps.lint-key.outputs.key }}");
+    for (const step of lintSteps.slice(lintStep("Save the lint and types cache") + 1)) expect(step).toMatch(/^ {8}if: needs\.changes\.outputs\.lint == 'true'$/m);
+    // ESLint's cache does not see the code of our own rules: a change to them is a new key.
+    expect(lintSteps[lintStep("Lint and types cache key")]).toMatch(/hashFiles\('package-lock\.json', 'eslint\.config\.mjs', 'tools\/eslint\/\*\*'/);
 
     const steps = job("tauri").split(/^(?= {6}- name: )/m).slice(1);
     const named = (name: string) => steps.findIndex((s) => s.startsWith(`      - name: ${name}\n`));
@@ -814,7 +838,8 @@ describe("a ready pull request labelled queue", () => {
   /** `comments`: the pull request's comment bodies, one page or a list of pages. */
   type File = { filename: string; previous_filename?: string };
   /** `files`: what the pull request changes, one page or a list of pages. */
-  const fake = (labels: string[], behind: number | undefined, base = "dev", line: Open[] | Open[][] = [], comments: string[] | string[][] = [], files: File[] | File[][] = []) => {
+  /** `from`: the repository of the pull request's head. */
+  const fake = (labels: string[], behind: number | undefined, base = "dev", line: Open[] | Open[][] = [], comments: string[] | string[][] = [], files: File[] | File[][] = [], from = "o/r") => {
     const asked: string[] = [];
     const pages = (Array.isArray(line[0]) ? line : [line]) as Open[][];
     const said = (Array.isArray(comments[0]) ? comments : [comments]) as string[][];
@@ -825,7 +850,7 @@ describe("a ready pull request labelled queue", () => {
       if (file) return changed[Number(file[1]) - 1] ?? [];
       const comment = path.match(/^issues\/7\/comments\?per_page=100&page=(\d+)$/);
       if (comment) return (said[Number(comment[1]) - 1] ?? []).map((body) => ({ body }));
-      if (path === "pulls/7") return { labels: labels.map((name) => ({ name })), base: { ref: base } };
+      if (path === "pulls/7") return { labels: labels.map((name) => ({ name })), base: { ref: base }, head: { repo: { full_name: from } } };
       if (path === `compare/${base}...${sha}`) return { behind_by: behind };
       const runs = path.match(/^actions\/workflows\/ci\.yml\/runs\?event=pull_request&head_sha=(a*)(\d+)&per_page=100$/);
       const member = runs && pages.flat().find((p) => p.number === Number(runs[2]));
@@ -979,6 +1004,34 @@ describe("a ready pull request labelled queue", () => {
     expect(asked.filter((p) => p.startsWith("issues/"))).toHaveLength(3);
   });
 
+  // The train never boards a fork: planned fast, its full run would never come, and landing it by hand would need
+  // `queue` off and a run again.
+  it("keeps the full tier for a pull request from a fork, behind its base or at the tip with others in line", async () => {
+    const line = [{ number: 20, labels: ["queue"] }];
+    for (const behind of [0, 3]) {
+      const { api, asked } = fake(["queue"], behind, "dev", line, [], [], "fork/r");
+      expect(await queuedBehind({ pull: 7, sha, api, repo: "o/r" })).toBe(null);
+      expect(asked).toEqual(["pulls/7"]);
+    }
+    // A head whose repository is gone reads as one.
+    const gone = async (path: string) => (path === "pulls/7" ? { labels: [{ name: "queue" }], base: { ref: "dev" }, head: { repo: null } } : { behind_by: 3 });
+    expect(await queuedBehind({ pull: 7, sha, api: gone, repo: "o/r" })).toBe(null);
+  });
+
+  // The CLI catches a throw and runs everything: a read that fails must not count as "nobody in line", "no workflow" or
+  // "not rebased".
+  it("throws when the line, the files or the comments cannot be read, so everything runs", async () => {
+    const line = [{ number: 20, labels: ["queue"] }];
+    for (const broken of ["pulls?base=", "pulls/7/files", "issues/7/comments"]) {
+      const { api: base } = fake(["queue"], 0, "dev", line);
+      const api = async (path: string) => {
+        if (path.startsWith(broken)) throw new Error(`${path}: HTTP 502`);
+        return base(path);
+      };
+      await expect(queuedBehind({ pull: 7, sha, api, repo: "o/r" })).rejects.toThrow("HTTP 502");
+    }
+  });
+
   it("reads the line past a full page, and at most three pages: past them it plans everything", async () => {
     const page = (from: number) => Array.from({ length: 100 }, (_, i) => ({ number: from + i, labels: ["kind:fix"] }));
     const pages = [page(100), page(200), [{ number: 300, labels: ["queue"] }]];
@@ -1015,7 +1068,7 @@ describe("a ready pull request labelled queue", () => {
         asked.push(path);
         if (path === "pulls/7") {
           const pr = reads[Math.min(read++, reads.length - 1)];
-          return { labels: (pr.labels ?? []).map((name) => ({ name })), draft: pr.draft ?? false, head: { sha: pr.head ?? sha }, base: { ref: "dev" } };
+          return { labels: (pr.labels ?? []).map((name) => ({ name })), draft: pr.draft ?? false, head: { sha: pr.head ?? sha, repo: { full_name: repo } }, base: { ref: "dev" } };
         }
         if (path === `compare/dev...${sha}`) return { behind_by: behind };
         if (path === "pulls?base=dev&state=open&per_page=100&page=1")
@@ -1172,7 +1225,7 @@ describe("the notice of a green fast tier", () => {
     expect(job("ci-success")).toContain("QUEUED: ${{ needs.changes.outputs.queued }}");
     const notices = gate("true", "", "true");
     expect(notices).toEqual([
-      "::notice::Queued and behind its base: the fast tier passed. The merge train boards it on this run, and its batch's full run is the check that counts (alone, the train rebases it onto the tip, where it gets the full tier).",
+      "::notice::Queued, behind its base or behind others in line: the fast tier passed. The merge train boards it on this run, and its batch's full run is the check that counts (alone, the train rebases it onto the tip, where it gets the full tier).",
     ]);
     expect(notices.join()).not.toContain("gh pr ready");
   });

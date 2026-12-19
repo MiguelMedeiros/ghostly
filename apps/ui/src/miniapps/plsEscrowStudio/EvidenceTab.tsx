@@ -17,15 +17,20 @@ import {
 import type { BuilderOutcome } from "./BuilderTab";
 import type { StudioTranslate } from "./i18n";
 import { CopyButton } from "./CopyButton";
+import { SatsInput } from "./SatsInput";
+import { useAmountText } from "../../hooks/useAmountText";
+import type { Language } from "../../lib/settings";
 
 export function EvidenceTab({
   outcome,
   onCopyText,
   s,
+  language,
 }: {
   outcome: BuilderOutcome;
   onCopyText: (text: string) => Promise<boolean>;
   s: StudioTranslate;
+  language: Language;
 }) {
   const { t } = useI18n();
   const idPrefix = useId();
@@ -66,8 +71,12 @@ export function EvidenceTab({
   const [openedBy, setOpenedBy] = useState<"buyer" | "seller">("buyer");
   const [reason, setReason] = useState<string | null>(null);
   const shownReason = reason ?? s("evidence.defaultDisputeReason");
+  // Amounts ("2000"), shown and read the app language's way: "2.000" is never a split of 2 sats.
   const [buyerSplitInput, setBuyerSplitInput] = useState("");
   const [sellerSplitInput, setSellerSplitInput] = useState("");
+  const buyerSplitField = useAmountText(buyerSplitInput, setBuyerSplitInput, language, 0, t);
+  const sellerSplitField = useAmountText(sellerSplitInput, setSellerSplitInput, language, 0, t);
+  const unclearSplit = buyerSplitField.problem !== null || sellerSplitField.problem !== null;
 
   const handleFilesSelected = async (e: ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
@@ -180,7 +189,7 @@ export function EvidenceTab({
             type="file"
             multiple
             onChange={(e) => void handleFilesSelected(e)}
-            className="block w-full min-w-0 max-md:min-h-[44px] text-xs text-text-secondary file:me-3 file:min-h-9 max-md:file:min-h-[44px] file:rounded-lg file:border file:border-border file:bg-surface-alt file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-text-primary hover:file:bg-surface-hover file:cursor-pointer"
+            className="block w-full min-w-0 touch:min-h-[44px] text-xs text-text-secondary file:me-3 file:min-h-9 touch:file:min-h-[44px] file:rounded-lg file:border file:border-border file:bg-surface-alt file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-text-primary hover:file:bg-surface-hover file:cursor-pointer"
           />
           {fileError && (
             <Notice tone="error" testId="pls-evidence-file-error">
@@ -348,37 +357,18 @@ export function EvidenceTab({
             <label htmlFor={`${idPrefix}-bsplit`} className="block text-xs font-medium text-text-secondary [overflow-wrap:anywhere]">
               {s("evidence.buyerSplitLabel")}
             </label>
-            <input
-              id={`${idPrefix}-bsplit`}
-              data-testid="pls-dispute-buyer-split"
-              type="number"
-              inputMode="numeric"
-              dir="ltr"
-              min={0}
-              value={buyerSplitInput}
-              onChange={(e) => setBuyerSplitInput(e.target.value)}
-              className={input}
-            />
+            <SatsInput id={`${idPrefix}-bsplit`} testId="pls-dispute-buyer-split" field={buyerSplitField} />
           </div>
           <div className="space-y-1 min-w-0">
             <label htmlFor={`${idPrefix}-ssplit`} className="block text-xs font-medium text-text-secondary [overflow-wrap:anywhere]">
               {s("evidence.sellerSplitLabel")}
             </label>
-            <input
-              id={`${idPrefix}-ssplit`}
-              data-testid="pls-dispute-seller-split"
-              type="number"
-              inputMode="numeric"
-              dir="ltr"
-              min={0}
-              value={sellerSplitInput}
-              onChange={(e) => setSellerSplitInput(e.target.value)}
-              className={input}
-            />
+            <SatsInput id={`${idPrefix}-ssplit`} testId="pls-dispute-seller-split" field={sellerSplitField} />
           </div>
         </div>
 
-        {disputePreview.ok ? (
+        {/* A split that reads as nothing clear offers no frame: its own hint, under it, says why. */}
+        {unclearSplit ? null : disputePreview.ok ? (
           <div className="space-y-2 min-w-0">
             <CopyButton data-testid="pls-copy-dispute-frame" onCopy={() => onCopyText(disputePreview.encoded)}>
               {s("evidence.copyDisputeFrame")}

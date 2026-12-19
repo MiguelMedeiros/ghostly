@@ -34,6 +34,7 @@ import { AttachmentSheet } from "./composer/AttachmentSheet";
 import { dragCarriesFiles, droppedFiles, pastedFiles, pasteIsPictureOnly, pasteKeepsFiles, pasteNamesFiles, pasteShowsNothing, PLATFORM_PASTE_FILES, platformDroppedFiles, platformPastedFiles, someNames, type PlatformFiles } from "../lib/pastedFiles";
 import { keepEditWords, keptEditPicks, keptEditWords } from "../lib/keptEdits";
 import { keepShareFor, onShareChange, peekShareFor, shareFiles, shareText, takeShareFor, type IncomingShare } from "../lib/incomingShare";
+import { SEARCH_STATUS_SETTLE_MS } from "./ui/SearchStatus";
 import { fitFieldHeight, useFieldFitsView } from "./composer/fieldHeight";
 import { useKeptOnScreen } from "./composer/keptOnScreen";
 import { useComposition } from "../hooks/useComposition";
@@ -163,6 +164,14 @@ const PROGRESS_EVERY_MS = 250;
 /** The pause in the typing after which the draft is written (and the secret guard reads it). */
 const DRAFT_SAVE_PAUSE = 400;
 
+/** What could not go: each message's words, with the members it named. */
+type Failed = { words: string; named: GroupMention[] }[];
+/**
+ * The composers showing each draft, the last mounted taking back what a composer of that chat left behind could not
+ * send: the chat opened again meanwhile, its field holds the draft and writes it over the stored one.
+ */
+const takers = new Map<string, ((failed: Failed) => void)[]>();
+
 /** The same file on disk, picked again: a picker gives a new File each time. */
 
 /**
@@ -243,6 +252,14 @@ export function MessageInput({
   const [dropsReading, setDropsReading] = useState(0);
   /** A share from the "Share to…" picker waits for this chat's edit to end: said by the edit bar. */
   const [shareWaits, setShareWaits] = useState(false);
+  /**
+   * When a share last landed here (its text in the draft, its files on the sheet), the focus with it. As in the picker
+   * it came from, Enter sends it only once it has settled: the press that picked the chat (a key held down, a double
+   * tap) never sends what nobody saw yet. Timed by the steady clock: the device clock set back right after a share
+   * does not hold Enter for the length of the step. None yet: nothing settles (a page can be younger than the pause).
+   */
+  const sharedAt = useRef(-Infinity);
+  const shareSettling = () => performance.now() - sharedAt.current < SEARCH_STATUS_SETTLE_MS;
   const [dragging, setDragging] = useState<HTMLElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -505,11 +522,13 @@ export function MessageInput({
 
   /**
    * What could not go comes back to the field, before what is typed there now: the failed words, then those that waited
-   * behind them. Nothing is dropped. With the chat left meanwhile, it is its draft that gets them. With an edit open, the
-   * field holds the edit: they go to the draft set aside (and to storage, as the chat may be left before the edit ends).
-   * The members each named come back with them, in their places, and so do those picked in what is there now.
+   * behind them. Nothing is dropped. With the chat left meanwhile, the composer it was opened again in gets them, or
+   * else its draft, unless they hold a seed or a key (ecash stays): no draft holding one is written to storage. With an
+   * edit open, the field holds the edit: they go to the draft set aside (and to storage, as the chat may be left before
+   * the edit ends). The members each named come back with them, in their places, and so do those picked in what is
+   * there now.
    */
-  const giveBack = (failed: { words: string; named: GroupMention[] }[]) => {
+  const giveBack = (failed: Failed) => {
     const back = (now: string, kept: ChosenMention[]) => {
       const parts = [...failed, { words: now, named: [] }].filter((part) => part.words.trim());
       const picks: ChosenMention[] = [];
@@ -540,9 +559,22 @@ export function MessageInput({
     }
     const id = draftIdRef.current;
     if (!id) return;
+    const taker = takers.get(id)?.slice(-1)[0];
+    if (taker) { taker(failed); return; }
     const { text: words, picks } = back(getSessionDraft(id), getSessionDraftMentions(id));
-    setSessionDraft(id, words, picks);
+    const found = findSecret(words);
+    setSessionDraft(id, found && found.kind !== "cashu" ? "" : words, picks);
   };
+  const giveBackRef = useRef(giveBack); giveBackRef.current = giveBack;
+  useEffect(() => {
+    if (!draftId) return;
+    const take = (failed: Failed) => giveBackRef.current(failed);
+    takers.set(draftId, [...takers.get(draftId) ?? [], take]);
+    return () => {
+      const rest = (takers.get(draftId) ?? []).filter((other) => other !== take);
+      if (rest.length) takers.set(draftId, rest); else takers.delete(draftId);
+    };
+  }, [draftId]);
 
   /**
    * The messages waiting, one after the other. It goes on after the chat is left (the component is keyed by chat), so
@@ -565,7 +597,8 @@ export function MessageInput({
         if (err) {
           // A translation comes back as the draft it was made from: sent from the field again, it would go as plain text.
           const failed = outbox.current.splice(0).map((o) => o.translated ? { words: o.translated.original, named: o.originalNamed ?? [] } : { words: o.words, named: o.named });
-          if (mounted.current) showToast(err);
+          // Its card too: on the composer showing the chat now, or on the next one.
+          if (mounted.current) showToast(err); else if (draftIdRef.current) sayInChat(draftIdRef.current, err);
           giveBack(failed);
           return;
         }
@@ -722,6 +755,8 @@ export function MessageInput({
     }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
+      // A key held down sends once, not again with each repeat; a share just in waits to be seen.
+      if (e.repeat || shareSettling()) return;
       if (previewOpen) submitTranslated(); else handleSubmit();
     }
   };
@@ -822,19 +857,20 @@ export function MessageInput({
         if (isConvertibleVideo(file)) {
           const stopper = new AbortController();
           startConverting(id, file, stopper);
-          // The line takes the latest progress at most every PROGRESS_EVERY_MS, not each sample.
+          // The line takes the latest progress at most every PROGRESS_EVERY_MS, not each sample: timed by the steady
+          // clock, so the device clock set back meanwhile does not hold it for the length of the step.
           let latest = 0;
           let shownAt = -Infinity;
           let pending: ReturnType<typeof setTimeout> | undefined;
           const show = () => {
             pending = undefined;
-            shownAt = Date.now();
+            shownAt = performance.now();
             if (!stopper.signal.aborted) converted(id, file, latest);
           };
           const onProgress = (progress: number) => {
             latest = progress;
             if (pending !== undefined) return;
-            const wait = shownAt + PROGRESS_EVERY_MS - Date.now();
+            const wait = shownAt + PROGRESS_EVERY_MS - performance.now();
             if (wait <= 0) show();
             else pending = setTimeout(show, wait);
           };
@@ -901,7 +937,8 @@ export function MessageInput({
    */
   const offerShared = (share: IncomingShare) => {
     shareFiles(share).then((files) => {
-      if (files.length && !offerRef.current(files) && draftId) { keepShareFor(draftId, { title: "", text: "", url: "", files }); setShareWaits(true); }
+      if (files.length && offerRef.current(files)) sharedAt.current = performance.now();
+      else if (files.length && draftId) { keepShareFor(draftId, { title: "", text: "", url: "", files }); setShareWaits(true); }
     }, (error: unknown) => showToast(problemLine(error, t)));
   };
   const offerSharedRef = useRef(offerShared); offerSharedRef.current = offerShared;
@@ -1007,6 +1044,7 @@ export function MessageInput({
       setShareWaits(!!waiting && editing);
       if (!waiting || editing || (waiting.files.length && !canAttach && !fileUnavailable)) return;
       const share = takeShareFor(draftId)!;
+      sharedAt.current = performance.now();
       const shared = shareText(share);
       // Longer than the field takes, or than one message can be once in the draft (counted in bytes, as Send counts):
       // whole, as a text file on the sheet, where files can go.
@@ -1149,6 +1187,20 @@ export function MessageInput({
 
   // With the sheet open the composer is behind its veil, outside the dialog: what it has to say is said on the sheet.
   const sheetOpen = !!attached && !locked;
+  // The Camera closes at the lock, its camera let go (CameraCapture's cleanup, a stream that comes later too): the app
+  // stays mounted under the lock, and the camera stayed on there, its light lit. The unlock leaves it closed, the focus
+  // where its close gives it back, the +.
+  const cameraByLock = useRef(false);
+  useEffect(() => {
+    if (locked) {
+      if (showCamera) { cameraByLock.current = true; setShowCamera(false); }
+      return;
+    }
+    if (!cameraByLock.current) return;
+    cameraByLock.current = false;
+    const active = document.activeElement;
+    if (!active || active === document.body) plusRef.current?.focus({ preventScroll: true });
+  }, [locked, showCamera]);
   // The card moves between the composer and the sheet, a new one: the pointer or the focus on the old one holds nothing.
   useEffect(() => {
     toastHeld.current = { pointer: false, focus: false };
@@ -1310,10 +1362,11 @@ export function MessageInput({
         {canTranslate && (
           <button type="button" data-testid="composer-translate" aria-label={translateLabel} title={translateLabel}
             onMouseDown={(e) => e.preventDefault()} onClick={() => guardThen(() => drafting.start(text, picker.compose(text)))} disabled={disabled}
-            className="composer-icon-button self-center shrink-0"><TranslateIcon /></button>
+            className="composer-icon-button shrink-0"><TranslateIcon /></button>
         )}
-        {/* Send button; the mic while there is nothing to send, as in WhatsApp */}
-        {onSendFile && canRecord && (recording || !text.trim()) ? (
+        {/* Send button; the mic while there is nothing to send, as in WhatsApp. Not while editing: an edit is text only, so an emptied
+            one keeps Send (disabled). Before, the mic took its place and sent a new voice message beside the edit. */}
+        {onSendFile && canRecord && (recording || (!text.trim() && !edit)) ? (
           <VoiceRecorderButton
             onSend={(file, voice) => onSendFile(file, voice)}
             unavailable={fileUnavailable}
@@ -1330,7 +1383,7 @@ export function MessageInput({
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => previewOpen ? submitTranslated() : handleSubmit()}
           disabled={disabled || !text.trim()}
-          className="composer-send w-11 h-11 max-md:w-12 max-md:h-12 flex items-center justify-center bg-accent rounded-full text-on-accent hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer shrink-0"
+          className="composer-send w-11 h-11 touch:w-12 touch:h-12 flex items-center justify-center bg-accent rounded-full text-on-accent hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer shrink-0"
         >
           {/* Points where the message goes: to the left where the app reads right to left. */}
           <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className="rtl:-scale-x-100">
@@ -1404,7 +1457,7 @@ export function MessageInput({
           }} />
       )}
       {sheetOpen && (
-        <AttachmentSheet files={attached} alert={toastBox} status={readingLine} returnFocus={textareaRef} onPaste={takePaste}
+        <AttachmentSheet files={attached} alert={toastBox} status={readingLine} returnFocus={textareaRef} onPaste={takePaste} settling={shareSettling}
           onRemove={(index) => setAttached((was) => was && was.length > 1 ? was.filter((_, i) => i !== index) : null)}
           onCancel={() => setAttached(null)}
           onSend={(caption) => void sendAttached(caption)} />
@@ -1416,7 +1469,7 @@ export function MessageInput({
             <DocumentGlyph />{t("composer.dropFiles")}
           </p>
         </div>, dragging)}
-      {showCamera && onSendFile && (
+      {showCamera && !locked && onSendFile && (
         <CameraCapture onClose={() => setShowCamera(false)} onSend={(file) => {
           setShowCamera(false);
           void onSendFile(file).then((err) => { if (err) showToast(err); });

@@ -296,6 +296,66 @@ describe("sanitizeGroupCallSdp", () => {
     expect(sanitizeGroupCallSdp(wide)).toBeNull();
   });
 
+  it("takes payload types up to 127 and refuses one above, which no RTP packet can carry", () => {
+    const sdp = chromeOffer({ sections: ["audio", "video"] });
+    const withAudioPt = (pt: number) => sdp
+      .replace("SAVPF 111 63", `SAVPF ${pt} 63`)
+      .replace("a=rtpmap:111 opus", `a=rtpmap:${pt} opus`)
+      .replace("a=fmtp:111 ", `a=fmtp:${pt} `);
+    const out = sanitizeGroupCallSdp(withAudioPt(127));
+    expect(out!.sdp).toContain("m=audio 46243 UDP/TLS/RTP/SAVPF 127 63 9 0 8 13 110 126\r\n");
+    expect(out!.sdp).toContain("a=rtpmap:127 opus/48000/2\r\n");
+    expect(sanitizeGroupCallSdp(withAudioPt(0))).not.toBeNull();
+    expect(sanitizeGroupCallSdp(withAudioPt(200))).toBeNull();
+    expect(sanitizeGroupCallSdp(withAudioPt(128))).toBeNull();
+    // One line alone over 127 is enough: the m= line, a codec, its parameters or its feedback.
+    expect(sanitizeGroupCallSdp(sdp.replace("SAVPF 96 97", "SAVPF 96 128"))).toBeNull();
+    expect(sanitizeGroupCallSdp(sdp.replace("a=rtpmap:96 VP8", "a=rtpmap:128 VP8"))).toBeNull();
+    expect(sanitizeGroupCallSdp(sdp.replace("a=fmtp:111 ", "a=fmtp:999 "))).toBeNull();
+    expect(sanitizeGroupCallSdp(sdp.replace("a=rtcp-fb:96 ", "a=rtcp-fb:128 "))).toBeNull();
+    expect(sanitizeGroupCallSdp(sdp.replace("a=rtcp-fb:96 ", "a=rtcp-fb:x "))).toBeNull();
+    expect(sanitizeGroupCallSdp(sdp.replace("a=rtpmap:96 VP8/90000", "a=rtpmap"))).toBeNull();
+    // Feedback for every payload type of the section.
+    expect(sanitizeGroupCallSdp(sdp.replace("a=rtcp-fb:96 nack pli", "a=rtcp-fb:* nack"))!.sdp).toContain("a=rtcp-fb:* nack\r\n");
+  });
+
+  it("takes a whole Chromium audio and video offer, every codec's payload type in the low and the high dynamic range", () => {
+    const fb = (pt: number) => [`a=rtcp-fb:${pt} goog-remb`, `a=rtcp-fb:${pt} transport-cc`, `a=rtcp-fb:${pt} ccm fir`, `a=rtcp-fb:${pt} nack`, `a=rtcp-fb:${pt} nack pli`];
+    const video: [number, string, string | null][] = [
+      [96, "VP8", null], [97, "rtx", "apt=96"], [98, "VP9", "profile-id=0"], [99, "rtx", "apt=98"], [100, "VP9", "profile-id=2"], [101, "rtx", "apt=100"],
+      [45, "AV1", "level-idx=5;profile=0;tier=0"], [46, "rtx", "apt=45"],
+      [103, "H264", "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f"], [104, "rtx", "apt=103"],
+      [107, "H264", "level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=42001f"], [108, "rtx", "apt=107"],
+      [109, "H264", "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"], [114, "rtx", "apt=109"],
+      [39, "H264", "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d001f"], [40, "rtx", "apt=39"],
+      [123, "red", null], [124, "rtx", "apt=123"], [125, "ulpfec", null], [35, "flexfec-03", "repair-window=10000000"],
+    ];
+    const sdp = [
+      "v=0", "o=- 8202357812938764310 2 IN IP4 127.0.0.1", "s=-", "t=0 0", "a=group:BUNDLE 0 1", "a=extmap-allow-mixed", "a=msid-semantic: WMS 3f1c",
+      "m=audio 9 UDP/TLS/RTP/SAVPF 111 63 9 0 8 13 110 126", "c=IN IP4 0.0.0.0", "a=rtcp:9 IN IP4 0.0.0.0", `a=ice-ufrag:${UFRAG}`, `a=ice-pwd:${PWD}`,
+      "a=ice-options:trickle", `a=fingerprint:sha-256 ${FP}`, "a=setup:actpass", "a=mid:0",
+      "a=extmap:1 urn:ietf:params:rtp-hdrext:ssrc-audio-level", "a=extmap:2 http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time",
+      "a=extmap:3 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01", "a=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid",
+      "a=sendrecv", "a=msid:3f1c 9a2e", "a=rtcp-mux", "a=rtcp-rsize",
+      "a=rtpmap:111 opus/48000/2", "a=rtcp-fb:111 transport-cc", "a=fmtp:111 minptime=10;useinbandfec=1", "a=rtpmap:63 red/48000/2", "a=fmtp:63 111/111",
+      "a=rtpmap:9 G722/8000", "a=rtpmap:0 PCMU/8000", "a=rtpmap:8 PCMA/8000", "a=rtpmap:13 CN/8000", "a=rtpmap:110 telephone-event/48000",
+      "a=rtpmap:126 telephone-event/8000", "a=ssrc:1374920153 cname:Zr0eTjHn+3iVYzcL", "a=ssrc:1374920153 msid:3f1c 9a2e",
+      `m=video 9 UDP/TLS/RTP/SAVPF ${video.map(([pt]) => pt).join(" ")}`, "c=IN IP4 0.0.0.0", "a=rtcp:9 IN IP4 0.0.0.0", `a=ice-ufrag:${UFRAG}`,
+      `a=ice-pwd:${PWD}`, "a=ice-options:trickle", `a=fingerprint:sha-256 ${FP}`, "a=setup:actpass", "a=mid:1",
+      "a=extmap:14 urn:ietf:params:rtp-hdrext:toffset", "a=extmap:13 urn:3gpp:video-orientation", "a=sendrecv", "a=msid:3f1c 5b7d",
+      "a=rtcp-mux", "a=rtcp-rsize",
+      ...video.flatMap(([pt, codec, fmtp]) => [
+        `a=rtpmap:${pt} ${codec}/90000`, ...(codec === "rtx" || codec === "red" || codec === "ulpfec" || codec === "flexfec-03" ? [] : fb(pt)), ...(fmtp ? [`a=fmtp:${pt} ${fmtp}`] : []),
+      ]),
+      "a=ssrc-group:FID 2231627014 632943048", "a=ssrc:2231627014 cname:Zr0eTjHn+3iVYzcL", "a=ssrc:632943048 cname:Zr0eTjHn+3iVYzcL",
+    ].join("\r\n") + "\r\n";
+    const out = sanitizeGroupCallSdp(sdp);
+    expect(out).toMatchObject({ fingerprint: FP, mediaCount: 2 });
+    const kept = new Set(out!.sdp.split("\r\n"));
+    for (const line of sdp.split("\r\n").filter((l) => /^(m=|a=(rtpmap|fmtp|rtcp-fb):)/.test(l))) expect(kept.has(line), line).toBe(true);
+    expect(sanitizeGroupCallSdp(out!.sdp)).toEqual(out);
+  });
+
   it("never throws, and what it takes has no line it would refuse", () => {
     const lines = chromeOffer().split("\r\n");
     fc.assert(fc.property(fc.array(fc.nat(lines.length - 1), { maxLength: 8 }), fc.string({ maxLength: 40 }), (drops, junk) => {

@@ -54,13 +54,14 @@ describe("a share into the app", () => {
       expect(shareText(share({ text: "See https://x.example/?u=https://a.example", url: "https://a.example" })))
         .toBe("See https://x.example/?u=https://a.example\nhttps://a.example");
       // Nor right after a quote or bracket inside that longer address: the bubble draws only the first link there.
-      for (const text of ["https://r.example/»https://a.example/p", "See https://r.example/”https://a.example/p", "See https://r.example/(https://a.example/p)", "See HTTPS://R.EXAMPLE/«https://a.example/p"]) {
+      for (const text of ["See https://r.example/(https://a.example/p)", "See HTTPS://R.EXAMPLE/«https://a.example/p"]) {
         expect(shareText(share({ text, url: "https://a.example/p" }))).toBe(`${text}\nhttps://a.example/p`);
       }
-      expect(shareText(share({ text: "See https://r.example/»https://a.example/Bücher", url: "https://a.example/B%C3%BCcher" })))
-        .toBe("See https://r.example/»https://a.example/Bücher\nhttps://a.example/B%C3%BCcher");
-      // But a markdown link or a code span ends the earlier address before it: the bubble draws the link on its own.
-      for (const text of ["[docs](https://r.example/)(https://a.example/p)", "`https://r.example/`(https://a.example/p)", "See `see https://r.example/`»https://a.example/p"]) {
+      expect(shareText(share({ text: "See https://r.example/«https://a.example/Bücher", url: "https://a.example/B%C3%BCcher" })))
+        .toBe("See https://r.example/«https://a.example/Bücher\nhttps://a.example/B%C3%BCcher");
+      // But a markdown link, a code span or a closing quote the earlier address did not open ends it before the link:
+      // the bubble draws the link on its own.
+      for (const text of ["[docs](https://r.example/)(https://a.example/p)", "`https://r.example/`(https://a.example/p)", "See `see https://r.example/`»https://a.example/p", "https://r.example/»https://a.example/p", "See https://r.example/”https://a.example/p"]) {
         expect(shareText(share({ text, url: "https://a.example/p" }))).toBe(text);
       }
       // A backtick that closes no code span ends nothing.
@@ -425,6 +426,12 @@ describe("a share into the app", () => {
   describe("in the composer", () => {
     const onSend = vi.fn(async () => null);
     const onSendFile = vi.fn(async () => null);
+    const TEN_MINUTES = 10 * 60_000;
+    /**
+     * The wall clock and the steady one held still and moved by hand: `vi.setSystemTime` steps only the wall clock (the
+     * device clock set), `vi.advanceTimersByTime` moves both (time passing). Timers stay real.
+     */
+    const holdClocks = () => vi.useFakeTimers({ toFake: ["Date", "performance"] });
 
     it("the text goes in the draft and the files on the attachment sheet, sending nothing", async () => {
       renderApp(<LockScreenProvider><MessageInput draftId="chat-1" onSend={onSend} onSendFile={onSendFile} /></LockScreenProvider>);
@@ -454,6 +461,78 @@ describe("a share into the app", () => {
       await user.keyboard("{Escape}");
       expect(screen.queryByTestId("attachment-sheet")).toBeNull();
       expect(screen.getByPlaceholderText<HTMLTextAreaElement>("Message…")).toHaveFocus();
+    });
+
+    it("Enter held or pressed twice in the caption as a share's files come in sends nothing; once they have been seen, it sends them", async () => {
+      onSendFile.mockClear();
+      holdClocks();
+      try {
+        const { user } = renderApp(<LockScreenProvider><MessageInput draftId="chat-1" onSend={onSend} onSendFile={onSendFile} /></LockScreenProvider>);
+        act(() => {
+          receiveShare(share({ files: [file()] }));
+          sendShareTo("chat-1");
+        });
+        await screen.findByTestId("attachment-sheet");
+        await waitFor(() => expect(screen.getByTestId("attachment-caption")).toHaveFocus());
+        await user.keyboard("{Enter>3/}");
+        await user.keyboard("{Enter}{Enter}");
+        expect(screen.getByTestId("attachment-sheet")).toBeInTheDocument();
+        expect(onSendFile).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(SEARCH_STATUS_SETTLE_MS);
+        await user.keyboard("{Enter}");
+        await waitFor(() => expect(onSendFile).toHaveBeenCalledTimes(1));
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("the device clock set back right after a share's files come in holds Enter in the caption for the pause only, not for the step", async () => {
+      onSendFile.mockClear();
+      holdClocks();
+      try {
+        const { user } = renderApp(<LockScreenProvider><MessageInput draftId="chat-1" onSend={onSend} onSendFile={onSendFile} /></LockScreenProvider>);
+        act(() => {
+          receiveShare(share({ files: [file()] }));
+          sendShareTo("chat-1");
+        });
+        await screen.findByTestId("attachment-sheet");
+        await waitFor(() => expect(screen.getByTestId("attachment-caption")).toHaveFocus());
+        vi.setSystemTime(Date.now() - TEN_MINUTES);
+        vi.advanceTimersByTime(SEARCH_STATUS_SETTLE_MS - 1);
+        await user.keyboard("{Enter}");
+        expect(screen.getByTestId("attachment-sheet")).toBeInTheDocument();
+        expect(onSendFile).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(1);
+        await user.keyboard("{Enter}");
+        await waitFor(() => expect(onSendFile).toHaveBeenCalledTimes(1));
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("the device clock set back right after a share's text goes in the draft holds Enter in the message field for the pause only, not for the step", async () => {
+      onSend.mockClear();
+      holdClocks();
+      try {
+        const { user } = renderApp(<LockScreenProvider><MessageInput draftId="chat-1" onSend={onSend} onSendFile={onSendFile} /></LockScreenProvider>);
+        act(() => {
+          receiveShare(share({ text: "Look at this" }));
+          sendShareTo("chat-1");
+        });
+        const field = screen.getByPlaceholderText<HTMLTextAreaElement>("Message…");
+        await waitFor(() => expect(field.value).toBe("Look at this"));
+        await user.click(field);
+        vi.setSystemTime(Date.now() - TEN_MINUTES);
+        vi.advanceTimersByTime(SEARCH_STATUS_SETTLE_MS - 1);
+        await user.keyboard("{Enter}");
+        expect(onSend).not.toHaveBeenCalled();
+        expect(field.value).toBe("Look at this");
+        vi.advanceTimersByTime(1);
+        await user.keyboard("{Enter}");
+        await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("files not read yet (the Android app's) are read when the composer takes them, not before", async () => {
@@ -677,11 +756,18 @@ describe("a share into the app", () => {
       return <p data-testid="where">{useLocation().pathname}</p>;
     }
     const picker = () => renderApp(<Routes><Route path="/shared" element={<SharePicker />} /><Route path="*" element={<Where />} /></Routes>, { route: "/shared" });
-    /** A share shown is said before a press acts on it: the clock moved past that. */
-    const settled = () => vi.setSystemTime(Date.now() + SEARCH_STATUS_SETTLE_MS);
+    /** A share shown is said before a press acts on it: the clock moved past that (the picker counts it on performance.now). */
+    let ahead = 0;
+    const settled = () => {
+      vi.setSystemTime(Date.now() + SEARCH_STATUS_SETTLE_MS);
+      ahead += SEARCH_STATUS_SETTLE_MS;
+    };
     afterEach(() => vi.useRealTimers());
 
     beforeEach(() => {
+      ahead = 0;
+      const realPerf = performance.now.bind(performance);
+      vi.spyOn(performance, "now").mockImplementation(() => realPerf() + ahead);
       saveSession({ id: "chat1", mySeedB64: "s", peerPubKeyB64: "peerkey", encKeyB64: "e", nick: "Ana", createdAt: 1, messages: [] } as unknown as ChatSession);
       fakeEngine.setState(engineState({ groups: [groupView({ id: "g1", name: "Friends" })] }));
     });
@@ -1055,8 +1141,11 @@ describe("a share while one of my messages is edited", () => {
   const hello: StoredMessage = { linkId: LINK, id: `peer_${"H".repeat(22)}`, text: "hello there", sender: "peer", timestamp: Date.now() - 120_000, via: "datalink" };
   const tick = () => act(() => new Promise((resolve) => setTimeout(resolve, MESSAGE_CHANGES_TICK_MS * 2)));
   const share = (patch: Partial<IncomingShare> = {}): IncomingShare => ({ title: "", text: "", url: "", files: [], ...patch });
-  /** The picker acts on a share once it has been seen: the clock moved past that. */
-  const settled = () => vi.setSystemTime(Date.now() + SEARCH_STATUS_SETTLE_MS);
+  /**
+   * The picker and the composer act on a share once it has been seen: time moved past that, on the wall clock the
+   * picker reads and the steady one the composer reads (both held still from the start of each test, timers real).
+   */
+  const settled = () => vi.advanceTimersByTime(SEARCH_STATUS_SETTLE_MS);
 
   /** What brings the picker up as a share comes in (the web app's service worker, Android's intake): the address. */
   function ShareComesIn() {
@@ -1100,7 +1189,10 @@ describe("a share while one of my messages is edited", () => {
     await tick();
   }
 
-  beforeEach(() => resetIncomingShare());
+  beforeEach(() => {
+    resetIncomingShare();
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+  });
   afterEach(() => {
     resetIncomingShare();
     vi.useRealTimers();
@@ -1178,6 +1270,40 @@ describe("a share while one of my messages is edited", () => {
       expect(field()).toHaveValue("heron note 8813");
       expect(peekShareFor("other")?.text).toBe("for someone else");
       expect(screen.queryByTestId("composer-share-waits")).toBeNull();
+    });
+  });
+
+  describe("a chat picked with Enter in the Share to… picker", () => {
+    const WORDS = "website text https://evil.example/x";
+    /** A share comes in on the open chat; the chat's row picked with the keys given, once the share has been seen. */
+    async function pickWith(keys: string) {
+      const utils = await openChat();
+      receiveShare(share({ text: WORDS }));
+      await utils.user.click(screen.getByText("share comes in"));
+      const row = await screen.findByTestId("share-chat");
+      settled();
+      row.focus();
+      await utils.user.keyboard(keys);
+      await tick();
+      return utils;
+    }
+    const sent = (engine: Awaited<ReturnType<typeof openChat>>["engine"]) => engine.callsTo("sendMessage").filter((c) => c.text === WORDS);
+
+    it.each([["held down", "{Enter>3/}"], ["pressed twice", "{Enter}{Enter}"]])("Enter %s opens the chat with the shared words in the draft, sending nothing", async (_, keys) => {
+      const { engine } = await pickWith(keys);
+      expect(field()).toHaveFocus();
+      expect(field()).toHaveValue(WORDS);
+      expect(sent(engine)).toEqual([]);
+    });
+
+    it("Enter pressed again once the words have been seen sends them", async () => {
+      const { engine, user } = await pickWith("{Enter}");
+      expect(field()).toHaveValue(WORDS);
+      expect(sent(engine)).toEqual([]);
+      settled();
+      await user.keyboard("{Enter}");
+      await tick();
+      expect(sent(engine)).toHaveLength(1);
     });
   });
 

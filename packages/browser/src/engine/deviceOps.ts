@@ -1,12 +1,14 @@
 import { iceServerProblem } from "../shared/ice";
 import { intentRepository } from "./paymentAdapters/persistence";
 import { CASHU_CARD } from "./paymentAdapters/providers/lightningCards";
+import { DEFAULT_WALLETS } from "./walletSetup";
 import { testSwitch } from '../shared/features';
 import { parseCallSignal, nextPinNumber } from "@ghostly/core";
 import { FILE_LIMITS } from "@ghostly/core";
 import { WALLET_NETWORKS, type GroupMention } from "@ghostly/core";
 import { firstDeviceSetSecret } from "@ghostly/core";
 import { isZ32Key } from "@ghostly/core";
+import { canonicalJson } from "@ghostly/core";
 import { GROUP_WAKE_RECEIVE_LIMIT, GroupWakeLimiter, RateWindow, WAKE_CALL_INTERVAL_MS, WAKE_ONLINE_BATCH, WAKE_ONLINE_BATCH_MS, WAKE_ONLINE_DELAY_MS, WAKE_ONLINE_INTERVAL_MS, WakeLimiter, groupWakeFrame, groupWakes, parseGroupWakeFrame, checkPushEndpoint, newWakeToken, vapidKeysMatch, wakeRequest, type PushRequest, type WakeKind, type WakeTarget } from "@ghostly/core";
 import { fileMessageText, type PaymentRequest } from "@ghostly/core";
 import { utf8Encode, LIMITS, RTC_CONFIG, contactRtcConfig, type DeviceKind, fromBase64Url, type TurnNetwork, turnKeys, randomBytes, toBase64Url, type PkarrTransport } from "@ghostly/core";
@@ -22,6 +24,7 @@ import { LeftFilesFetcher, type LeftFilesStore } from "../devices/handoffFiles";
 import { handoffLinks, profileRecords } from "../devices/handoffStandby";
 import { handoffPakeReady, isHandoffVerifier, makeHandoffVerifier, provesHandoffPassword, type HandoffVerifier } from "../devices/handoffPake";
 import { deviceIdentity, openTurnKeeper } from "../devices/setup";
+import { readWithin } from "../devices/turn";
 import { moveSet, resumeSetMove, type SetMovePorts } from "../devices/remove";
 import { renameDevice, renamedDeviceName } from "../devices/rename";
 import { newDeviceSecretDue } from "../devices/rotate";
@@ -31,12 +34,12 @@ import { afterStop, money, planHandoffWallets, type HandoffTakerFacts, type Hand
 import { clearWalletHomes, readWalletHomes, writeWalletHomes } from "../devices/walletHomes";
 import { setAwayWallets } from "./paymentAdapters/away";
 import { PushRelayRefusal, postPush, profileWakeAfter, profileWakeOnRemoval, wakeOwnerOf } from "../devices/push";
-import { MAX_ALLOWED_TOKENS, forkTimes } from "../devices/state";
+import { MAX_ALLOWED_TOKENS, forkTimes, type DeviceRecord } from "../devices/state";
 import { lightningPaying } from "./paymentAdapters/providers/lightningService";
 import { COUNTER_RAISE_KEY, GROUP_ADMIN_OFF_KEY, PENDING_RAISE_KEY, applyCounterRaise, isCounterRaise, isGroupAdminOff, isPendingRaise, type PendingRaise } from "../devices/raise";
 import { FILE_BYTES_STEP, fileBytes } from "../shared/fileBytes";
-import { readStored, storedSize } from "../shared/storedFiles";
-import type { CompanionPairParams, CompanionStatusView, CompanionSyncResultView, MessageFile, StoredLink, NetworkWalletsView, WalletView } from "../shared/types";
+import { readStored, removeStored, storedSize } from "../shared/storedFiles";
+import type { CompanionPairParams, CompanionStatusView, CompanionSyncResultView, MessageFile, StoredLink, StoredMessage, NetworkWalletsView, WalletView } from "../shared/types";
 import type { PushRelayRefused, WakeSubscription } from "../shared/types";
 import { receivedPairedReply, replyRef } from "../shared/replies";
 import { pinOfFormerMember, pinnedRow } from "./pins";
@@ -45,7 +48,7 @@ import { HoldEngine, holdStoragePlace } from "./hold";
 import { lazyCompanionPeer } from "./lazyCompanionPeer";
 import { S3Store } from "../backup/s3";
 import type { HoldStore } from "../backup/storage";
-import { type LiveLink, STARTUP_QUIET_MS, type StartCheck, LIMITED_MODE_ERROR, blockedKeys, linkPinShown, wireReply, withDeletedId, withRemovedRef, ACTIVE_TURN_JITTER_MS, HANDOFF_VERIFIER } from "./nodeTypes";
+import { type LiveLink, STARTUP_QUIET_MS, type StartCheck, LIMITED_MODE_ERROR, blockedKeys, linkPinShown, wireReply, withDeletedId, withRemovedRef, PAYMENT_LINE_ID, ACTIVE_TURN_JITTER_MS, HANDOFF_VERIFIER } from "./nodeTypes";
 import type { GhostlyNode } from "./node";
 
 
@@ -155,16 +158,12 @@ export class DeviceOps {
         return true;
       },
       noteSyncedMessage: async (linkId, message, previous) => {
-        await this.node.storage.putMessage(message);
         if (linkId.startsWith("group:")) {
+          await this.node.storage.putMessage(message);
           await this.node.groups.noteSyncedMessage(linkId.slice(6), message, previous);
           this.node.historyChanged(linkId);
         } else {
-          const live = this.node.links.get(linkId);
-          if (live) {
-            live.lastMessageAt = Math.max(live.lastMessageAt, message.timestamp);
-            this.node.chatChanged(linkId);
-          }
+          await this.syncedChatMessage(linkId, message);
         }
       },
       // `everyone`: a removal on my other device (an item without the flag, from an app before it, is one); else a delete
@@ -268,10 +267,16 @@ export class DeviceOps {
       details: { wire: { frame: "GHLD bundle", protocol: "hold/1", plaintextBytes: utf8Encode(message.text).length, ...(held && { wireBytes: held.bytes }) }, ...(held && { hold: held }) } }),
     receiveFile: async (linkId, wire, bytes, digest, held) => {
       if (await this.node.namesMine(linkId, wire.wireId)) return "duplicate file id";
+      // Under the id of a row of theirs already (a text): its message would never be stored, so neither are its bytes,
+      // as an offer's (`FileDesk.weigh`) and the DHT floor's (`fileAnnounced`). Checked before the ones below, so no
+      // wait comes between them and the id taken.
+      if (await this.node.storage.hasMessage(linkId, `peer_${wire.wireId}`)) return "duplicate file id";
       const live = this.node.links.get(linkId);
       if (!live) return "unknown chat";
       // A blocked contact's: taken as a deleted one is, and nothing of it stored.
       if (this.blockedChat(live.stored)) return null;
+      // An id a payment or request line takes: never a file's (`storeNewMessage`).
+      if (PAYMENT_LINE_ID.test(wire.wireId)) return "invalid file id";
       if (live.files.wireIds.has(wire.wireId)) return "duplicate file id";
       if (live.files.receivedBytes + wire.size > LIMITS.maxStoredIncomingBytesPerPeer) return "no room for more files";
       // Taken without asking, as files/2 is (`receiveFile`): files/3 files taken that way count too.
@@ -299,6 +304,21 @@ export class DeviceOps {
       await this.node.storeMessage({ linkId, id: `peer_${wire.wireId}`, text: fileMessageText(file), sender: "peer", timestamp: wire.timestamp, via: "hold", file,
         ...(wire.reply && { replyTo: receivedPairedReply(wire.reply) }), ...(wire.forwarded && { forwarded: wire.forwarded }),
         details: { wire: { frame: "GHLD bundle", protocol: "hold/1", plaintextBytes: wire.size, ...(held && { wireBytes: held.bytes }) }, ...(held && { hold: held }), completedAt: Date.now() } });
+      // Deleted for everyone by its sender, or the contact blocked, while its bytes were written: the removal found no
+      // row to take, and the row was refused; as it is when another row of theirs took the id meanwhile (a text). A file
+      // with no row of its own to show or delete it goes, as an offer's does then (`FileDesk.deletedMeanwhile`); the
+      // item stays taken, as a deleted one is.
+      if ((await this.node.storage.getMessage(linkId, `peer_${wire.wireId}`))?.file?.id !== file.id) {
+        this.node.transfers.delete(file.id);
+        // A removal that came after its row was written took the file with it, and gave its bytes back, before the row
+        // went (`forgetMessage`): only a record still here is this one's to remove and give back, once.
+        if (await fileStore.get(file.id)) {
+          live.files.wireIds.delete(wire.wireId);
+          live.files.receivedBytes -= wire.size;
+          await removeStored(file.id).catch(() => {});
+        }
+        this.node.chatChanged(linkId);
+      }
       return null;
     },
     // A blocked contact's: no record either, as live (`onPaymentRequest`).
@@ -359,6 +379,19 @@ export class DeviceOps {
 
   restoreTimer: ReturnType<typeof setTimeout> | null = null;
 
+  /**
+   * A 1:1 chat's row synced from my other device: stored, and a contact row in the "joined" words clears the chat's
+   * `joinLooked` so the next start looks for it again.
+   */
+  async syncedChatMessage(linkId: string, message: StoredMessage): Promise<void> {
+    await this.node.storage.putMessage(message);
+    await this.node.chatOps.contactRowSynced(linkId, message);
+    const live = this.node.links.get(linkId);
+    if (live) {
+      live.lastMessageAt = Math.max(live.lastMessageAt, message.timestamp);
+      this.node.chatChanged(linkId);
+    }
+  }
 
   /**
    * Reads the turn at the address of the first device-set secret, from the DID key this copy holds: what the restore
@@ -536,7 +569,7 @@ export class DeviceOps {
       // Wallets that started already (the engine went limited when the person turned the network on) start once.
       if (!this.node.walletsStarted) {
         await this.node.startWallets();
-        this.node.openStartedWallets(false);
+        this.node.openStartedWallets();
       }
     } catch (error) { failure = error ?? new Error("The wallets did not start"); }
     // Companion sync, which the limited start left out as it did the wallets.
@@ -607,7 +640,7 @@ export class DeviceOps {
   /** Whether this device needs no read now: a profile on one device has no turn, and a good read under 60 seconds old counts. */
   turnFresh(): boolean {
     if (this.node.options.singleDevice || knownDeviceGate()?.state !== "active") return true;
-    return this.turnGoodAt !== null && Date.now() - this.turnGoodAt <= 60_000;
+    return readWithin(this.turnGoodAt, Date.now(), 60_000);
   }
 
 
@@ -750,11 +783,28 @@ export class DeviceOps {
     const chats = [...this.node.links.values()].filter(({ stored }) => stored.profile && !stored.group && stored.peerPubKeyZ32 === peerPubKeyZ32);
     // A contact told to forget the subscription may keep it anyway: as for a muted chat, the app replaces it.
     if (blocked && chats.some(({ stored }) => stored.wakeToken)) await this.node.rotateWake();
-    const next = blocked ? [...list, peerPubKeyZ32] : list.filter(key => key !== peerPubKeyZ32);
+    // Read again: another call may have changed the list while the wake rotated.
+    const now = blockedKeys(this.node.settings.blockedContacts);
+    const next = blocked ? (now.includes(peerPubKeyZ32) ? now : [...now, peerPubKeyZ32]) : now.filter(key => key !== peerPubKeyZ32);
+    // Here before the write, as every other settings write saves the whole of `settings` and would leave it out.
+    const before = this.node.settings.blockedContacts;
     this.node.settings = { ...this.node.settings, blockedContacts: next };
     if (!next.length) delete this.node.settings.blockedContacts;
-    await this.node.storage.putSettings(this.node.settings);
+    const mine = this.node.settings.blockedContacts;
+    try {
+      await this.node.storage.putSettings(this.node.settings);
+    } catch (error) {
+      // Not saved, so not kept here either: a block held for this session alone, and a second try found it already there
+      // and saved nothing. Unless another call changed the list since: that one's list stays.
+      if (this.node.settings.blockedContacts === mine) {
+        this.node.settings = { ...this.node.settings, blockedContacts: before };
+        if (!before) delete this.node.settings.blockedContacts;
+      }
+      throw error;
+    }
     for (const live of chats) {
+      // Its apps here stop reaching it, and theirs read as closed (open again once unblocked).
+      this.node.appOps.appsBlocked(live.stored.id, live, blocked);
       // An offer heard before the block rings no more, and holds no handoff back.
       if (blocked) this.offersWaiting.delete(live.stored.id);
       if (blocked && live.stored.wakeToken) { live.stored = { ...live.stored, wakeToken: undefined }; await this.node.storage.patchLink(live.stored.id, { wakeToken: undefined }); }
@@ -762,9 +812,14 @@ export class DeviceOps {
       await this.node.shareWake(live.stored.id);
     }
     for (const live of this.node.links.values()) {
-      if (!live.stored.group && live.stored.peerPubKeyZ32 === peerPubKeyZ32) this.node.chatChanged(live.stored.id);
+      if (!live.stored.group && live.stored.peerPubKeyZ32 === peerPubKeyZ32) {
+        // Its files still coming are held (or go on) where they stand, and hold the room again or no more.
+        this.node.fileDesk.blockChanged(live.stored.id);
+        this.node.chatChanged(live.stored.id);
+      }
     }
-    this.node.metaChanged();
+    // Its shared services: answers still on their way stop, and every link advertises again (none to it while blocked).
+    this.node.appOps.servicesChanged();
   }
 
 
@@ -1169,9 +1224,11 @@ export class DeviceOps {
     if (!window.take()) return;
     const target = parseGroupWakeFrame(frame, live.stored.group!);
     if (target === undefined) return;
+    // Said again each time the edge opens: the same target is not written again. No view shows an edge's target, so
+    // the group is not drawn again for it.
+    if (canonicalJson(target ?? null) === canonicalJson(live.stored.peerWake ?? null)) return;
     live.stored = { ...live.stored, peerWake: target ?? undefined };
     void this.node.storage.patchLink(linkId, { peerWake: target ?? undefined });
-    this.node.chatChanged(linkId);
   }
 
 
@@ -1181,13 +1238,14 @@ export class DeviceOps {
    */
   wakeMentioned(groupId: string, text: string, mentions: readonly GroupMention[]): void {
     if (!mentions.length || !this.node.networkOn || this.node.groups.isCommunityGroup(groupId)) return;
-    const edges = this.node.groupOps.memberEdges(groupId);
+    const edges = this.node.groupOps.memberEdges(groupId), takenAt = Date.now();
     const wakes = groupWakes({
-      group: groupId, mentions, text, limiter: this.groupWakeLimiter,
+      group: groupId, mentions, text, limiter: this.groupWakeLimiter, now: takenAt,
       target: member => { const id = edges.get(member); return id ? this.node.links.get(id)?.stored.peerWake && id : undefined; },
       reachable: member => this.node.groups.reachable(groupId, member),
     });
-    for (const { target: linkId } of wakes) this.postWake(linkId, this.node.links.get(linkId)!.stored.peerWake!, "message");
+    // One that did not reach the push service is not the member's wake-up, as a contact's (`wakePeer`).
+    for (const { member, target: linkId } of wakes) this.postWake(linkId, this.node.links.get(linkId)!.stored.peerWake!, "message", () => this.groupWakeLimiter.missed(member, takenAt));
   }
 
 
@@ -1609,8 +1667,10 @@ export class DeviceOps {
       const record = remove === undefined ? null : await readDeviceRecord(databaseName()).catch(() => null);
       if (record?.state === "active" && record.earlierSets.some((set) => set.removed === remove) && !record.deviceSet.some((slot) => slot?.key === remove)) return false;
       const ports = await this.node.setMovePorts();
-      if (!ports) throw new Error("remove-state: This device cannot sign for its device set.");
-      await moveSet(ports, remove === undefined ? {} : { remove });
+      const keeper = await this.deviceLinks?.turnKeeper();
+      if (!ports || !keeper) throw new Error("remove-state: This device cannot sign for its device set.");
+      // The turn is read before the move writes (`moveSet`): another device may have taken over since this one last read it.
+      await moveSet({ ...ports, keeper }, remove === undefined ? {} : { remove });
       return true;
     })();
     this.settingMove = work;
@@ -1667,6 +1727,7 @@ export class DeviceOps {
     const profile = databaseName();
     const record = await readDeviceRecord(profile);
     if (record?.state !== "active") return;
+    await this.wakeForSet(record);
     const done = new Set<string>();
     for (const set of record.earlierSets) {
       if (set.removed === undefined || done.has(set.removed)) continue;
@@ -1677,6 +1738,26 @@ export class DeviceOps {
     const now = await readDeviceRecord(profile);
     if (now?.state !== "active") return;
     await amendDevice(profile, { earlierSets: now.earlierSets.map(({ removed, ...set }) => (removed === undefined || done.has(removed) ? set : { ...set, removed })) });
+  }
+
+
+  /**
+   * The same for devices no earlier set names: a set of its own leaves every other device of the old set behind. The
+   * profile hands out no subscription of a device the set does not list (contacts are told to forget it), asks such a
+   * device for nothing, and makes its own again when a device that knew it is out (`push.renew`).
+   */
+  private async wakeForSet(record: DeviceRecord): Promise<void> {
+    const listed = new Set(record.deviceSet.flatMap((slot) => (slot ? [slot.key] : [])));
+    const wake = this.node.settings.wake;
+    if (wake?.device && !listed.has(wake.device)) await this.replaceProfileWake(undefined, { rotated: true });
+    const asked = this.node.settings.wakeRenew;
+    if (asked && Object.keys(asked).some((key) => !listed.has(key))) {
+      const kept = Object.fromEntries(Object.entries(asked).filter(([key]) => listed.has(key)));
+      this.node.settings = { ...this.node.settings, wakeRenew: Object.keys(kept).length ? kept : undefined };
+      if (!this.node.settings.wakeRenew) delete this.node.settings.wakeRenew;
+      await this.node.storage.putSettings(this.node.settings);
+    }
+    if (record.push?.renew && this.ownDeviceKey && this.node.settings.wake?.device === this.ownDeviceKey) await this.node.rotateWake();
   }
 
 
@@ -1908,9 +1989,10 @@ export class DeviceOps {
 
   /**
    * Whether this profile holds anything a person would lose if it became a standby here: a chat, a group, an identity,
-   * money or a payment, or a wallet with keys of its own. The wallets a new profile gets by itself (Mainnet Cashu, with
-   * the Cashu mints' Lightning card, and USDT, `walletSetup.ts`) count only once they hold, wait for or have moved
-   * money: otherwise no new install could join. `loading`: what they hold is not known yet (the engine is starting, or the USDT balance was not read).
+   * money or a payment, or a wallet with keys of its own. The wallets every profile gets by itself (the default
+   * Mainnet ones, `walletSetup.ts`, with the Cashu mints' Lightning card) count only once they hold, wait for or have
+   * moved money: otherwise no new install could join. `loading`: what they hold is not known yet (the engine is
+   * starting, or one of their balances was not read).
    */
   inUse(): "in-use" | "loading" | null {
     if (this.node.links.size > 0 || this.node.groups.views().length > 0 || this.node.identities.views().length > 0) return "in-use";
@@ -1919,20 +2001,26 @@ export class DeviceOps {
     if ((this.node.walletView.intents ?? []).length > 0) return "in-use";
     const networks = [this.node.walletView, ...Object.values(this.node.walletView.networks ?? {})];
     // Any money a network's wallets hold or wait for: ecash, sats a payment or a swap set aside, a paid quote not
-    // claimed yet, and the first-run USDT wallet's tokens and gas.
+    // claimed yet, and what the default USDT, Ark, Bark and Spark wallets hold (tokens and gas, coins on their way). An
+    // Ark wallet sealed with a password is one the person made (the setup's open with a device key).
     const holds = (network: NetworkWalletsView | undefined) => !!network && (
       money(network.balance) || (network.history?.length ?? 0) > 0 || (network.awaiting?.length ?? 0) > 0
       || money(network.setAside) || money(network.openSwaps) || money(network.swapsAmount) || money(network.unconfirmed)
       || (network.pendingOnchainSwaps?.length ?? 0) > 0
-      || (!!network.usdt?.configured && (money(network.usdt.balance) || money(network.usdt.gasBalance))));
+      || (!!network.usdt?.configured && (money(network.usdt.balance) || money(network.usdt.gasBalance)))
+      || (!!network.ark?.configured && (network.ark.automatic === false || [network.ark.balance, network.ark.incoming, network.ark.recoverable, network.ark.sweeping, network.ark.small].some(money)))
+      || (!!network.bark?.configured && [network.bark.balance, network.bark.pending, network.bark.exiting, network.bark.onchain].some(money))
+      || (!!network.spark?.configured && (money(network.spark.balance) || (network.spark.history?.length ?? 0) > 0)));
     if (networks.some(holds)) return "in-use";
     // The Cashu wallet brings the Cashu mints' Lightning card with it: Lightning through those mints, no keys of its own.
-    // Without it here every profile that ran its first-run setup counted as in use, and no new install could join.
-    const firstRun = (wallet: { type: string; network: string; card?: string }) => wallet.network === "mainnet"
-      && (wallet.type === "cashu" || wallet.type === "usdt" || (wallet.type === "lightning" && wallet.card === CASHU_CARD));
-    if ((this.node.walletView.wallets ?? []).some((wallet) => !firstRun(wallet))) return "in-use";
-    // A USDT balance not read yet says 0 for tokens it never read.
-    return networks.some((network) => !!network?.usdt?.configured && (network.usdt.locked || !network.usdt.read)) ? "loading" : null;
+    // Without it here every profile that ran its setup counted as in use, and no new install could join.
+    const byItself = (wallet: { type: string; network: string; card?: string }) => wallet.network === "mainnet"
+      && ((DEFAULT_WALLETS as readonly string[]).includes(wallet.type) || (wallet.type === "lightning" && wallet.card === CASHU_CARD));
+    if ((this.node.walletView.wallets ?? []).some((wallet) => !byItself(wallet))) return "in-use";
+    // A balance not read yet says 0 for what it never read. A quiet default wallet (empty, never opened, no payment
+    // target given out) is read only when it is needed: it holds nothing.
+    const unread = (view: { configured: boolean; locked: boolean; read?: true; quiet?: true } | undefined) => !!view?.configured && !view.quiet && (view.locked || !view.read);
+    return networks.some((network) => !!network && [network.usdt, network.ark, network.bark, network.spark].some(unread)) ? "loading" : null;
   }
 
 

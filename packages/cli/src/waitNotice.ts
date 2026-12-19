@@ -84,9 +84,9 @@ export function removalWaitsNote(chat: DhtOnly, ref: string): string | undefined
 
 /**
  * Why a file in a 1:1 chat waits, or undefined: its bytes go on the live session only (files/3), never over the DHT,
- * as a pin's. A `--wait sent` or `file wait` timeout says it in its words (files.ts `fileWaitsLive`): they said it
- * still goes by itself, or that it waited for a connection to the contact, and it never went while the chat stayed on
- * the DHT only.
+ * as a pin's. `file send` says it in `note`, a `--wait sent` or `file wait` timeout in its words and `details.note`,
+ * `file list` on the waiting row (files.ts `fileWaitsLive`): they said it still goes by itself, or that it waited for
+ * a connection to the contact, and it never went while the chat stayed on the DHT only.
  */
 export function fileWaitsNote(chat: DhtOnly, ref: string): string | undefined {
   const who = dhtOnlyWho(chat, ref);
@@ -96,7 +96,7 @@ export function fileWaitsNote(chat: DhtOnly, ref: string): string | undefined {
 /**
  * The wait a one-shot does when no `--wait` is given (`ctx.mode === "one-shot"` defaults in api.ts, files.ts, buttons.ts
  * and statusCards.ts): what is not out yet leaves with the process, so it stays. A daemon answers those at once. A ref
- * written `group:<id>` is a group's, whose file, card or button press does not wait; a group named otherwise is told
+ * written `group:<id>` is a group's, whose card or button press does not wait; a group named otherwise is told
  * only by the engine, and its notice comes only if the call is still going after WAIT_NOTICE_MS.
  */
 function oneShotWait(method: string, params: Record<string, unknown>): string | undefined {
@@ -106,12 +106,16 @@ function oneShotWait(method: string, params: Record<string, unknown>): string | 
     // going after WAIT_NOTICE_MS.
     case "chat.send": return "sent";
     case "chat.edit": return "confirmed";
-    case "file.send": case "task.send": case "routine.send": case "button.press": return group ? undefined : "sent";
+    // A group's file waits until a member's edge took its message.
+    case "file.send": return "sent";
+    case "task.send": case "routine.send": case "button.press": return group ? undefined : "sent";
     // `--all` reports to each 1:1 chat in turn, each waiting as one named would.
     case "usage.send": return group ? undefined : "sent";
     case "task.update": case "routine.update": return group ? undefined : "confirmed";
     case "chat.react": return "confirmed";
     case "group.react": return "sent";
+    // A community's link replaced or turned off (groupAdmin.ts); a private group's answers at once.
+    case "group.link": return params.reset === true || params.on === false ? "sent" : undefined;
     case "chat.pin": return group ? "sent" : "confirmed";
     case "chat.delete": return params.everyone !== true ? undefined : group ? "sent" : "confirmed";
     default: return undefined;
@@ -120,7 +124,7 @@ function oneShotWait(method: string, params: Record<string, unknown>): string | 
 
 /** The call's `wait`: the one given, or the one-shot's own default. */
 function waitOf(method: string, params: Record<string, unknown>, mode: "daemon" | "one-shot"): Record<string, unknown> {
-  if (params.wait !== undefined || mode !== "one-shot") return params;
+  if ((params.wait !== undefined && params.wait !== null) || mode !== "one-shot") return params;
   const wait = oneShotWait(method, params);
   return wait === undefined ? params : { ...params, wait };
 }
@@ -133,6 +137,9 @@ function waitOf(method: string, params: Record<string, unknown>, mode: "daemon" 
 export function waitsFor(method: string, params: Record<string, unknown>): number | undefined {
   if (method === "chat.wait") return 60;
   if (method === "companion.sync") return 15;
+  // A file send to a group (`group:<id>`) waits for an edge, 30 s as `group send` does; one named otherwise only the
+  // engine tells from a chat, and this bound is the longer.
+  if (method === "file.send" && params.wait === "sent" && typeof params.chat === "string" && params.chat.startsWith("group:")) return 30;
   if (method === "file.wait" || (method === "file.save" && params.wait === true) || (method === "file.send" && params.wait === "sent")) return 300;
   // send, edit, forward, a button, a task or routine card: `--wait sent|confirmed|delivered`, 30 s each.
   if (typeof params.wait === "string" && params.wait !== "none") return 30;
@@ -165,6 +172,12 @@ export function waitNotice(method: string, given: Record<string, unknown>, mode:
   if (method === "group.join") return mode === "one-shot"
     ? { waiting: "waiting for a member's app to let this profile in (up to 60 s; Ctrl-C stops waiting)", stopped: "not let in yet: the knock goes on while this profile is running (ghostly daemon --detach)" }
     : null;
+  // A one-shot invite join waits for the inviter's answer (api.ts `invite.join`); through a daemon it answers at once.
+  if (method === "invite.join") {
+    if (mode !== "one-shot") return null;
+    const label = word(given.label)?.trim(), ref = label && shellWord(label, "") === label ? label : "<chat>";
+    return { waiting: "waiting for the inviter's app to answer (up to 60 s; Ctrl-C stops waiting)", stopped: `not paired yet: the knock goes on while this profile is running (ghostly daemon --detach), then ghostly chat wait ${ref} --until paired` };
+  }
   const params = waitOf(method, given, mode);
   // A daemon's file send answers once it has copied the file into the profile (files.ts `stage`): 6-30 s for 1 GiB, said
   // nothing, and read as a hung daemon. Ctrl-C there stops the send (files.ts `stageWhileAsked`): nothing goes.
@@ -183,9 +196,14 @@ export function waitNotice(method: string, given: Record<string, unknown>, mode:
     const file = word(params.name) ?? (word(params.path) ? basename(params.path as string) : "the file");
     const chatRef = word(params.chat), chat = chatRef ?? "the contact";
     const list = chatRef ? ` (ghostly file list ${shellWord(chatRef, "<chat>")} says which)` : "";
+    // A group's file waits until a member's edge took its message, 30 s; a group named without `group:` only the engine
+    // tells from a chat, so with no `--timeout` the bound says both.
+    const groupId = chatRef?.startsWith("group:") ? chatRef.slice("group:".length) : undefined, inGroup = groupId !== undefined;
+    const to = inGroup ? `a member's edge in group ${groupId} to take it` : `it to go out to ${chat}`;
+    const bound = typeof params.timeout === "number" || inGroup ? `up to ${seconds} s` : `up to ${seconds} s, or 30 s in a group`;
     return {
-      waiting: `copying ${file} into the profile, then waiting for it to go out to ${chat} (up to ${seconds} s; Ctrl-C stops the send while it is copied in, then only the waiting)`,
-      stopped: `${file} was not sent to ${chat} if it was still being copied in; if it was in the chat, it is kept here and ${goesOn(mode)}${list}`,
+      waiting: `copying ${file} into the profile, then waiting for ${to} (${bound}; Ctrl-C stops the send while it is copied in, then only the waiting)`,
+      stopped: `${file} was not sent to ${chat} if it was still being copied in; if it was in the chat or group, it is kept here and ${goesOn(mode)}${list}`,
     };
   }
   const upTo = `up to ${seconds} s; Ctrl-C stops waiting`;
@@ -236,7 +254,7 @@ export function dhtOnlyNotice(notice: WaitNotice, method: string, params: Record
   const heldUntil = mine && typeof chat.heldUntil === "number" ? chat.heldUntil : null;
   const where: DhtOnly = { mine, theirs: chat.peerDeliveryMode === "dht", heldUntil, oneShot: mode === "one-shot" };
   if (method === "file.send") {
-    // A file send: a daemon's that does not wait answers once the file is copied in, with no wait to say it of.
+    // A file send: a daemon's that does not wait answers once the file is copied in, and its answer's `note` says it.
     // A chat that holds for the contact (WISP 404) sends the file without a live session (node.ts `sendFile`).
     if ((mode === "daemon" && params.wait !== "sent") || chat.text === "hold") return notice;
     const note = fileWaitsNote(where, params.chat as string);

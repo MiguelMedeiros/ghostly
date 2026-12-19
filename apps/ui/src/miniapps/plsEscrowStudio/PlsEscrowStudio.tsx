@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { engine } from "@ghostly/browser/platform/engine";
+import { SecretGuardDialog } from "../../components/SecretGuardDialog";
 import { useI18n, type Translate } from "../../contexts/I18nContext";
 import { textDirection } from "../../lib/documentLanguage";
 import { knownErrorParts } from "../../lib/errorText";
 import { sentences } from "../../lib/problemText";
 import { isolate } from "../../lib/ownStatus";
-import { copyText as copyToClipboard } from "../../lib/shareLink";
+import { findSecret, type SecretFinding } from "../../lib/parse/secrets";
+import { copySecret, copyText as copyToClipboard } from "../../lib/shareLink";
 import { Notice, chosenInForcedColors } from "../../components/wallet/ui";
 import { AppGlyph } from "../../components/apps/AppIcon";
 import {
@@ -26,6 +28,7 @@ import {
   type PlsMarketSourcedEntry,
   type StudioTemplateId,
 } from "./codec";
+import { useAmountText } from "../../hooks/useAmountText";
 import { useStudioI18n } from "./i18n";
 import { BuilderTab, type BuilderDraftState, type BuilderOutcome } from "./BuilderTab";
 import { InspectorTab } from "./InspectorTab";
@@ -139,9 +142,13 @@ export function PlsEscrowStudio({
   // A send to the chat that failed: an error with what to do next, never a line in the status that says what went right.
   const [sendError, setSendError] = useState<SendFailure | null>(null);
   const [sendingToChat, setSendingToChat] = useState(false);
+  // A send to the chat held for the question the composer asks (SecretGuardDialog): its text holds a secret.
+  const [guardedSend, setGuardedSend] = useState<{ text: string; finding: SecretFinding } | null>(null);
   // Each line said (a status, a failed Copy or send) counted, and the line keyed on it: a second Copy, or the same send
   // failure again, is then a new line, read out again. The same words left in place say nothing to a screen reader.
   const [said, setSaid] = useState(0);
+  // Where Protected Payment, hidden under Developer tools, says what its request comes to (sent, or an invitee's no).
+  const [paymentNotices, setPaymentNotices] = useState<HTMLDivElement | null>(null);
 
   // Market directory sources: seeded BIP-340 demo listings + chat/group message scans + user imports/publications
   const [marketEntries, setMarketEntries] = useState<readonly unknown[]>(() => [...getSeededDemoMarketListings()]);
@@ -198,6 +205,21 @@ export function PlsEscrowStudio({
   const patchDraft = useCallback((patch: Partial<BuilderDraftState>) => {
     setDraft((prev) => ({ ...prev, ...patch }));
   }, []);
+  // The draft's sats are amounts ("12000"); each field shows and reads them the app language's way. A text that means
+  // nothing clear gives the draft "" and builds nothing: never 12 for "12.000", nor a fee or bond left out.
+  const amountField = useAmountText(draft.amountSatsInput, (amountSatsInput) => patchDraft({ amountSatsInput }), language, 0, t);
+  const bondField = useAmountText(draft.sellerBondSatsInput, (sellerBondSatsInput) => patchDraft({ sellerBondSatsInput }), language, 0, t);
+  const feeField = useAmountText(draft.arbitratorFeeInput, (arbitratorFeeInput) => patchDraft({ arbitratorFeeInput }), language, 0, t);
+  // The timelock and the confirmations are whole counts read the same way: "1.000" blocks in Portuguese is a thousand,
+  // never a 1-block timelock.
+  const timelockField = useAmountText(draft.timelockBlocksInput, (timelockBlocksInput) => patchDraft({ timelockBlocksInput }), language, 0, t);
+  const confsField = useAmountText(draft.minConfirmationsInput, (minConfirmationsInput) => patchDraft({ minConfirmationsInput }), language, 0, t);
+  const unclearSats =
+    amountField.problem !== null ||
+    (draft.collateralType === "taproot-v0" && bondField.problem !== null) ||
+    feeField.problem !== null ||
+    (draft.collateralType === "taproot-csv-v1" && timelockField.problem !== null) ||
+    confsField.problem !== null;
 
   const handleSelectTemplate = useCallback((id: StudioTemplateId) => {
     const preset = STUDIO_TEMPLATES.find((item) => item.id === id);
@@ -269,9 +291,9 @@ export function PlsEscrowStudio({
 
     // Check payout addresses upfront so Mainnet (`bc1...`, `1...`, `3...`) surfaces with field name immediately.
     const addrChecks: [string, string][] = [
-      [draft.buyerPayoutAddress, s("builder.buyerAddressLabel")],
-      [draft.sellerPayoutAddress, s("builder.sellerAddressLabel")],
-      [draft.arbitratorPayoutAddress, s("builder.arbitratorAddressLabel")],
+      [draft.buyerPayoutAddress, s("builder.buyerAddressName")],
+      [draft.sellerPayoutAddress, s("builder.sellerAddressName")],
+      [draft.arbitratorPayoutAddress, s("builder.arbitratorAddressName")],
     ];
     for (const [val, fieldLabel] of addrChecks) {
       const checked = validateStudioPayoutInput(val, draft.network);
@@ -294,6 +316,10 @@ export function PlsEscrowStudio({
         missingRoleKeys: true,
         termsHash,
       };
+    }
+
+    if (unclearSats) {
+      return { ok: false, code: "amount_out_of_range", reason: "A number field is unclear", unclearSats: true, termsHash };
     }
 
     const amountSats = Number(draft.amountSatsInput.trim());
@@ -348,15 +374,14 @@ export function PlsEscrowStudio({
         termsHash,
       };
     }
-  }, [draft, s, chatBuyerPeer]);
+  }, [draft, s, chatBuyerPeer, unclearSats]);
 
-  // The app's copy (lib/shareLink.ts), with its older route where a WebView refuses the Clipboard API. Resolves to
-  // whether the text is on the clipboard, for the Copy's own label (CopyButton).
-  const copyText = useCallback(
-    async (text: string): Promise<boolean> => {
+  /** Copies `text` with `write`, and says whether it was copied: a failed copy is an error with what to do next. */
+  const copyWith = useCallback(
+    async (write: (text: string) => Promise<void>, text: string): Promise<boolean> => {
       let copied = false;
       try {
-        await copyToClipboard(text);
+        await write(text);
         copied = true;
         setCopyErrorDetails(null);
         setSendError(null);
@@ -372,11 +397,30 @@ export function PlsEscrowStudio({
     [s],
   );
 
+  // The app's copy (lib/shareLink.ts), with its older route where a WebView refuses the Clipboard API. Resolves to
+  // whether the text is on the clipboard, for the Copy's own label (CopyButton).
+  const copyText = useCallback((text: string) => copyWith(copyToClipboard, text), [copyWith]);
+
+  /** A signing key: the app's sensitive copy, never the page's clipboard. A refused copy is not made unmarked. */
+  const copySecretText = useCallback((text: string) => copyWith(copySecret, text), [copyWith]);
+
   const canSendToChat = Boolean(chat?.linkId && !chat.blocked);
 
+  /**
+   * Sends `text` to the chat. Text that holds a secret (`findSecret`), or the `signingKey` it was signed with, is asked
+   * about first, as the composer asks: it is sent only once confirmed.
+   */
   const sendToChat = useCallback(
-    async (text: string) => {
+    async (text: string, { signingKey, confirmed = false }: { signingKey?: string; confirmed?: boolean } = {}) => {
       if (!chat?.linkId || chat.blocked) return;
+      const key = signingKey?.trim().toLowerCase();
+      const finding = confirmed
+        ? null
+        : findSecret(text) ?? (key && text.toLowerCase().includes(key) ? { kind: "hex-key" as const } : null);
+      if (finding) {
+        setGuardedSend({ text, finding });
+        return;
+      }
       setSendingToChat(true);
       try {
         const res = await engine.call("sendMessage", {
@@ -486,7 +530,7 @@ export function PlsEscrowStudio({
               aria-label={s("simple.devToolsLabel")}
               title={s("simple.devToolsLabel")}
               onClick={() => setMode("advanced")}
-              className="grid h-[36px] w-[36px] max-md:h-[44px] max-md:w-[44px] shrink-0 place-items-center rounded-full border border-border-bright bg-surface font-mono text-xs font-bold text-text-secondary hover:bg-surface-hover hover:text-text-primary cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+              className="grid h-[36px] w-[36px] touch:h-[44px] touch:w-[44px] shrink-0 place-items-center rounded-full border border-border-bright bg-surface font-mono text-xs font-bold text-text-secondary hover:bg-surface-hover hover:text-text-primary cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
             >
               <span aria-hidden="true">{"{}"}</span>
             </button>
@@ -495,7 +539,7 @@ export function PlsEscrowStudio({
               type="button"
               data-testid="pls-studio-dev-toggle"
               onClick={() => setMode("simple")}
-              className={`min-h-[36px] max-md:min-h-[44px] rounded-full border border-accent bg-accent/15 px-3 text-xs font-semibold text-accent hover:bg-accent/20 hover:text-accent-hover cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${chosenInForcedColors}`}
+              className={`min-h-[36px] touch:min-h-[44px] rounded-full border border-accent bg-accent/15 px-3 text-xs font-semibold text-accent hover:bg-accent/20 hover:text-accent-hover cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${chosenInForcedColors}`}
             >
               {s("simple.backToSimple")}
             </button>
@@ -506,7 +550,7 @@ export function PlsEscrowStudio({
             aria-label={t("common.close")}
             title={t("common.close")}
             onClick={onClose}
-            className="grid h-[36px] w-[36px] max-md:h-[44px] max-md:w-[44px] shrink-0 place-items-center rounded-full border border-border-bright bg-surface text-base font-semibold text-text-secondary hover:bg-surface-hover hover:text-text-primary cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+            className="grid h-[36px] w-[36px] touch:h-[44px] touch:w-[44px] shrink-0 place-items-center rounded-full border border-border-bright bg-surface text-base font-semibold text-text-secondary hover:bg-surface-hover hover:text-text-primary cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
           >
             <span aria-hidden="true">✕</span>
           </button>
@@ -527,10 +571,10 @@ export function PlsEscrowStudio({
         )}
         <ProtectedPaymentView
           chat={chat}
-          marketEntries={marketEntries}
           onClose={onClose}
           s={s}
           language={language}
+          noticeSlot={mode === "simple" ? null : paymentNotices}
         />
       </div>
       {mode === "advanced" && (
@@ -585,6 +629,9 @@ export function PlsEscrowStudio({
             )}
           </div>
 
+          {/* Protected Payment's own notices, outside its hidden body so they are seen and read out here too. */}
+          <div ref={setPaymentNotices} data-testid="pls-studio-payment-notices" className="min-w-0 space-y-3.5" />
+
           {/* 4-View Navigation Tabs. A column holds a tab's longest word (Italian "Controversia", 4.7rem) and its
               padding, about 6rem; sized in rem, a larger text size gives fewer columns: 2x2 on a phone, one column
               there at 32px text, 4 across once the body is 30rem wide. */}
@@ -617,7 +664,9 @@ export function PlsEscrowStudio({
                   aria-controls={`pls-tabpanel-${id}`}
                   tabIndex={selected ? 0 : -1}
                   onClick={() => setTab(id)}
-                  className={`min-w-0 min-h-10 max-md:min-h-11 rounded-lg px-2.5 py-2 text-xs font-semibold cursor-pointer break-words focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                  // The focus: an accent outline 2px off the tab, so the list's surface shows between it and the chosen
+                  // tab's accent fill (a ring on the edge read as the fill). Forced colors keep the offset (index.css).
+                  className={`min-w-0 min-h-10 touch:min-h-11 rounded-lg px-2.5 py-2 text-xs font-semibold cursor-pointer break-words focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
                     selected
                       ? `bg-accent text-on-accent ${chosenInForcedColors}`
                       : "text-text-secondary hover:bg-surface-hover hover:text-text-primary"
@@ -654,6 +703,7 @@ export function PlsEscrowStudio({
                 void sendToChat(txt);
               }}
               onOpenInspector={() => showTab("inspector")}
+              satsFields={{ amount: amountField, bond: bondField, fee: feeField, timelock: timelockField, confs: confsField }}
               s={s}
               language={language}
             />
@@ -681,7 +731,8 @@ export function PlsEscrowStudio({
               canSendToChat={canSendToChat}
               sendingToChat={sendingToChat}
               onCopyBlock={copyText}
-              onSendBlockToChat={(txt) => void sendToChat(txt)}
+              onCopySecret={copySecretText}
+              onSendBlockToChat={(txt, signingKey) => void sendToChat(txt, { signingKey })}
               s={s}
               language={language}
             />
@@ -697,9 +748,21 @@ export function PlsEscrowStudio({
               outcome={outcome}
               onCopyText={copyText}
               s={s}
+              language={language}
             />
           </div>
         </div>
+      )}
+      {guardedSend && (
+        <SecretGuardDialog
+          finding={guardedSend.finding}
+          recipient={chat?.contactName}
+          onCancel={() => setGuardedSend(null)}
+          onConfirm={() => {
+            setGuardedSend(null);
+            void sendToChat(guardedSend.text, { confirmed: true });
+          }}
+        />
       )}
     </div>
   );

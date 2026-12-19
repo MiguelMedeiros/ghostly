@@ -314,6 +314,9 @@ describe("requests", () => {
     JSON.stringify = ((...args: Parameters<typeof stringify>) => { written++; return stringify(...args); }) as typeof stringify;
     const wide: Record<string, number> = {};
     for (let i = 0; i < 20_000; i++) wide[`k${i}`] = i;
+    // Members JSON leaves out are walked too: one object shared 2000 times takes a step per member, not 4 million free.
+    const hollow: Record<string, undefined> = {};
+    for (let i = 0; i < 2_000; i++) hollow[`k${i}`] = undefined;
     const requests: [unknown[], Record<string, unknown>, string][] = [
       [[new Uint8Array(16 * 1024 * 1024)], {}, "bad-request"],
       [[new Float64Array(8)], {}, "bad-request"],
@@ -322,6 +325,7 @@ describe("requests", () => {
       [[new Array(1_000_000)], {}, "too-large"],
       [["x".repeat(64 * 1024 * 1024)], {}, "too-large"],
       [[wide], {}, "too-large"],
+      [[new Array(2_000).fill(hollow)], {}, "too-large"],
       // A String object is no JSON: its 10 million index keys are not listed one by one (1.5 s), nor 30 million (threw).
       [[new String("x".repeat(10_000_000))], {}, "bad-request"],
       [[{ a: new String("x".repeat(30_000_000)) }], {}, "bad-request"],
@@ -715,6 +719,36 @@ describe("chat", () => {
     await vi.waitFor(() => expect(host.calls.some((c) => c.op === "chat.open")).toBe(true));
     await vi.waitFor(async () => expect((await ask("context")).value).toMatchObject({ peer: { version: "1.2.0" } }));
   });
+
+  it("opened while the contact is still joining: once the contact is heard in the chat, it opens there and hears them", async () => {
+    // The engine refuses the chat open until the contact's key is pinned. Before, the app was never opened in the chat
+    // again: the contact's `open` was dropped, and Chess waited for them for good.
+    const { host, run, ask, posted } = setup();
+    const open = host.chat.open;
+    let paired = false;
+    host.chat.open = async (linkId, ref, version) => {
+      if (!paired) { host.calls.push({ op: "chat.open refused", ref, linkId }); throw new Error("This chat is not paired yet"); }
+      return open(linkId, ref, version);
+    };
+    run();
+    expect((await ask("context")).value).toMatchObject({ inChat: true, peer: null });
+    // Another chat's frame asks nothing.
+    host.receive("link-2", { app: memoryAppId("link-2", REF), o: "open", v: "9.9.9" });
+    await Promise.resolve();
+    expect(host.calls.filter((c) => c.op.startsWith("chat.open"))).toEqual([{ op: "chat.open refused", ref: REF, linkId: LINK }]);
+    // The pairing completes and the contact opens the app: this side opens it in the chat and hears them.
+    paired = true;
+    peerOpen(host);
+    await vi.waitFor(() => expect(host.calls).toContainEqual({ op: "chat.open", ref: REF, linkId: LINK }));
+    await vi.waitFor(() => expect(posted.map((p) => p.message)).toContainEqual({ event: "chat.peer", data: { open: true, version: "1.2.0" } }));
+    expect((await ask("context")).value).toMatchObject({ peer: { version: "1.2.0" } });
+    host.receive(LINK, { app: memoryAppId(LINK, REF), d: { move: "e7e5" } });
+    expect(posted.map((p) => p.message)).toContainEqual({ event: "chat.message", data: { move: "e7e5" } });
+    // Open once: later frames ask nothing more.
+    peerOpen(host);
+    await Promise.resolve();
+    expect(host.calls.filter((c) => c.op === "chat.open")).toHaveLength(1);
+  });
 });
 
 it("jsonValueOf writes a value as JSON.stringify does, or refuses it", () => {
@@ -838,6 +872,46 @@ describe("linked files (WISP 1200 · Linked files)", () => {
       expect(await ask("files.pick", [options]), JSON.stringify(options)).toMatchObject({ ok: false, error: "bad-request" });
     }
     expect(host.calls.filter((c) => c.op === "files.pick")).toHaveLength(1);
+  });
+
+  it("are refused with `stopped` once the engine stops the version the frame runs, as its storage is", async () => {
+    const host = memoryHost();
+    let revoked = false;
+    const checks: { ref: string; digest: string }[] = [];
+    host.running = (digest) => ({
+      ...host,
+      runnable: async (ref) => { checks.push({ ref, digest }); if (revoked) throw new Error("stopped: Its publisher revoked this version"); },
+    });
+    const posted: Record<string, unknown>[] = [];
+    const broker = createBroker({
+      host,
+      launch: { ref: REF, digest: "d", version: "1.0.0", title: "Cinema", permissions: ["files"], entry: "<p>app</p>", chat: null },
+      view: { theme: () => "dark", locale: () => "pt-BR" },
+      post: (message) => posted.push(message as Record<string, unknown>),
+      stopped: () => {},
+    });
+    broker.load();
+    broker.message({ id: 0, type: "writing", args: [] });
+    broker.load();
+    let next = 1;
+    const ask = async (type: string, args: unknown[] = []) => {
+      const id = next++;
+      broker.message({ id, type, args });
+      await vi.waitFor(() => expect(posted.some((p) => p.id === id)).toBe(true));
+      return posted.find((p) => p.id === id)!;
+    };
+    host.nextPick = [{ path: "Films/Up.mp4", bytes: bytes(10) }];
+    const [link] = (await ask("files.pick")).value as { id: string }[];
+    expect(await ask("files.list")).toMatchObject({ ok: true });
+    expect(checks).toContainEqual({ ref: REF, digest: "d" });
+
+    revoked = true;
+    host.calls.length = 0;
+    host.nextPick = [{ path: "Films/Up.srt", bytes: bytes(3) }];
+    for (const [type, args] of [["files.pick", []], ["files.list", []], ["files.read", [link!.id, { offset: 0, length: 1 }]]] as const) {
+      expect(await ask(type, [...args]), type).toMatchObject({ ok: false, error: "stopped" });
+    }
+    expect(host.calls.filter((c) => c.op.startsWith("files."))).toEqual([]);
   });
 
   it("pick: one at a time, while the person is still deciding", async () => {

@@ -88,6 +88,7 @@ test("DiscoveryHealth keeps bracketed IPv6 and host:port Pkarr relay addresses l
     await expect(page.locator("html")).toHaveAttribute("lang", new RegExp(`^${language}`));
     await expect(page.getByTestId("connection-options")).toBeVisible();
     await page.getByTestId("connection-options").click();
+    if ((await page.getByTestId("connection-menu").getAttribute("open")) === null) await page.getByTestId("connection-options").click();
     const panel = page.getByRole("dialog", { name: title });
     await expect(panel).toBeVisible();
     await panel.getByText(summaryText, { exact: true }).click();

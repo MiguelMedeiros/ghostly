@@ -23,6 +23,9 @@
 (function () {
   "use strict";
 
+  // The first of the start-up times (packages/browser/src/shared/bootMarks.ts): the page's head has run this far.
+  try { performance.mark("ghostly:guard"); } catch (e) { /* no Performance API */ }
+
   /** How long after an error, and after the page's load, the app has to draw something. */
   var AFTER_ERROR_MS = 1500;
   var AFTER_LOAD_MS = 6000;

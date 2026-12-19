@@ -824,9 +824,9 @@ describe("an expired request", () => {
 // covers: payments.chat.review, payments.cashu.request, payments.cashu.reclaim, payments.external
 describe("a money card in a chat on a phone", () => {
   /**
-   * A money card in a chat and its review, on a phone: what can be pressed is 44 px tall (`max-md:min-h-11`), as the
-   * app's other buttons are there. They were 28 px (Review payment, Pay with another wallet, Take it back, the fee
-   * field) and 32 px (Approve, Cancel), and Payment details 16 px. The desktop keeps its sizes.
+   * A money card in a chat and its review, on a phone or any touch screen: what can be pressed is 44 px tall
+   * (`touch:min-h-11`), as the app's other buttons are there. They were 28 px (Review payment, Pay with another wallet,
+   * Take it back, the fee field) and 32 px (Approve, Cancel), and Payment details 16 px. The desktop keeps its sizes.
    */
   const show = (payment: Partial<PaymentView>) => {
     fakeEngine.setState({ links: [linkView()], wallet: { mints: [mint(REAL_MINT, 5_000), mint(TEST_MINT, 0)] }, payments: { "pay-1": paymentView(payment) } });
@@ -835,23 +835,23 @@ describe("a money card in a chat on a phone", () => {
 
   it("a request's Review payment, Pay with another wallet and fee field are thumb-sized", () => {
     show({ kind: "request", direction: "in", amount: 2_100, invoice: liveMainnetInvoice(2_100) });
-    expect(screen.getByRole("button", { name: "Review payment" })).toHaveClass("max-md:min-h-11");
-    expect(screen.getByRole("button", { name: "Pay with another wallet" })).toHaveClass("max-md:min-h-11");
-    expect(screen.getByRole("textbox", { name: /Maximum fee/ })).toHaveClass("max-md:min-h-11");
+    expect(screen.getByRole("button", { name: "Review payment" })).toHaveClass("touch:min-h-11");
+    expect(screen.getByRole("button", { name: "Pay with another wallet" })).toHaveClass("touch:min-h-11");
+    expect(screen.getByRole("textbox", { name: /Maximum fee/ })).toHaveClass("touch:min-h-11");
   });
 
   it("ecash sent has a thumb-sized Take it back", () => {
     show({ kind: "payment", direction: "out", state: "pending" });
-    expect(screen.getByRole("button", { name: "Take it back" })).toHaveClass("max-md:min-h-11");
+    expect(screen.getByRole("button", { name: "Take it back" })).toHaveClass("touch:min-h-11");
   });
 
   it("its review's Approve, Cancel and Payment details are thumb-sized", () => {
     const review = { method: "cashu", network: "cashu-test", provider: TEST_MINT, asset: "BTC", unit: "sat", address: "pay-1", expiresAt: Date.now() + 60_000,
       id: "review-1", payee: "peer", amount: 30, fee: 2, feeCap: 10, createdAt: 0, state: "pending" } as Review;
     renderApp(<PaymentReview review={review} wallet={Object.create(servicesPlatform!.wallet) as WalletPlatform} onClose={() => {}} />);
-    expect(screen.getByTestId("review-approve")).toHaveClass("max-md:min-h-11");
-    expect(screen.getByRole("button", { name: "Cancel" })).toHaveClass("max-md:min-h-11");
-    expect(screen.getByText("Payment details")).toHaveClass("max-md:min-h-11");
+    expect(screen.getByTestId("review-approve")).toHaveClass("touch:min-h-11");
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveClass("touch:min-h-11");
+    expect(screen.getByText("Payment details")).toHaveClass("touch:min-h-11");
   });
 });
 

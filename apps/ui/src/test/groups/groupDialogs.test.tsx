@@ -3,8 +3,12 @@ import { describe, expect, it, vi } from "vitest";
 import { MAX_GROUP_NAME_LENGTH, createIdentity, encodeCommunityLink, encodeGroupEntryLink } from "@ghostly/core";
 import type { GroupMemberView, GroupView, LinkView } from "@ghostly/browser/shared/types";
 import { GroupLinkPanel, GroupShareDialog } from "../../components/GroupLinkPanel";
+import { GroupLinkAskDialog } from "../../components/GroupLinkAskDialog";
 import { GroupMembersDialog } from "../../components/GroupMembersDialog";
+import { LeaveGroupDialog } from "../../components/LeaveGroupDialog";
+import { MakeAdminDialog } from "../../components/MakeAdminDialog";
 import { NewGroupDialog } from "../../components/NewGroupDialog";
+import { RemoveMemberDialog } from "../../components/RemoveMemberDialog";
 import { fakeEngine, groupView, linkView } from "../fakeEngine";
 import { renderApp } from "../render";
 import { compose } from "../ime";
@@ -75,6 +79,20 @@ describe("GroupMembersDialog", () => {
     }
     expect(within(row(BOB)).getByTestId("group-member-actions")).toHaveClass("touch:gap-2");
     expect(within(screen.getByTestId("group-members-dialog")).getByRole("button", { name: "Close" })).toHaveClass("touch:h-[44px]", "touch:w-[44px]", "place-items-center");
+  });
+
+  // A phone at 200 % text: the name's room for 16 characters was 8.5rem, 272 px, in a row of about 200, so every row ran
+  // past the dialog, which scrolled sideways; and the hub choice, as wide as the row at most, read "Hub if alw…".
+  // happy-dom lays nothing out: the name's minimum is the row's width at most, and the choice's label wraps.
+  it("at a large text size on a phone, keeps a member's row inside the dialog and says the whole hub choice", () => {
+    const many = Array.from({ length: 16 }, (_, i) => member({ key: `m${i}`.padEnd(52, "y"), nick: "Ana Beatriz Figueiredo", online: true }));
+    members_(groupView({ status: "active", isAdmin: true, hubs: { hub: false }, members: [members[0], ...many] }));
+    const name = within(row(many[0].key)).getByTestId("group-member-name").parentElement!.parentElement!;
+    expect(name).toHaveClass("min-w-[min(8.5rem,100%)]");
+    expect(name).not.toHaveClass("min-w-[8.5rem]");
+    const label = within(within(row(many[0].key)).getByTestId("group-member-hub-role")).getByText("Hub if always on");
+    expect(label).toHaveClass("break-words");
+    expect(label).not.toHaveClass("truncate");
   });
 
   // On a phone on its side it reached under the camera cutout and onto the home bar.
@@ -988,5 +1006,33 @@ describe("NewGroupDialog", () => {
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(engine.callsTo("createGroup")).toEqual([]);
+  });
+
+  it("keeps NewGroupDialog, LeaveGroupDialog, RemoveMemberDialog, MakeAdminDialog and GroupLinkAskDialog inside safe areas and gives new-group-name a 44 px touch height", () => {
+    const safeClasses = [
+      "w-[calc(100%_-_2_*_max(1rem,env(safe-area-inset-left),env(safe-area-inset-right)))]",
+      "max-h-[min(90dvh,calc(100dvh_-_2_*_max(0.75rem,env(safe-area-inset-top),env(safe-area-inset-bottom))))]",
+      "overflow-y-auto",
+    ];
+    const first = open();
+    expect(screen.getByTestId("new-group-dialog")).toHaveClass(...safeClasses);
+    expect(screen.getByTestId("new-group-name")).toHaveClass("touch:min-h-11");
+    first.unmount();
+
+    const leave = renderApp(<LeaveGroupDialog group={groupView({ status: "active", isAdmin: true, members })} onClose={() => {}} onConfirm={async () => {}} />);
+    expect(screen.getByTestId("group-leave-dialog")).toHaveClass(...safeClasses);
+    leave.unmount();
+
+    const remove = renderApp(<RemoveMemberDialog name="Bob" onClose={() => {}} onConfirm={() => {}} />);
+    expect(screen.getByTestId("group-remove-dialog")).toHaveClass(...safeClasses);
+    remove.unmount();
+
+    const makeAdmin = renderApp(<MakeAdminDialog name="Bob" onClose={() => {}} onConfirm={() => {}} />);
+    expect(screen.getByTestId("group-make-admin-dialog")).toHaveClass(...safeClasses);
+    makeAdmin.unmount();
+
+    const ask = renderApp(<GroupLinkAskDialog kind="reset" onClose={() => {}} onConfirm={() => {}} />);
+    expect(screen.getByTestId("group-link-ask-dialog")).toHaveClass(...safeClasses);
+    ask.unmount();
   });
 });

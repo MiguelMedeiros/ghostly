@@ -8,6 +8,7 @@
   "goOffline": "Go offline: nothing you share stays reachable",
   "goOnline": "Go online",
   "letReach": "Let {{contact}} reach {{app}}",
+  "nameLabel": "Name",
   "namePlaceholder": "Name (Atlas)",
   "needsApp": "Sharing a local web app needs the Ghostly browser extension or desktop app.",
   "noContacts": "No contacts yet.",
@@ -38,6 +39,7 @@
     "sharedOne": "Shared with 1 contact",
     "stopped": "Stopped"
   },
+  "targetLabel": "Local address",
   "window": {
     "blocked": "This browser blocks what {{app}} needs to open here: storage for a site inside another. Allow it for this site, or open {{app}} in the Ghostly desktop app or extension.",
     "busy": "{{app}} has too many pages loading at once on your contact's machine. Try again in a moment.",

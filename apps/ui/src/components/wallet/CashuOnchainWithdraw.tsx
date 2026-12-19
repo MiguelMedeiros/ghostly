@@ -137,7 +137,7 @@ export function TxidInlineActions({
         type="button"
         onClick={copy}
         data-testid={copyTestId}
-        className="min-h-6 max-md:min-h-11 inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium text-accent bg-surface-alt hover:bg-surface-hover cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        className="min-h-6 touch:min-h-11 inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium text-accent bg-surface-alt hover:bg-surface-hover cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
         {copyFeedback || t("wallet.cashu.onchain.copyTxid")}
       </button>
@@ -148,7 +148,7 @@ export function TxidInlineActions({
         <a
           {...externalLinkProps(explorerUrl)}
           data-testid={explorerTestId}
-          className="min-h-6 max-md:min-h-11 inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium text-accent bg-surface-alt hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className="min-h-6 touch:min-h-11 inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium text-accent bg-surface-alt hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
           {t("wallet.cashu.onchain.explorerLink")}
         </a>
@@ -321,6 +321,12 @@ export function CashuOnchainWithdrawPanel({
           bitcoinNetwork: quoteView.bitcoinNetwork,
           feeRateSatPerVb: quoteView.feeRateSatPerVb,
           route: quoteView.route,
+          // Held to what was reviewed: Boltz's pair as quoted; on a mint's own on-chain melt, its total and payout too
+          // (a Boltz preview can't know the Lightning melt's fee reserve, so its total is not a ceiling).
+          ...(quoteView.route === "nut05_onchain"
+            ? { maxTotalCashuSats: quoteView.quote.totalCashuSats, minPayoutSats: quoteView.quote.netReceiveOnchainSats }
+            : {}),
+          ...(quoteView.boltzPairHash ? { boltzPairHash: quoteView.boltzPairHash } : {}),
           confirmedReal,
           ...(noteParam ? { note: noteParam } : {}),
         });
@@ -484,7 +490,7 @@ export function CashuOnchainWithdrawPanel({
                 setPanelError(null);
                 setQuoteExpired(false);
               }}
-              className="min-h-6 max-md:min-h-11 rounded-md px-2.5 py-1 font-bold text-text-primary bg-surface-alt hover:bg-border cursor-pointer disabled:opacity-40"
+              className="min-h-6 touch:min-h-11 rounded-md px-2.5 py-1 font-bold text-text-primary bg-surface-alt hover:bg-border cursor-pointer disabled:opacity-40"
             >
               {t("wallet.send.max")}
             </FocusSafeButton>

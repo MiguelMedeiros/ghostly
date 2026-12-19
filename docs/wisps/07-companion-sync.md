@@ -7,10 +7,10 @@
 | Document kind | Contract |
 | Editors | Ghostly contributors; maintainer review pending |
 | Dependencies | [01](01-ghost-core.md), [02](02-peer-keys.md), [03](03-capabilities.md), [04](04-profiles.md), [06](06-devices.md), [200](200-payments.md), [400](400-chat.md), [401](401-paired-chat.md), [4xx-ratchet](4xx-ratchet.md), [900](900-group-sessions.md), [1000](1000-storage.md), [1100](1100-headless.md) |
-| Implementation | In progress for 1.15 in `@ghostly/core`: the `companion-sync/1` channel, mutual authentication, XChaCha20-Poly1305 framing, monotonic per-scope delta log, cursor catch-up, revocation check and Mainnet wallet refusal (`packages/core/src/companionSync.ts`). The headless CLI daemon mode and app catch-up screens are not built yet |
+| Implementation | Since 1.15: the `companion-sync/1` channel, mutual authentication, XChaCha20-Poly1305 framing, monotonic per-scope delta log, cursor catch-up, revocation check and Mainnet wallet refusal in core (`packages/core/src/companionSync.ts`); the CLI daemon's companion mode, `ghostly companion on/off/status/sync` (`packages/cli/src/companion.ts`); the app's pairing and catch-up, Profile, Companion sync (`packages/browser/src/engine/companionPeer.ts`, `apps/ui/src/components/devices/CompanionSyncSection.tsx`) |
 | Summary | Run your own headless Ghostly on a home computer, Pi or server as an always-on encrypted companion for your desktop and phone, with no central server. |
-| Availability | Planned |
-| Notes | Protocol and core convergence engine in @ghostly/core; CLI companion mode and app pairing await maintainer review. Mainnet wallet keys and spends never sync or auto-authorize. |
+| Availability | Available |
+| Notes | The companion is a CLI daemon; the apps pair with it from Profile, Companion sync, and catch up chats, groups, edits, deletions, reactions, pins, contacts and read marks when they reconnect. Mainnet wallet keys and spends never sync or auto-authorize. |
 
 > This is a review draft. Candidate numbers and new wire formats are not registered standards. Normative language describes a candidate requirement, not a shipped guarantee. See the [catalogue](README.md), [implementation evidence](IMPLEMENTATION.md), and [interoperability plan](INTEROP.md).
 

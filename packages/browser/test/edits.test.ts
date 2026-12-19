@@ -5,7 +5,7 @@ import { DhtDelivery, EDIT_BUFFER_MS, nextPinNumber, EDIT_SEND_LIMIT, GhostLink,
 import { GhostlyNode } from "../src/engine/node";
 import { db } from "../src/engine/db";
 import { fileStore } from "../src/shared/idb";
-import { CARD_RESTORE_GAP_MS, EditBuffer, EditQueue } from "../src/engine/edits";
+import { CARD_APPLY_GAP_MS, CARD_RESTORE_GAP_MS, CardEditPacer, EditBuffer, EditQueue } from "../src/engine/edits";
 import type { GroupEditsHost } from "../src/engine/groupEdits";
 import { QUOTE_SWEEP_MS, quoteSweepTiming, type Removal } from "../src/engine/removals";
 import { EDIT_HISTORY_KEEP, EDIT_HISTORY_MAX_BYTES, canEdit, takesPeerEdit, withEdit } from "../src/shared/edits";
@@ -892,6 +892,7 @@ describe("EditQueue", () => {
     const sent: WireEdit[] = [], settled: [string, number][] = [];
     const q = new EditQueue({
       read: async () => [...rows.values()], ready: () => ready, now: now ? () => now.t : () => Date.now(), receiptMs,
+      ...(now && { monotonic: () => now.t, boot: null }),
       send: edit => { sent.push(edit); return null; },
       settle: async (id, seq) => { settled.push([id, seq]); const r = rows.get(id)!; rows.set(id, { ...r, edit: { ...r.edit!, pending: undefined } }); },
     });
@@ -1156,6 +1157,29 @@ describe("EditBuffer", () => {
         expect(buffer.take("l", "b")).toBeUndefined();
       });
     }
+  });
+});
+
+describe("CardEditPacer", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("stopping waits for a paced update being written when it stops, as for one still waiting", async () => {
+    vi.useFakeTimers();
+    const pacer = new CardEditPacer(() => Date.now());
+    const written: number[] = [];
+    const slow = (e: number) => async () => { await new Promise(resolve => setTimeout(resolve, 300)); written.push(e); };
+    await pacer.take("card", 1, async () => { written.push(1); });
+    await pacer.take("card", 2, slow(2));
+    // Its second is up: the write starts, and is still going when the app stops.
+    await vi.advanceTimersByTimeAsync(CARD_APPLY_GAP_MS);
+    expect(written).toEqual([1]);
+    let stopped = false;
+    const stopping = pacer.stop().then(() => { stopped = true; });
+    await vi.advanceTimersByTimeAsync(299);
+    expect(stopped).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await stopping;
+    expect(written).toEqual([1, 2]);
   });
 });
 

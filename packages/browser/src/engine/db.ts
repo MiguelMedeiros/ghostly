@@ -1,9 +1,9 @@
 import { emptyIdentityLedger, emptyProofLedger, type IdentityLedger, type ProofLedger } from "@ghostly/core";
-import { APP_STORAGE_CHAT_INDEX, CARD_INDEX, COMMUNITY_SEQ_RANGE, ESCROW_BLOCK_STAMP, FILE_INDEX, FRAME_INDEX, GROUP_LIGHT_RANGE, GROUP_LIVE_RANGE, PAYMENT_INDEX, REPLY_INDEX, STORES, WIRE_INDEX, communitySeqKey, fileStore, groupLightKey, groupLiveKey, store, wrap, committed, openDb } from "../shared/idb";
+import { APP_STORAGE_CHAT_INDEX, CARD_INDEX, COMMUNITY_SEQ_RANGE, ESCROW_BLOCK_STAMP, FILE_INDEX, FRAME_INDEX, GROUP_LEFT_RANGE, GROUP_LIGHT_RANGE, GROUP_LIVE_RANGE, PAYMENT_INDEX, REPLY_INDEX, STORES, WIRE_INDEX, communitySeqKey, fileStore, groupLeftKey, groupLightKey, groupLiveKey, store, wrap, committed, openDb } from "../shared/idb";
 import { removeFileBytes } from "../shared/fileBytes";
 import { withoutFrame } from "../shared/messageChanges";
 import { carriesEscrowBlock, ESCROW_BLOCK_INDEX_VERSION, isHiddenPlsEscrowProtocolMessage } from "../shared/plsEscrowFilter";
-import type { CommunitySeq, GroupLight, GroupLive, MessagePage, Settings, StoredGroup, StoredLink, StoredMessage, StoredService } from "../shared/types";
+import type { CommunitySeq, GroupLight, GroupLive, MessagePage, Settings, StoredGroup, StoredLeftCommunity, StoredLink, StoredMessage, StoredService } from "../shared/types";
 import { openRow, openRows, RowSeals, sealRow } from "./sealedRows";
 import {
   messageMatchesSearch,
@@ -780,7 +780,7 @@ export const db: StoragePort = {
     if (live) await committed(settings.put(live, groupLiveKey(group.id)));
     else await committed(settings.delete(groupLiveKey(group.id)));
   },
-  /** Every private group's small row, by group id. */
+  /** Every group's small row, by group id. */
   async getGroupLive(): Promise<Map<string, GroupLive>> {
     const settings = await store(STORES.settings, "readonly");
     const [keys, rows] = await Promise.all([wrap(settings.getAllKeys(GROUP_LIVE_RANGE())), wrap(settings.getAll(GROUP_LIVE_RANGE()))]);
@@ -789,7 +789,7 @@ export const db: StoragePort = {
   async putGroupLive(groupId: string, live: GroupLive): Promise<void> {
     await committed((await store(STORES.settings, "readwrite")).put(live, groupLiveKey(groupId)));
   },
-  /** Every private group's pin and deletions for everyone that its record is behind on, by group id. */
+  /** Every group's pin, reaction line and (a private group's) deletions for everyone that its record is behind on, by group id. */
   async getGroupLight(): Promise<Map<string, GroupLight>> {
     const settings = await store(STORES.settings, "readonly");
     const [keys, rows] = await Promise.all([wrap(settings.getAllKeys(GROUP_LIGHT_RANGE())), wrap(settings.getAll(GROUP_LIGHT_RANGE()))]);
@@ -806,6 +806,18 @@ export const db: StoragePort = {
   },
   async putCommunitySeq(groupId: string, seq: CommunitySeq): Promise<void> {
     await committed((await store(STORES.settings, "readwrite")).put(seq, communitySeqKey(groupId)));
+  },
+  /** The communities I left whose chain my app still follows, their secrets sealed as a group's record's are. */
+  async getGroupsLeft(): Promise<StoredLeftCommunity[]> {
+    const rows = await wrap((await store(STORES.settings, "readonly")).getAll(GROUP_LEFT_RANGE())) as StoredLeftCommunity[];
+    return Promise.all(rows.map(row => openRow(STORES.groups, row)));
+  },
+  async putGroupLeft(left: StoredLeftCommunity): Promise<void> {
+    const row = await sealRow(STORES.groups, left);
+    await committed((await store(STORES.settings, "readwrite")).put(row, groupLeftKey(left.id)));
+  },
+  async deleteGroupLeft(groupId: string): Promise<void> {
+    await committed((await store(STORES.settings, "readwrite")).delete(groupLeftKey(groupId)));
   },
   /** The group and its history. */
   async deleteGroup(groupId: string): Promise<void> {

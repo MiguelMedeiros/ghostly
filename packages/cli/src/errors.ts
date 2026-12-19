@@ -26,10 +26,17 @@ export class CliError extends Error {
 }
 
 /**
- * What `ghostly device` and `ghostly help device` say (WISP 06): the engine runs a CLI profile on one device only
- * (`singleDevice`), and the app's devices cannot take it. Before, `ghostly device` suggested `service`.
+ * What a CLI profile's device calls and `ghostly device` say (WISP 06): the engine runs it on one device only
+ * (`singleDevice`), and the app's devices cannot take it. Before, the same fact came in three wordings with the engine's
+ * own prefixes (`enroll-single:`, `remove-state:`, `takeover-state:`), and `ghostly device` suggested `service`.
  */
 export const SINGLE_DEVICE = "A CLI profile is on this one device only: it cannot be added to another device, moved to one or taken over from one, and the app's Add a device cannot add it. To run it on another machine, back it up here (ghostly profile backup --out <file>), restore it there (ghostly profile restore <file> <name>) and stop using it here";
+
+/** A device call a CLI profile cannot make: `refused` (exit 1), in one wording, `details.reason` `single_device`. */
+export const singleDeviceRefusal = (): CliError => new CliError("refused", SINGLE_DEVICE, { reason: "single_device" });
+
+/** The engine's own words for it, behind any of its prefixes (`enroll-single:`, `remove-state:`, `rename-state:`). */
+const ENGINE_SINGLE_DEVICE = /^(?:[a-z]+-[a-z]+: )?A profile of the command line is on one device only$/;
 
 /**
  * A value as a refusal quotes it (`--limit takes a number, not "x"`): a word with a line break or longer than 40
@@ -77,13 +84,18 @@ export function asCliError(error: unknown): CliError {
   const unopened = profileOpenError(error);
   if (unopened) return unopened;
   const message = error instanceof Error ? error.message : String(error);
+  if (ENGINE_SINGLE_DEVICE.test(message)) return singleDeviceRefusal();
   if (/real money|confirmedReal|Mainnet/i.test(message) && /confirm/i.test(message)) return new CliError("confirm", message);
   if (/other network|cross-network|network does not match/i.test(message)) return new CliError("refused", message);
   // A member asking for a group's admin-only change, one removed from the group (or gone) asking for any, an invitation
-  // already answered: not allowed, not the engine failing.
-  if (/^Only the admin |^You are no longer in this group$|^No invitation to (accept|decline)$/.test(message)) return new CliError("refused", message);
+  // already answered, the admin given to a member who has left: not allowed, not the engine failing.
+  if (/^Only the admin |^You are no longer in this group$|^No invitation to (accept|decline)$|^This invitation was taken back$|^This member has left the group\. Make someone else the admin\.$/.test(message)) return new CliError("refused", message);
   // `group invite` to a contact whose app is closed: try again once they are online.
   if (message === "This contact is not connected right now. Invite them when they are online.") return new CliError("unavailable", message);
+  // A community's engine says why the profile is out of the group in its own words (removed, left, not counted when two
+  // members let people in at once): not allowed, as the mesh's words above. A removal learned between the CLI's own
+  // check and the engine call was `engine`, which a bot retries.
+  if (/^You were removed from this group$|^You left this group$|^You are not in this group$|^Two members let people in at the same moment /.test(message)) return new CliError("refused", message);
   // `group invite` the group or the contact's app cannot take: one already in, a full group, an app too old for it.
   if (/^This contact is already a member$|^A group holds \d+ members at most$|^A group grows past \d+ only when |^Their app (does not take part in groups|takes groups of \d+ at most)|^This group runs through hubs, which their app /.test(message)) return new CliError("refused", message);
   // `group invite` into a community: it has no invitations, its link is how people join.
@@ -104,12 +116,16 @@ export function asCliError(error: unknown): CliError {
  */
 const ENGINE_CODES: Record<string, ErrorCode> = {
   mintUnreachable: "unavailable", lnurlUnreachable: "unavailable", hostUnreachable: "unavailable", networkUnreachable: "unavailable", usdtRpcUnavailable: "unavailable", mintFailedInvoice: "unavailable",
+  // A mint that failed `pay`'s quote or `wallet faucet` (a 500, no answer): try again later, as `wallet receive`'s.
+  mintFailedQuote: "unavailable", mintFailedFaucet: "unavailable",
   groupCallBusy: "unavailable", groupCallFailed: "unavailable",
   groupCallNotMember: "refused", groupNoCall: "refused", groupCallRefused: "refused",
   hostTimedOut: "timeout", networkTimedOut: "timeout",
   invalidMintUrl: "bad_request", mintNotHttps: "bad_request", invalidMaxFee: "bad_request",
   notEnoughSats: "refused", notEnoughForFee: "refused", mintsNoAnyAmount: "refused", ecashAlreadySpent: "refused", ecashFeeTakesAll: "refused", lightningRefused: "refused", contactNoWallet: "refused", contactNoPayments: "refused",
   serviceShareFull: "refused",
+  // A request that already has a payment of mine (a review approved or sent, ecash on its way) is not paid twice.
+  requestHasPayment: "refused", requestPaymentInFlight: "refused",
 };
 /** `details.reason` of an engine error a bot tells apart from others of its code. */
 const ENGINE_REASONS: Record<string, string> = { contactNoWallet: "contact_no_wallet", contactNoPayments: "contact_payments_off" };
@@ -213,4 +229,27 @@ export function secretFileError(error: unknown, file: string, flag: string, hold
   const code = local && (error as { code?: unknown }).code;
   if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP" || code === "ENAMETOOLONG") return new CliError(local!.code, `${flag} names no file: give the path of the file that holds ${holds}`);
   return local;
+}
+
+/**
+ * A received file this device had no room for, as the engine's record says it: core's `storeFailure` writes "Could not
+ * store the file: QuotaExceededError…" (a write's ENOSPC, or the profile store's own refusal), the name kept on
+ * purpose for the app's matcher (errorText.ts), so the stored text stays as it is and only the CLI says it otherwise.
+ */
+const STORED_NO_ROOM = /^Could not store the file: QuotaExceededError\b/;
+/**
+ * The CLI's no-room words for such a file: nothing here goes on with it. A chat's comes again only when the contact
+ * sends it again (`file request` of it is refused: it ended); a group's when asked for again (`file request`).
+ */
+export const FILE_NO_ROOM = "No room left on the disk for this file: free some space, then ask the contact to send it again";
+export const GROUP_FILE_NO_ROOM = "No room left on the disk for this file: free some space, then ask for it again (file request)";
+
+/**
+ * A failed transfer's error as the CLI says it: a received file the disk had no room for in the CLI's words with
+ * `reason: "no_space"`, as every other full disk (`localFileError`); any other in its own words. Before, `file wait`,
+ * `file list` and `file.failed` showed Node's raw "ENOSPC: no space left on device, write" or the DOM class name.
+ * `group`: the file is a group's, whose way on is `file request`.
+ */
+export function transferFailure(error: string | undefined, group: boolean): { error: string | undefined; reason?: "no_space" } {
+  return error !== undefined && STORED_NO_ROOM.test(error) ? { error: group ? GROUP_FILE_NO_ROOM : FILE_NO_ROOM, reason: "no_space" } : { error };
 }

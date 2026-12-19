@@ -64,7 +64,7 @@ export function LeaveGroupDialog({ group, onClose, onConfirm, returnFocus, forge
     try { await onConfirm(); } catch (e) { leaving.current = undefined; setError(e instanceof Error ? problemText(e, t) : { tone: "error", title: t("group.error.generic") }); setBusy(false); }
   };
   return createPortal(<dialog ref={dialog} {...backdrop} onCancel={e => { e.preventDefault(); close(); }} aria-labelledby={`${id}-title`} aria-describedby={`${id}-body`}
-    data-testid="group-leave-dialog" className="m-auto w-[calc(100%_-_2rem)] max-w-sm rounded-2xl border border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60">
+    data-testid="group-leave-dialog" className="m-auto w-[calc(100%_-_2_*_max(1rem,env(safe-area-inset-left),env(safe-area-inset-right)))] max-w-sm max-h-[min(90dvh,calc(100dvh_-_2_*_max(0.75rem,env(safe-area-inset-top),env(safe-area-inset-bottom))))] overflow-y-auto rounded-2xl border border-border bg-sidebar-bg p-5 text-text-primary shadow-2xl backdrop:bg-black/60">
     {/* The group's and the next admin's names keep their own direction in a line in the page's (`withName`). */}
     <h2 id={`${id}-title`} className="break-words text-base font-semibold">{forget
       ? group.name ? withName(t("group.leave.forgetTitle", { name: NAME }), group.name) : t("group.leave.forgetTitleUnnamed")
@@ -77,6 +77,9 @@ export function LeaveGroupDialog({ group, onClose, onConfirm, returnFocus, forge
       {successorName && others.length > 0 && <p data-testid="group-leave-successor">{withName(t("group.leave.successor", { name: NAME }), successorName)}
         {/* A private group's link works from the admin's app: the one shared so far stops working with the role. */}
         {group.entryLink && !community && <> {withName(t("group.link.endsOnHandover", { name: NAME }), successorName)}</>}</p>}
+      {/* My deletes for everyone no member took yet go with the group's record: the members keep those messages.
+          Said, not refused: Leave stays on. With nobody else left, no one keeps them. */}
+      {others.length > 0 && !!group.removalsPending && <p data-testid="group-leave-removals">{t("group.leave.removalsPending", { count: group.removalsPending })}</p>}
       {unsaid && <Notice tone="warning" className="text-sm" testId="leave-unsaid" title={t("group.leave.blockedCommunity")} next={t("group.leave.unsaidNext")} />}
       {blocked && <Notice tone={community ? "wait" : "error"} className="text-sm" testId="leave-blocked" title={community ? t("group.leave.blockedCommunity") : t("group.leave.blocked")} next={t(blockedNext)} />}
     </div>

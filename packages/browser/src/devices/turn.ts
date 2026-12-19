@@ -65,6 +65,8 @@ export interface TurnKeeperOptions {
   signer: TurnSigner;
   store?: TurnStore;
   now?: () => number;
+  /** The monotonic clock the settle wait counts on within a run (`performance.now()`; `now` when only that is given). */
+  monotonic?: () => number;
   /** A record's `instance`, in place of the keeper's own (`instanceFor`). */
   instance?: () => Uint8Array;
   /** Waits this long (tests move a clock of their own). */
@@ -256,10 +258,19 @@ interface Held {
 /** `patch`: other fields of the device record, written in the same write as the record (enrollment drops its note there). */
 type WriteOptions = { turn?: number; release?: TurnRelease; slots?: (DeviceSlot | null)[]; patch?: DevicePatch };
 
+/**
+ * Whether a turn read made `at` is at most `maxAgeMs` old at `now`. One later than now was made before the device clock
+ * went back: it is not fresh, or it would stay so for as long as the clock went back.
+ */
+export const readWithin = (at: number | null, now: number, maxAgeMs: number): boolean => at !== null && at <= now && now - at <= maxAgeMs;
+
 export class TurnKeeper {
   private readonly store: TurnStore;
   private readonly now: () => number;
+  private readonly monotonic: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
+  /** The stored end of this run's last settling put, and that end on the monotonic clock: `T` counts from it. */
+  private settleEnd: { at: number; monotonic: number } | null = null;
   private lastGoodAt: number | null = null;
   /** When the last read was started: a raising put is sent within `P` of it. */
   private readStartedAt: number | null = null;
@@ -272,15 +283,16 @@ export class TurnKeeper {
   constructor(private readonly options: TurnKeeperOptions) {
     this.store = options.store ?? realStore;
     this.now = options.now ?? Date.now;
+    this.monotonic = options.monotonic ?? options.now ?? (() => performance.now());
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   }
 
   /**
    * Whether the last good read is at most `maxAgeMs` old (WISP 06 § When a device checks: a Mainnet spend, opening
-   * a single-writer wallet, a group commit and door duty need one under 60 seconds old).
+   * a single-writer wallet, a group commit and door duty need one under 60 seconds old; `readWithin`).
    */
   goodWithin(maxAgeMs = 60_000): boolean {
-    return this.lastGoodAt !== null && this.now() - this.lastGoodAt <= maxAgeMs;
+    return readWithin(this.lastGoodAt, this.now(), maxAgeMs);
   }
 
   /** What this device holds for the profile, or null for a `single` profile. Throws when the record cannot carry a turn. */
@@ -357,9 +369,16 @@ export class TurnKeeper {
     });
   }
 
-  /** Whether a put now would be sent within `P` of the start of the read it acts on. */
+  /** The end of a settling put, now: stored on the wall clock, remembered on the monotonic one for this run. */
+  private endSettle(): number {
+    const at = this.now();
+    this.settleEnd = { at, monotonic: this.monotonic() };
+    return at;
+  }
+
+  /** Whether a put now would be sent within `P` of the start of the read it acts on (`readWithin`). */
   private readIsFresh(): boolean {
-    return this.readStartedAt !== null && this.now() - this.readStartedAt <= TURN_PUT_WINDOW_MS;
+    return readWithin(this.readStartedAt, this.now(), TURN_PUT_WINDOW_MS);
   }
 
   private async put(held: Held, payload: Uint8Array, conditions: TurnConditions, raising = held.record.state === "taking"): Promise<TurnPutReport> {
@@ -378,7 +397,7 @@ export class TurnKeeper {
     const refusedBy = puts.filter((p) => p.outcome === "refused").map((p) => p.source);
     if (refusedBy.length) this.refused = { packet, sources: new Set([...(this.refused?.sources ?? []), ...refusedBy]) };
     // T counts from the end of the put: every answer in, or timed out.
-    if (settling) held.record = await this.store.amend(this.options.profile, { settle: { at: this.now(), sources: puts.filter((p) => p.outcome === "stored").map((p) => p.source) } });
+    if (settling) held.record = await this.store.amend(this.options.profile, { settle: { at: this.endSettle(), sources: puts.filter((p) => p.outcome === "stored").map((p) => p.source) } });
     return { payload, puts, refused: turnPutSummary(puts).refused > 0 };
   }
 
@@ -387,16 +406,19 @@ export class TurnKeeper {
    * It counts only if every source that took the put answers; with fewer it is no read at all (null: wait, and read
    * again). Both come from the device record, so a keeper made after a reload asks the same sources. A device whose
    * put never ended (it crashed with the put out) waits the whole of `T` from now, and needs every source the put
-   * was sent to.
+   * was sent to. Within a run `T` counts on the monotonic clock, so a step of the device clock neither stretches nor
+   * skips it; after a reload, from the stored end, never later than now.
    */
   private async settledRead(held: Held): Promise<TurnRead | null> {
     let settle = held.record.settle;
     if (!settle || settle.at === null) {
-      settle = { at: this.now(), sources: settle?.sources ?? [] };
+      settle = { at: this.endSettle(), sources: settle?.sources ?? [] };
       held.record = await this.store.amend(this.options.profile, { settle });
     }
-    const due = settle.at! + TURN_SETTLE_MS;
-    if (this.now() < due) await this.sleep(due - this.now());
+    const wait = this.settleEnd?.at === settle.at
+      ? this.settleEnd.monotonic + TURN_SETTLE_MS - this.monotonic()
+      : Math.min(settle.at!, this.now()) + TURN_SETTLE_MS - this.now();
+    if (wait > 0) await this.sleep(wait);
     const read = await this.readWith(held);
     return settle.sources.every((source) => read.conditions[source] !== undefined) ? read : null;
   }

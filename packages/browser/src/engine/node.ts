@@ -21,7 +21,7 @@ import { type GroupCallModerationAct, type GroupCallSource } from "@ghostly/core
 import { type WakeKind, type WakeTarget } from "@ghostly/core";
 import { type WirePin } from "@ghostly/core";
 import { type DhtFileAnnouncement, type DhtPacketFacts, type CapsRecord } from "@ghostly/core";
-import { type WireReply, type LinkPreview, normalizeRelayUrl, sanitizeAvatar, type ProofChallenge, type ProofEvidence, type ProofAdapter, type PaymentMethodName } from "@ghostly/core";
+import { type WireReply, type LinkPreview, MAX_ICE_SERVERS, MAX_NETWORK_ADDRESS_LENGTH, MAX_PKARR_RELAYS, normalizeRelayUrl, sanitizeAvatar, type ProofChallenge, type ProofEvidence, type ProofAdapter, type PaymentMethodName } from "@ghostly/core";
 import { currentRelays, GhostLink, type DeliveryMode, RELAY_POLL_INTERVALS, type DeviceKind, RelayTransport, webLocalFetch, type ClientRequest, type ClientResponse, type FileSink, type HostedHttpService, type LinkParams, type LocalFetch, type PkarrTransport, type PollIntervals, type ServiceAd, type NativeEndpoint, type NativeTransport, type PairedTransport, type GroupEntryLink } from "@ghostly/core";
 import type { AttentionCue, AttentionEvent, EngineImplementation } from "../shared/rpc";
 import { clearProfileStores } from "../shared/idb";
@@ -42,6 +42,7 @@ import type { GroupP2PCallPresence, GroupP2PCallSignal, WakeSubscription } from 
 import { EditQueue } from "./edits";
 import { type RemovedQuotes } from "./removals";
 import { idbStoragePort, type MessageSearchCursor, type MessageSearchPage, type StoragePort } from "./db";
+import { EdgeOpenRows } from "./edgeOpenRows";
 import { Groups } from "./groups";
 import { parsePayLink } from "./communityPay";
 import { Outbox } from "./outbox";
@@ -53,8 +54,9 @@ import { type Cue } from "./cues";
 import { CATCH_UP_SLACK_MS, CLOCK_SAMPLES, messageAttention, writtenAt } from "./attention";
 import { DEFAULT_HYPERDHT_RELAY, hyperdhtRelayProblem } from "../shared/hyperdhtRelay";
 import { pushRelayProblem } from "../shared/pushRelay";
+import { shownAddress } from "../shared/shownAddress";
 import { MAX_IROH_RELAYS, irohRelayProblem } from "../platform/irohWeb";
-import { CLEAR_WITHDRAW_MS, DEFAULT_SETTINGS, FEEDBACK_KEPT, type LiveLink, LinkMap, linkFilesFrom, type SpareInvite, STARTUP_QUIET_MS, newLiveLink, type NodeOptions, type NodeEvents, refusingWhileLimited, blockedKeys, outgoingFileId } from "./nodeTypes";
+import { CLEAR_WITHDRAW_MS, LINK_OUT_MS, DEFAULT_SETTINGS, FEEDBACK_KEPT, type LiveLink, LinkMap, linkFilesFrom, type SpareInvite, STARTUP_QUIET_MS, newLiveLink, type NodeOptions, type NodeEvents, refusingWhileLimited, blockedKeys, outgoingFileId } from "./nodeTypes";
 import { StateSnapshot } from "./stateSnapshot";
 import { IdentityOps } from "./identityOps";
 import { DeviceOps } from "./deviceOps";
@@ -80,12 +82,21 @@ import type {
 } from "./escrowOps";
 import { LazyEscrowOps } from "./escrowLazy";
 import type { PlsMarketListingFrame, PlsMarketListingType } from "@ghostly/core";
+import { bootMark } from "../shared/bootMarks";
+
+/** The same items, each as many times, in any order: a list sent again reordered is not a new one. */
+function sameItems(a: readonly unknown[], b: readonly unknown[]): boolean {
+  const sorted = (list: readonly unknown[]) => JSON.stringify(list.map((item) => JSON.stringify(item)).sort());
+  return a.length === b.length && sorted(a) === sorted(b);
+}
 
 export { GROUP_NATIVE_SLOTS, GROUP_IROH_WEB_SLOTS, CLEAR_WITHDRAW_MS, NATIVE_HOLD_MS, PAIRED_TAKES_MS, NATIVE_GONE_MS, GROUP_ANCHOR_ANSWER_MS, GROUP_ANCHOR_PASSED_MS, RESUME_SPENT_MS, CARD_RESTORE_EVERY_MS, UNRESOLVED_QUOTES_MAX, cardRestoreTiming, FEEDBACK_KEPT, BUTTON_PRESS_MS, SPARE_INVITE_WARM_AFTER_TAKE_MS, SPARE_INVITE_MIN_AGE_MS, STARTUP_QUIET_MS, RESUMES_AT_ONCE, WARM_DATED_BACK_MS, removalTiming, type NativeFactory, type NodeOptions, type NodeEvents, type StartCheck, LIMITED_MODE_ERROR, LIMITED_MODE_METHODS, LimitedModeError } from "./nodeTypes";
 
 export class GhostlyNode implements EngineImplementation {
 
   readonly storage: StoragePort;
+  /** What an edge of a private group that opens hears again from, kept as the group's rows are written (`storage`). */
+  readonly edgeOpenRows: EdgeOpenRows;
 
   settings: Settings = DEFAULT_SETTINGS;
 
@@ -168,6 +179,15 @@ export class GhostlyNode implements EngineImplementation {
   groupsLoadedNow!: () => void;
 
   readonly groupsRead = new Promise<void>((resolve) => { this.groupsLoadedNow = resolve; });
+
+  private chatsRestoredNow!: () => void;
+
+  /**
+   * Settles once `start` has restored the chats, before it starts their links (`startLinks`, in paced slices: seconds at
+   * hundreds of chats): the state lists every chat from then on, and a page may be sent it (`EngineServer.attach`'s
+   * `restored`). Rejects as `start` does when it fails first; a start that fails later still rejects `start`'s promise.
+   */
+  restored = new Promise<void>((resolve) => { this.chatsRestoredNow = resolve; });
 
   readonly feedbackStartedAt = Date.now();
 
@@ -271,7 +291,8 @@ export class GhostlyNode implements EngineImplementation {
     readonly events: NodeEvents,
     readonly options: NodeOptions = {},
   ) {
-    this.storage = options.storage ?? idbStoragePort;
+    this.edgeOpenRows = new EdgeOpenRows(chat => this.storage.getMessages(chat));
+    this.storage = this.edgeOpenRows.watch(options.storage ?? idbStoragePort);
     this.relays = options.transport ? null : new RelayTransport();
     this.limitedMode = options.limited === true;
     this.startChecking = options.startCheck !== undefined;
@@ -328,18 +349,22 @@ export class GhostlyNode implements EngineImplementation {
   start(): Promise<void> {
     const run = this.startNow();
     this.starting = run.then(() => true, () => false);
+    this.restored = Promise.race([this.restored, run]);
+    this.restored.catch(() => {});
     return run;
   }
 
   async startNow(): Promise<void> {
+    // Each step of the start, for the page's start-up times (shared/bootMarks.ts): local reads until `engine-chats`.
+    bootMark("engine-start");
     if (!this.options.singleDevice && !this.limitedMode && (knownDeviceGate()?.state ?? "single") === "single" && isRestoreUnchecked(await this.deviceOps.restoreMark())) {
       this.limitedMode = true;
       this.restoreCheck = "checking";
     }
     await this.deviceOps.raiseCounters();
     const stored = await this.storage.getSettings();
-    const fresh = Object.keys(stored).length === 0;
     this.settings = { ...DEFAULT_SETTINGS, ...stored };
+    bootMark("engine-settings");
     const blocked = blockedKeys(this.settings.blockedContacts);
     if (blocked.length) this.settings.blockedContacts = blocked;
     else delete this.settings.blockedContacts;
@@ -350,7 +375,9 @@ export class GhostlyNode implements EngineImplementation {
     this.services = await this.storage.getServices();
     this.backupsLoaded = true;
     await this.identityOps.loadAndStart();
+    bootMark("engine-identities");
     if (!this.limitedMode) await this.startWallets();
+    bootMark("engine-wallets");
 
     const links = await this.storage.getLinks();
     this.appOps.unshareServicesOfGone(links);
@@ -367,18 +394,28 @@ export class GhostlyNode implements EngineImplementation {
     if (!this.limitedMode) await this.deviceOps.dropUnheldGroupMutes();
     this.groupsLoaded = true;
     this.groupsLoadedNow();
-    this.emitState();
+    bootMark("engine-groups");
+    // The pages hear it now, not after `emitState`'s wait: the chat list draws once it has the groups and every chat
+    // (apps/ui/src/lib/sessionHydration.ts), and in the web app the wait ran on the same thread as the chats' reads.
+    this.emitState(0);
+    this.stateSnapshot.flushPending();
     for (const row of links) {
       if (row.group) continue;
-      await this.chatOps.settleHistory(row.id);
+      const newestAt = await this.chatOps.settleHistory(row.id);
       if (this.deferredChats.has(row.id)) {
-        this.links.set(row.id, newLiveLink(row, (await this.storage.getMessagePage(row.id, { limit: 1 })).messages[0]?.timestamp ?? 0));
+        this.links.set(row.id, newLiveLink(row, newestAt));
         this.chatOps.chatRestores.set(row.id, null);
         continue;
       }
       await this.chatOps.restoreChat(row);
     }
     this.transfersRestored = true;
+    this.chatsRestoredNow();
+    bootMark("engine-chats");
+    // The state with every chat goes to the pages now as well: left to the wait, it went out once the escrow, the
+    // public profiles and the links had started (110 ms later at 40 chats on a phone's pace), and the list waited.
+    this.metaChanged(0);
+    this.stateSnapshot.flushPending();
     await this.escrowOps.start().catch(() => {});
     this.walletOps.awaitingSoon();
     this.publicProfiles.start();
@@ -387,10 +424,11 @@ export class GhostlyNode implements EngineImplementation {
       if (!this.links.get(linkId)?.stored.group) void this.refreshPublicProfiles({ linkId }).catch(() => {});
     });
     if (this.shuttingDown) return;
+    bootMark("engine-links");
     this.emitState();
     if (this.networkOn) { this.hold.start(); this.startGroupEntries(); this.prepareSpare(STARTUP_QUIET_MS); this.announceOnline(); }
     // Off the network (`NodeOptions.offline`): no payment asked about, no source, SDK or first-run wallet opened.
-    if (!this.limitedMode && !this.options.offline) this.openStartedWallets(fresh);
+    if (!this.limitedMode && !this.options.offline) this.openStartedWallets();
     if (this.appOps.appsOn && !this.appOps.appsWireOnly) void this.appStore.start().catch(() => {});
     if (!this.options.singleDevice && this.networkOn && knownDeviceGate()?.state === "active") void this.startDeviceSet().catch(() => {});
     if (this.options.startCheck) void this.deviceOps.afterStartCheck(this.options.startCheck);
@@ -406,6 +444,10 @@ export class GhostlyNode implements EngineImplementation {
 
   async shutdown(options: { quiet?: boolean; quitting?: boolean } = {}): Promise<void> {
     const quiet = options.quiet === true || this.deviceOps.gatedOut;
+    // A community's link replaced or turned off here and not yet taken by any edge: it goes now, or nobody learns it
+    // until this app runs again, and the members keep letting people in with the old link (`LINK_OUT_MS`).
+    // Awaited only then: the goodbyes below go out at once otherwise, as the stop's first step.
+    if (!quiet && this.groups.linksUntaken().length) await this.linksOut(LINK_OUT_MS);
     this.shuttingDown = true;
     this.stopBegan();
     const deviceLinks = this.deviceOps.stopTimers();
@@ -420,9 +462,9 @@ export class GhostlyNode implements EngineImplementation {
     this.clockOff?.();
     this.transportOps.stopTimers();
     this.walletOps.stopTimers();
-    this.chatOps.stopTimers();
+    const chatCards = this.chatOps.stopTimers();
     const didClosed = this.identityOps.stop();
-    this.groupOps.stopTimers();
+    const groupCards = this.groupOps.stopTimers();
     this.fileOps.stop();
     this.escrowOps.stop();
     await Promise.allSettled([
@@ -432,11 +474,21 @@ export class GhostlyNode implements EngineImplementation {
       this.quoteSweeps.stop().then(() => this.groups.flush()),
       this.identities.published(),
       didClosed,
+      chatCards,
+      groupCards,
       ...this.walletOps.stopAsync(),
       this.nativeQueue,
       this.chatOps.stopOutboxes().then(() => this.hold.stop()),
     ]);
     await this.chatOps.waitDeletions();
+    // A state asked for while it stopped would reach the pages after the engine stopped.
+    this.stateSnapshot.stop();
+  }
+
+  /** Waits up to `ms` until an edge took every community link change made here (`Groups.linksUntaken`). */
+  private async linksOut(ms: number): Promise<void> {
+    const until = performance.now() + ms;
+    while (this.groups.linksUntaken().length && performance.now() < until) await new Promise((resolve) => setTimeout(resolve, 100));
   }
 
   async clearProfileData(): Promise<void> {
@@ -503,6 +555,8 @@ export class GhostlyNode implements EngineImplementation {
     for (const network of WALLET_NETWORKS) for (const wallets of [this.arkWallets, this.barkWallets, this.sparkWallets, this.fedimintWallets]) wallets[network].wake();
     // A wallet source that could not be reached at start-up (no network yet, a server asleep) tries again.
     for (const network of WALLET_NETWORKS) { this.lightnings[network].wake(); this.bitcoins[network].sources.wake(); this.usdtWallets[network].wake(); }
+    // An Ark, Bark, Spark or USDT read that came due while the window was hidden or the network switch off: once now.
+    this.walletOps.walletPace.catchUp();
   }
 
   /** An e2e run playing an app from before forward secrecy (WISP 4xx): no ratchet/1, no ratchet, as that app. A release build ignores the key. */
@@ -550,7 +604,13 @@ export class GhostlyNode implements EngineImplementation {
     // Checked before anything changes: a relay list with no relay, or a TURN server a browser rejects,
     // would leave this peer unreachable or without WebRTC.
     if (Array.isArray(settings.iceServers)) settings.iceServers = settings.iceServers.map(iceServerSetting);
+    // No more than the device record's copy of the settings holds (and a grant): past it, adding a device failed. The
+    // servers kept now, sent again (in any order), are not new: a list saved over the cap before keeps working.
+    if (settings.iceServers && settings.iceServers.length > MAX_ICE_SERVERS && !sameItems(settings.iceServers, this.settings.iceServers ?? [])) throw new Error(`Use at most ${MAX_ICE_SERVERS} ICE servers`);
     for (const server of settings.iceServers ?? []) { const problem = iceServerProblem(server); if (problem) throw new Error(problem); }
+    // Nor addresses longer than the copy holds: the new device refused the grant, so adding one always failed. A server
+    // whose addresses are kept now, sent again, is not new.
+    if (settings.iceServers?.some((server) => server.urls.length > MAX_NETWORK_ADDRESS_LENGTH && !(this.settings.iceServers ?? []).some((saved) => saved.urls === server.urls))) throw new Error("Use a shorter TURN server address");
     // "Hide my IP from contacts" needs the TURN server every connection to a contact then goes through: it is not
     // turned on without one, and the one it has is not taken away while it is on.
     if (settings.relayOnly !== undefined && typeof settings.relayOnly !== "boolean") throw new Error("relayOnly is on or off");
@@ -560,6 +620,18 @@ export class GhostlyNode implements EngineImplementation {
     }
     if (settings.avatar !== undefined && settings.avatar !== "" && typeof sanitizeAvatar(settings.avatar) !== "string") throw new Error("Use a small JPEG picture");
     if (settings.relays && (this.relays || this.transport.configure) && !settings.relays.some((relay) => normalizeRelayUrl(relay))) throw new Error("Enter at least one relay address (https://…)");
+    // No more Pkarr relays than the device record's copy holds (and a grant), counted as kept below: each once. The
+    // relays kept now, sent again (in any order), are not new: Settings' Read relays and Hide my IP switches send them,
+    // and a list saved over the cap before keeps working until it is changed.
+    if (settings.relays) {
+      const kept = (list: readonly string[]) => this.relays || this.transport.configure ? [...new Set(list.map(normalizeRelayUrl).filter((relay) => relay !== null))] : list;
+      const relays = kept(settings.relays);
+      if (relays.length > MAX_PKARR_RELAYS && !sameItems(relays, kept(this.settings.relays ?? []))) throw new Error(`Use at most ${MAX_PKARR_RELAYS} Pkarr relays`);
+      // Nor one longer than the copy holds: it refused the whole copy, and the new device the grant. One kept now is not new.
+      const saved = kept(this.settings.relays ?? []);
+      const long = relays.find((relay) => relay.length > MAX_NETWORK_ADDRESS_LENGTH && !saved.includes(relay));
+      if (long) throw new Error(`Use a shorter relay address: ${shownAddress(long)}`);
+    }
     if (settings.readRelays !== undefined && typeof settings.readRelays !== "boolean") throw new Error("readRelays is on or off");
     if (settings.irohRelays) {
       if (settings.irohRelays.length > MAX_IROH_RELAYS) throw new Error("Use at most five Iroh relays");
@@ -575,7 +647,7 @@ export class GhostlyNode implements EngineImplementation {
     if (settings.pushRelay !== undefined) {
       if (typeof settings.pushRelay !== "string") throw new Error("Enter a relay address (https://…)");
       settings.pushRelay = settings.pushRelay.trim();
-      const problem = settings.pushRelay && pushRelayProblem(settings.pushRelay);
+      const problem = settings.pushRelay && pushRelayProblem(settings.pushRelay, this.settings.pushRelay);
       if (problem) throw new Error(problem);
     }
     // Only through setWakeSubscription, which checks it and gives every chat a new token.
@@ -728,6 +800,8 @@ export class GhostlyNode implements EngineImplementation {
     if (relayOnlyChanged && this.settings.relayOnly !== true) this.hold.wake();
     if (wasOnline && !this.networkOn) this.transportOps.stopGroupEntries();
     if (wasOnline && !this.networkOn) await this.hold.stop();
+    // On again: each wallet read that came due while it was off, once.
+    if (!wasOnline && this.networkOn) this.walletOps.walletPace.catchUp();
     // A profile with a device set: its standbys go through these relays and servers, and stay off with the network.
     const gate = knownDeviceGate();
     if (((gate && gate.state !== "single") || this.deviceLinks) && (["online", "relays", "readRelays", "irohRelays", "iceServers", "pushRelay", "hyperdhtRelay", "relayOnly"] as const).some((key) => key in settings)) {
@@ -803,6 +877,7 @@ export class GhostlyNode implements EngineImplementation {
   requestClosed(paymentId: string): boolean { return this.walletOps.requestClosed(paymentId); }
   providers(): ProviderRegistry { return this.walletOps.providers(); }
   loadWalletProviders(): Promise<void> { return this.walletOps.loadWalletProviders(); }
+  walletPage(params: { open: boolean; wallet?: string }): void { this.walletOps.walletPage(params); }
   get lightnings(): PerNetwork<LightningCards> { return this.walletOps.lightnings; }
   get bitcoins(): PerNetwork<BitcoinService> { return this.walletOps.bitcoins; }
   get desk(): PaymentDesk { return this.walletOps.desk; }
@@ -837,7 +912,7 @@ export class GhostlyNode implements EngineImplementation {
   readRestoredTurn(): Promise<"wait" | "done"> { return this.deviceOps.readRestoredTurn(); }
   deviceRestoreStartOwn(): Promise<void> { return this.deviceOps.deviceRestoreStartOwn(); }
   startWallets(): Promise<void> { return this.walletOps.startWallets(); }
-  openStartedWallets(fresh: boolean): void { return this.walletOps.openStartedWallets(fresh); }
+  openStartedWallets(): void { return this.walletOps.openStartedWallets(); }
   leaveLimited(readAt?: number | null): Promise<void> { return this.deviceOps.leaveLimited(readAt); }
   walletSetupRetry(arg0: { type: WalletType }): Promise<void> { return this.walletOps.walletSetupRetry(arg0); }
   walletSetupDismiss(arg0: { type: WalletType }): Promise<void> { return this.walletOps.walletSetupDismiss(arg0); }
@@ -868,6 +943,7 @@ export class GhostlyNode implements EngineImplementation {
   appRunCheck(params: { ref: string }): Promise<AppRunStatus> { return this.appOps.appRunCheck(params); }
   appFetchFiles(params: { ref: string }): Promise<AppRunStatus> { return this.appOps.appFetchFiles(params); }
   appEntry(params: { ref: string; runAnyway?: boolean }): Promise<AppRunEntry> { return this.appOps.appEntry(params); }
+  appRunnable(params: { ref: string; digest?: string }): Promise<void> { return this.appOps.appRunnable(params); }
   appFile(params: { ref: string; path: string; digest?: string }): Promise<Uint8Array> { return this.appOps.appFile(params); }
   appFileAt(params: { ref: string; path: string; digest?: string }): Promise<AppFileAt | null> { return this.appOps.appFileAt(params); }
   appStorageGet(params: { ref: string; scope: string; key: string; digest?: string }): Promise<{ value: import("@ghostly/core").JsonValue } | null> { return this.appOps.appStorageGet(params); }
@@ -977,7 +1053,7 @@ export class GhostlyNode implements EngineImplementation {
   replyRefusal(linkId: string, messageId: string): Promise<string | null> { return this.chatOps.replyRefusal(linkId, messageId); }
   replyFor(linkId: string, messageId: unknown): Promise<MessageReply | string> { return this.chatOps.replyFor(linkId, messageId); }
   resolveReply(message: StoredMessage): Promise<StoredMessage> { return this.chatOps.resolveReply(message); }
-  editMessage(params: { linkId: string; messageId: string; text: string; preview?: LinkPreview; mentions?: GroupMention[]; card?: unknown }): Promise<{ error: string | null; refused?: boolean; missing?: boolean; messageId?: string; note?: string }> { return this.chatOps.editMessage(params); }
+  editMessage(params: { linkId: string; messageId: string; text: string; preview?: LinkPreview; mentions?: GroupMention[]; card?: unknown; held?: boolean }): Promise<{ error: string | null; refused?: boolean; missing?: boolean; messageId?: string; note?: string }> { return this.chatOps.editMessage(params); }
   receiveEdit(linkId: string, edit: WireEdit): Promise<boolean> { return this.chatOps.receiveEdit(linkId, edit); }
   cardWentBare(linkId: string, message: Pick<StoredMessage, "id" | "card" | "cardRestore" | "buttonsRestore">): Promise<void> { return this.chatOps.cardWentBare(linkId, message); }
   restoreCards(linkId: string): Promise<void> { return this.chatOps.restoreCards(linkId); }
@@ -1023,6 +1099,7 @@ export class GhostlyNode implements EngineImplementation {
   switchGroup(arg0: { groupId: string; to: string }): Promise<void> { return this.groupOps.switchGroup(arg0); }
   enableGroupLink(arg0: { groupId: string; reset?: boolean }): Promise<{ link: string }> { return this.groupOps.enableGroupLink(arg0); }
   disableGroupLink(arg0: { groupId: string }): Promise<void> { return this.groupOps.disableGroupLink(arg0); }
+  groupLinkTaken(arg0: { groupId: string }): number | null { return this.groupOps.groupLinkTaken(arg0); }
   joinGroupByLink(arg0: { link: string }): Promise<{ groupId: string }> { return this.groupOps.joinGroupByLink(arg0); }
   sendGroupMessage(arg0: { groupId: string; text: string; mentions?: GroupMention[]; replyTo?: string; card?: unknown; button?: string }): Promise<{ error: string | null; messageId?: string; refused?: boolean }> { return this.groupOps.sendGroupMessage(arg0); }
   sendGroupFile(arg0: { groupId: string; file: MessageFile; caption?: string; replyTo?: string; forwarded?: number }): Promise<{ error: string | null; messageId?: string; refused?: boolean }> { return this.groupOps.sendGroupFile(arg0); }
@@ -1031,6 +1108,7 @@ export class GhostlyNode implements EngineImplementation {
   pressButton(params: { linkId: string; messageId: string; buttonId: string }): Promise<{ error: string | null; refused?: boolean; paced?: true; messageId?: string }> { return this.chatOps.pressButton(params); }
   forwardMessages(params: { linkId: string; messageIds: string[]; to: string[] }): Promise<{ results: ForwardResult[] }> { return this.chatOps.forwardMessages(params); }
   groupTaken(arg0: { groupId: string; messageId: string; edit?: number; reaction?: number; pin?: number }): number { return this.groupOps.groupTaken(arg0); }
+  groupChangeTaken(arg0: { groupId: string; change: "meta" }): number { return this.groupOps.groupChangeTaken(arg0); }
   chatUnconfirmed(arg0: { linkId: string }): { reactions: number[]; pin: number | null } { return this.chatOps.chatUnconfirmed(arg0); }
   react(arg0: { linkId: string; messageId: string; emoji: string }): Promise<{ error: string | null; refused?: boolean; n?: number }> { return this.chatOps.react(arg0); }
   resendGroupReactions(groupId: string, linkId: string): Promise<void> { return this.groupOps.resendGroupReactions(groupId, linkId); }
@@ -1309,4 +1387,5 @@ export class GhostlyNode implements EngineImplementation {
   escrowMarketPost(params: EscrowMarketPostRequest): Promise<EscrowMarketPostResult> { return this.escrowOps.escrowMarketPost(params); }
   escrowMarketList(params?: { linkId?: string; listingType?: PlsMarketListingType; search?: string }): Promise<PlsMarketListingFrame[]> { return this.escrowOps.escrowMarketList(params); }
   escrowMarketClose(params: { linkId: string; id: string }): Promise<EscrowMarketPostResult> { return this.escrowOps.escrowMarketClose(params); }
+  escrowCheckOwnerChat(rawOwner: string): Promise<void> { return this.escrowOps.escrowCheckOwnerChat(rawOwner); }
 }
