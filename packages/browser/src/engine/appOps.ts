@@ -49,7 +49,7 @@ export class AppOps {
 
   appBuiltIns(): Promise<BuiltInAppOffer[]> { return this.appStore.builtIns(); }
 
-  appStoreList(): Promise<AppStoreSummary[]> { return this.appStore.listStores(); }
+  appStoreList(params?: { held?: string[] }): Promise<AppStoreSummary[]> { return this.appStore.listStores(params); }
 
   appStorePreview(params: { url: string }): Promise<AppStorePreview> { return this.appStore.previewStore(params); }
 

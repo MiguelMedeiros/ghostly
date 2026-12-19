@@ -114,7 +114,7 @@ export function lazyApps(options: LazyAppsOptions) {
     async runnable(params: { ref: string; digest?: string }): Promise<void> { return (await ensure()).runnable(params); },
     async list(): Promise<InstalledAppView[]> { return (await ensure()).list(); },
     async builtIns(): Promise<BuiltInAppOffer[]> { return (await ensure()).builtIns(); },
-    async listStores(): Promise<AppStoreSummary[]> { return (await ensure()).listStores(); },
+    async listStores(params?: { held?: unknown }): Promise<AppStoreSummary[]> { return (await ensure()).listStores(params); },
     async previewStore(params: { url: string }): Promise<AppStorePreview> { return (await ensure()).previewStore(params); },
     async addStore(params: { url: string; key?: string }): Promise<AppStoreSummary> { return (await ensure()).addStore(params); },
     async removeStore(params: { key: string }): Promise<void> { return (await ensure()).removeStore(params); },
