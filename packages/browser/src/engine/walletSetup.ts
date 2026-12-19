@@ -60,6 +60,8 @@ export function upgraded(record: WalletSetupRecord | undefined, current = WALLET
  */
 export class WalletSetup {
   private running: Promise<void> | null = null;
+  /** The kind `work` is making now. In memory only: never in the stored record, so a restart cannot leave it set. */
+  private making: WalletType | undefined;
 
   constructor(private readonly host: WalletSetupHost) {}
 
@@ -71,7 +73,7 @@ export class WalletSetup {
       return reason ? [{ type, network: SETUP_NETWORK, reason }] : [];
     });
     if (!this.running && !failed.length) return undefined;
-    return { running: !!this.running, failed };
+    return { running: !!this.running, failed, ...(this.making ? { making: this.making } : {}) };
   }
 
   /**
@@ -130,12 +132,17 @@ export class WalletSetup {
       if (offer?.exists) { await this.drop(type); continue; }
       // Not made here yet, or it asks for something (a form, a key): it waits, and says nothing.
       if (!offer?.available || offer.needs) continue;
+      // The page says "Creating…" on this kind's row alone, not on a row the run has passed.
+      this.making = type;
+      this.host.changed();
       try {
         await this.host.create(type);
         await this.drop(type);
       } catch (error) {
         const record = this.host.record();
         if (record?.left.includes(type)) await this.host.save({ ...record, failed: { ...record.failed, [type]: message(error) } });
+      } finally {
+        this.making = undefined;
       }
       this.host.changed();
     }

@@ -786,6 +786,7 @@
     "apps/extension/src/shared/viewer.ts": ["services.*"],
     "apps/extension/src/ui/main.tsx": ["*"],
     "apps/extension/src/updates.ts": ["app.updates.extension"],
+    "apps/extension/src/webAuthWindow.ts": ["proofs.oidc","proofs.oidc.callback.extension","proofs.atproto.oauth"],
     "apps/extension/src/{background,host,messages,offscreen,profile}.ts": ["*"],
     "apps/extension/vite.config.ts": ["*"],
     "apps/extension/{app,offscreen}.html": ["*"],

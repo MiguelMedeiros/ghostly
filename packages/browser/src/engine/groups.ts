@@ -1469,7 +1469,16 @@ export class Groups {
    * handed while no edge was open (`Removal.reached`). A removal kept before that flag counts as reached.
    */
   removalsPending(groupId: string): number {
-    return this.removals(groupId).filter(r => r.pending || r.reached === false).length;
+    return this.removalsWaiting(groupId).length;
+  }
+
+  /**
+   * `removalsPending`'s removals: in a private group, only those a member still in it can take (`editHasReaders`). One
+   * nobody left can open (deleted while alone in the group, its readers gone, its epoch's key gone) waits for nothing.
+   */
+  private removalsWaiting(groupId: string): Removal[] {
+    const session = this.isCommunity(groupId) ? undefined : this.sessions.get(groupId);
+    return this.removals(groupId).filter(r => (r.pending || r.reached === false) && (!session || session.editHasReaders(r.id)));
   }
 
   /**
@@ -2232,7 +2241,7 @@ export class Groups {
    * LeaveGroupDialog says nothing then), nobody is left to take them, and nothing waits on their going.
    */
   removalIdsPending(groupId: string): string[] {
-    const pending = this.removals(groupId).filter(r => r.pending || r.reached === false).map(r => r.id);
+    const pending = this.removalsWaiting(groupId).map(r => r.id);
     if (!pending.length) return [];
     const view = this.view(groupId);
     return view?.status === "active" && view.members.some(m => !m.me) ? pending : [];

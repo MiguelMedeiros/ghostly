@@ -73,11 +73,11 @@ async function findMessage(ctx: ApiContext, linkId: string, test: (m: StoredMess
 }
 
 /** A chat's files as the timeline shows them, with where each transfer stands (`transferOf`, by file id). */
-export function filesOf(messages: { id: string; file?: MessageFile; sender: string; timestamp: number }[], transferOf: (fileId: string) => unknown) {
+export function filesOf(messages: { id: string; file?: MessageFile; sender: string; timestamp: number }[], transferOf: (fileId: string, file: MessageFile) => unknown) {
   return messages.filter((m) => m.file).map((m) => ({
     messageId: m.id, from: m.sender, timestamp: m.timestamp,
     file: { id: m.file!.id, name: m.file!.name, size: m.file!.size, mime: m.file!.mime, ...(m.file!.voice ? { voice: m.file!.voice } : {}), ...(m.file!.image ? { image: m.file!.image } : {}) },
-    transfer: transferOf(m.file!.id) ?? null,
+    transfer: transferOf(m.file!.id, m.file!) ?? null,
   }));
 }
 
@@ -111,12 +111,15 @@ function stageWords(transfer: FileTransferView, dhtOnly?: string): string {
 
 /**
  * A transfer that waits for a person's decision (`asking`), with whose: `me` (`file accept` takes it here) or `contact`
- * (theirs). A received file's `transferring` alone read as if it were moving. One that failed for want of room here
- * says so in the CLI's words, with `reason: "no_space"` (`transferFailure`).
+ * (theirs). A received file's `transferring` alone read as if it were moving. One that waits in a chat on the DHT only
+ * (`dhtOnly`, `fileWaitsLive`) waits for whoever keeps it there (`me` when this side does), said in its `note`. One that
+ * failed for want of room here says so in the CLI's words, with `reason: "no_space"` (`transferFailure`).
  */
-function withWaitingFor(transfer: FileTransferView | undefined, group: boolean): (FileTransferView & { waitingFor?: "me" | "contact"; reason?: "no_space" }) | undefined {
+function withWaitingFor<T extends FileTransferView>(transfer: T | undefined, group: boolean, dhtOnly?: { note: string; mine: boolean }): (T & { waitingFor?: "me" | "contact"; reason?: "no_space" }) | undefined {
   if (transfer?.state === "failed") { const said = transferFailure(transfer.error, group); return said.reason ? { ...transfer, ...said } : transfer; }
-  if (transfer?.state !== "transferring" || transfer.stage !== "asking") return transfer;
+  if (transfer?.state !== "transferring") return transfer;
+  if (transfer.stage === "waiting" && dhtOnly) return { ...transfer, waitingFor: dhtOnly.mine ? "me" : "contact", note: transfer.note ?? dhtOnly.note };
+  if (transfer.stage !== "asking") return transfer;
   return { ...transfer, waitingFor: transfer.direction === "in" ? "me" : "contact" };
 }
 
@@ -136,14 +139,15 @@ function fileWaitsLive(ctx: ApiContext, linkId: string, ref: string, file: { siz
 /**
  * A wait for a file of mine in a 1:1 chat that ended short (`file send --wait sent`, a forwarded file's copy): the file
  * is kept in the chat, going on as a text does (waits.ts), said so with its ids. In a chat on the DHT only it does not go
- * by itself: said why, and what ends it (`fileWaitsLive`). Anything else is the error as it was.
+ * by itself: said why, and what ends it (`fileWaitsLive`), in its words and in `details.note` for a bot. Anything else is
+ * the error as it was.
  */
 export function fileKept(ctx: ApiContext, error: unknown, at: { linkId: string; ref: string; messageId: string; file: { id: string; size: number; video?: { poster?: string } } }): unknown {
   if (!(error instanceof CliError) || error.code !== "timeout") return error;
   const note = fileWaitsLive(ctx, at.linkId, at.ref, at.file);
   // Said already where the transfer stands (`file wait`'s timeout), it is not said twice.
   const why = !note ? ` and ${goesOn(ctx, at.linkId)}` : error.message.includes(note) ? "" : `. ${note}`;
-  return new CliError("timeout", `${error.message}. It is kept here${why}`, { ...error.details, chat: at.linkId, messageId: at.messageId, file: at.file.id });
+  return new CliError("timeout", `${error.message}. It is kept here${why}`, { ...error.details, chat: at.linkId, messageId: at.messageId, file: at.file.id, ...(note && { note }) });
 }
 
 /**
@@ -485,7 +489,7 @@ export async function waitForFile(ctx: ApiContext, params: Params, stopping?: Ab
     const now = transferOf(ctx, fileId);
     // Held or not as the engine chose it: the transfer has only the size, the file's record its video's poster.
     const note = now?.stage === "waiting" && "chat" in where ? fileWaitsLive(ctx, linkId, ref ?? linkId, { size: now.size, video: stored?.metadata?.video }) : undefined;
-    if (error instanceof CliError && error.code === "timeout" && now) throw new CliError("timeout", `${error.message} (${now.transferred} of ${now.size} bytes${now.stage ? `, ${stageWords(now, note)}` : ""})`, { file: fileId, transferred: now.transferred, size: now.size, stage: now.stage ?? null, ...(error.details?.reason ? { reason: error.details.reason } : {}) });
+    if (error instanceof CliError && error.code === "timeout" && now) throw new CliError("timeout", `${error.message} (${now.transferred} of ${now.size} bytes${now.stage ? `, ${stageWords(now, note)}` : ""})`, { file: fileId, transferred: now.transferred, size: now.size, stage: now.stage ?? null, ...(error.details?.reason ? { reason: error.details.reason } : {}), ...(note && { note }) });
     throw error;
   });
   // A received file this device had no room for is `unavailable` with the CLI's no-room words and `reason: "no_space"`,
@@ -612,9 +616,11 @@ export const FILE_METHODS: Record<string, Method> = {
     if (wait === "sent") await waitForFile(ctx, { chat: link.id, file: file.id, timeout: seconds }, ctx.stopping, ref).catch((error: unknown) => {
       throw fileKept(ctx, error, { linkId: link.id, ref, messageId, file });
     });
+    // A chat nobody joined says that; one on the DHT only says the file waits for a live session (`fileWaitsLive`).
+    const note = keptForJoin(ctx, link.id, "the file").note ?? fileWaitsLive(ctx, link.id, ref, file);
     return {
       chat: link.id, messageId, file: { id: file.id, name: file.name, size: file.size, mime: file.mime, ...(voice ? { voice: true } : {}), ...(image ? { image } : {}) }, ...(warning ? { warning } : {}),
-      ...keptForJoin(ctx, link.id, "the file"),
+      ...(note && { note }),
     };
   },
 
@@ -641,8 +647,19 @@ export const FILE_METHODS: Record<string, Method> = {
     // every one of them each time (75 ms), with the daemon's other calls waiting behind it.
     const linkId = "group" in target ? `group:${target.group.id}` : target.link.id;
     const kept = await keptOf(linkId);
-    const files = filesOf(await node(ctx).fileMessages(linkId), (id) => leftOut.has(id) ? undefined : withWaitingFor(views.get(id) ?? kept.get(id), "group" in target))
-      .map((row) => leftOut.has(row.file.id) ? { ...row, leftOut: true } : row);
+    // A chat on the DHT only: a file that waits there waits for whoever keeps it so, not for the contact to be back.
+    const chat = "group" in target ? undefined : node(ctx).chatView(linkId);
+    const ref = str(params, "chat", true);
+    // Held or not as the engine chose it: the transfer's size, the message's file its video's poster.
+    const dhtOnly = (file: { size: number; video?: { poster?: string } }) => {
+      const note = chat ? fileWaitsLive(ctx, linkId, ref, file) : undefined;
+      return note === undefined ? undefined : { note, mine: chat?.deliveryMode === "dht" };
+    };
+    const files = filesOf(await node(ctx).fileMessages(linkId), (id, file) => {
+      if (leftOut.has(id)) return undefined;
+      const transfer = views.get(id) ?? kept.get(id);
+      return withWaitingFor(transfer, "group" in target, transfer?.stage === "waiting" ? dhtOnly({ size: transfer.size, video: file.video }) : undefined);
+    }).map((row) => leftOut.has(row.file.id) ? { ...row, leftOut: true } : row);
     return "group" in target ? { group: target.group.id, files } : { chat: target.link.id, files };
   },
 
