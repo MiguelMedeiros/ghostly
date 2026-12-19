@@ -73,12 +73,24 @@ function pair() {
   return { engines, ledgers, state, pkarr, resolved, make, host };
 }
 
+/** The lookup under way is written in parts beside the single record earlier versions kept (and still read). */
+const ROUND_PARTS = () => IDBKeyRange.bound("identityRevocationsRound:", "identityRevocationsRound:\uffff");
 async function clearStorage() {
   await transact([STORES.settings], stores => {
     for (const key of ["identityProofs", "identityRevocations", "identityRevocationsCheckedAt", "identityRevocationsRound", "identityWithdrawnLookups"]) stores[STORES.settings].delete(key);
+    stores[STORES.settings].delete(ROUND_PARTS());
   });
 }
 const stored = async <T,>(key: string) => wrap<T | undefined>((await store(STORES.settings, "readonly")).get(key));
+type StoredRound = { startedAt: number; done: string[] };
+/** The lookup under way as stored: the single record, the parts, and every proof they hold. */
+async function storedRound() {
+  const s = await store(STORES.settings, "readonly");
+  const [whole, keys, parts] = await Promise.all([
+    wrap<StoredRound | undefined>(s.get("identityRevocationsRound")), wrap(s.getAllKeys(ROUND_PARTS())), wrap<StoredRound[]>(s.getAll(ROUND_PARTS())),
+  ]);
+  return { whole, keys, parts, done: new Set([...(whole?.done ?? []), ...parts.flatMap(p => p.done)]) };
+}
 
 async function prove(engine: IdentityProofs, validityDays?: number) {
   const { draftId, binding } = engine.begin({ provider: "fake-key", subject: fakeKeySubject(), validityDays });
@@ -642,9 +654,11 @@ describe("removing a proof and its revocation", () => {
 
   /**
    * The lookup under way (`identityRevocationsRound`) was written whole after every proof read: n writes growing to n
-   * entries, about n²/2 entries a lookup, twice a day. 300 contacts with 3 proofs each: 900 writes, 45 MB.
+   * entries, about n²/2 entries a lookup, twice a day. 300 contacts with 3 proofs each: 900 writes, 45 MB. Then whole
+   * once a minute: 45 writes, still 2.3 MB (25 MB at 3,000 proofs) for a 100 KB record. Now each write holds only the
+   * proofs read since the one before.
    */
-  it("the lookup under way is written about once a minute, not after every proof: 300 contacts × 3 proofs", async () => {
+  it("the lookup under way is written about once a minute, each write only what was read since: about the record's own size in all, 300 contacts × 3 proofs", async () => {
     await clearStorage();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const at = Math.floor(Date.now() / 1000);
@@ -654,7 +668,7 @@ describe("removing a proof and its revocation", () => {
     const written: number[] = [];
     const put = IDBObjectStore.prototype.put;
     IDBObjectStore.prototype.put = function (this: IDBObjectStore, value: unknown, key?: IDBValidKey) {
-      if (key === "identityRevocationsRound") written.push(JSON.stringify(value).length);
+      if (typeof key === "string" && key.startsWith("identityRevocationsRound")) written.push(JSON.stringify(value).length);
       return put.call(this, value, key);
     };
     const engine = new IdentityProofs({ ...ledgerHost(ledgers), resolve: async () => null }, () => [fakeKey]);
@@ -667,16 +681,18 @@ describe("removing a proof and its revocation", () => {
       engine.stop();
     }
     expect(await stored("identityRevocationsCheckedAt"), "the lookup completed").toBeTypeOf("number");
-    expect(await stored("identityRevocationsRound")).toBeUndefined();
+    const left = await storedRound();
+    expect(left.whole).toBeUndefined();
+    expect(left.keys, "its end deletes every part").toEqual([]);
     const done = [...ledgers].flatMap(([linkId, l]) => l.received.map(r => `${linkId}|${r.id}`));
     const whole = JSON.stringify({ startedAt: Date.now(), done }).length;
     const bytes = written.reduce((a, b) => a + b, 0);
     // About one write a minute (20 reads): 45, not 900.
     const seen = `${written.length} writes, ${bytes} bytes; the whole record is ${whole}`;
     expect(written.length, seen).toBeLessThanOrEqual(900 / 20 + 2);
-    // Each write is the round so far: about 23 times the whole record in all, not 450 times (45 MB).
-    expect(bytes, seen).toBeLessThanOrEqual(25 * whole);
-  });
+    // Every proof is written once: about the whole record in all (a few bytes of each part's time), not 23 times it.
+    expect(bytes, seen).toBeLessThanOrEqual(2 * whole);
+  }, 20_000);
 
   /** Written once a minute, the lookup must still go on from where it stopped: a restart reads again at most that minute's proofs, and skips none. */
   it("a lookup cut short goes on from its last write: a crash reads again at most the last minute's proofs, a stop none, and no proof is skipped", async () => {
@@ -693,7 +709,7 @@ describe("removing a proof and its revocation", () => {
       resolve: key => dead ? new Promise(() => {}) : (reads.set(key, (reads.get(key) ?? 0) + 1), Promise.resolve(null)),
     };
     const total = () => [...reads.values()].reduce((a, b) => a + b, 0);
-    const saved = async () => (await stored<{ done: string[] }>("identityRevocationsRound"))?.done.length ?? 0;
+    const saved = async () => (await storedRound()).done.size;
 
     // Run 1: 60 s to the lookup, about 50 proofs read, then the app crashes (no stop).
     const first = new IdentityProofs(host, () => [fakeKey]);
@@ -705,6 +721,10 @@ describe("removing a proof and its revocation", () => {
     expect(crashed).toBeGreaterThan(40);
     expect(crashed - await saved(), "read since the last write").toBeLessThanOrEqual(20);
     expect(await saved()).toBeGreaterThan(0);
+    const midway = await storedRound();
+    // A version that reads only the single record finds no lookup under way, and starts one: it skips no proof.
+    expect(midway.whole, "the record earlier versions read is not written").toBeUndefined();
+    expect(midway.parts.every(p => p.done.length <= 20), "each part holds at most a minute's reads").toBe(true);
 
     // Run 2: goes on, and is stopped (the app closed) a minute and a half in: the stop writes every proof read.
     dead = false;
@@ -727,6 +747,74 @@ describe("removing a proof and its revocation", () => {
     expect(total() - stopped, "run 3 reads only what was left").toBe(100 - lookedUp);
     expect(total(), "read again: at most the crash's unsaved minute").toBeLessThanOrEqual(100 + 20);
     expect(Math.max(...reads.values())).toBeLessThanOrEqual(2);
+    expect((await storedRound()).keys, "its end deletes every part").toEqual([]);
+  });
+
+  /** Many chats of one proof each, and a host that counts each proof key's reads. */
+  function countedChats(n: number) {
+    const at = Math.floor(Date.now() / 1000);
+    const ledgers = new Map<string, IdentityLedger>();
+    for (let i = 0; i < n; i++) ledgers.set(String(i).padStart(43, "L"), { ...emptyIdentityLedger(), received: [received(at)] });
+    const reads = new Map<string, number>();
+    const host: IdentityLinkHost = { ...ledgerHost(ledgers), resolve: key => { reads.set(key, (reads.get(key) ?? 0) + 1); return Promise.resolve(null); } };
+    /** Each proof as the lookup notes it (`linkId|id`), and its key. */
+    const proofs = [...ledgers].map(([linkId, l]) => ({ done: `${linkId}|${l.received[0].id}`, key: l.received[0].binding.key }));
+    return { host, reads, proofs };
+  }
+  const seedRound = (records: Record<string, StoredRound>) => transact([STORES.settings], s => { for (const [key, value] of Object.entries(records)) s[STORES.settings].put(value, key); });
+
+  /** An earlier version kept the lookup in one record: updated to this one mid-lookup, it goes on from there. */
+  it("a lookup an earlier version began goes on from its record, which stays as it was until the lookup ends", async () => {
+    await clearStorage();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const { host, reads, proofs } = countedChats(60);
+    const startedAt = Date.now() - 60 * 60_000;
+    const old = { startedAt, done: proofs.slice(0, 25).map(p => p.done) };
+    // A part of an older lookup beside it (an earlier version went on with a newer one): not counted.
+    await seedRound({ identityRevocationsRound: old, "identityRevocationsRound:7": { startedAt: startedAt - 4 * 60 * 60_000, done: proofs.slice(25, 30).map(p => p.done) } });
+
+    // 60 s to the lookup, about 20 reads, then the app closes.
+    const first = new IdentityProofs(host, () => [fakeKey]);
+    await first.load(); first.start();
+    await vi.advanceTimersByTimeAsync(60_000 + 60_000);
+    first.stop();
+    await vi.advanceTimersByTimeAsync(0);
+    const midway = await storedRound();
+    expect(midway.whole, "the earlier version's record is not rewritten").toEqual(old);
+    expect(midway.parts.filter(p => p.startedAt === startedAt).flatMap(p => p.done), "the parts hold what was read here").toHaveLength(reads.size);
+    expect(proofs.slice(0, 25).filter(p => reads.has(p.key)), "none the record holds is read again").toEqual([]);
+
+    // Started again: the record and the parts together say what is left.
+    const second = new IdentityProofs(host, () => [fakeKey]);
+    await second.load(); second.start();
+    await vi.advanceTimersByTimeAsync(60_000 + 40 * 3_000);
+    second.stop();
+    expect(await stored("identityRevocationsCheckedAt"), "the lookup completed").toBeTypeOf("number");
+    expect(proofs.slice(0, 25).filter(p => reads.has(p.key)), "none the record holds is read").toEqual([]);
+    expect(proofs.slice(25).filter(p => reads.get(p.key) !== 1), "every other proof read once, the older lookup's too").toEqual([]);
+    const left = await storedRound();
+    expect([left.whole, left.keys], "its end deletes the record and every part").toEqual([undefined, []]);
+  });
+
+  /** A lookup cut short and not gone on with within 12 h, by this version or an earlier one: its parts go when the next begins. */
+  it("a new lookup drops what an older one left, parts and record, and reads every proof", async () => {
+    await clearStorage();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const { host, reads, proofs } = countedChats(30);
+    const stale = Date.now() - 13 * 60 * 60_000, all = proofs.map(p => p.done);
+    await seedRound({ identityRevocationsRound: { startedAt: stale, done: all }, "identityRevocationsRound:0": { startedAt: stale, done: all.slice(0, 10) }, "identityRevocationsRound:1": { startedAt: stale, done: all.slice(10) } });
+
+    const engine = new IdentityProofs(host, () => [fakeKey]);
+    await engine.load(); engine.start();
+    // 60 s to the lookup, about 25 reads: the app closes before it ends.
+    await vi.advanceTimersByTimeAsync(60_000 + 75_000);
+    engine.stop();
+    await vi.advanceTimersByTimeAsync(0);
+    const midway = await storedRound();
+    expect(midway.whole, "the older lookup's record is gone").toBeUndefined();
+    expect(midway.parts.filter(p => p.startedAt === stale), "and its parts").toEqual([]);
+    expect(midway.done.size).toBe(reads.size);
+    expect(reads.size, "13 h old, it says nothing: every proof is read again").toBeGreaterThan(20);
   });
 
   /** Removed while offline mid-run: the revocation went out only at the next hourly republish, up to an hour after the network came back. */

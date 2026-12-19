@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 import { beforeEach, describe, expect, it } from "vitest";
-import { BUNDLE_URL, FakeNet, PINNED_URL, STORE_KEY, STORE_URL, apps, appRows, bundle, emptyProfile, keyOf, listing, revocation, storeFiles } from "./appsSupport";
+import { BUNDLE_URL, FakeNet, PINNED_URL, STORE_KEY, STORE_URL, apps, appRows, bundle, bundleIds, emptyProfile, keyOf, listing, revocation, storeFiles } from "./appsSupport";
 import type { InstalledApp } from "../src/engine/apps";
 // covers: apps.engine.installed
 
@@ -85,6 +85,95 @@ describe("a store pin made while the update check runs", () => {
     const now = await record();
     expect(now.store).toBe(keyOf(STORE_KEY));
     expect(now.sequence).toBe(1);
+    expect(now.pending).toBeUndefined();
+    // v2's files, written for the install the pin refused, go.
+    expect(await bundleIds()).toHaveLength(1);
+  });
+});
+
+/*
+ * A newer version waiting is kept only under the rule it was found under (as `versionRecord` keeps one only while the
+ * store is unchanged): one the check found at the publisher's sources does not wait on a record pinned meanwhile to a
+ * store that never listed it (Update would only say the store no longer lists it).
+ */
+describe("an update waiting that the check found while the app got pinned", () => {
+  /** v1 by link, its sources serving v2 that asks for one more permission (it waits for the person). */
+  async function asking() {
+    const { v1, store } = await installed();
+    const v2 = await bundle({ sequence: 2, sources: [BUNDLE_URL], permissions: ["chat", "name"] });
+    net.put(BUNDLE_URL, v2.bytes);
+    return { v1, v2, store };
+  }
+
+  it("does not wait on the record pinned meanwhile, and the check's mark still lands", async () => {
+    const { v1, store } = await asking();
+    const held = hold(BUNDLE_URL, true);
+    const check = store.checkUpdates();
+    await held.asked;
+    await pin(store, v1);
+    const pinned = await record();
+    expect(pinned.checkedAt).toBeUndefined();
+    held.release();
+    expect((await check)[0]?.outcome).toBe("none");
+    const now = await record();
+    expect(now.store).toBe(keyOf(STORE_KEY));
+    expect(now.sequence).toBe(1);
+    expect(now.pending).toBeUndefined();
+    expect(now.checkedAt).toBeDefined();
+    // v2's files, written for the update that does not wait, go.
+    expect(await bundleIds()).toHaveLength(1);
+  });
+
+  it("waits when nothing pinned the app meanwhile", async () => {
+    const { store } = await asking();
+    const held = hold(BUNDLE_URL, true);
+    const check = store.checkUpdates();
+    await held.asked;
+    held.release();
+    expect((await check)[0]?.outcome).toBe("ask");
+    const now = await record();
+    expect(now.store).toBeUndefined();
+    expect(now.pending?.sequence).toBe(2);
+    expect(await bundleIds()).toHaveLength(2);
+  });
+
+  it("waits when the app was pinned before the check to a store that lists it", async () => {
+    const { v1, store } = await installed();
+    await pin(store, v1);
+    const v2 = await bundle({ sequence: 2, sources: [BUNDLE_URL], permissions: ["chat", "name"] });
+    const V2_URL = `${PINNED_URL}.v2`;
+    net.put(V2_URL, v2.bytes);
+    await net.putStore(await storeFiles({ sequence: 2, apps: [listing(v2, [V2_URL])] }));
+    await store.refreshStores();
+    const held = hold(V2_URL, true);
+    const check = store.checkUpdates();
+    await held.asked;
+    held.release();
+    expect((await check)[0]?.outcome).toBe("ask");
+    const now = await record();
+    expect(now.store).toBe(keyOf(STORE_KEY));
+    expect(now.pending).toMatchObject({ sequence: 2, digest: v2.digest });
+  });
+
+  it("waits when the store was removed while the check downloaded it (unpinned meanwhile)", async () => {
+    const { v1, store } = await installed();
+    await pin(store, v1);
+    const v2 = await bundle({ sequence: 2, sources: [BUNDLE_URL], permissions: ["chat", "name"] });
+    const V2_URL = `${PINNED_URL}.v2`;
+    net.put(V2_URL, v2.bytes);
+    await net.putStore(await storeFiles({ sequence: 2, apps: [listing(v2, [V2_URL])] }));
+    await store.refreshStores();
+    const held = hold(V2_URL, true);
+    const check = store.checkUpdates();
+    await held.asked;
+    await store.removeStore({ key: keyOf(STORE_KEY) });
+    expect((await record()).store).toBeUndefined();
+    held.release();
+    expect((await check)[0]?.outcome).toBe("ask");
+    const now = await record();
+    expect(now.store).toBeUndefined();
+    expect(now.pending).toMatchObject({ sequence: 2, digest: v2.digest });
+    expect(await bundleIds()).toHaveLength(2);
   });
 });
 

@@ -1,4 +1,4 @@
-import { buildBreezKey } from "../breezKey";
+import { breezKey, buildBreezKey } from "../breezKey";
 import type { BreezSdkModule } from "./breezSdk";
 import { isRecoveryPhrase, normalizePhrase } from "./recoveryPhrase";
 import { BREEZ_SOURCE } from "./ids";
@@ -32,6 +32,8 @@ export const breezDescriptor = (sdk?: () => Promise<BreezSdkModule>): LightningP
     if (!isRecoveryPhrase(secrets.mnemonic ?? "")) throw new Error("That is not a valid recovery phrase");
     if (mode === "mainnet" && !buildBreezKey() && !secrets.apiKey?.trim()) throw new Error("Breez needs an API key on Mainnet");
   },
+  // The SDK gets the phrase normalised, and on Mainnet the app's own key when none was typed.
+  hidden: ({ secrets }, mode) => [normalizePhrase(secrets.mnemonic), breezKey(mode === "mainnet" ? "bitcoin" : "regtest", secrets.apiKey) ?? ""],
   async create({ secrets }, host) {
     const network: ProviderNetwork = host.mode === "mainnet" ? "bitcoin" : "regtest";
     const { BreezLightning } = await import("./breez");

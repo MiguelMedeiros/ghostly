@@ -195,6 +195,23 @@ describe("help", () => {
       [["group", "unpin", "Tea"], "Unknown command: group unpin (ghostly pin <group> --remove; ghostly help pin)"],
       [["group", "members", "Tea"], "Unknown command: group members (ghostly group show <group>; ghostly help group show)"],
       [["help", "group", "members"], "Unknown command: group members (ghostly group show <group>; ghostly help group show)"],
+      // Before: `chat send` (as `group send`) listed chat's commands, none of which sends; `group delete` and `group
+      // file` listed group's.
+      [["chat", "send", "bob", "hi"], "Unknown command: chat send (ghostly send <chat> [text...]; ghostly help send)"],
+      [["chat", "edit", "bob", "m1", "x"], "Unknown command: chat edit (ghostly edit <chat> <message>; ghostly help edit)"],
+      [["chat", "react", "bob", "m1", "👍"], "Unknown command: chat react (ghostly react <chat> <message> <emoji>; ghostly help react)"],
+      [["chat", "typing", "bob"], "Unknown command: chat typing (ghostly typing <chat>; ghostly help typing)"],
+      [["chat", "pin", "bob", "m1"], "Unknown command: chat pin (ghostly pin <chat> <message>; ghostly help pin)"],
+      [["chat", "forward", "bob", "m1"], "Unknown command: chat forward (ghostly forward <chat> <message> --to <chat>; ghostly help forward)"],
+      [["chat", "file", "bob", "a.txt"], "Unknown command: chat file (ghostly file send <chat> <path>; ghostly help file send)"],
+      [["chat", "delete", "bob"], "Unknown command: chat delete (ghostly chat remove <chat> --yes; ghostly help chat remove)"],
+      [["group", "delete", "Tea"], "Unknown command: group delete (ghostly group forget <group> --yes; ghostly help group forget)"],
+      [["group", "file", "Tea", "a.txt"], "Unknown command: group file (ghostly file send <group> <path>; ghostly help file send)"],
+      // Before: each listed chat's or group's commands, though `unpin`, `reply` and `group unpin` already named theirs.
+      [["chat", "unpin", "bob"], "Unknown command: chat unpin (ghostly pin <chat> --remove; ghostly help pin)"],
+      [["chat", "reply", "bob", "m1", "hi"], "Unknown command: chat reply (ghostly send <chat> --reply <message>; ghostly help send)"],
+      [["group", "forward", "Tea", "m1"], "Unknown command: group forward (ghostly forward <group> <message> --to <chat|group>; ghostly help forward)"],
+      [["group", "reply", "Tea", "m1", "hi"], "Unknown command: group reply (ghostly group send <group> --reply <message>; ghostly help group send)"],
       [["search", "hi"], "Unknown command: search (the CLI has no search yet: ghostly chat history <chat> --limit n | jq …; ghostly help chat history)"],
       [["chat", "search", "bob", "hi"], "Unknown command: chat search (the CLI has no search yet: ghostly chat history <chat> --limit n | jq …; ghostly help chat history)"],
     ] as const) {

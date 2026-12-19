@@ -1,7 +1,7 @@
 {
   "acceptAudio": "Aceptar llamada de voz",
   "acceptVideo": "Aceptar videollamada",
-  "audio": "Llamada de audio",
+  "audio": "Llamada de voz",
   "cameraDenied": "Sin acceso a la cámara, así que el vídeo está apagado",
   "cameraUnavailable": "No hay cámara, así que el vídeo está apagado",
   "connected": "Conectado",

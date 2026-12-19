@@ -305,6 +305,12 @@
     "contactAwayNext": "相手がオンラインになったら招待してください。",
     "currentLink": "このグループには現在のリンクで参加します",
     "editEmpty": "編集内容を空にはできません",
+    "editEmptyNext": "代わりにメッセージを削除してください。",
+    "editEveryoneBeforeAdmin": "管理者になる前に送ったメッセージは、編集で全員をメンションできません",
+    "editEveryoneBeforeAdminNext": "全員をメンションするには新しいメッセージを送ってください。",
+    "editJoinNotice": "編集内容を参加通知のような文にはできません",
+    "editJoinNoticeNext": "書き出しの言葉を変えてください。",
+    "editOldKey": "このメッセージは今は編集できません",
     "editOwnOnly": "編集できるのは自分のメッセージだけです",
     "editTooLong": "このグループで編集するには長すぎます",
     "editTooMany": "このメッセージは編集回数の上限に達しました",
@@ -358,12 +364,15 @@
     "nothingToSend": "送信する内容がありません",
     "offline": "オフラインです",
     "offlineNext": "「サービス」でオンラインにしてから、もう一度お試しください。",
+    "oldKeyNext": "削除されて再び招待される前に送ったメッセージです。",
     "outKeptNext": "この端末から削除してから、もう一度リンクを開いてください。",
     "paymentsOff": "このグループでは支払いがオフになっています",
     "picture": "この画像は使えません",
     "pictureNext": "別の画像を試してください。",
     "privateNotCommunity": "このリンクはあなたの非公開グループのものです",
     "privateNotCommunityNext": "チャット一覧から開いてください。",
+    "removeOldKey": "このメッセージは今は全員から削除できません",
+    "removeOwnOnly": "全員から削除できるのは自分のメッセージだけです",
     "removed": "このグループから削除されました",
     "shareLinkInstead": "グループのリンクを共有してください。リンクを開いた人は参加できます",
     "tooLong": "メッセージが 16 KiB を超えています"
@@ -926,6 +935,7 @@
     "noneAnswered": "リレーが応答しませんでした",
     "noneAnsweredNext": "接続を確認して、もう一度お試しください。",
     "notAddress": "リレーのアドレスではありません：{{address}}",
+    "pkarrAtMost": "Pkarrリレーは最大{{max}}個までにしてください",
     "useHttps": "https:// のリレーアドレスを使ってください：{{address}}",
     "useShorter": "もっと短いリレーアドレスを使ってください：{{address}}",
     "useWss": "wss:// のリレーアドレスを使ってください"
@@ -1004,7 +1014,8 @@
   "turn": {
     "enterAddress": "TURNサーバーのアドレスを入力してください",
     "needsLogin": "TURNサーバーにはユーザー名と認証情報が必要です",
-    "notAddress": "「{{address}}」はTURNやSTUNのアドレスではありません（turn:host:port）"
+    "notAddress": "「{{address}}」はTURNやSTUNのアドレスではありません（turn:host:port）",
+    "useShorter": "もっと短いTURNサーバーのアドレスを使ってください"
   },
   "verify": {
     "closed": "接続が閉じました",

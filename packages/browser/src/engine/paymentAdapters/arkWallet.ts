@@ -13,6 +13,7 @@ import { RETIRE_READ_MS, arkMode } from "./walletModes";
 import { walletKey } from "./walletNetworks";
 import { viewNews } from "./viewNews";
 import { AskBackoff } from "../askBackoff";
+import { ALWAYS_PACE, type WalletPace, type WalletTick } from "./walletPace";
 /** `read`: the balances were read once since this wallet opened (until then `balance` says nothing). */
 export interface ArkWalletView { configured:boolean; locked:boolean; read?:true; automatic?:boolean; network?:ArkConfig["network"]; provider?:string; address?:string; boardingAddress?:string; incoming?:number; balance:number; recoverable?:number; sweeping?:number; small?:number;
   /** When the first coin still spendable expires (ms), unless it is renewed first; absent with no coin or no expiry known (WISP 06 § Wallets that stay home). */
@@ -45,8 +46,8 @@ export const arkDefaults=(network:WalletNetwork)=>network==="testnet"?TESTNET_AR
 export class ArkWallet {
   private readonly key:string;
   private saved?:StoredArk;
-  private timer?:ReturnType<typeof setTimeout>;
-  private retry?:ReturnType<typeof setTimeout>;
+  private timer?:WalletTick;
+  private retry?:WalletTick;
   /** What the waiting retry makes when it runs (`ready`'s `create`); undefined while none waits. */
   private retrying?:boolean;
   private readonly reads=new AskBackoff(READ_MS,ARK_SLOW_MS);
@@ -58,7 +59,8 @@ export class ArkWallet {
   adapter?:ArkadeAdapter;
   view:ArkWalletView={configured:false,locked:true,balance:0};
   /** `changed(false)`: a balance read that found nothing new; the receipts are checked, the wallet view stays. */
-  constructor(readonly network:WalletNetwork,private changed:(viewChanged?:boolean)=>void) {this.key=walletKey("arkWallet",network);}
+  /** `pace`: when its own timers may ask the server (walletPace.ts). */
+  constructor(readonly network:WalletNetwork,private changed:(viewChanged?:boolean)=>void,private pace:WalletPace=ALWAYS_PACE) {this.key=walletKey("arkWallet",network);}
   /** Creating, replacing and restoring never interleave: two of them could each think the profile is empty. */
   private serial<T>(run:()=>Promise<T>):Promise<T>{const next=this.queue.then(run,run);this.queue=next.catch(()=>{});return next;}
   async start() {this.saved=await wrap<StoredArk|undefined>((await store(STORES.settings,"readonly")).get(this.key));this.view={configured:!!this.saved,locked:true,automatic:!!this.saved?.deviceKey,balance:0,network:this.saved?.config.network,provider:this.saved?.config.provider};}
@@ -76,7 +78,7 @@ export class ArkWallet {
   private startReady(create:boolean):Promise<void> {return this.readying??=this.ready(create).finally(()=>{this.readying=undefined;});}
   private needsReady(create:boolean) {return !this.stopped&&(this.saved?!!this.saved.deviceKey&&!this.adapter:create);}
   private async ready(create:boolean) {
-    clearTimeout(this.retry);this.retrying=undefined;
+    this.pace.cancel(this.retry);this.retrying=undefined;
     try {
       await requireTurn();
       if(!this.saved){if(create)await this.createDefault();}
@@ -85,7 +87,7 @@ export class ArkWallet {
     } catch(error) {
       if(this.stopped||error instanceof ModeChanged)return;
       this.view={...this.view,error:`Connecting to Ark… ${error instanceof Error?error.message:""}`.trim()};this.changed();
-      this.retrying=create;this.retry=setTimeout(()=>void this.ensureReady(create),this.connects.missed("server",Date.now()));
+      this.retrying=create;this.retry=this.pace.after(()=>void this.ensureReady(create),this.connects.missed("server",Date.now()));
     }
   }
   private createDefault() {return this.serial(async()=>{if(!this.saved)await this.createNow({...arkDefaults(this.network)});});}
@@ -148,7 +150,7 @@ export class ArkWallet {
       this.view={configured:false,locked:true,balance:0};this.changed();
     }).finally(()=>this.gate.resume());
   }
-  async lock() {clearTimeout(this.timer);clearTimeout(this.retry);this.retrying=undefined;this.reads.forget("server");const adapter=this.adapter;this.adapter=undefined;this.view={...this.view,locked:true,address:undefined};this.changed();await adapter?.dispose();}
+  async lock() {this.pace.cancel(this.timer);this.pace.cancel(this.retry);this.retrying=undefined;this.reads.forget("server");const adapter=this.adapter;this.adapter=undefined;this.view={...this.view,locked:true,address:undefined};this.changed();await adapter?.dispose();}
   async backup(password?:string) {if(!this.saved)throw new Error("No Ark wallet to back up");return {mnemonic:await unsealSeed(this.saved.seed,this.saved.deviceKey??password??""),config:this.saved.config};}
   /** The backup file is always sealed with a password the person chooses, even for a wallet that opens by itself. */
   async exportBackup(password:string):Promise<string> {
@@ -186,7 +188,7 @@ export class ArkWallet {
   /** Stopping ends it where it is: a wallet shutting down needs no balance. */
   async refresh() {await this.poll().catch(error=>{if(!(error instanceof ModeChanged))throw error;});}
   private async poll() {
-    clearTimeout(this.timer);
+    this.pace.cancel(this.timer);
     const adapter=this.adapter;
     if(!adapter)return;
     // Each part on its own: an address to receive on is useful even while the balance cannot be read.
@@ -210,14 +212,14 @@ export class ArkWallet {
     this.changed(viewNews(before,this.view));
     const wait=failed.length?this.reads.missed("server",Date.now()):READ_MS;
     if(!failed.length)this.reads.forget("server");
-    if(this.adapter){clearTimeout(this.timer);this.timer=setTimeout(()=>void this.refresh(),wait);}
+    if(this.adapter){this.pace.cancel(this.timer);this.timer=this.pace.after(()=>void this.refresh(),wait);}
   }
   /**
    * The app is back (in front, online, the computer woke): a wallet whose last refresh or connect failed tries now,
-   * not at the end of its wait. One that reads fine keeps its pace.
+   * not at the end of its wait. One that reads fine keeps its pace. Nothing while the wallets may not ask (walletPace.ts).
    */
   wake() {
-    if(this.stopped)return;
+    if(this.stopped||!this.pace.allowed())return;
     if(this.adapter){if(this.view.error){this.reads.forget("server");void this.refresh();}return;}
     if(this.retrying!==undefined&&!this.readying){const create=this.retrying;this.connects.forget("server");void this.ensureReady(create);}
   }

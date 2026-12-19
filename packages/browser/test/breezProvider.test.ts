@@ -269,4 +269,41 @@ describe("Breez as the engine's Lightning source", () => {
     expect(events.received).toHaveBeenCalledWith(expect.objectContaining({ paymentId: "req-2", providerId: BREEZ_SOURCE }));
     await lightning.stop();
   });
+
+  it("blanks the phrase as the SDK got it and the built-in key out of its errors, added or reconnecting", async () => {
+    const builtIn = "built-in-breez-key-0123";
+    vi.stubEnv("VITE_BREEZ_API_KEY", builtIn);
+    try {
+      let refuse = false;
+      const descriptor = breezDescriptor(async () => ({
+        connect: async (params) => { if (refuse) throw new Error(`refused ${params.mnemonic} with ${params.apiKey}`); return net.sdk.connect(params); },
+      }));
+      const cashu = { balance: async () => 0 } as unknown as CashuWallet;
+      const service = () => new LightningService("mainnet", () => [cashuMint, descriptor], () => ({ platform: "extension", cashu }), { changed: vi.fn(), received: vi.fn(), resolved: vi.fn() }, CASHU_MINT_SOURCE);
+      // Typed with capitals and line breaks: the SDK gets it lowercase, one space between words.
+      const typed = TEST_PHRASE.toUpperCase().replace(/ /g, "\n");
+      const shown = (text: string) => [...phraseLeaks(text), ...(text.includes(builtIn) ? ["the built-in key"] : [])];
+
+      // Adding the card.
+      refuse = true;
+      let lightning = service();
+      await lightning.start();
+      const added = await lightning.sources.set(BREEZ_SOURCE, { mnemonic: typed, apiKey: "" }).then(() => "", (error: Error) => error.message);
+      expect(added).toContain("Could not connect to Breez (Spark): refused");
+      expect(shown(added)).toEqual([]);
+
+      // The stored card reconnecting: its error is in the view (and the engine state).
+      refuse = false;
+      await lightning.sources.set(BREEZ_SOURCE, { mnemonic: typed, apiKey: "" });
+      expect(lightning.view.status).toBe("ready");
+      await lightning.stop();
+      refuse = true;
+      lightning = service();
+      await lightning.start();
+      await lightning.ensureReady();
+      expect(lightning.view.error).toContain("Could not connect to Breez (Spark): refused");
+      expect(shown(lightning.view.error!)).toEqual([]);
+      await lightning.stop();
+    } finally { vi.unstubAllEnvs(); }
+  });
 });

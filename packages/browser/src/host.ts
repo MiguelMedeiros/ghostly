@@ -164,6 +164,12 @@ export interface BrowserHost {
   /** Signing in to the person's AT Protocol server (Bluesky or another PDS) for an identity proof. Left out where the platform cannot. */
   atproto?: AtprotoHost;
   /**
+   * Whether a sign-in window of `oidc` or `atproto` that the app cannot close is still open: the extension's (Chrome
+   * gives no way to close it), so a sign-in stopped in Ghostly tells the person to close it. Left out where `close()`
+   * closes the window.
+   */
+  signInWindowOpen?(): boolean;
+  /**
    * The identity lookups the UI runs itself, as the engine's (`NodeOptions.identityFetch`): Ghostly Desktop's, from
    * Rust, reaches public addresses only. Left out where the page's own fetch is the way.
    */

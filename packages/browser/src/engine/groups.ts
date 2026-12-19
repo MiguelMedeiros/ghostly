@@ -1469,7 +1469,16 @@ export class Groups {
    * handed while no edge was open (`Removal.reached`). A removal kept before that flag counts as reached.
    */
   removalsPending(groupId: string): number {
-    return this.removals(groupId).filter(r => r.pending || r.reached === false).length;
+    return this.removalsWaiting(groupId).length;
+  }
+
+  /**
+   * `removalsPending`'s removals: in a private group, only those a member still in it can take (`editHasReaders`). One
+   * nobody left can open (deleted while alone in the group, its readers gone, its epoch's key gone) waits for nothing.
+   */
+  private removalsWaiting(groupId: string): Removal[] {
+    const session = this.isCommunity(groupId) ? undefined : this.sessions.get(groupId);
+    return this.removals(groupId).filter(r => (r.pending || r.reached === false) && (!session || session.editHasReaders(r.id)));
   }
 
   /**
@@ -1624,6 +1633,13 @@ export class Groups {
     if (!session) return "You are not in this group";
     const result = await session.sendEdit(edit.id, { v: edit.e, ts: edit.ts, text: edit.m, mentions: edit.k, ...(edit.sc && { card: edit.sc }), ...(edit.rm && { remove: true }) }, to);
     return "error" in result ? result.error : null;
+  }
+  /**
+   * Whether my edit of `messageId` may mention everyone: a private group's admin who was its admin when the message
+   * was sent too (`GroupSession.editMentionsEveryone`); never in a community, which has no everyone.
+   */
+  editMentionsEveryone(groupId: string, messageId: string): boolean {
+    return !this.isCommunity(groupId) && !!this.sessions.get(groupId)?.editMentionsEveryone(messageId);
   }
   /** Resolves once the community frames received so far were handed to the engine (tests). */
   communityIdle(): Promise<void> { return this.communities.idle(); }
@@ -2217,6 +2233,18 @@ export class Groups {
   /** My removals on their way in a group (`engine/removals.ts`), a private group's or a community's. */
   removals(groupId: string): readonly Removal[] {
     return this.record(groupId)?.removals ?? [];
+  }
+
+  /**
+   * My removals no member took yet, by id, as `removalsPending` counts them, while I am in the group with others in it:
+   * leaving or forgetting the group now drops them, and the members keep the message. Out of it, or alone in it (as
+   * LeaveGroupDialog says nothing then), nobody is left to take them, and nothing waits on their going.
+   */
+  removalIdsPending(groupId: string): string[] {
+    const pending = this.removalsWaiting(groupId).map(r => r.id);
+    if (!pending.length) return [];
+    const view = this.view(groupId);
+    return view?.status === "active" && view.members.some(m => !m.me) ? pending : [];
   }
 
   async setRemovals(groupId: string, removals: Removal[]): Promise<void> {

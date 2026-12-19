@@ -430,12 +430,12 @@
     "creating": "Creando…",
     "networks": "Testnet: monedas de prueba, sin valor, para probar. Mainnet: dinero real.",
     "openMade": "Abrir lo creado",
-    "orNew": "O elige cualquier tipo de billetera con {{new}}: Ark, Lightning, Bitcoin, Fedimint y más.",
+    "orNew": "O elige cualquier otro tipo de billetera con {{new}}: Lightning, Bitcoin, Fedimint y más.",
     "progress": "Creando tus billeteras y comprobando sus servidores…",
     "retry": "Reintentar {{wallet}}",
     "startMainnet": "Empezar en Mainnet",
     "startTestnet": "Empezar en Testnet",
-    "text": "Cada billetera tiene su propia red. Empieza con Cashu, para pagar y cobrar por Lightning, y USDT: un clic, en la red que elijas.",
+    "text": "Cada billetera tiene su propia red. Empieza con las billeteras que no necesitan configuración: {{wallets}}. Un clic, en la red que elijas.",
     "title": "Crea tu primera billetera"
   },
   "lightning": {
