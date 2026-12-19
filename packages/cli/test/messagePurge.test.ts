@@ -154,8 +154,9 @@ describe("message delete --purge", () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
     return async () => {
       out.resume();
-      // Read whole, then refused at its sync: a FIFO has nothing to sync.
-      await expect(exported).rejects.toMatchObject({ code: "EINVAL" });
+      // Read whole. Then its sync: Linux refuses a FIFO's (EINVAL), macOS takes it; nothing but the sync may fail it.
+      const synced = await exported.then(() => null, (error: unknown) => error);
+      if (synced) expect(synced).toMatchObject({ syscall: "fsync" });
       return Buffer.concat(read);
     };
   }
