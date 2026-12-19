@@ -305,6 +305,8 @@
     "contactAwayNext": "Invítalo cuando esté en línea.",
     "currentLink": "A este grupo se entra con su enlace actual",
     "editEmpty": "Una edición no puede quedar vacía",
+    "editEveryoneBeforeAdmin": "Una edición no puede mencionar a todos en un mensaje enviado antes de que fueras el admin",
+    "editEveryoneBeforeAdminNext": "Envía un mensaje nuevo para mencionar a todos.",
     "editOwnOnly": "Solo puedes editar tus propios mensajes",
     "editTooLong": "Demasiado largo para editar en este grupo",
     "editTooMany": "Este mensaje se editó demasiadas veces",

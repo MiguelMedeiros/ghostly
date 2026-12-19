@@ -98,6 +98,20 @@ describe("Public DID", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("after the device clock is set back, a last good put dated ahead of now counts as long ago, not as just now", () => {
+    const at = Date.UTC(2026, 8, 25, 12, 0);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    // Put at 12:00, then the clock went back a day while every refresh failed: how long Mainline kept it is unknown.
+    vi.setSystemTime(at - 24 * 60 * 60_000);
+    try {
+      const { engine } = renderApp(<IdentityProofsSection />);
+      act(() => engine.update({ did: didView({ published: { at, versionId: "1790000000" }, upToDate: true, error: "Publish failed on every relay" }) }));
+      expect(screen.getByTestId("did-published")).toHaveTextContent("Not published");
+      expect(screen.getByTestId("did-status")).toHaveTextContent("Could not publish: Can't reach the relays. Trying again in a few minutes.");
+      expect(screen.getByTestId("did-status")).toHaveAttribute("data-tone", "error");
+    } finally { vi.useRealTimers(); }
+  });
+
   it("with the network off in Settings, a published document whose last refresh failed does not promise another try", () => {
     const at = Date.UTC(2026, 8, 25, 12, 0);
     vi.useFakeTimers({ toFake: ["Date"] });
