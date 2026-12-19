@@ -1,6 +1,6 @@
 import { EDIT_BUFFER_MAX, EDIT_BUFFER_MS, EDIT_RATE_WINDOW_MS, EDIT_SEND_LIMIT, RateWindow, dhtEditId, type WireEdit } from "@ghostly/core";
 import type { StoredMessage } from "../shared/types";
-import { RESEND_POLICY, type ResendPolicy } from "./outbox";
+import { RESEND_POLICY, bootClock, type ResendPolicy } from "./outbox";
 import { waitLeft } from "./clockWait";
 
 /**
@@ -41,6 +41,9 @@ export interface EditQueueDeps {
   /** The contact confirmed the edit shown (or one after it), or it is given up on: the row is no longer pending. */
   settle(messageId: string, seq: number): Promise<void>;
   now?: () => number;
+  /** The clocks the resend window counts on in a session, as the outbox's: default `performance.now()` and `bootClock()` (null: none). */
+  monotonic?: () => number;
+  boot?: (() => number) | null;
   policy?: Partial<ResendPolicy>;
   /** How long an edit sent now waits for its confirmation before it may go again (the DHT floor takes minutes). */
   receiptMs?: number | (() => number);
@@ -51,6 +54,12 @@ export class EditQueue {
   private readonly pace: RateWindow;
   private readonly policy: ResendPolicy;
   private readonly now: () => number;
+  private readonly monotonic: () => number;
+  private readonly boot: (() => number) | undefined;
+  /** The wall clock and the others as this queue began (`clock`). */
+  private readonly origin: { wall: number; monotonic: number; boot?: number };
+  /** Per message: when its pending edit (by `at`) is given up, in this session's time (`givenUp`). */
+  private readonly deadlines = new Map<string, { at: number; until: number }>();
   /** Per message: the edit number last sent, when, and how many times that number went. */
   private sent = new Map<string, { seq: number; at: number; attempts: number; receiptMs: number }>();
   /** When a card that goes again last went (`CARD_RESTORE_GAP_MS`). */
@@ -70,8 +79,33 @@ export class EditQueue {
 
   constructor(private readonly deps: EditQueueDeps) {
     this.now = deps.now ?? Date.now;
+    this.monotonic = deps.monotonic ?? (() => performance.now());
+    this.boot = deps.boot === undefined ? bootClock() : deps.boot ?? undefined;
+    this.origin = { wall: this.now(), monotonic: this.monotonic(), boot: this.boot?.() };
     this.policy = { ...RESEND_POLICY, ...deps.policy };
     this.pace = new RateWindow(EDIT_SEND_LIMIT, EDIT_RATE_WINDOW_MS, this.now);
+  }
+
+  /** The wall clock as this queue began plus the time that passed since, counting a suspend where a clock says so (`Outbox.clock`). */
+  private session(): number {
+    let passed = this.monotonic() - this.origin.monotonic;
+    if (this.boot && this.origin.boot !== undefined) passed = Math.max(passed, this.boot() - this.origin.boot);
+    return this.origin.wall + passed;
+  }
+
+  /**
+   * Past the resend window: a window from when the edit was made, read off the wall clock (never ahead of the time that
+   * passed in this session) when the row is first seen, then counted on the session's own time. A clock set forward
+   * gave an edit up before it ever went, and one set back kept it pending for the window plus the step.
+   */
+  private givenUp(message: StoredMessage): boolean {
+    const at = message.edit!.at, now = this.session();
+    let held = this.deadlines.get(message.id);
+    if (held?.at !== at) {
+      held = { at, until: now + Math.max(0, Math.min(this.policy.windowMs, at + this.policy.windowMs - Math.min(this.now(), now))) };
+      this.deadlines.set(message.id, held);
+    }
+    return held.until <= now;
   }
 
   /**
@@ -139,7 +173,7 @@ export class EditQueue {
     const rows: StoredMessage[] = [];
     (ids.length ? await read(ids) : []).forEach((m, i) => {
       if (m && waits(m)) { rows.push(m); if (m.wireId) this.wires.set(m.id, m.wireId); }
-      else if ((this.known.get(ids[i]) ?? 0) <= asOf) { this.known.delete(ids[i]); this.wires.delete(ids[i]); this.dhtIds.delete(ids[i]); }
+      else if ((this.known.get(ids[i]) ?? 0) <= asOf) { this.known.delete(ids[i]); this.wires.delete(ids[i]); this.dhtIds.delete(ids[i]); this.deadlines.delete(ids[i]); }
     });
     return { rows: rows.sort((a, b) => a.timestamp - b.timestamp) };
   }
@@ -159,6 +193,7 @@ export class EditQueue {
     const row = (await this.pending(this.candidates(this.wires, id => id === wireId))).rows.find(m => m.wireId === wireId);
     if (!row?.edit?.pending || row.edit.seq > seq) return;
     this.sent.delete(row.id);
+    this.deadlines.delete(row.id);
     await this.deps.settle(row.id, row.edit.seq);
   }
 
@@ -167,6 +202,7 @@ export class EditQueue {
     const row = (await this.pending(this.candidates(this.dhtIds, sent => sent === id))).rows.find(m => m.wireId && dhtEditId(m.wireId, m.edit!.seq) === id);
     if (!row) return;
     this.sent.delete(row.id);
+    this.deadlines.delete(row.id);
     await this.deps.settle(row.id, row.edit!.seq);
   }
 
@@ -193,9 +229,9 @@ export class EditQueue {
     for (const message of due) {
       const edit = message.edit!;
       // Past the resend window: given up on, as an unconfirmed message is.
-      if (now - edit.at >= this.policy.windowMs) { this.sent.delete(message.id); await this.deps.settle(message.id, edit.seq); continue; }
+      if (this.givenUp(message)) { this.sent.delete(message.id); this.deadlines.delete(message.id); await this.deps.settle(message.id, edit.seq); continue; }
       // A card going again that a newer message of the same card stands for now: dropped, not sent.
-      if (edit.restore && message.timestamp < (newest.get(cardKey(message) || "") ?? -Infinity)) { this.sent.delete(message.id); await this.deps.settle(message.id, edit.seq); continue; }
+      if (edit.restore && message.timestamp < (newest.get(cardKey(message) || "") ?? -Infinity)) { this.sent.delete(message.id); this.deadlines.delete(message.id); await this.deps.settle(message.id, edit.seq); continue; }
       // Never sent yet: it goes with its latest text, and its edit after it.
       if (message.delivery === "waiting") continue;
       if (!this.deps.ready()) return;
