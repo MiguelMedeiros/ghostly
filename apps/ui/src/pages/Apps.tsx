@@ -552,6 +552,11 @@ const storeKey = (store: AppStoreSummary) => store.key;
  * read is drawn (`read`, its stale line).
  */
 const withoutReadTime = (store: AppStoreSummary) => ({ ...store, fetchedAt: store.fetchedAt !== undefined });
+/** A store read without its lists, as the page holds them still (`listsHeld`): with the very lists held. */
+function withListsOf(store: AppStoreSummary, held: AppStoreSummary): AppStoreSummary {
+  const { listsHeld: _held, revoked: _revoked, ...read } = store;
+  return { ...read, apps: held.apps, removed: held.removed, ...(held.revoked && { revoked: held.revoked }) };
+}
 /** No app installed yet (or not read yet): the same list each time, so no store's block is drawn again for it. */
 const NO_APPS: readonly InstalledAppView[] = [];
 
@@ -671,12 +676,19 @@ export function Apps() {
   // A store that reads as before stays the object held, and the list held when all do: the update check and each
   // Refresh read every store again, and a store's block draws its listings again only when its own list changed.
   // Of two reads on their way at once, the one asked last is what shows.
+  // Each read names the lists of every store held (`lists`), and a store whose lists are still those comes without them:
+  // in Ghostly Browser every answer crosses a port as JSON, 4 stores of 4,096 listings ~17 MB each read. The lists named
+  // are taken as the read is asked: a store drawn anew meanwhile does not change what was named.
+  const storesHeld = useRef(stores);
+  useEffect(() => { storesHeld.current = stores; }, [stores]);
   const storeReads = useRef(0);
   const reloadStores = useCallback(() => {
     const mine = ++storeReads.current;
-    return engine.call("appStoreList").then(
-      (list) => {
+    const held = new Map((storesHeld.current ?? []).flatMap((s) => (s.lists !== undefined && !s.listsHeld ? [[s.lists, s] as const] : [])));
+    return engine.call("appStoreList", held.size ? { held: [...held.keys()] } : undefined).then(
+      (read) => {
         if (mine !== storeReads.current) return;
+        const list = read.map((s) => { const was = s.listsHeld && s.lists !== undefined ? held.get(s.lists) : undefined; return was ? withListsOf(s, was) : s; });
         // A store removed elsewhere (another tab) whose block has the focus: it goes as after a Remove here, to Add.
         // Removed here, its Remove set what to say already: that stays.
         const focused = document.activeElement?.closest<HTMLElement>("[data-testid=app-store]")?.dataset.key;

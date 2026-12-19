@@ -294,6 +294,13 @@ export interface AppStoreSummary {
   removed: AppRemoval[];
   /** The versions its index revokes (absent: none): the Apps page leaves them out of its listing, as the website's store page does. */
   revoked?: SignedAppRevocation[];
+  /**
+   * Names `apps`, `removed` and `revoked` as this engine holds them, until they change (absent: no index). Another
+   * engine never names other lists so: the name is drawn at random.
+   */
+  lists?: string;
+  /** `appStoreList`'s answer only: these lists are the ones the page named it (`held`), and are left out (`apps`, `removed` empty). */
+  listsHeld?: true;
   equivocation?: { sequence: number; at: number };
   problem?: string;
   problemStatus?: number;
@@ -1926,24 +1933,47 @@ export class Apps {
 
   // ---------- stores ----------
 
-  private summary(s: AddedAppStore): AppStoreSummary {
+  /**
+   * The name of each index's lists as held here (`AppStoreSummary.lists`): an index is never changed in place (one read
+   * again, or with a newer one's takedowns, is a new object), so the same object holds the same lists. Not its digest:
+   * the takedowns of a newer index refused for its `expires` change the lists under the same digest (`withTakedowns`).
+   */
+  private readonly listsNames = new WeakMap<AppStoreIndex, string>();
+
+  private listsName(index: AppStoreIndex): string {
+    let name = this.listsNames.get(index);
+    if (name === undefined) this.listsNames.set(index, name = crypto.randomUUID());
+    return name;
+  }
+
+  private summary(s: AddedAppStore, held?: ReadonlySet<string>): AppStoreSummary {
     const index = s.index;
+    const lists = index && this.listsName(index);
+    const listsHeld = lists !== undefined && !!held?.has(lists);
     return {
       key: s.key, fingerprint: appFingerprint(s.key), url: s.url, preloaded: !!s.preloaded,
       ...(index && { name: index.name, kind: index.kind, sequence: index.sequence, expires: index.expires, ...(index.description !== undefined && { description: index.description }) }),
       expired: !!index && index.expires < this.nowS(),
       ...(s.fetchedAt !== undefined && { fetchedAt: s.fetchedAt }),
-      apps: index?.apps ?? [],
-      removed: index?.removed ?? [],
-      ...(index?.revoked.length && { revoked: index.revoked }),
+      apps: listsHeld ? [] : index?.apps ?? [],
+      removed: listsHeld ? [] : index?.removed ?? [],
+      ...(!listsHeld && index?.revoked.length && { revoked: index.revoked }),
+      ...(lists !== undefined && { lists }),
+      ...(listsHeld && { listsHeld: true as const }),
       ...(s.equivocation && { equivocation: { sequence: s.equivocation.sequence, at: s.equivocation.at } }),
       ...(s.problem && { problem: s.problem }),
       ...(s.problemStatus !== undefined && { problemStatus: s.problemStatus }),
     };
   }
 
-  async listStores(): Promise<AppStoreSummary[]> {
-    return (await this.stores()).sort((a, b) => a.addedAt - b.addedAt).map((s) => this.summary(s));
+  /**
+   * `held`: the `lists` the asking page holds. A store whose lists are still those is answered without them
+   * (`listsHeld`): in Ghostly Browser every answer crosses a port as JSON, and 4 stores of 4,096 listings, removals and
+   * revocations each made ~17 MB to write and read again at each read of the Apps page, though most find nothing changed.
+   */
+  async listStores({ held }: { held?: unknown } = {}): Promise<AppStoreSummary[]> {
+    const names = Array.isArray(held) ? new Set(held.filter((name) => typeof name === "string")) : undefined;
+    return (await this.stores()).sort((a, b) => a.addedAt - b.addedAt).map((s) => this.summary(s, names));
   }
 
   private storeUrl(url: unknown): string {

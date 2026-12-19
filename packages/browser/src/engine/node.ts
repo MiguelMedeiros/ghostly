@@ -901,7 +901,7 @@ export class GhostlyNode implements EngineImplementation {
   get appStore(): LazyApps { return this.appOps.appStore; }
   appList(): Promise<InstalledAppView[]> { return this.appOps.appList(); }
   appBuiltIns(): Promise<BuiltInAppOffer[]> { return this.appOps.appBuiltIns(); }
-  appStoreList(): Promise<AppStoreSummary[]> { return this.appOps.appStoreList(); }
+  appStoreList(params?: { held?: string[] }): Promise<AppStoreSummary[]> { return this.appOps.appStoreList(params); }
   appStorePreview(params: { url: string }): Promise<AppStorePreview> { return this.appOps.appStorePreview(params); }
   appStoreAdd(params: { url: string; key?: string }): Promise<AppStoreSummary> { return this.appOps.appStoreAdd(params); }
   appStoreRemove(params: { key: string }): Promise<void> { return this.appOps.appStoreRemove(params); }
