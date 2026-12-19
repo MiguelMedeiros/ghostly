@@ -124,7 +124,7 @@ function oneShotWait(method: string, params: Record<string, unknown>): string | 
 
 /** The call's `wait`: the one given, or the one-shot's own default. */
 function waitOf(method: string, params: Record<string, unknown>, mode: "daemon" | "one-shot"): Record<string, unknown> {
-  if (params.wait !== undefined || mode !== "one-shot") return params;
+  if ((params.wait !== undefined && params.wait !== null) || mode !== "one-shot") return params;
   const wait = oneShotWait(method, params);
   return wait === undefined ? params : { ...params, wait };
 }

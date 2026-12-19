@@ -10,7 +10,7 @@ import type { EngineState, FileTransferView, GroupView, LinkView, MessageFile, S
 import { groupFileId } from "@ghostly/browser/engine/groupFiles";
 import { BLOCKED_FILE } from "@ghostly/browser/engine/fileDesk";
 import { childEnv } from "./childEnv";
-import { bool, chatOf, chatOrGroup, findChatOrGroup, groupById, groupPrefixed, keptForJoin, list, noFile, nobodyJoined, node, num, oneOf, oneShotWaits, sentAt, state, str, waitForState, type ApiContext, type Method, type Params } from "./apiKit";
+import { bool, chatOf, chatOrGroup, findChatOrGroup, given, groupById, groupPrefixed, keptForJoin, list, noFile, nobodyJoined, node, num, oneOf, oneShotWaits, sentAt, state, str, waitForState, type ApiContext, type Method, type Params } from "./apiKit";
 import { dhtOnlyOf, groupSendRefused, notHere } from "./api";
 import { writeAll } from "./backup";
 import { CliError, transferFailure } from "./errors";
@@ -192,14 +192,14 @@ function fileChat(ctx: ApiContext, params: Params, fileId: string): { linkId: st
   const ids = ownerIds(fileId);
   const groupId = ids.filter((id) => id.startsWith("group-")).map((id) => id.slice("group-".length)).find((id) => !!groupById(ctx, id));
   if (groupId) {
-    const named = params.chat === undefined ? undefined : chatOrGroup(ctx, str(params, "chat", true));
+    const named = !given(params, "chat") ? undefined : chatOrGroup(ctx, str(params, "chat", true));
     if (named && !(named.group && named.id === groupId)) throw noFile(fileId, { group: named.group, ref: str(params, "chat", true) });
     return { linkId: `group:${groupId}`, where: { group: groupId } };
   }
   // A group named here is one the file is not of: it may name a group's file (`help file`), so the file is what is
   // wrong, not the group (it read "is a group, not a chat", the 1:1 commands' refusal).
   let link: LinkView | undefined;
-  if (params.chat === undefined) link = ids.map((id) => node(ctx).chatView(id)).find((view) => view !== undefined);
+  if (!given(params, "chat")) link = ids.map((id) => node(ctx).chatView(id)).find((view) => view !== undefined);
   else try { link = chatOf(ctx, params); } catch (error) {
     if (error instanceof CliError && error.code === "not_found" && typeof error.details?.group === "string") throw noFile(fileId, { group: true, ref: str(params, "chat", true) });
     throw error;
@@ -216,13 +216,13 @@ const VOICE_MINUTES = VOICE_LIMITS.maxDurationMs / 60_000;
  * A file that is not a voice note is refused naming what is wrong with it: empty, not audio, too long.
  */
 async function voiceOf(params: Params, path: string, mime: string, size: number): Promise<{ voice?: VoiceMeta; warning?: string }> {
-  if (params.voice === undefined) return {};
+  if (!given(params, "voice")) return {};
   const name = basename(path);
   if (!size) throw new CliError("bad_request", `${name} is empty: a voice note is audio`);
   if (!PLAYABLE_AUDIO.test(baseMime(mime))) throw new CliError("bad_request", `${name} is ${mime}, not audio (webm, ogg, opus, mp4, m4a, mpeg, aac, wav or flac)`);
   // Without a length or a waveform, both are measured from the sound, as the apps measure their recordings.
-  const given = params.voice === true ? undefined : num(params, "voice", 0, { min: 1 });
-  let duration = given;
+  const stated = params.voice === true ? undefined : num(params, "voice", 0, { min: 1 });
+  let duration = stated;
   let peaks = list(params, "peaks").map(Number);
   let warning: string | undefined;
   if (duration === undefined || !peaks.length) {
@@ -241,9 +241,9 @@ async function voiceOf(params: Params, path: string, mime: string, size: number)
   if (voice) return { voice, ...(warning ? { warning } : {}) };
   // A length past the limit (with the moment a recorder takes to stop), or else a waveform the voice note does not take.
   if (duration! > VOICE_LIMITS.maxDurationMs + 5_000) {
-    throw new CliError("bad_request", given === undefined
+    throw new CliError("bad_request", stated === undefined
       ? `${name} is longer than ${VOICE_MINUTES} minutes: a voice note is at most ${VOICE_MINUTES}`
-      : `A voice note is at most ${VOICE_MINUTES} minutes (${VOICE_LIMITS.maxDurationMs} ms), not ${given} ms`);
+      : `A voice note is at most ${VOICE_MINUTES} minutes (${VOICE_LIMITS.maxDurationMs} ms), not ${stated} ms`);
   }
   throw new CliError("bad_request", `A voice note's waveform is 1 to ${VOICE_LIMITS.maxBars} peaks from 0 to 255`);
 }
@@ -319,7 +319,7 @@ async function sendToGroup(ctx: ApiContext, params: Params, group: GroupView, pa
     throw new CliError("refused", `Too large for a group: ${name} is ${megabytes(picked)}, a group takes up to ${GROUP_FILE_LIMITS.maxBytes / 1_048_576} MiB (send it in a 1:1 chat)`, { reason: "too_large", size: picked, max: GROUP_FILE_LIMITS.maxBytes });
   }
   if (!picked) throw new CliError("refused", "An empty file cannot go to a group");
-  const mime = mimeOf(path, str(params, "mime"), params.voice !== undefined);
+  const mime = mimeOf(path, str(params, "mime"), given(params, "voice"));
   // A reply names a message of this group: the engine checks it (`replyFor`, by its row), as `send --reply`'s does,
   // before a byte is copied in, and the announcement again.
   const replyTo = str(params, "reply");
@@ -549,7 +549,7 @@ export const FILE_METHODS: Record<string, Method> = {
     const name = sanitizeFileName(str(params, "name") ?? basename(path));
     guardText(name, bool(params, "force"), "file's name", "send it");
     // Its type too, which the contact's app shows, as it goes out (`sendFile` reads `file.mime`).
-    guardText(mimeOf(path, str(params, "mime"), params.voice !== undefined), bool(params, "force"), "file's type", "send it");
+    guardText(mimeOf(path, str(params, "mime"), given(params, "voice")), bool(params, "force"), "file's type", "send it");
     const target = chatOrGroupOf(ctx, params);
     let info;
     try { info = await stat(path); } catch { throw new CliError("not_found", `No file ${path}`); }
@@ -571,7 +571,7 @@ export const FILE_METHODS: Record<string, Method> = {
     // as files/3 on the next one (the engine's `sendWaitingFile`), as the app's composer sends it.
     if (link.dataLink === "open" && !link.capabilities?.largeFiles && info.size > LIMITS.maxFileBytes) throw new CliError("refused", `Too large for the contact's app (at most ${LIMITS.maxFileBytes} bytes)`);
     if (typeof link.peerFileRoom === "number" && info.size > link.peerFileRoom) throw new CliError("refused", `Not enough space on the contact's device (${link.peerFileRoom} bytes free)`);
-    const mime = mimeOf(path, str(params, "mime"), params.voice !== undefined);
+    const mime = mimeOf(path, str(params, "mime"), given(params, "voice"));
     // A reply names a message of this chat, as `send --reply` does: the engine checks it (`replyFor`, by single rows)
     // before a byte is copied in, and `sendFile` again. Looked for here, the newest 200 then the whole chat were read for
     // an older message or one the chat lacks, 0.8-1 s held at 100,000 messages on each send.
@@ -774,7 +774,7 @@ export const FILE_METHODS: Record<string, Method> = {
    */
   async "file.save"(ctx, params) {
     const fileId = str(params, "file", true);
-    if (params.chat !== undefined) fileChat(ctx, params, fileId);
+    if (given(params, "chat")) fileChat(ctx, params, fileId);
     // A sent file is all here (below): --wait waited for the contact's download, and failed with their decline.
     if (bool(params, "wait") && (await fileStore.get(fileId))?.direction !== "out") await FILE_METHODS["file.wait"](ctx, { file: fileId, timeout: params.timeout });
     const stored = await fileStore.get(fileId);

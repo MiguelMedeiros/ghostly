@@ -76,6 +76,13 @@ describe("file send --voice on a file that is not a voice note", () => {
     expect(node.sendFile).not.toHaveBeenCalled();
   });
 
+  it("a voice sent as null is no voice note: the text goes as the file it is, not refused as audio", async () => {
+    const { node, send } = chat();
+    await send(file("plain.txt", "shopping list"), null as unknown as true);
+    expect(node.sendFile).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(node.sendFile.mock.calls[0])).not.toContain("voice");
+  });
+
   it("an AAC, a FLAC, an .oga, a .weba and an .mp4 go as the audio they are: a voice note, and a file the apps play", async () => {
     vi.stubEnv("GHOSTLY_FFMPEG", "ghostly-no-such-ffmpeg");
     const { node, send, sendFile } = chat();
