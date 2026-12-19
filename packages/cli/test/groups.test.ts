@@ -947,7 +947,7 @@ describe("a group not joined yet, said the same by every command", () => {
 
   describe("a community nobody is connected to", () => {
     // Found in a bug hunt: a one-shot's `group leave` has no edge yet, so a community's leave was always refused with the
-    // engine's "Try again in a moment", code `engine`, which no retry could pass.
+    // engine's "Try again in a moment", code `engine`, which no retry could pass; it answers `unavailable` now, a state that changes, as a contact not connected is.
     const NOBODY = "Nobody in the group is connected right now to take your leave. Try again in a moment.";
     const community = (isAdmin: boolean, connected: number) => ({ ...group, profile: "community", status: "active", isAdmin, community: { hub: false, hubs: 0, connected },
       members: group.members.map((m) => ({ ...m, role: m.me === isAdmin ? "admin" : "member", online: m.me || connected > 0 })) }) as unknown as GroupView;
@@ -959,15 +959,15 @@ describe("a group not joined yet, said the same by every command", () => {
       return { ctx: { ...ctx, mode } as ApiContext, ...engine };
     }
 
-    it("a leave says it waits for a member online, with the step a one-shot needs", async () => {
+    it("a leave says it waits for a member online, with the step a one-shot needs, as unavailable", async () => {
       for (const isAdmin of [true, false]) {
-        await expect(callApi(held(community(isAdmin, 0), "one-shot", true).ctx, "group.leave", { group: "Crew", yes: true })).rejects.toMatchObject({ code: "engine",
+        await expect(callApi(held(community(isAdmin, 0), "one-shot", true).ctx, "group.leave", { group: "Crew", yes: true })).rejects.toMatchObject({ code: "unavailable",
           message: "Nobody in Crew is connected to take your leave, and a command without a daemon has no connection yet: keep this profile online (ghostly daemon --detach), then ghostly group leave Crew --yes once a member is (ghostly group show Crew says who is)" });
-        await expect(callApi(held(community(isAdmin, 0), "daemon", true).ctx, "group.leave", { group: "Crew", yes: true })).rejects.toMatchObject({ code: "engine",
+        await expect(callApi(held(community(isAdmin, 0), "daemon", true).ctx, "group.leave", { group: "Crew", yes: true })).rejects.toMatchObject({ code: "unavailable",
           message: "Nobody in Crew is connected to take your leave: try again when a member is online (ghostly group show Crew says who is)" });
       }
       // The admin's forget is the same leave first, refused the same way.
-      await expect(callApi(held(community(true, 0), "daemon", true).ctx, "group.forget", { group: "Crew", yes: true })).rejects.toMatchObject({ code: "engine",
+      await expect(callApi(held(community(true, 0), "daemon", true).ctx, "group.forget", { group: "Crew", yes: true })).rejects.toMatchObject({ code: "unavailable",
         message: "Nobody in Crew is connected to take your leave: try again when a member is online (ghostly group show Crew says who is)" });
     });
   });
