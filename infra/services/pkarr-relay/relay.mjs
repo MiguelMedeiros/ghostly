@@ -2609,7 +2609,13 @@ export function startRelay ({
 
       ws.on('pong', () => { alive = true })
       ws.on('close', () => unregisterSubscriber(sub))
-      ws.on('error', () => unregisterSubscriber(sub))
+      // ws closes a message past `wsMaxPayloadBytes` (1009) or in more than `wsMaxFragments` pieces (1008) with an error:
+      // counted as the other limits are, so an operator whose clients are cut reads which. Any other error says nothing.
+      ws.on('error', error => {
+        if (subscribers.has(sub) && error?.code === 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') refusals.refuse('ws message size', `(${limits.wsMaxPayloadBytes} bytes a message)`)
+        if (subscribers.has(sub) && error?.code === 'WS_ERR_TOO_MANY_BUFFERED_PARTS') refusals.refuse('ws message fragments', `(${limits.wsMaxFragments} fragments a message)`)
+        unregisterSubscriber(sub)
+      })
       ws.on('message', (data, isBinary) => {
         // A socket the relay already let go (idle, evicted, no room) is closing: a subscribe read now would hold keys
         // for its address that no close ever releases.

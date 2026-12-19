@@ -4,6 +4,7 @@ import { createPeerServer } from "./devices/peer";
 import type { PeerServer, PeerStopOptions } from "./devices/linkOnly";
 import type { NodeOptions } from "./engine/node";
 import type { BrowserHost } from "./host";
+import { pageHiddenNow } from "./engine/paymentAdapters/walletPace";
 
 /**
  * A host that runs the peer in the page itself: the web app and the desktop
@@ -50,7 +51,8 @@ export function createInPageHost(options: InPageHostOptions): BrowserHost & { an
     identityFetch: options.node?.identityFetch,
 
     async connect(onMessage) {
-      server ??= createPeerServer(options.node).then((peer) => {
+      // The engine runs in the page it shows: the wallets' own timers rest while it is hidden (`NodeOptions.pageHidden`).
+      server ??= createPeerServer({ pageHidden: pageHiddenNow, ...options.node }).then((peer) => {
         running = peer;
         if (!peer.gated) options.onServer?.(peer as EngineServer);
         return peer;

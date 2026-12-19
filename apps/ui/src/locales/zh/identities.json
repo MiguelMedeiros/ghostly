@@ -298,6 +298,7 @@
     "pictureHost": "对方的照片位于 Ghostly 不会获取的主机上。",
     "picturePlaceholder": "图片 https://…（留空则不变）",
     "post": "发布笔记",
+    "postLabel": "笔记",
     "postPlaceholder": "你在想什么？这将是公开的。",
     "preparing": "正在准备…",
     "profileFrom": "资料来自 {{relays}}，{{time}}。",
@@ -912,6 +913,7 @@
     "rejected": "联系人未能验证",
     "stopping": "正在停止…"
   },
+  "signInWindowOpen": "登录窗口仍然开着：请关闭它。现在在那里登录不会有任何作用。",
   "status": {
     "expired": "已过期",
     "previousKey": "来自之前的密钥",

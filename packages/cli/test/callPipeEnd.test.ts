@@ -1,14 +1,15 @@
 import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { createInterface } from "node:readline";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import packageJson from "../package.json" with { type: "json" };
+import { audioSocketPath } from "../src/calls/audioSocket";
 import { greeting, newDaemonSecret, proof } from "../src/daemonProof";
-import { privateFolder } from "../src/privateFolder";
+import { dropRuntimeFolder, privateFolder } from "../src/privateFolder";
 import { createProfile, profilePaths } from "../src/profiles";
-import { BIN, home, testEnv } from "./support/cli";
+import { BIN, daemonSocket, home, testEnv } from "./support/cli";
 // covers: headless.cli
 
 const CALL = "0123456789ab";
@@ -25,11 +26,15 @@ afterEach(() => {
 async function daemonWithCall(on: () => boolean | "silent"): Promise<{ dir: string; audio: Promise<Socket>; emit(event: Record<string, unknown>): void; stop(): void }> {
   const dir = home("call-pipe-end");
   createProfile(dir, "default");
-  const { socket, dir: profileDir, lock } = profilePaths(dir, "default");
-  if (dirname(socket) !== profileDir) privateFolder(dirname(socket), "the test's daemon will not put its socket there");
+  const paths = profilePaths(dir, "default");
+  const { dir: profileDir, lock } = paths;
+  const socket = daemonSocket(paths);
   const secret = newDaemonSecret(profileDir);
   writeFileSync(lock, String(process.pid));
-  const audioPath = join(profileDir, "call.sock");
+  // Where the daemon puts it: in the profile, or in a folder of its own when that path is too long (a Mac's temp folder).
+  const audioPath = audioSocketPath(profileDir, CALL);
+  privateFolder(dirname(audioPath), "the test's daemon will not put the call's audio there");
+  onTestFinished(() => dropRuntimeFolder(audioPath));
   let program: (socket: Socket) => void = () => {};
   const audio = new Promise<Socket>((resolve) => (program = resolve));
   const audioServer = createServer((connection) => program(connection));

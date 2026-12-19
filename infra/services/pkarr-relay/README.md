@@ -192,7 +192,8 @@ Every limit in `DEFAULT_LIMITS` can be overridden with `GHOSTLY_RELAY_<SCREAMING
 | `GHOSTLY_RELAY_REQUEST_MS` | `15000` | HTTP header/body read timeout. |
 | `GHOSTLY_RELAY_PING_MS` | `30000` | WS ping and SSE keepalive interval (also how long an unread cached snapshot may wait before the subscriber is dropped). Above 30000, SSE streams still get a keepalive every 30 s. |
 | `GHOSTLY_RELAY_UNSUBSCRIBED_IDLE_MS` | `15000` | Grace window before closing a WebSocket connection that holds zero subscribed keys, including after a refused `subscribe` behind a shared NAT (`0` disables). |
-| `GHOSTLY_RELAY_WS_MAX_PAYLOAD_BYTES` | `32768` (32 KiB) | Max incoming WebSocket frame size. |
+| `GHOSTLY_RELAY_WS_MAX_PAYLOAD_BYTES` | `32768` (32 KiB) | Max incoming WebSocket message size; a client past it is closed (1009) and logged as `refused ws message size`. |
+| `GHOSTLY_RELAY_WS_MAX_FRAGMENTS` | `16` | Max fragments one incoming WebSocket message may arrive in (the app sends each whole); a client past it is closed (1008) and logged as `refused ws message fragments`. |
 | `GHOSTLY_RELAY_WS_QUEUED_BYTES` | `262144` (256 KiB) | Max buffered outbound bytes per subscriber before dropping slow consumers (live updates; cached snapshots are written with backpressure). |
 | `GHOSTLY_RELAY_UPSTREAM_TIMEOUT_MS` | `5000` | Timeout per upstream HTTP call. |
 | `GHOSTLY_RELAY_UPSTREAM_CONCURRENCY` | `8` | Max concurrent in-flight upstream requests. |

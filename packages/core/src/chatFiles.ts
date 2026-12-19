@@ -1537,8 +1537,16 @@ export class ChatFiles {
     }
     record.state = "verifying";
     this.changed(entry);
-    let ok: boolean;
-    try { const target = await incoming.target; await target.flush(); ok = await target.verify(digest); } catch { ok = false; }
+    // A flush that fails is a write that fails, as one in `onData`: the storage gathers writes (256 KiB in the app's), so
+    // a small file, or a large one's last part, first reaches the disk here. It said "arrived damaged" for a full disk.
+    // The check that throws is one too: the app's closes the file before it reads its digest back (`FileDesk`), and a
+    // close or read the storage fails is not bytes that came damaged. Those are only a digest that differs (`false`).
+    let ok = false, unstored: { error: unknown } | undefined;
+    try {
+      const target = await incoming.target;
+      await target.flush();
+      ok = await target.verify(digest);
+    } catch (error) { unstored = { error }; }
     incoming.verifying = false;
     // The check runs beside the session's frames: the sender's abort and a new offer may have taken the file up again
     // from the start. Its answer was the old bytes', and ended the new transfer done with what had come of it.
@@ -1548,6 +1556,10 @@ export class ChatFiles {
       record.confirmed = record.file.size;
       this.end(entry, "done");
       this.sayDone(record.id);
+    } else if (unstored) {
+      await incoming.target.then((t) => t.discard()).catch(() => {});
+      this.end(entry, "failed", storeFailure(unstored.error));
+      this.send({ t: "pf-refuse", id: record.id, why: "no-room" });
     } else {
       await incoming.target.then((t) => t.discard()).catch(() => {});
       this.end(entry, "failed", "The file arrived damaged and was deleted. Ask for it again.");

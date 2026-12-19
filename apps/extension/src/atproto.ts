@@ -1,4 +1,5 @@
 import type { AtprotoHost } from "@ghostly/browser/proofs/atproto/oauth";
+import { launchSignIn } from "./webAuthWindow";
 
 /**
  * Signing in to an AT Protocol server through Chrome's own window (`chrome.identity.launchWebAuthFlow`),
@@ -14,16 +15,8 @@ export const extensionAtproto: AtprotoHost = {
     const granted = chrome.permissions.request({ permissions: ["identity"] });
     return Promise.resolve({
       redirectUri: `https://${chrome.runtime.id}.chromiumapp.org/atproto`,
-      async authorize(url, _state, signal) {
-        if (!(await granted)) throw new Error("Ghostly needs the sign-in permission for this.");
-        signal.throwIfAborted();
-        const cancelled = new Promise<never>((_, reject) =>
-          signal.addEventListener("abort", () => reject(new Error("Sign-in cancelled")), { once: true }),
-        );
-        const redirected = await Promise.race([chrome.identity.launchWebAuthFlow({ url, interactive: true }), cancelled]);
-        if (!redirected) throw new Error("Sign-in was cancelled.");
-        return redirected;
-      },
+      authorize: (url, _state, signal) => launchSignIn(url, granted, signal),
+      // Chrome cannot close its sign-in window: the page tells the person to (BrowserHost.signInWindowOpen).
       close() {},
     });
   },

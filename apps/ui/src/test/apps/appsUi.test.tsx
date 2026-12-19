@@ -1817,7 +1817,8 @@ describe("with the apps flag on", () => {
     const store = await screen.findByTestId("app-store");
     for (const target of [within(store).getByRole("button", { name: /^Big/ }), within(screen.getByTestId("installed-app")).getAllByRole("button")[0]!,
       screen.getByTestId("app-store-filter"), screen.getByTestId("app-store-more")]) {
-      expect(target).toHaveClass("max-md:min-h-11");
+      expect(target).toHaveClass("touch:min-h-11");
+      expect(target.className).not.toContain("max-md:");
     }
   });
 

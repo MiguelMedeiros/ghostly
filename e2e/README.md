@@ -156,7 +156,9 @@ How it works (`e2e/infra/remote.mjs`):
   `use`/`up`/`status` start it) forwards **every published port to the same port of `127.0.0.1` here**. The app
   takes plain HTTP and WS from loopback only (S3, Esplora, the NWC relay, the EVM RPC: "Use an HTTPS endpoint"), and
   its own Regtest options (Ark, Bark, the EVM chain) name `127.0.0.1` in the build. So `.env.e2e` reads exactly as
-  in local mode, plus `E2E_INFRA_HOST`, `E2E_INFRA_ADDRESS` and `DOCKER_HOST`.
+  in local mode, plus `E2E_INFRA_HOST`, `E2E_INFRA_ADDRESS` and `DOCKER_HOST`. It ends by itself once nothing has
+  gone through it for 10 minutes (run `use` again after a longer pause), and `e2e:full -- --host` closes the one it
+  started as it ends, Ctrl-C and failures included, unless another checkout joined it meanwhile or `--keep` is given.
 - The same connection forwards the host's Docker socket to `/tmp/ghostly-e2e-docker-<host>.sock`, and
   `DOCKER_HOST=unix://…` points Compose and the tests that run `docker` themselves (the provider contracts,
   `lndProvider`, the Rust LND test) at it. `DOCKER_HOST=ssh://` would open a connection per call, and Compose opens
