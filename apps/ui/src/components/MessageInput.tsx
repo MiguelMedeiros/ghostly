@@ -856,19 +856,20 @@ export function MessageInput({
         if (isConvertibleVideo(file)) {
           const stopper = new AbortController();
           startConverting(id, file, stopper);
-          // The line takes the latest progress at most every PROGRESS_EVERY_MS, not each sample.
+          // The line takes the latest progress at most every PROGRESS_EVERY_MS, not each sample: timed by the steady
+          // clock, so the device clock set back meanwhile does not hold it for the length of the step.
           let latest = 0;
           let shownAt = -Infinity;
           let pending: ReturnType<typeof setTimeout> | undefined;
           const show = () => {
             pending = undefined;
-            shownAt = Date.now();
+            shownAt = performance.now();
             if (!stopper.signal.aborted) converted(id, file, latest);
           };
           const onProgress = (progress: number) => {
             latest = progress;
             if (pending !== undefined) return;
-            const wait = shownAt + PROGRESS_EVERY_MS - Date.now();
+            const wait = shownAt + PROGRESS_EVERY_MS - performance.now();
             if (wait <= 0) show();
             else pending = setTimeout(show, wait);
           };
