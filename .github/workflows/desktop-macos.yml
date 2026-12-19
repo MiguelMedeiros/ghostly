@@ -60,9 +60,11 @@ jobs:
         id: rust
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
 
-      # The crates' sources. Their build (target/) is the next step.
-      - name: Cache Cargo
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # The crates' sources. Their build (target/) is the next step. Saved by dev alone, as target/ below: a pull
+      # request's copy (about 50 MB, one per pull request and Cargo.lock) served that pull request alone.
+      - name: Restore Cargo
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -92,6 +94,16 @@ jobs:
       - name: Build the Desktop app with the test driver
         id: build
         run: npm run desktop:macos:build
+
+      - name: Save Cargo
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.cargo-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/dev' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
       # Playwright stops itself first and writes the report (globalTimeout in its config); this is for when it cannot.
       - name: Two Desktop apps pair, call and share an app
