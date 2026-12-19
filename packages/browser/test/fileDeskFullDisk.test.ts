@@ -66,3 +66,28 @@ it("keeps a received file's failure on a full disk and writes it once there is r
   expect(restarted.has(id)).toBe(false);
   expect(endedFileTransfer(await fileStore.get(id))).toMatchObject({ state: "failed", error: expect.stringContaining("Could not store the file") });
 }, 20_000);
+
+/**
+ * A file under 256 KiB is gathered whole (`FileAppender`) and first written at the flush before its digest check: on a
+ * full disk that flush is refused, and the file ended "arrived damaged" with its sender told to send it again.
+ */
+it("a small file the disk had no room for at its check ends as no room, its sender told no-room, not damaged", async () => {
+  resetFileBytes(["idb"]);
+  const transfers = new Map<string, FileTransferView>(), sent: Record<string, unknown>[] = [];
+  const receiver = desk(transfers, sent);
+  receiver.session("chat", true);
+  const size = 100_000, chunk = 16 * 1024, bytes = new Uint8Array(size).fill(9);
+  await receiver.handle("chat", { t: "pf-offer", id: "wFullSmall1", name: "small.bin", mime: "application/octet-stream", size, ts: 1_700_000_000_000 });
+  await settle(100);
+  const [id] = [...transfers.keys()];
+  full = true;
+  for (let offset = 0; offset < size; offset += chunk) {
+    await receiver.handle("chat", { t: "pf-data", id: "wFullSmall1", offset, data: toBase64Url(bytes.subarray(offset, offset + chunk)) });
+  }
+  const digest = toBase64Url(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+  await receiver.handle("chat", { t: "pf-sum", id: "wFullSmall1", size, digest });
+  await vi.waitFor(() => expect(transfers.get(id)?.state).toBe("failed"));
+  expect(transfers.get(id)?.error).toMatch(/^Could not store the file: QuotaExceededError\b/);
+  expect(sent).toContainEqual({ t: "pf-refuse", id: "wFullSmall1", why: "no-room" });
+  expect(sent).not.toContainEqual(expect.objectContaining({ t: "pf-refuse", why: "damaged" }));
+});
