@@ -420,7 +420,7 @@ const LIVE_ONLY: ReadonlySet<string> = new Set(["chat.typing", "group.typing"]);
  * no audio to flush and has no service open to close: those said "not found" after 6-12 s online. `call hangup` stays
  * online: a call may ring while a one-shot runs, and be declined (with none, it names the daemon too).
  */
-const DAEMON_ONLY: ReadonlySet<string> = new Set(["call.start", "call.answer", "call.flush", "identity.complete", "service.open", "service.close", "app.open", "app.close", "app.send"]);
+const DAEMON_ONLY: ReadonlySet<string> = new Set(["call.start", "call.answer", "call.join", "call.flush", "identity.complete", "service.open", "service.close", "app.open", "app.close", "app.send"]);
 
 /** Whether a one-shot for this call opens the profile offline: a read, a change that stays on this device, typing, or what only a daemon does. */
 export function offlineCall(method: string, params: Record<string, unknown>): boolean {
@@ -2111,7 +2111,8 @@ async function callPipeCommand(argv: string[]): Promise<void> {
     const id = call.call;
     // A close of the pipe's own (its `call.get` in `whyClosed` timed out on a daemon that is busy) is no daemon gone.
     await client.subscribe(undefined, (event) => {
-      if (event.type !== "call.ended" || event.call !== id) return;
+      // A group's call this daemon left ends as `group.call.ended`.
+      if ((event.type !== "call.ended" && event.type !== "group.call.ended") || event.call !== id) return;
       reason = String(event.reason);
       heard?.();
     }, (ownClose) => { if (!ownClose) daemonGone = true; heard?.(); });

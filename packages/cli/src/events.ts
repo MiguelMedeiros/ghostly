@@ -5,7 +5,7 @@ import type { EngineEvent, RpcResponse } from "@ghostly/browser/shared/rpc";
 import type { StoredFile } from "@ghostly/browser/shared/idb";
 import { paymentRefusal } from "@ghostly/browser/shared/refusals";
 import { endedFileTransfer } from "@ghostly/browser/shared/storedFiles";
-import type { EngineState, EscrowSummaryView, FileTransferView, GroupView, LinkView, PinView, StoredMessage } from "@ghostly/browser/shared/types";
+import type { EngineState, EscrowSummaryView, FileTransferView, GroupP2PCallSignalIn, GroupView, LinkView, PinView, StoredMessage } from "@ghostly/browser/shared/types";
 import { transferFailure } from "./errors";
 import { chatJson, chatMessageJson, groupJson, groupMessageJson, groupPayTwins, type MessageJson } from "./views";
 import { openBlob, sealBlob } from "./runtime/messageStoreSeal";
@@ -103,6 +103,7 @@ export class EventHub {
   private readonly listeners = new Set<Listener>();
   private readonly stateListeners = new Set<(state: EngineState) => void>();
   private readonly callListeners = new Set<(chat: string, signal: string) => void>();
+  private readonly groupCallListeners = new Set<(group: string, signal: GroupP2PCallSignalIn) => void>();
   private readonly appListeners = new Set<(chat: string, frame: AppFrameEvent) => void>();
   private seen: Seen = new Map();
   private firstRun = false;
@@ -455,6 +456,8 @@ export class EventHub {
   onState(listener: (state: EngineState) => void): () => void { this.stateListeners.add(listener); return () => this.stateListeners.delete(listener); }
   /** A call signal from a contact's app, as the engine gives it. */
   onCallSignal(listener: (chat: string, signal: string) => void): () => void { this.callListeners.add(listener); return () => this.callListeners.delete(listener); }
+  /** A signal for this side's session in a group's call without a call node (WISP 603). */
+  onGroupCallSignal(listener: (group: string, signal: GroupP2PCallSignalIn) => void): () => void { this.groupCallListeners.add(listener); return () => this.groupCallListeners.delete(listener); }
   /** A frame of a contact's mini-app (apps/1), as the engine gives it: the app named by its chat app id. */
   onAppFrame(listener: (chat: string, frame: AppFrameEvent) => void): () => void { this.appListeners.add(listener); return () => this.appListeners.delete(listener); }
 
@@ -722,6 +725,12 @@ export class EventHub {
       case "call-signal":
         for (const listener of this.callListeners) {
           try { listener(message.linkId, message.signal); } catch (error) { process.stderr.write(`ghostly: call error: ${error instanceof Error ? error.stack : String(error)}\n`); }
+        }
+        break;
+      // A group's call this daemon is in (./calls/groupManager.ts): a member's offer, answer or candidates.
+      case "group-call-p2p-signal":
+        for (const listener of this.groupCallListeners) {
+          try { listener(message.groupId, message.signal); } catch (error) { process.stderr.write(`ghostly: group call error: ${error instanceof Error ? error.stack : String(error)}\n`); }
         }
         break;
       // Mini-apps this profile serves as a bot (./appEvents.ts): app.opened, app.closed, app.message.
