@@ -10,6 +10,7 @@
     <string name="call_title">Chamada com %1$s</string>
     <string name="call_public">Chamada em andamento</string>
     <string name="call_text">Toque para voltar à chamada.</string>
+    <string name="call_listen_text">Abra o Ghostly para falar.</string>
     <string name="call_hang_up">Desligar</string>
     <string name="webview_title">Atualize o Android System WebView</string>
     <string name="webview_text">O Ghostly roda no Android System WebView, e o deste telefone é antigo demais (versão %1$s; o Ghostly precisa da %2$d ou mais recente). Atualize-o pela Play Store e abra o Ghostly de novo.</string>

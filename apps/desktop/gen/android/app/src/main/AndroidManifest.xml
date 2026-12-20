@@ -16,9 +16,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- A call going on with the app out of sight (CallService.kt): a foreground service of type microphone, and
-         camera while the call sends the camera's picture, for as long as the call is on. -->
+         camera while the call sends the camera's picture, for as long as the call is on; media playback while the
+         microphone was never allowed (a call only listened to, CallTypes.kt). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- Chats and groups staying connected with the app out of sight (ConnectionService.kt), while "Stay connected in
          the background" is on: a remote-messaging foreground service (Android 14 and up), and a partial wake lock
          while links are up. -->
@@ -95,7 +97,7 @@
         <service
             android:name=".CallService"
             android:exported="false"
-            android:foregroundServiceType="microphone|camera" />
+            android:foregroundServiceType="microphone|camera|mediaPlayback" />
 
         <provider
           android:name="androidx.core.content.FileProvider"

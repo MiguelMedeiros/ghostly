@@ -204,7 +204,7 @@ pub fn connection_service(
 }
 
 /// Holds the call service while a call is on (`call`: who it is with, whether it sends the camera's picture), so it
-/// goes on with the app out of sight, or stops it (`None`): whether this start went through.
+/// goes on with the app out of sight, or stops it (`None`): whether this start went through with the microphone kept.
 pub fn call_service(on_call: Option<(String, bool)>) -> Result<bool, String> {
     let payload = match on_call {
         Some((name, video)) => json!({ "on": true, "name": name, "video": video }),
