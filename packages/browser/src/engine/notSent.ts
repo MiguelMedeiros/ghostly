@@ -11,6 +11,8 @@ export class NotSent {
   static readonly REASON = "No relay took it, so it has not left this device. It is sent by itself once one does.";
   /** What a new message that waits behind such a one says (`waitsItsTurn`). */
   static readonly BEHIND = "Waits for the messages before it to go.";
+  /** What a line of mine in a private group says when I had been removed before I wrote it, not knowing yet (`Groups.unsentAfterRemoval`). */
+  static readonly REMOVED = "You had been removed from the group, so nobody got it.";
   /**
    * `error`: what the send said, kept as it was for a message queued already. `reason`: what the message that waits
    * again says (the contact's windows had no room for it, `MESSAGE_PACED`, rather than no relay taking it).

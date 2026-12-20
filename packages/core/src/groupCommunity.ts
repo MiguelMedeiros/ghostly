@@ -3,7 +3,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { pacer } from "./bytes";
 import { concatBytes, fromBase64Url, isZ32Key, randomBytes, toBase64Url, utf8Decode, utf8Encode } from "./bytes";
 import { identityFromSeed, identityFromSeedB64, publicKeyFromZ32, sign, verify, verifyAsync } from "./identity";
-import { sanitizeNick, unwrapPasted } from "./text";
+import { MAX_NICK_LENGTH, sanitizeNick, unwrapPasted } from "./text";
 import {
   confirmationMatches, confirmationTag, decryptText, encryptText, epochKeys, groupCallKey, newEpochSecret, openPair, openSecret, sealPair, sealSecret, sha256Hex,
   type SealedSecret,
@@ -125,6 +125,8 @@ export const COMMUNITY_LIMITS = {
    */
   syncAnswers: 16,
   syncWindowMs: 60_000,
+  /** New name records of one member taken per `syncWindowMs`, once its signature holds (`receiveName`). As a private group's. */
+  namesPerMember: 4,
   /**
    * Messages of one member taken per `messageWindowMs`, and the bytes of their sealed bodies, past what one catch-up
    * answer holds (a whole store, and the lasting frames): anyone with the link is a member, and each message taken is a
@@ -964,7 +966,15 @@ export interface CommunityCommitFrame { t: "group-commit"; v: 2; g: string; comm
 export interface CommunitySecretFrame { t: "group-secret"; v: 2; g: string; to: string; h: string; s: SealedSecret }
 export interface CommunitySecretsFrame { t: "group-secrets"; v: 2; g: string; secrets: { h: string; s: SealedSecret }[] }
 /** `loc`: hashes of my branch at 1, 2, 4, 8… commits back from my tip, so whoever is on another branch finds where we part. */
-export interface CommunitySyncFrame { t: "group-sync"; v: 2; g: string; e: number; h: string; loc?: string[]; have: Record<string, Record<string, number>>; secrets: string[]; mt?: string }
+/** `nt`: a tag of the name records I hold (`namesTag`). */
+export interface CommunitySyncFrame { t: "group-sync"; v: 2; g: string; e: number; h: string; loc?: string[]; have: Record<string, Record<string, number>>; secrets: string[]; mt?: string; nt?: string }
+/**
+ * A member's name record (`k`, version `nv`), sealed under the epoch of commit `e`/`h` (WISP 903 § Messages, "The name
+ * record"): the box opens to `{ nm, sig }`, `sig` the member's signature over the name, which names no epoch.
+ */
+export interface CommunityNameFrame { t: "group-name"; v: 2; g: string; e: number; h: string; k: string; nv: number; nn: string; c: string }
+/** A member's name as it signed it: `nf`, on my own, the floor it was signed under (`CommunitySessionHooks.seqFloor`). */
+export interface CommunityNameRecord { v: number; nm: string; sig: string; nf?: number }
 export interface CommunityLeaveFrame { t: "group-leave"; v: 2; g: string; s: string; ls: string; ls3?: string }
 /**
  * The mark of a leave (`h`, the commit's full hash), signed by the member who committed it: how far it had heard the
@@ -980,7 +990,7 @@ export interface CommunityWelcomeFrame {
   checkpoint?: CommunityCheckpoint;
   secrets: { h: string; s: SealedSecret }[]; rv: SealedSecret; entry: SealedSecret;
 }
-export type CommunityFrame = CommunityMessageFrame | CommunityCommitFrame | CommunitySecretFrame | CommunitySecretsFrame | CommunitySyncFrame | CommunityLeaveFrame | CommunityLeftFrame | CommunityEntryFrame | GroupMetaFrame;
+export type CommunityFrame = CommunityMessageFrame | CommunityCommitFrame | CommunitySecretFrame | CommunitySecretsFrame | CommunitySyncFrame | CommunityLeaveFrame | CommunityLeftFrame | CommunityEntryFrame | CommunityNameFrame | GroupMetaFrame;
 
 export type CommunityStatus = "active" | "left" | "removed" | "forked" | "lost";
 
@@ -1021,6 +1031,8 @@ export interface CommunityState {
    * gives way to a frame within it. Absent in older states.
    */
   nickAt?: Record<string, number>;
+  /** Member → the latest name record it signed that I hold, mine included (`receiveName`). Absent in older states. */
+  names?: Record<string, CommunityNameRecord>;
   /** Recent frames from everyone (mine included), oldest first. */
   store: CommunityMessageFrame[];
   /**
@@ -1152,6 +1164,8 @@ export interface CommunitySessionHooks {
   relay?(frame: CommunityFrame): void;
   /** The engine's clock, for how often a member is asked for what I lack (defaults to Date.now). */
   clock?(): number;
+  /** The name my app shares, for my name record (`sayName`); none: I say no record. */
+  nick?(): string | undefined;
   /**
    * The lowest sequence number this member sends at, under any head (WISP 06 § Raised counters): 0 for a profile that
    * never took over or was never restored. A copy started from older state sends above every number the copy it
@@ -1195,6 +1209,18 @@ const pairAad = (f: Pick<CommunityMessageFrame, "g" | "e" | "h" | "s" | "n" | "t
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const messageSigned = (f: Omit<CommunityMessageFrame, "sig" | "t" | "v">) => utf8Encode(JSON.stringify(["ghostly-group/2 msg", f.g, f.e, f.h, f.s, f.n, f.ts, f.nn, f.c]));
 export const communityMessageId = (sender: string, epoch: number, h: string, seq: number) => `${sender}:${epoch}:${h}:${seq}`;
+/** A name record's box: the name as JSON (each character escaped at worst) and the signature. */
+const MAX_NAME_BOX = Math.ceil((MAX_NICK_LENGTH * 12 + 128 + 16) * 4 / 3) + 4;
+/** Names no epoch: any member can seal the record again under its own to hand it over. */
+const nameSigned = (g: string, k: string, v: number, nm: string) => utf8Encode(JSON.stringify(["ghostly-group/2 name", g, k, v, nm]));
+const nameAad = (f: Pick<CommunityNameFrame, "g" | "e" | "h" | "k" | "nv">) => JSON.stringify(["ghostly-group/2 name", f.g, f.e, f.h, f.k, f.nv]);
+/** A name record's frame, its own fields alone and checked, or null. */
+function readNameFrame(f: Record<string, unknown>): CommunityNameFrame | null {
+  if (f.t !== "group-name" || f.v !== 2 || typeof f.g !== "string" || !GROUP_ID.test(f.g) || !Number.isSafeInteger(f.e) || (f.e as number) < 0 ||
+    typeof f.h !== "string" || !/^[a-f0-9]{16}$/.test(f.h) || typeof f.k !== "string" || !MEMBER_KEY.test(f.k) || !Number.isSafeInteger(f.nv) || (f.nv as number) <= 0 ||
+    typeof f.nn !== "string" || f.nn.length !== 32 || !B64.test(f.nn) || typeof f.c !== "string" || f.c.length > MAX_NAME_BOX || !B64.test(f.c)) return null;
+  return { t: "group-name", v: 2, g: f.g, e: f.e as number, h: f.h, k: f.k, nv: f.nv as number, nn: f.nn, c: f.c };
+}
 const seenKey = (e: number, h: string) => `${e}:${h}`;
 
 /**
@@ -1420,6 +1446,10 @@ export class CommunitySession {
   private syncsAnswered = new Map<string, RateWindow>();
   /** Per member: when my answer to its sync last asked back with my own (`ASK_BACK_MS`). In memory only. */
   private readonly askedBack = new Map<string, number>();
+  /** The version of my name record last said on my edges (`sayName`). In memory only: said again once per start. */
+  private nameSaid: number | undefined;
+  /** New name records taken per member, a few a minute (`COMMUNITY_LIMITS.namesPerMember`). In memory only. */
+  private readonly namesTaken = new Map<string, RateWindow>();
   /** Messages taken per author, a few a second (`MessagePace`). In memory only. */
   private messagePace = new Map<string, MessagePace>();
   /** The entry seed sealed to each member, for the seed it seals (`entryFrame`): every sync answer carries it. In memory only. */
@@ -3393,7 +3423,110 @@ export class CommunitySession {
     const secrets = this.state.chain.slice(-COMMUNITY_LIMITS.window - 1).map(c => this.hashOf(c)).filter(h => this.state.secrets[h]).map(shortHash);
     const loc: string[] = [];
     for (let back = 1; back < this.state.chain.length && loc.length < 12; back *= 2) loc.push(this.hashOf(this.state.chain[this.state.chain.length - 1 - back]));
-    return { t: "group-sync", v: 2, g: this.id, e: this.epoch, h: this.topHash, loc, have, secrets, mt: groupMetaTag(this.state.meta) };
+    this.ownName();
+    return { t: "group-sync", v: 2, g: this.id, e: this.epoch, h: this.topHash, loc, have, secrets, mt: groupMetaTag(this.state.meta), nt: this.namesTag() };
+  }
+
+  // -- name records (WISP 903 § Messages, "The name record") ---------------------------------------
+
+  /** Which name records I hold, of members in the roster: a sync whose tag differs is answered with them all. */
+  private namesTag(): string {
+    const held = Object.entries(this.state.names ?? {}).filter(([key]) => rosterHas(this.roster, key)).map(([key, r]) => `${key}.${r.v}`).sort();
+    return sha256Hex(utf8Encode(held.join(","))).slice(0, 16);
+  }
+
+  /**
+   * My name record, signed again when the name my app shares changed since, and once after my counters were raised (WISP
+   * 06 § Raised counters): a copy from older state holds the record from before any rename the device it replaces made
+   * since, which every other member holds newer. None while my app shares no name, or I am not in the roster.
+   */
+  private ownName(): CommunityNameRecord | undefined {
+    const nm = sanitizeNick(this.hooks.nick?.());
+    if (this.state.status !== "active" || nm === undefined || !rosterHas(this.roster, this.myKey)) return undefined;
+    const raised = this.hooks.seqFloor?.() ?? 0, floor = Number.isSafeInteger(raised) && raised > 0 ? raised : 0;
+    const held = this.state.names?.[this.myKey];
+    if (held?.nm === nm && (held.nf ?? 0) >= floor) return held;
+    const v = Math.max(this.hooks.clock?.() ?? Date.now(), (held?.v ?? 0) + 1);
+    const record = { v, nm, sig: toBase64Url(sign(nameSigned(this.id, this.myKey, v, nm), this.identity.seed)), ...(floor ? { nf: floor } : {}) };
+    (this.state.names ??= {})[this.myKey] = record;
+    this.persistSoon();
+    return record;
+  }
+
+  /** `key`'s record sealed under my current epoch, or none while I lack its secret. */
+  private nameFrameOf(key: string, record: CommunityNameRecord): CommunityNameFrame | undefined {
+    const secret = this.state.secrets[this.topHash];
+    if (!secret) return undefined;
+    const header = { g: this.id, e: this.epoch, h: shortHash(this.topHash), k: key, nv: record.v };
+    const { n: nn, c } = encryptText(epochKeys(fromBase64Url(secret), this.id, this.epoch).message, nameAad(header), JSON.stringify({ nm: record.nm, sig: record.sig }));
+    return { t: "group-name", v: 2, ...header, nn, c };
+  }
+
+  /** My name record, for an edge that just opened; none while my app shares no name. */
+  nameFrame(): CommunityNameFrame | undefined {
+    const record = this.ownName();
+    return record && this.nameFrameOf(this.myKey, record);
+  }
+
+  /**
+   * On each tick: my name record on every edge, once per start and again when the name my app shares changes. Most
+   * members have no edge with me: hubs pass it on, and whoever holds it hands it over at sync. Not said while no edge
+   * took it: the next tick tries again.
+   */
+  sayName(): Promise<void> {
+    return this.serialize(async () => {
+      const record = this.ownName();
+      if (!record || record.v === this.nameSaid) return;
+      const frame = this.nameFrameOf(this.myKey, record);
+      if (frame && this.hooks.broadcast(frame) !== 0) this.nameSaid = record.v;
+    });
+  }
+
+  /** Every record I hold of members in the roster but `to`, sealed under my current epoch, for a sync whose tag differs from mine. */
+  private namesFor(to: string, theirTag: unknown): CommunityNameFrame[] {
+    if (typeof theirTag !== "string") return [];
+    this.ownName();
+    if (theirTag === this.namesTag()) return [];
+    return Object.entries(this.state.names ?? {}).filter(([key]) => key !== to && rosterHas(this.roster, key))
+      .map(([key, record]) => this.nameFrameOf(key, record)).filter((f): f is CommunityNameFrame => !!f);
+  }
+
+  /**
+   * A member's name record, from its edge or handed on: taken when it is newer than the one I hold, both the member and
+   * whoever handed it are in the roster, its box opens and the member's signature holds. Its name shows when it is newer
+   * than the last one a message or an edge said (as a message's, `receiveMessage`). A few new ones a minute per member.
+   * Returns whether it was taken, so a hub passes it on the first time only.
+   */
+  private receiveName(from: string, raw: Record<string, unknown>): boolean {
+    const frame = readNameFrame(raw);
+    if (!frame || frame.k === this.myKey || !rosterHas(this.roster, from) || !rosterHas(this.roster, frame.k) || frame.e > this.epoch) return false;
+    if (frame.nv <= (this.state.names?.[frame.k]?.v ?? 0)) return false;
+    const found = this.commitByShort(frame.e, frame.h), secret = found && this.state.secrets[found.hash];
+    if (!secret) return false;
+    const plain = decryptText(epochKeys(fromBase64Url(secret), this.id, frame.e).message, nameAad(frame), frame.nn, frame.c);
+    if (plain === null) return false;
+    let body: { nm?: unknown; sig?: unknown };
+    try { body = JSON.parse(plain) as typeof body; } catch { return false; }
+    if (!isObject(body) || typeof body.nm !== "string" || sanitizeNick(body.nm) !== body.nm || typeof body.sig !== "string" || !SIG.test(body.sig)) return false;
+    try { if (!verify(fromBase64Url(body.sig), nameSigned(this.id, frame.k, frame.nv, body.nm), publicKeyFromZ32(frame.k))) return false; } catch { return false; }
+    // Counted once the member's signature holds: any member can seal a record of another, and one that fails would
+    // otherwise take that member's places and keep its own records out.
+    const now = this.hooks.clock?.() ?? Date.now();
+    let taken = this.namesTaken.get(frame.k);
+    if (!taken) this.namesTaken.set(frame.k, taken = new RateWindow(COMMUNITY_LIMITS.namesPerMember, COMMUNITY_LIMITS.syncWindowMs, () => this.hooks.clock?.() ?? Date.now()));
+    if (!taken.take()) return false;
+    // Kept for the members in the roster: those out of it go.
+    const names = (this.state.names ??= {});
+    for (const key of Object.keys(names)) if (!rosterHas(this.roster, key)) delete names[key];
+    names[frame.k] = { v: frame.nv, nm: body.nm, sig: body.sig };
+    // A version further ahead of my clock than `lastingAheadMs` gives way to a message or a record within it, as a message's time.
+    const bound = now + COMMUNITY_LIMITS.lastingAheadMs, at = this.state.nickAt?.[frame.k] ?? 0;
+    if (frame.nv > at || (at > bound && frame.nv <= bound)) {
+      (this.state.nickAt ??= {})[frame.k] = frame.nv;
+      if (this.state.nicks[frame.k] !== body.nm) { this.state.nicks[frame.k] = body.nm; this.hooks.changed(); }
+    }
+    this.persistSoon();
+    return true;
   }
 
   // -- frames from others --------------------------------------------------------------------------
@@ -3443,6 +3576,7 @@ export class CommunitySession {
           return took;
         }
         case "group-left": return this.receiveLeft(frame);
+        case "group-name": return this.receiveName(from, frame);
         case "group-entry": {
           if (frame.to !== this.myKey || !isSealed(frame.s) || frame.x !== this.currentEntryKey()) return false;
           // Every sync answer carries it: the seed of that key, held already, is not opened again (a key has one seed).
@@ -3526,6 +3660,7 @@ export class CommunitySession {
         return { t: "group-left", v: 2, g: this.id, h, hi: Object.fromEntries(Object.entries(hi)), sig };
       }
       case "group-secret": case "group-entry": return routedCommunityFrame(f) ?? frame;
+      case "group-name": return readNameFrame(f) ?? frame;
       default: return frame;
     }
   }
@@ -3948,6 +4083,9 @@ export class CommunitySession {
       this.askedBack.set(from, now);
       ask();
     }
+    // The name records I hold, when theirs differ, after everything else: a member back, or just let in, learns every
+    // name I hold, those of the members it has no edge with too.
+    if (rosterHas(this.roster, from)) answer.push(...this.namesFor(from, frame.nt));
     this.answers.handOut(from, answer);
   }
 

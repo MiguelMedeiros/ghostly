@@ -1260,6 +1260,8 @@ export class Communities {
     this.lineOrder.tick(now);
     const active = [...this.live.values()].filter(l => l.session.status === "active");
     this.sharing = { groups: Math.max(1, active.length), hubs: Math.max(1, active.filter(l => l.hub).length) };
+    // My name, to the members with no edge to me: once per start and on a rename (WISP 903 § Messages, "The name record").
+    for (const l of active) void l.session.sayName().catch(() => {});
     // Whether this app relays for the others is on the group's view ("your app relays for others"): a state names each
     // group where it stepped up or down in this tick, as the engine builds a group's view again only for one that does.
     const wasHub = new Map([...this.live].map(([id, l]) => [id, l.hub]));
@@ -2785,6 +2787,8 @@ export class Communities {
     if (!live || live.session.wasRemoved(peerKey)) return;
     if (live.hub && !this.peerIsHub(live, peerKey) && rosterHas(live.session.roster, peerKey)) live.members.set(peerKey, this.now());
     this.sendTo(linkId, live.session.syncFrame(peerKey));
+    // My name record: a hub passes it on to the members I have no edge with (WISP 903 § Messages, "The name record").
+    if (rosterHas(live.session.roster, peerKey)) { const name = live.session.nameFrame(); if (name) this.sendTo(linkId, name); }
     this.host.emit(undefined, groupId);
   }
 
@@ -2903,6 +2907,7 @@ export class Communities {
         })();
       },
       clock: () => this.now(),
+      nick: () => this.host.myNick?.(),
       seqFloor: () => this.host.seqFloor?.() ?? 0,
       adminWork: () => this.host.adminWork?.(id) ?? true,
       adminTurn: () => this.host.adminTurn?.(id) ?? Promise.resolve(true),
