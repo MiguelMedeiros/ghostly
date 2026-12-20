@@ -22,6 +22,7 @@ import {
   type TxOutput,
 } from "./bitcoinScript";
 import { decodeBolt11, type Bolt11Invoice } from "./bolt11";
+import { parseOptionalBoundSats } from "./cashuMintOnchain";
 import { bytesEqual, concatBytes, randomBytes, utf8Encode } from "./bytes";
 import { isWalletNetwork, type WalletNetwork } from "./paymentIntent";
 import {
@@ -2073,96 +2074,8 @@ export function verifyBoltzReverseClaimTx(params: {
 
 // ---- 6. Cashu NUT-05 / NUT-30 `method: "onchain"` Capability Detector & Codecs ----
 
-export interface CashuMintOnchainMeltSupport {
-  supported: true;
-  method: "onchain";
-  unit: string;
-  minAmountSats: number | null;
-  maxAmountSats: number | null;
-  confirmations?: number;
-}
-
-function parseOptionalBoundSats(raw: unknown): { valid: true; value: number | null } | { valid: false } {
-  if (raw === undefined || raw === null) return { valid: true, value: null };
-  if (typeof raw === "number") {
-    if (!Number.isSafeInteger(raw) || raw < 0 || raw > CASHU_ONCHAIN_LIMITS.maxSats) return { valid: false };
-    return { valid: true, value: raw };
-  }
-  if (typeof raw === "bigint") {
-    if (raw < 0n || raw > BigInt(CASHU_ONCHAIN_LIMITS.maxSats)) return { valid: false };
-    return { valid: true, value: Number(raw) };
-  }
-  if (typeof raw === "object" && raw !== null && typeof (raw as { toNumber?: unknown }).toNumber === "function") {
-    try {
-      const num = (raw as { toNumber: () => unknown }).toNumber();
-      if (typeof num === "number" && Number.isSafeInteger(num) && num >= 0 && num <= CASHU_ONCHAIN_LIMITS.maxSats) {
-        return { valid: true, value: num };
-      }
-    } catch {
-      return { valid: false };
-    }
-  }
-  return { valid: false };
-}
-
-/**
- * Inspects a Cashu `/v1/info` (`GetInfoResponse`) payload for NUT-05 / NUT-30 `method: "onchain"` melt support.
- * Defensively handles malformed, prototype-polluted, or hostile mint JSON without throwing.
- */
-export function detectMintOnchainMeltSupport(
-  mintInfo: unknown,
-  unit = "sat",
-): { supported: false } | CashuMintOnchainMeltSupport {
-  if (!isPlainObject(mintInfo) || hasForbiddenKey(mintInfo)) return { supported: false };
-  const nuts = mintInfo.nuts;
-  if (!isPlainObject(nuts) || hasForbiddenKey(nuts)) return { supported: false };
-  const nut5 = nuts["5"];
-  if (!isPlainObject(nut5) || hasForbiddenKey(nut5)) return { supported: false };
-  if (nut5.disabled === true) return { supported: false };
-  if (!Array.isArray(nut5.methods) || nut5.methods.length > 64) return { supported: false };
-
-  const targetUnit = typeof unit === "string" && unit.trim() ? unit.trim().toLowerCase() : "sat";
-
-  for (let i = 0; i < nut5.methods.length; i++) {
-    if (!(i in nut5.methods)) continue;
-    const entry = nut5.methods[i];
-    if (!isPlainObject(entry) || hasForbiddenKey(entry)) continue;
-    if (typeof entry.method !== "string" || entry.method.trim().toLowerCase() !== "onchain") continue;
-    if (typeof entry.unit !== "string" || entry.unit.trim().toLowerCase() !== targetUnit) continue;
-
-    const minRes = parseOptionalBoundSats(entry.min_amount);
-    const maxRes = parseOptionalBoundSats(entry.max_amount);
-    if (!minRes.valid || !maxRes.valid) continue;
-    if (minRes.value !== null && maxRes.value !== null && minRes.value > maxRes.value) continue;
-
-    let confirmations: number | undefined;
-    if (entry.options !== undefined) {
-      if (!isPlainObject(entry.options) || hasForbiddenKey(entry.options)) continue;
-      if (entry.options.confirmations !== undefined) {
-        if (
-          typeof entry.options.confirmations !== "number" ||
-          !Number.isSafeInteger(entry.options.confirmations) ||
-          entry.options.confirmations < 0 ||
-          entry.options.confirmations > 10_000
-        ) {
-          continue;
-        }
-        confirmations = entry.options.confirmations;
-      }
-    }
-
-    return {
-      supported: true,
-      method: "onchain",
-      unit: targetUnit,
-      minAmountSats: minRes.value,
-      maxAmountSats: maxRes.value,
-      ...(confirmations !== undefined && { confirmations }),
-    };
-  }
-
-  return { supported: false };
-}
+// The detector lives in ./cashuMintOnchain so the wallet reads it without loading this module.
+export { detectMintOnchainMeltSupport, type CashuMintOnchainMeltSupport } from "./cashuMintOnchain";
 
 export interface CashuMeltQuoteOnchainRequestWire {
   /** Bitcoin Layer 1 destination address (`NUT-30` standard field). */
