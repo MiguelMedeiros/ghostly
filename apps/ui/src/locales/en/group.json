@@ -76,6 +76,8 @@
     "goneBy": "{{by}} removed {{name}}",
     "goneByYou": "You removed {{name}}",
     "joined": "{{name}} joined",
+    "keptBefore": "Messages from your earlier time in the group stay as you had them: edits and deletions made to them since don't reach you.",
+    "keptBeforeCommunity": "Messages from your earlier time in the group stay as you had them: changes made to them while you were away don't reach you.",
     "left": "{{name}} left",
     "pictureChanged": "{{name}} changed the group's picture",
     "pictureChangedNoName": "The group's picture was changed",

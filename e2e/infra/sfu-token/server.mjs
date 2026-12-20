@@ -169,17 +169,17 @@ export function startTokenService({ port = 0, host = "127.0.0.1", origin, liveki
     res.writeHead(status, { ...cors, ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers });
     res.end(body === undefined ? undefined : JSON.stringify(body));
   };
-  /** Past its limit of requests in a minute from one address or for one key (`[id, limit]`): the seconds to wait, else 0. */
-  const limited = (...who) => {
+  /**
+   * Past its limit of requests in a minute from one address or for one key (`id`): the seconds to wait, else 0. An id
+   * not asked for in the last minute is dropped, so junk ids do not pile up.
+   */
+  const limited = (id, limit) => {
     const t = now();
-    let wait = 0;
-    for (const [id, limit] of who.filter(([id]) => id)) {
-      const times = (asked.get(id) ?? []).filter((at) => t - at < MINUTE);
-      times.push(t);
-      asked.set(id, times);
-      if (times.length > limit) wait = Math.max(wait, Math.ceil((times[0] + MINUTE - t) / 1000));
-    }
-    return wait;
+    for (const [old, times] of asked) if (t - times[times.length - 1] >= MINUTE) asked.delete(old);
+    const times = (asked.get(id) ?? []).filter((at) => t - at < MINUTE);
+    times.push(t);
+    asked.set(id, times);
+    return times.length > limit ? Math.ceil((times[0] + MINUTE - t) / 1000) : 0;
   };
   const read = (req) => new Promise((resolve) => {
     const chunks = [];
@@ -190,19 +190,23 @@ export function startTokenService({ port = 0, host = "127.0.0.1", origin, liveki
 
   /**
    * The body of a signed request past the limiter, its time and its nonce checked (checks 2 and 3), or null once
-   * answered. `limits` are its route's per address and per key; `slow` the headers its 429 adds.
+   * answered. `limits` are its route's per address and per key; `slow` the headers its 429 adds. The address counts
+   * every request; `k` only one that passes checks 1 to 4, so junk that names a member's key does not use up its limit.
    */
   async function signed(req, res, route, verified, { limits = [LIMIT, LIMIT], slow = {} } = {}) {
     const text = await read(req);
     let body = null;
     try { body = text === null ? null : JSON.parse(text); } catch { /* refused below */ }
-    const wait = limited([`${route}a:${req.socket.remoteAddress}`, limits[0]], [typeof body?.k === "string" ? `${route}k:${body.k}` : null, limits[1]]);
-    if (wait) return send(res, 429, { error: "slow down" }, { "retry-after": String(wait), ...slow });
+    const slowDown = (wait) => send(res, 429, { error: "slow down" }, { "retry-after": String(wait), ...slow });
+    const wait = limited(`${route}a:${req.socket.remoteAddress}`, limits[0]);
+    if (wait) return slowDown(wait);
     const t = now();
     for (const [n, at] of nonces) if (t - at > 120_000) nonces.delete(n);
     // One refusal for every check, so a caller is not told which one failed.
     const ok = verified(body) && Math.abs(t / 1000 - body.ts) <= 60 && !nonces.has(body.n);
-    return ok ? body : send(res, 403, { error: "refused" });
+    if (!ok) return send(res, 403, { error: "refused" });
+    const keyWait = limited(`${route}k:${body.k}`, limits[1]);
+    return keyWait ? slowDown(keyWait) : body;
   }
   const stateOf = (name) => rooms.get(name) ?? rooms.set(name, { muted: new Map(), banned: new Set() }).get(name);
 

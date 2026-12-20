@@ -109,7 +109,7 @@ The node is a member of the group: it follows the chain and knows the roster. It
 4. `sig` verifies under `k` over the signed bytes, with `sfuOrigin` the node's own origin.
 5. `k` is in the node's current roster of `g` (its main branch).
 
-Every refusal is the same `403` with the same body, so a caller is not told which check failed. Past 30 requests in a minute from one address, or for one `k`, the node answers `429` with a `Retry-After` header.
+Every refusal is the same `403` with the same body, so a caller is not told which check failed. Past 30 requests in a minute from one address, or for one `k`, the node answers `429` with a `Retry-After` header; they are counted as the token route's are (§ What the node checks). Every request counts toward its address, but only one that passes checks 1 to 4 counts toward its `k`: a request that names a key it was not signed by never uses up that key's limit.
 
 ## The reply
 
@@ -272,7 +272,7 @@ utf8(JSON.stringify(["ghostly-sfu/1 occupancy", sfuOrigin, g, room, k, ts, n]))
 
 as the token request's bytes, under its own tag, so it cannot be taken for a token or a moderation request, nor either of them for it.
 
-**What the node checks.** Checks 1 to 5 of the token request (§ What the node checks), with this body's fields and its 4 KiB bound. A key banned from the call (§ Moderation) gets the same `403` as any refusal, as the token route gives it, and its app shows the group's call as it would without this route. Every refusal is the same `403` with the same body as the token route's. Past 30 requests in a minute for one `k`, or 240 from one address, the node answers `429` with a `Retry-After` header; these requests are counted apart from the token route's, so asking never keeps a member from joining. The route answers CORS as the token route does (§ CORS); on its `429` it also sends `Access-Control-Expose-Headers: Retry-After`, and on its preflight `Access-Control-Max-Age: 600`. A preflight is not counted toward either limit. A node that does not have this route answers `404`.
+**What the node checks.** Checks 1 to 5 of the token request (§ What the node checks), with this body's fields and its 4 KiB bound. A key banned from the call (§ Moderation) gets the same `403` as any refusal, as the token route gives it, and its app shows the group's call as it would without this route. Every refusal is the same `403` with the same body as the token route's. Past 30 requests in a minute for one `k`, or 240 from one address, the node answers `429` with a `Retry-After` header (as the token route counts them: only a request that passes checks 1 to 4 counts toward its `k`); these requests are counted apart from the token route's, so asking never keeps a member from joining. The route answers CORS as the token route does (§ CORS); on its `429` it also sends `Access-Control-Expose-Headers: Retry-After`, and on its preflight `Access-Control-Max-Age: 600`. A preflight is not counted toward either limit. A node that does not have this route answers `404`.
 
 **The reply.**
 

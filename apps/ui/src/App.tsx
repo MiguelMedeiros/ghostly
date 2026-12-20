@@ -12,6 +12,7 @@ import { Chat } from "./pages/Chat";
 import { chatRouteSession } from "./lib/url";
 import { offerSession } from "./lib/lockedRing";
 import { engine } from "@ghostly/browser/platform/engine";
+import { bootMark } from "@ghostly/browser/shared/bootMarks";
 import { RING_MS } from "@ghostly/react";
 import { useIsMobile } from "./hooks/useIsMobile";
 import { servicesPlatform } from "./lib/platform";
@@ -248,6 +249,8 @@ export function App() {
   const { settings } = useSettings();
   const { pathname } = useLocation();
   useViewportHeight();
+  // The start-up times (shared/bootMarks.ts): the app's frame, its tabs and the list's place, drawn.
+  useEffect(() => bootMark("shell"), []);
   // A file dropped outside a chat never opens in place of the app; a chat takes its own drops.
   useEffect(() => guardFileDrops(), []);
   useWakeOnReturn();

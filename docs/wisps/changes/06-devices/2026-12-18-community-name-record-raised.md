@@ -1,0 +1,1 @@
+§ Raised counters: the own name record of each community (903 § Messages and catch-up, "The name record") joins the private groups' in the table. A copy started from older state signs it again once, the name unchanged, at `nv = max(clock, nv + 1)`, when the group floor is above the one the record was signed under.

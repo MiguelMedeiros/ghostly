@@ -167,6 +167,12 @@ const APPROVAL_TTL_MS = 30 * 60_000;
 /** New escrow proposals kept from one member of one chat in a minute, and never joined at once (as payment requests). */
 const PROPOSALS_PER_MINUTE = 20;
 const OPEN_PROPOSALS = 50;
+/**
+ * A proposal of mine said again to a group's newcomer while the current epoch's key has not arrived: asked again this
+ * often, this many times (a minute), then left to the next change of the roster.
+ */
+const NEWCOMER_RETRY_MS = 5_000;
+const NEWCOMER_RETRIES = 12;
 
 /**
  * Esplora poll interval for an escrow that has gone `quietMs` without a change: 15 s right after one, then backing
@@ -228,6 +234,11 @@ export interface EscrowStoredRecord {
   nextPollAt?: number;
   /** The wait `nextPollAt` was set with; a record stored without it is held to the longest wait the watcher gives. */
   pollWaitMs?: number;
+  /**
+   * My own proposal in a private group: the message its `escrow.propose` went in, said again to a member let in while
+   * it is still `proposed` (`groupMembersChanged`), and the frame's `deadlineAt`, past which it is not.
+   */
+  ownProposal?: { messageId: string; deadlineAt?: number };
 }
 
 export interface PendingEscrowApproval {
@@ -1164,6 +1175,8 @@ export class EscrowOps {
   /** When each escrow last changed (a frame or a chain change), pacing its Esplora polls by `watchIntervalMs`. */
   private watchChangedAt = new Map<string, number>();
   private lastEmittedTs = 0;
+  /** Groups whose proposals of mine wait for the current epoch's key to be said again to a newcomer: the retry and its count. */
+  private readonly newcomerRetries = new Map<string, { timer: ReturnType<typeof setTimeout>; tries: number }>();
   private started = false;
   private stopped = false;
   private queue: Promise<unknown> = Promise.resolve();
@@ -1335,6 +1348,52 @@ export class EscrowOps {
     return this.acceptedProtocolMsgKeys.has(`${linkId}\n${messageId}`);
   }
 
+  /**
+   * A private group's roster changed: each proposal of mine there that is still `proposed` (its `deadlineAt`, if any,
+   * not past) is said again to the members let in after it (WISP 208 § 4.1, Proposals and newcomers): a new member gets
+   * no history, and a mediator who joins by the group's link could never take the open slot. The group layer sends the
+   * very message again, under its own id, to those members alone, once per member key and at most 8 times
+   * (`Groups.sayAgainToNewcomers`), so the card and the members who have it get nothing more. Only the buyer, whose
+   * proposal it is, says it. While the current epoch's key has not arrived, asked again a few times
+   * (`NEWCOMER_RETRY_MS`).
+   */
+  async groupMembersChanged(groupId: string): Promise<void> {
+    if (this.stopped) return;
+    const linkId = `group:${groupId}`;
+    const me = this.myPeerKeyIn(linkId);
+    if (!me || typeof this.node.groups?.sayAgainToNewcomers !== "function") return;
+    let wait = false;
+    for (const rec of [...this.records.values()]) {
+      const own = rec.ownProposal;
+      if (
+        !own ||
+        rec.linkId !== linkId ||
+        rec.machine.state !== "proposed" ||
+        rec.machine.roles.buyer.peer !== me ||
+        rec.addressMismatch ||
+        (own.deadlineAt !== undefined && own.deadlineAt <= Date.now())
+      ) {
+        continue;
+      }
+      const said = await this.node.groups.sayAgainToNewcomers(groupId, own.messageId).catch(() => "gone" as const);
+      if (said === "wait") wait = true;
+    }
+    const retry = this.newcomerRetries.get(groupId);
+    if (!wait || this.stopped) {
+      if (retry) clearTimeout(retry.timer);
+      this.newcomerRetries.delete(groupId);
+      return;
+    }
+    const tries = (retry?.tries ?? 0) + 1;
+    if (retry) clearTimeout(retry.timer);
+    if (tries > NEWCOMER_RETRIES) {
+      this.newcomerRetries.delete(groupId);
+      return;
+    }
+    const timer = setTimeout(() => void this.groupMembersChanged(groupId).catch(() => {}), NEWCOMER_RETRY_MS);
+    this.newcomerRetries.set(groupId, { timer, tries });
+  }
+
   wake(): void {
     if (this.stopped || !this.started) return;
     // Only an escrow whose last poll failed polls at once; the others keep their pace (an app return is no news).
@@ -1353,6 +1412,8 @@ export class EscrowOps {
       clearTimeout(this.pollTimer);
       this.pollTimer = null;
     }
+    for (const { timer } of this.newcomerRetries.values()) clearTimeout(timer);
+    this.newcomerRetries.clear();
     this.masterSeedHex = null;
     this.fallbackPayoutAddresses.clear();
     this.fallbackPayoutSeedHex = null;
@@ -2746,7 +2807,7 @@ export class EscrowOps {
 
   private async applyAuthenticatedFrame(
     linkId: string,
-    _messageId: string,
+    messageId: string,
     senderPeer: string,
     frame: EscrowWireFrame,
     allowDefer = false,
@@ -2776,6 +2837,9 @@ export class EscrowOps {
         machine: created.state,
         ...(frame.cardMsgId && { cardMessageId: frame.cardMsgId }),
         cardOwnerIsMe: Boolean(me && senderPeer === me && frame.cardMsgId),
+        ...(me && senderPeer === me && linkId.startsWith("group:") && {
+          ownProposal: { messageId, ...(frame.deadlineAt !== undefined && { deadlineAt: frame.deadlineAt }) },
+        }),
         addressMismatch: false,
         explorerUrls: [],
         rejectedFrames: 0,

@@ -118,6 +118,8 @@
     "lockPassword": "它的锁定密码",
     "lockPasswordLabel": "{{name}} 的锁定密码",
     "reading": "读取中…",
+    "removalsPending": "你为所有人删除的 {{count}} 条消息尚未送达聊天中的其他人：如果现在删除个人资料，他们会保留这些消息。",
+    "removalsPending_one": "你为所有人删除的一条消息尚未送达聊天中的其他人：如果现在删除个人资料，他们会保留这条消息。",
     "serviceCount": "{{count}} 个应用",
     "serviceOne": "1 个应用",
     "title": "删除“{{name}}”？",

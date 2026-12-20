@@ -1,6 +1,6 @@
 {
   "name": "@ghostlytools/cli",
-  "version": "1.20.0",
+  "version": "1.21.0",
   "type": "module",
   "description": "Ghostly for bots and terminals: the app's own engine, headless on Node, behind a daemon and a `ghostly` command with JSON output.",
   "license": "MIT",
@@ -52,7 +52,7 @@
     "@scure/btc-signer": "2.5.0",
     "@secondts/bark": "0.27.0",
     "@serenity-kit/opaque": "1.1.0",
-    "@synonymdev/pubky": "0.18.0",
+    "@synonymdev/pubky": "0.20.0",
     "@tetherto/wdk-wallet-evm": "1.0.0-beta.26",
     "b4a": "1.9.0",
     "bittorrent-dht": "11.0.12",

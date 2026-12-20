@@ -1078,6 +1078,8 @@ export class DeviceOps {
   groupMembersChanged(groupId: string): void {
     this.node.groupOps.quietOutsideEdges(groupId);
     this.node.groupEdits.membersChanged(groupId);
+    // An open escrow proposal of mine reaches a member let in after it (WISP 208 § 4.1).
+    this.node.escrowOps.groupMembersChanged(groupId);
     const holders = this.node.settings.wakeHeldBy?.[groupId];
     if (!holders?.length) return;
     const members = this.node.membership(groupId)?.members;
@@ -1688,7 +1690,8 @@ export class DeviceOps {
 
   /**
    * What a removed device leaves behind in the profile: its push subscription, which contacts would go on waking (they
-   * are told to forget it), and the home marks of wallets that stayed on it (WISP 06 § Wallets that stay home). The
+   * are told to forget it), the companion key and shared secret its copy holds, and the home marks of wallets that
+   * stayed on it (WISP 06 § Wallets that stay home). The
    * marks go: that device can no longer take the profile back, and a wallet marked as at home there could never be
    * opened anywhere again. Unmarked, it opens here, from what this copy holds (its phrase, its backup), as the away
    * panel promised.
@@ -1712,6 +1715,9 @@ export class DeviceOps {
       await this.node.walletOps.loadWalletHomes();
       await this.node.refreshWallet().catch(() => {});
     }
+    // Its copy holds this device's companion key and shared secret too: both are made again, the companions re-paired.
+    // One that fails leaves the removal to be finished again at the next start.
+    if (this.node.options.enableAppCompanion !== false) await this.companion.rotateIdentity();
   }
 
 
@@ -2014,8 +2020,9 @@ export class DeviceOps {
     const byItself = (wallet: { type: string; network: string; card?: string }) => wallet.network === "mainnet"
       && ((DEFAULT_WALLETS as readonly string[]).includes(wallet.type) || (wallet.type === "lightning" && wallet.card === CASHU_CARD));
     if ((this.node.walletView.wallets ?? []).some((wallet) => !byItself(wallet))) return "in-use";
-    // A balance not read yet says 0 for what it never read.
-    const unread = (view: { configured: boolean; locked: boolean; read?: true } | undefined) => !!view?.configured && (view.locked || !view.read);
+    // A balance not read yet says 0 for what it never read. A quiet default wallet (empty, never opened, no payment
+    // target given out) is read only when it is needed: it holds nothing.
+    const unread = (view: { configured: boolean; locked: boolean; read?: true; quiet?: true } | undefined) => !!view?.configured && !view.quiet && (view.locked || !view.read);
     return networks.some((network) => !!network && [network.usdt, network.ark, network.bark, network.spark].some(unread)) ? "loading" : null;
   }
 

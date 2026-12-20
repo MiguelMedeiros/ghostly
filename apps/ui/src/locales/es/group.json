@@ -76,6 +76,8 @@
     "goneBy": "{{by}} eliminó a {{name}} del grupo",
     "goneByYou": "Eliminaste a {{name}} del grupo",
     "joined": "{{name}} se unió",
+    "keptBefore": "Los mensajes de tu etapa anterior en el grupo se quedan como los tenías: las ediciones y eliminaciones hechas desde entonces no te llegan.",
+    "keptBeforeCommunity": "Los mensajes de tu etapa anterior en el grupo se quedan como los tenías: los cambios hechos mientras no estabas no te llegan.",
     "left": "{{name}} salió",
     "pictureChanged": "{{name}} cambió la foto del grupo",
     "pictureChangedNoName": "Se cambió la foto del grupo",

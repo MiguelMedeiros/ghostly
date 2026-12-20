@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { usePlatformValue } from "../hooks/useServicesPlatform";
+import { useEngineValue } from "../lib/engineState";
 import { useStoredSessions } from "../hooks/useStoredSessions";
 import { listShownSessions } from "../lib/storage";
 import { sameValue } from "../lib/sameValue";
@@ -152,8 +153,8 @@ export function Services() {
           <Block>
             <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); void shareThenLand(); }}>
               <FieldGrid>
-                <input data-testid="service-name" autoFocus value={name} dir={draftDirection(name)} onChange={(e) => setName(e.target.value)} placeholder={t("services.namePlaceholder")} maxLength={48} className={input} />
-                <input data-testid="service-target" value={target} onChange={(e) => setTarget(e.target.value)} placeholder="localhost:3400" className={`${input} font-mono`} />
+                <input data-testid="service-name" aria-label={t("services.nameLabel")} autoFocus value={name} dir={draftDirection(name)} onChange={(e) => setName(e.target.value)} placeholder={t("services.namePlaceholder")} maxLength={48} className={input} />
+                <input data-testid="service-target" aria-label={t("services.targetLabel")} value={target} onChange={(e) => setTarget(e.target.value)} placeholder="localhost:3400" className={`${input} font-mono`} />
               </FieldGrid>
               <Notice>{t("services.nobodyYet")}</Notice>
               {error && <Notice tone="error">{error}</Notice>}
@@ -235,7 +236,10 @@ function ServiceCard({ service, online, contacts, accessAsked, onAccessAsked, on
     return () => { live = false; };
   }, [platform, service.target, service.enabled, accessAsked]);
   const granted = service.sharedWith ?? [];
-  const reached = granted.length;
+  // A contact blocked here reaches none of the apps shared with it (the engine neither tells nor serves it): its grant
+  // is kept for an unblock, but it is not counted among those the app is shared with.
+  const blocked = useEngineValue((state) => state?.settings.blockedContacts ?? []);
+  const reached = granted.filter((key) => !blocked.includes(key)).length;
   const shared = service.enabled && online && reached > 0 && !needsAccess;
   const status = needsAccess ? t("services.status.needsAccess", { app: service.name })
     : shared ? (reached === 1 ? t("services.status.sharedOne") : t("services.status.sharedCount", { count: reached }))
@@ -300,8 +304,9 @@ function ServiceCard({ service, online, contacts, accessAsked, onAccessAsked, on
             return (
               <div key={c.key} className="px-4 py-2.5 space-y-2" data-testid="service-grant">
                 <div className="flex items-center gap-3 min-h-7">
-                  <div className="min-w-0 flex-1 flex flex-col items-start"><p dir="auto" className="max-w-full text-sm text-text-primary truncate">{c.name}</p><p dir="auto" className="max-w-full text-[11px] text-text-muted font-mono truncate">{c.short}</p></div>
-                  <Switch label={t("services.letReach", { contact: c.name, app: service.name })} checked={on} onChange={(next) => {
+                  <div className="min-w-0 flex-1 flex flex-col items-start"><p dir="auto" className="max-w-full text-sm text-text-primary truncate">{c.name}</p><p dir="auto" className="max-w-full text-[11px] text-text-muted font-mono truncate">{c.short}</p>
+                    {blocked.includes(c.key) && <p id={`${accessId}-blocked-${c.key}`} data-testid="service-grant-blocked" className="text-[11px] text-text-muted">{t("services.blockedContact")}</p>}</div>
+                  <Switch label={t("services.letReach", { contact: c.name, app: service.name })} checked={on} describedBy={blocked.includes(c.key) ? `${accessId}-blocked-${c.key}` : undefined} onChange={(next) => {
                     setNotGranted(null);
                     platform.setServiceShared(service.id, c.key, next).catch((e) => setNotGranted({ contact: c.key, problem: problemText(e, t) }));
                   }} />

@@ -210,9 +210,16 @@ export function paymentGroupOf(groups: readonly Pick<GroupView, "id" | "members"
 
 /** A payment as the CLI gives it. `group`: the group it is of (`paymentGroupOf`), by default only the one it names. */
 export function paymentJson(p: PaymentView, group = p.group) {
+  // First the way `chat pay-request` pays it: Cashu ecash before the invoice, but a Fedimint request's invoice before its
+  // federation (its ecash goes through a review); a request lists every way. A request's ecash is the `mints` it offers:
+  // its `mint` is the Lightning card's, written when it is paid over Lightning. A request with no ecash keeps `mints: []`.
+  const cashu = p.kind === "request" ? !!p.mints?.length : !!(p.mint || p.mints?.length);
+  const ecash = p.federation || p.federations ? ["fedimint"] : cashu ? ["cashu"] : [];
+  const lightning = p.invoice ? ["lightning"] : [];
+  const methods = p.target ? [p.target.method] : p.kind === "request" && ecash[0] === "fedimint" ? [...lightning, ...ecash] : [...ecash, ...lightning];
   return {
     id: p.id, chat: p.linkId, kind: p.kind, direction: p.direction, amount: p.amount, unit: p.unit, ...tokenDecimals(p), memo: p.memo ?? null,
-    state: p.state, error: p.error ?? null, network: paymentNetwork(p), method: p.target?.method ?? (p.federation || p.federations ? "fedimint" : p.invoice ? "lightning" : p.mint || p.mints ? "cashu" : null),
+    state: p.state, error: p.error ?? null, network: paymentNetwork(p), method: methods[0] ?? null, ...(p.kind === "request" ? { methods } : {}),
     createdAt: p.createdAt, ...(group ? { group } : {}), ...(p.closed ? { closed: true } : {}), ...(p.txid ? { txid: p.txid } : {}),
   };
 }

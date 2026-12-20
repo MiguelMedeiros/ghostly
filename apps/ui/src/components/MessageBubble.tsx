@@ -983,9 +983,10 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
   const { t, language, dir } = useI18n();
   const memberText = useMemberText();
   const chat = useCueChat();
-  // Only what arrives while you watch moves; history is just there.
+  // Only what arrives while you watch moves; history is just there. A row is dated by this clock when it came, so one
+  // well ahead of it came before the clock went back: history too, not a whole chat sliding in at each open.
   const [enter] = useState(() =>
-    Date.now() - message.timestamp < 5000
+    Math.abs(Date.now() - message.timestamp) < 5000
       ? message.sender === "me"
         ? "animate-bubble-in-right"
         : "animate-bubble-in-left"
@@ -1110,9 +1111,11 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
     <Notice problem={refused.problem} testId="message-retry-error" className="max-w-full px-1 pt-1 chat-text-note" />
   );
   // The ⋮ has no mark to say a full storage on: it is said under the message, as any other refusal.
-  const sending = isMe && message.delivery === "waiting" ? { onCancelSend: cancelSending } : isMe && shown === "failed" && !fileUnsent ? { onRetry: () => void retry().catch(refuse(shown)) } : {};
-  /** What the red mark sends again: nothing for a file that never left this device. */
-  const markRetry = fileUnsent ? undefined : retry;
+  // A group's text that reached nobody (I had been removed when I wrote it) has nothing to send it again: only its file's bytes do.
+  const noRetry = fileUnsent || (inGroup && !fileRetry);
+  const sending = isMe && message.delivery === "waiting" ? { onCancelSend: cancelSending } : isMe && shown === "failed" && !noRetry ? { onRetry: () => void retry().catch(refuse(shown)) } : {};
+  /** What the red mark sends again: nothing for a file that never left this device, nor for a group's text. */
+  const markRetry = noRetry ? undefined : retry;
   // What the sender's clock said, never later than when the message came (WISP 400, requirement 10).
   const shownAt = shownTime(message);
   const time = clockTime(shownAt, language);

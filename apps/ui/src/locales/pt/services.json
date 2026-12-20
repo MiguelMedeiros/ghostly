@@ -2,12 +2,14 @@
   "added": "{{app}} adicionado. Escolha quem pode abrir em Pessoas.",
   "allowNamed": "Permitir {{app}}",
   "allowNext": "Permitir pede ao navegador acesso a {{host}}, em todas as portas. Remover todos os apps em {{host}} devolve esse acesso.",
+  "blockedContact": "Bloqueado: não abre nenhum dos seus apps",
   "fromContacts": "Dos seus contatos",
   "fromContactsEmpty": "Os apps que seus contatos compartilham aparecem aqui.",
   "ghostlyOnline": "Ghostly online",
   "goOffline": "Ficar offline: nada que você compartilha continua acessível",
   "goOnline": "Ficar online",
   "letReach": "Deixar {{contact}} acessar {{app}}",
+  "nameLabel": "Nome",
   "namePlaceholder": "Nome (Atlas)",
   "needsApp": "Para compartilhar um app web local, use a extensão do Ghostly para navegador ou o app para desktop.",
   "noContacts": "Nenhum contato ainda.",
@@ -38,6 +40,7 @@
     "sharedOne": "Compartilhado com 1 contato",
     "stopped": "Parado"
   },
+  "targetLabel": "Endereço local",
   "window": {
     "blocked": "Este navegador bloqueia o que {{app}} precisa para abrir aqui: armazenamento para um site dentro de outro. Permita isso para este site, ou abra {{app}} no app Ghostly para desktop ou na extensão.",
     "busy": "{{app}} está carregando páginas demais ao mesmo tempo na máquina do seu contato. Tente de novo daqui a pouco.",

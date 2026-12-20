@@ -299,6 +299,7 @@
     "pictureHost": "Sa photo est sur un hôte que Ghostly ne consulte pas.",
     "picturePlaceholder": "Photo https://… (inchangée si vide)",
     "post": "Publier une note",
+    "postLabel": "Note",
     "postPlaceholder": "À quoi pensez-vous ? Ce sera public.",
     "preparing": "Préparation…",
     "profileFrom": "Profil depuis {{relays}} {{time}}.",

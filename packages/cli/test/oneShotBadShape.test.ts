@@ -1,7 +1,12 @@
 import { getEncodedToken } from "@cashu/cashu-ts";
 import { fakeInvoice } from "@ghostly/browser/engine/paymentAdapters/providers/testing";
+import { execFileSync, spawn } from "node:child_process";
+import { constants } from "node:fs";
+import { open, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { error, ghostly, home, localRelay, ok, type LocalRelay } from "./support/cli";
+import { pictureShape } from "../src/groupAdmin";
+import { BIN, error, ghostly, home, localRelay, ok, testEnv, type LocalRelay } from "./support/cli";
 // covers: headless.cli
 
 /**
@@ -34,6 +39,55 @@ describe("a one-shot with a malformed argument", { timeout: 120_000 }, () => {
     relay.requests.length = 0;
     expect(error(await ghostly(["--home", dir, ...args], { env }), code, exit).message).toBe(message);
     expect(relay.requests).toEqual([]);
+  });
+
+  // A picture goes out to every contact, so a JPEG starts the chats; a file that is none is refused before any starts.
+  it("a profile picture that is no JPEG is refused with no chat started", async () => {
+    relay.requests.length = 0;
+    const png = join(import.meta.dirname, "../../../e2e/support/avatar-fixtures/avatar.png");
+    expect(error(await ghostly(["--home", dir, "profile", "picture", png], { env }), "bad_request", 1).message).toBe(`${png} is not a JPEG: convert it to a JPEG of at most 512×512 px and about 35 KB (128×128 is what the app sends)`);
+    expect(relay.requests).toEqual([]);
+  });
+
+  // A pipe (`<(curl …)`, here a named one) can be read only once: the check before start leaves it to the handler,
+  // which found it empty before. Each 50 ms an open and close of its write end ends a read left waiting for a writer.
+  it.skipIf(process.platform === "win32")("a profile picture read from a pipe is still set", async () => {
+    const jpeg = await readFile(join(import.meta.dirname, "../../../e2e/support/avatar-fixtures/avatar.jpg"));
+    const pipe = join(dir, "picture.pipe");
+    execFileSync("mkfifo", [pipe]);
+    const run = ghostly(["--home", dir, "profile", "picture", pipe], { env });
+    await writeFile(pipe, jpeg);
+    let done = false;
+    void run.finally(() => (done = true));
+    while (!done) {
+      await open(pipe, constants.O_WRONLY | constants.O_NONBLOCK).then((end) => end.close(), () => undefined);
+      await new Promise((wait) => setTimeout(wait, 50));
+    }
+    ok(await run);
+  });
+
+  // `/dev/stdin < me.jpg`: a regular file to `stat`, but macOS opens `/dev/fd/0` again where the first read ended.
+  it.skipIf(process.platform === "win32")("a profile picture read from stdin redirected from a file is still set", async () => {
+    const stdin = await open(join(import.meta.dirname, "../../../e2e/support/avatar-fixtures/avatar.jpg"));
+    try {
+      const child = spawn(process.execPath, [BIN, "--home", dir, "profile", "picture", "/dev/stdin"], { env: testEnv(env), stdio: [stdin.fd, "pipe", "pipe"] });
+      let stderr = "";
+      child.stderr!.on("data", (d) => (stderr += d));
+      const code = await new Promise<number | null>((done) => child.on("close", done));
+      expect(code, stderr).toBe(0);
+    } finally {
+      await stdin.close();
+    }
+  });
+
+  // Linux reopens `/dev/fd/N` at its start, so the run above passes there either way: the check itself reads no such path.
+  it.skipIf(process.platform === "win32")("the check before start leaves a path under /dev to the handler", async () => {
+    const png = await open(join(import.meta.dirname, "../../../e2e/support/avatar-fixtures/avatar.png"));
+    try {
+      await expect(pictureShape({ path: `/dev/fd/${png.fd}` })).resolves.toBeUndefined();
+    } finally {
+      await png.close();
+    }
   });
 });
 

@@ -27,6 +27,21 @@ export function canEdit(message: Pick<StoredMessage, "sender" | "linkId" | "wire
 /** A group message's id: `<sender>:<epoch>:<seq>` in a private group, `<sender>:<epoch>:<commit>:<seq>` in a community. */
 export const GROUP_MESSAGE_ID = /^[a-z0-9]{52}:\d+:(?:[0-9a-f]{16}:)?\d+$/;
 
+/** The epoch a group message was sealed in, from its id (`GROUP_MESSAGE_ID`); undefined for any other row. */
+export function groupLineEpoch(id: string): number | undefined {
+  return GROUP_MESSAGE_ID.test(id) ? Number(id.split(":")[1]) : undefined;
+}
+
+/**
+ * Whether a private group's message is one I kept from before I was removed and invited back (`GroupView.keptBefore`):
+ * sealed in an epoch before the one I came back in. Nobody's edit or deletion of it reaches me any more.
+ */
+export function keptFromBefore(id: string, keptBefore: number | undefined): boolean {
+  if (keptBefore === undefined) return false;
+  const epoch = groupLineEpoch(id);
+  return epoch !== undefined && epoch < keptBefore;
+}
+
 /** A text of mine in a group (WISP 902 § Edits): one the group carried under its id, not a payment, a note or an event line. */
 export function canEditInGroup(message: Pick<StoredMessage, "sender" | "linkId" | "id" | "file" | "paymentId" | "event" | "groupPay">): boolean {
   return message.sender === "me" && message.linkId.startsWith("group:") && GROUP_MESSAGE_ID.test(message.id) && !message.file && !message.paymentId

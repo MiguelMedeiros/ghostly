@@ -349,8 +349,10 @@ const UNNAMED_KEPT_MS = 60_000;
 /**
  * After the admin role moved to me: how long I still take the statement of the admin I took it from (WISP 902
  * § Metadata), one that was on its way while the commit reached me first. Past it, only the admin's is taken, as for anyone.
+ * None (revision 2026-12-19; 10 minutes before): nothing a member holds tells one on its way from one that admin signed
+ * after the hand-over under its last commit, so theirs is refused as soon as the role moves (`takesOver`).
  */
-export const GROUP_TAKEOVER_META_MS = 10 * 60_000;
+export const GROUP_TAKEOVER_META_MS = 0;
 /**
  * One member's messages (or edits) taken: its whole log handed back at once twice over (`AUTHOR_BURST`: an edge opening
  * hears it, with what the member says live beside it, and the edits its app says again), then
@@ -374,6 +376,8 @@ const AUTHOR_OWED = {
  * said them, so a frame members refuse is never one this takes.
  */
 const OWN_BURST = { frames: GROUP_LIMITS.outlog, bytes: GROUP_LIMITS.outlogBytes };
+/** Copies of one message said again to members let in after it, at the app's asking (`sayAgainToNewcomers`). */
+const SAID_TO_NEWCOMERS = 8;
 class AuthorPace {
   private frames: number;
   private bytes: number;
@@ -589,6 +593,24 @@ function overflow(list: readonly Waiting<{ s: string }>[], max: number, heavy = 
   return list.findIndex(w => places.get(w.frame.s) === most);
 }
 
+/**
+ * Whether an edit of message `messageId` has someone to go to, as `sendEdit` picks them: a member of the current roster
+ * other than its author who can open the message or a copy of it said again (`sent`), its epoch key still held
+ * (`hasKey`: asked of the epoch alone, so that a reader of a sealed `secrets` can answer it without opening them).
+ * `GroupSession.editHasReaders`, and what a profile's storage says of it while that profile is not running.
+ */
+export function messageHasReaders(state: Pick<GroupState, "chain" | "sent">, messageId: string, hasKey: (epoch: number) => boolean): boolean {
+  const ref = meshMessageRef(messageId);
+  const roster = state.chain[state.chain.length - 1]?.m;
+  if (!ref || !roster) return false;
+  const others = roster.map(([k]) => k).filter(k => k !== ref.s);
+  const copies = [ref, ...(state.sent ?? []).filter(f => f.o && f.o.e === ref.e && f.o.n === ref.n)];
+  return copies.some(copy => {
+    const readers = state.chain[copy.e]?.m;
+    return !!readers && hasKey(copy.e) && others.some(k => rosterHas(readers, k));
+  });
+}
+
 /** The chain cut in consecutive pieces of at most `chainPiece` commits and `chainPieceBytes`: a roster of 32 makes a commit ~2.4 KB. */
 export function chainPieces(chain: GroupCommit[]): GroupCommit[][] {
   const pieces: GroupCommit[][] = [];
@@ -657,9 +679,10 @@ export class GroupSession {
   /**
    * After the admin role moved to me (`metaFollowsChain`): whom from, until when I take their statement, and the last
    * one of theirs I signed again (what I held then, until one of theirs comes). `vouched`: the latest of theirs another
-   * member's sync said it holds; `held`: the latest of theirs no other member has shown it holds yet. In memory only.
+   * member's sync said it holds; `held`: the latest of theirs no other member has shown it holds yet. `members`: the
+   * roster while they were still the admin, the only members whose word vouches for theirs. In memory only.
    */
-  private takeover: { from: string; until: number; base: GroupMeta | undefined; vouched?: { e: number; r: number }; held?: { from: string; raw: unknown; s: GroupMetaStatement } } | undefined;
+  private takeover: { from: string; until: number; base: GroupMeta | undefined; members: Roster | undefined; vouched?: { e: number; r: number }; held?: { from: string; raw: unknown; s: GroupMetaStatement } } | undefined;
   /** While `handle` runs: the frames it took that a hub passes on (`handle`'s result). */
   private passOn: GroupEdgeFrame[] | null = null;
   /** The frames kept to hand on that the app holds with its messages, oldest first; undefined when the state holds them all. */
@@ -1629,13 +1652,8 @@ export class GroupSession {
       if (this.isRemoved(f)) continue;
       const target = this.saidAgainEpoch(f);
       if (target === undefined) continue;
-      const before = this.state.chain[f.e], key = epochKeys(this.secret(f.e)!, this.id, f.e).message;
-      const text = decryptText(key, messageAad(f), f.nn, f.c);
-      if (text === null) continue;
-      const mentions = this.openMentions(key, f, text, rosterAdmin(before.m) === this.myKey);
-      const frame = this.seal(target, this.nextSeq(target), f.ts, text, { mentions, reply: this.openReply(key, f), forwarded: readForwarded(f.f) ? f.f : undefined, card: this.openCard(key, f), file: this.openFile(key, f) },
-        // Said again once already (I was behind twice): it still names the very first.
-        readFirstPlace(f.o, f.e) ?? { e: f.e, n: f.n });
+      const frame = this.sealAgain(f, target);
+      if (!frame) continue;
       this.logOwn(frame);
       await this.say(frame);
     }
@@ -1645,6 +1663,52 @@ export class GroupSession {
     if (left.join() === (this.state.alone ?? []).join()) return;
     this.state.alone = left;
     await this.persist();
+  }
+
+  /** My frame `f`'s text, boxes and time sealed again under `target`, with `o` naming where it was first said; none when its box does not open. */
+  private sealAgain(f: GroupMessageFrame, target: number): GroupMessageFrame | undefined {
+    const before = this.state.chain[f.e], key = epochKeys(this.secret(f.e)!, this.id, f.e).message;
+    const text = decryptText(key, messageAad(f), f.nn, f.c);
+    if (text === null) return undefined;
+    const mentions = this.openMentions(key, f, text, rosterAdmin(before.m) === this.myKey);
+    return this.seal(target, this.nextSeq(target), f.ts, text, { mentions, reply: this.openReply(key, f), forwarded: readForwarded(f.f) ? f.f : undefined, card: this.openCard(key, f), file: this.openFile(key, f) },
+      // Said again once already (I was behind twice): it still names the very first.
+      readFirstPlace(f.o, f.e) ?? { e: f.e, n: f.n });
+  }
+
+  /**
+   * Says my message `messageId` again, when the app asks, to the members in the roster now whom none of its frames
+   * reached: those let in after it (WISP 902 § Catch-up, Said again to a newcomer). Only for a line the app still needs
+   * them to read, an open escrow proposal (WISP 208 § 4.1): a new member gets no history otherwise. The
+   * same text, boxes and time are sealed under the current epoch with `o` naming the first frame, as `resealBehind`
+   * does, and sent to those members alone; a member who read the first keeps a copy handed on without showing it twice.
+   * A member key is reached once: anyone in the roster of an epoch the message or a copy of it was sealed under is
+   * skipped. A member let in again comes with a new key, so it is a newcomer again; at most `SAID_TO_NEWCOMERS` copies
+   * per message keep members coming and going from having it said without end.
+   * `"sent"`: a copy went out. `"reached"`: nobody new. `"wait"`: the current epoch's key has not arrived yet.
+   * `"gone"`: not my message, no longer in my log, deleted for everyone, its epoch's key gone, past the copies, or I am
+   * out of the group.
+   */
+  sayAgainToNewcomers(messageId: string): Promise<"sent" | "reached" | "wait" | "gone"> {
+    return this.serialize(async () => {
+      if (this.state.status !== "active") return "gone";
+      const ref = meshMessageRef(messageId);
+      const first = ref && ref.s === this.myKey ? this.state.sent.find(f => f.e === ref.e && f.n === ref.n) : undefined;
+      if (!first || first.o || this.isRemoved(first) || !this.secret(first.e)) return "gone";
+      const copies = [first, ...this.state.sent.filter(f => f.o && f.o.e === first.e && f.o.n === first.n)];
+      const newcomers = this.others.filter(k => !copies.some(c => rosterHas(this.state.chain[c.e]?.m ?? [], k)));
+      if (!newcomers.length) return "reached";
+      if (copies.length > SAID_TO_NEWCOMERS) return "gone";
+      const epoch = this.epoch;
+      if (!this.secret(epoch)) return "wait";
+      const frame = this.sealAgain(first, epoch);
+      if (!frame) return "gone";
+      this.logOwn(frame);
+      await this.persist();
+      // An edge that is down now: the frame is in my log, and the member's catch-up asks for it when the edge opens.
+      for (const k of newcomers) this.hooks.send(k, frame);
+      return "sent";
+    });
   }
 
   /**
@@ -1736,13 +1800,7 @@ export class GroupSession {
    * in the group, its readers all left, its key is gone), no member will ever take it.
    */
   editHasReaders(messageId: string): boolean {
-    const ref = meshMessageRef(messageId);
-    if (!ref || ref.s !== this.myKey) return false;
-    const copies = [ref, ...this.state.sent.filter(f => f.o && f.o.e === ref.e && f.o.n === ref.n)];
-    return copies.some(copy => {
-      const readers = this.state.chain[copy.e]?.m;
-      return !!readers && !!this.secret(copy.e) && this.others.some(k => rosterHas(readers, k));
-    });
+    return meshMessageRef(messageId)?.s === this.myKey && messageHasReaders(this.state, messageId, e => !!this.secret(e));
   }
 
 
@@ -2764,17 +2822,24 @@ export class GroupSession {
    */
   private takesOver(s: GroupMetaStatement): boolean {
     const t = this.takeover;
-    return !!t && this.isAdmin && s.by === t.from && this.clock() <= t.until && groupMetaNewer(s, t.base);
+    return !!t && this.isAdmin && s.by === t.from && this.clock() < t.until && groupMetaNewer(s, t.base);
   }
 
   /**
    * Whether a statement I would take (`takesOver`) was on its way when the role moved, as far as I can tell: a member
    * other than its signer handed it to me, or said in a sync it holds that one or a later one under the same commit.
-   * The former admin alone could sign new ones after the hand-over, each taken for the whole group.
+   * The former admin alone could sign new ones after the hand-over, each taken for the whole group; so could a key of
+   * theirs let in since, so only a member already in when the role moved vouches.
    */
   private vouches(from: string, s: GroupMetaStatement): boolean {
     const v = this.takeover?.vouched;
-    return from !== s.by || (!!v && v.e === s.e && v.r >= s.r);
+    return (from !== s.by && this.vouchesFrom(from)) || (!!v && v.e === s.e && v.r >= s.r);
+  }
+
+  /** Whether a member other than the admin before me was in the roster while they were still the admin (`takeover.members`). */
+  private vouchesFrom(key: string): boolean {
+    const t = this.takeover;
+    return !!t && key !== t.from && rosterHas(t.members ?? [], key);
   }
 
   /** The former admin's statement nobody else has shown it holds: the latest is kept until a sync does (`vouch`). */
@@ -2789,7 +2854,7 @@ export class GroupSession {
    */
   private async vouch(from: string, tag: unknown): Promise<void> {
     const t = this.takeover, v = parseGroupMetaTag(tag);
-    if (!t || !v || from === t.from || !this.state.chain[v.e] || rosterAdmin(this.state.chain[v.e].m) !== t.from) return;
+    if (!t || !v || !this.vouchesFrom(from) || !this.state.chain[v.e] || rosterAdmin(this.state.chain[v.e].m) !== t.from) return;
     if (t.vouched && !groupMetaNewer(v, t.vouched)) return;
     t.vouched = v;
     const held = t.held;
@@ -2835,12 +2900,18 @@ export class GroupSession {
     return moved === undefined || s.ts > chain[moved].ts ? s.by : undefined;
   }
 
+  /** The roster after the last commit of my chain under which `admin` was the admin. */
+  private rosterWhileAdmin(admin: string): Roster | undefined {
+    for (let e = this.state.chain.length - 1; e >= 0; e--) if (rosterAdmin(this.state.chain[e].m) === admin) return this.state.chain[e].m;
+    return undefined;
+  }
+
   /** After the chain or my secrets moved: the waiting statement, and, if I became the admin, the name and picture signed again as mine. */
   private async metaFollowsChain(): Promise<void> {
     if (this.admin !== this.adminSeen) {
       // The role moved to me: what the admin before me signed may still be on its way (`takesOver`).
       const from = this.adminSeen;
-      this.takeover = this.isAdmin && from && from !== this.myKey ? { from, until: this.clock() + GROUP_TAKEOVER_META_MS, base: this.state.meta } : undefined;
+      this.takeover = this.isAdmin && from && from !== this.myKey ? { from, until: this.clock() + GROUP_TAKEOVER_META_MS, base: this.state.meta, members: this.rosterWhileAdmin(from) } : undefined;
       this.adminSeen = this.admin;
     }
     const { admin, other } = this.pendingMeta;

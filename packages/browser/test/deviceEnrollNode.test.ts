@@ -130,6 +130,34 @@ describe("joining a profile in place of the one this device runs", () => {
     await expect(n.deviceEnrollJoin({ code: "ghostly1zx", name: "Phone" })).rejects.toThrow(/^enroll-in-use:/);
   });
 
+  // An empty default Bark or Spark wallet that was never opened stays locked and unread until it is needed: it holds
+  // nothing, so it is no reason to wait.
+  it("is not refused for a quiet default Bark or Spark wallet, locked and never read", async () => {
+    const quiet = { configured: true, locked: true, quiet: true };
+    const views = { usdt: { configured: true, locked: false, read: true, balance: "0", gasBalance: "0" }, ark: { configured: true, locked: false, read: true, automatic: true, balance: 0 }, bark: quiet, spark: quiet };
+    const cashuCard = { id: "lightning:mainnet:cashu", type: "lightning", network: "mainnet", config: { providerId: "cashu-mint", label: "" }, card: "cashu", name: "Lightning", receive: true };
+    const join = async (Node: typeof GhostlyNode, types: string[]) => {
+      const made = new Node({ onState: vi.fn(), onMessages: vi.fn(), onCallSignal: vi.fn(), onDeviceGate: vi.fn() }, { transport, automaticWallets: false });
+      nodes.push(made);
+      const inner = made as unknown as Record<string, unknown>;
+      (inner as { settings: { online: boolean } }).settings.online = true;
+      inner.walletsStarted = true;
+      const wallets = types.map((type) => ({ id: `${type}:mainnet`, type, network: "mainnet", config: {} }));
+      inner.walletView = { mints: [], balance: 0, history: [], feesPaid: 0, ...views, networks: { mainnet: { mints: [], balance: 0, history: [], ...views }, testnet: { mints: [], balance: 0, history: [] } }, wallets: [...wallets, cashuCard] };
+      expect(await made.deviceEnrollReady()).toBe("ready");
+      // Past the check: the code is what is refused now.
+      await expect(made.deviceEnrollJoin({ code: "ghostly1zx", name: "Phone" })).rejects.toThrow(/^enroll-(typo|not-ghostly|damaged):/);
+    };
+    await join(GhostlyNode, ["cashu", "usdt", "arkade", "bark"]);
+    // Official builds (with a Breez key) make the Spark wallet too.
+    vi.stubEnv("VITE_BREEZ_API_KEY", "client-key");
+    try {
+      vi.resetModules();
+      const { GhostlyNode: WithSpark } = await import("../src/engine/node");
+      await join(WithSpark, ["cashu", "usdt", "spark", "arkade", "bark"]);
+    } finally { vi.unstubAllEnvs(); vi.resetModules(); }
+  });
+
   // What the first-run setup really makes (seen on a new profile of the web app): the Cashu wallet comes with the Cashu
   // mints' Lightning card.
   it("is not refused for the wallets a new profile gets by itself, empty, the Cashu mints' Lightning card with them", async () => {

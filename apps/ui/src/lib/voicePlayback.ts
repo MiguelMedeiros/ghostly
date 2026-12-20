@@ -1,3 +1,4 @@
+import { holdAudioFocus } from "./audioSession";
 import { getPrefix } from "./storage";
 
 /**
@@ -12,6 +13,8 @@ interface Player {
 
 const players = new Map<string, Player>();
 let playing: string | null = null;
+/** What one playing holds: the audio is its, not mixed with another app's as the app's sounds are (lib/audioSession.ts). */
+let focus: (() => void) | null = null;
 
 /**
  * A player on screen. Unregistering does not end its turn: a player registers again whenever
@@ -29,10 +32,14 @@ export function registerVoicePlayer(id: string, player: Player): () => void {
 export function claimPlayback(id: string): void {
   if (playing && playing !== id) players.get(playing)?.pause();
   playing = id;
+  focus ??= holdAudioFocus();
 }
 
 export function releasePlayback(id: string): void {
-  if (playing === id) playing = null;
+  if (playing !== id) return;
+  playing = null;
+  focus?.();
+  focus = null;
 }
 
 /** Whichever plays pauses (a call starts). */

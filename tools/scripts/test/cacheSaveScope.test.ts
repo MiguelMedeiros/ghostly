@@ -10,10 +10,20 @@ import { describe, expect, it } from "vitest";
  * `actions/cache` step, or setup-node's `cache: "npm"`, saves on any miss: each pull request saved its own Cargo sources
  * (desktop-macos, desktop-media) and npm cache (desktop-media), and E2E saved about 570 MB per dispatched branch and
  * into each release's own tag, which no later run could read. Over 6 GB of the cache sat there, pushing dev's out.
- * Now each restores, and saves only in a run on dev.
+ * Now each restores, and saves only in a run on dev. E2E's compatibility job (e2e-compat.yml, called from e2e.yml)
+ * runs under its caller's event and ref, so it is held to the same rule: it saved about 500 MB per dispatched branch.
+ * The translation runtime's builds run on pull requests and tags only, so they restore and never save.
  */
 const root = resolve(import.meta.dirname, "../../..");
-const WORKFLOWS = [".github/workflows/desktop-macos.yml", ".github/workflows/desktop-media.yml", ".github/workflows/e2e.yml"];
+const WORKFLOWS = [
+  ".github/workflows/desktop-macos.yml",
+  ".github/workflows/desktop-media.yml",
+  ".github/workflows/e2e.yml",
+  ".github/workflows/e2e-compat.yml",
+  ".github/workflows/translation-runtime.yml",
+];
+// Workflows that never run on dev (pull requests, tags and runs by hand only): they restore dev's entries, never save.
+const RESTORE_ONLY = new Set([".github/workflows/translation-runtime.yml"]);
 
 const steps = (text: string) => text.split(/^(?= *- name: )/m).filter((s) => /^ *- name: /.test(s));
 const field = (step: string, name: string) => step.match(new RegExp(`^[ -]+${name}: (.+)$`, "m"))?.[1]?.trim();
@@ -58,6 +68,7 @@ describe.each(WORKFLOWS)("%s", (file) => {
 
   it("saves only in a run on dev: never in a pull request, a dispatched branch or a release's tag", () => {
     const saves = list.filter((s) => field(s, "uses")?.startsWith("actions/cache/save@"));
+    if (RESTORE_ONLY.has(file)) return expect(saves.map((s) => field(s, "name"))).toEqual([]);
     expect(saves.length).toBeGreaterThan(0);
     for (const s of saves) {
       const body = condition(list, s);

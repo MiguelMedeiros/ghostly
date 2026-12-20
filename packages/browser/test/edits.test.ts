@@ -892,6 +892,7 @@ describe("EditQueue", () => {
     const sent: WireEdit[] = [], settled: [string, number][] = [];
     const q = new EditQueue({
       read: async () => [...rows.values()], ready: () => ready, now: now ? () => now.t : () => Date.now(), receiptMs,
+      ...(now && { monotonic: () => now.t, boot: null }),
       send: edit => { sent.push(edit); return null; },
       settle: async (id, seq) => { settled.push([id, seq]); const r = rows.get(id)!; rows.set(id, { ...r, edit: { ...r.edit!, pending: undefined } }); },
     });

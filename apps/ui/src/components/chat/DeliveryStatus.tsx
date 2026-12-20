@@ -3,6 +3,7 @@ import { deliveryShape, useDeliveryWords, type DeliveryShape, type DhtOnlyBy } f
 import { useI18n } from "../../contexts/I18nContext";
 import { holdFull } from "../../lib/errorText";
 import { problemLine } from "../../lib/problemText";
+import { NotSent } from "@ghostly/browser/engine/notSent";
 import type { ChatMessage } from "../../lib/types";
 
 /**
@@ -82,8 +83,9 @@ export function DeliveryStatus({ delivery, acked = false, onPicture = false, onR
   const failed = shape === "failed" && !!onRetry;
   // The contact's storage has no room (WISP 404): sending again now is refused again, so the mark says why and when.
   const full = delivery === "failed" && !!error && holdFull(error) ? problemLine(error, t) : undefined;
-  // Not sent, with nothing to send again (a file that never left this device): no "Tap to send again".
-  const line = full ?? (state === "failed" && !onRetry ? words.label(state) : words.hint(state, live, group, error));
+  // Not sent, with nothing to send again (a file that never left this device): no "Tap to send again". A group's text
+  // that reached nobody says why.
+  const line = full ?? (state === "failed" && !onRetry && error !== NotSent.REMOVED ? words.label(state) : words.hint(state, live, group, error));
   const label = words.label(state, live, error);
   const lineId = useId();
 

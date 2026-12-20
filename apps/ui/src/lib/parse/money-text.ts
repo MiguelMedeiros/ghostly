@@ -6,12 +6,13 @@ export function cut(text: string, index: number, length: number): string {
 }
 
 /**
- * The text above the card for a bare address found in it: among other words the address stays where it was written
- * ("send to bc1q… please" reads whole), and a message that is only the address shows the card alone. A link or an
- * invoice is still cut out (`cut`): its card says all it holds, and the text would only repeat it at length.
+ * The text above the card for a bare address found in it: the whole message, the address where it was written
+ * ("send to bc1q… please" reads whole, and a message that is only the address shows it too, with its card's actions
+ * below). A link or an invoice is still cut out (`cut`): its card says all it holds, and the text would only repeat
+ * it at length.
  */
-export function aroundAddress(text: string, index: number, length: number): string {
-  return cut(text, index, length) ? text.trim() : "";
+export function aroundAddress(text: string): string {
+  return text.trim();
 }
 
 /** Characters of a payment link worth reading: longer is no link anyone shares, and is left as text. */

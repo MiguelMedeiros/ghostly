@@ -25,7 +25,14 @@ import { APPS_ENABLED } from "@ghostly/browser/shared/features";
 import { registerPlatformHost } from "../../ui/src/lib/platformHost";
 import { installLazyWebApps } from "./lazyWebApps";
 import { closeOnlineWakeNotices, closeWakeNotices, currentPush, pushSupported, subscribePush, syncWakeTable, syncWakeText, unsubscribePush } from "./pwa/push";
-import { SHARE_FORWARD_AFTER_MS, askForShare, followNewVersion, handShareOver, keepLanguageOffline, listenForShares, listenForTaps, openedForShare, registerServiceWorker, shareCarriedOver } from "./pwa/serviceWorker";
+import { SHARE_FORWARD_AFTER_MS, askForShare, controlledByServiceWorker, followNewVersion, handShareOver, keepLanguageOffline, listenForShares, listenForTaps, openedForShare, registerServiceWorker, shareCarriedOver } from "./pwa/serviceWorker";
+import { bootMark, exposeBootMarks } from "@ghostly/browser/shared/bootMarks";
+
+// The start, step by step (Settings › About's start-up times, `__ghostlyBootMarks()` in the console): the entry's
+// files have arrived and run once this line does.
+bootMark("entry");
+exposeBootMarks(window);
+if (controlledByServiceWorker()) bootMark("sw-controlled");
 
 // A build for the e2e suite runs mini-apps through the real runner and broker before the app has a screen for them.
 if (import.meta.env.VITE_APPS_TEST === "1") void import("../../ui/src/lib/apps/testHook").then((hook) => hook.installAppsTestHook());
@@ -58,10 +65,12 @@ const sharing = shareCarriedOver() || openedForShare();
 // is pointed at its state again before anything opens storage. Its language is on <html> before the first paint (the
 // I18nProvider keeps it in step from then on).
 const profile = await openProfile(recoverHandoffPointer);
+bootMark("profile");
 // Its words too: only English is in the entry, every other language is loaded when a profile reads in it. The boot
 // guard (public/boot-guard.js) already asked for this one beside the entry's files (localePreload.ts), so on a first
 // visit this takes it from there rather than starting one more round trip now.
 await loadLocale(loadSettings().language);
+bootMark("locale");
 // Kept for offline by the worker too, once it controls this page: a language picked while it installed is not in its cache.
 keepLanguageOffline(() => loadSettings().language);
 
@@ -83,6 +92,7 @@ function cannotRun(missing: Essential[], error?: unknown): Promise<never> {
 // What the app cannot run without (storage, IndexedDB, Web Crypto, Web Locks), before anything touches it.
 const missing = await missingEssentials();
 if (missing.length) await cannotRun(missing);
+bootMark("essentials");
 
 const peerLock = profile ? `ghostly-peer-${profile}` : "ghostly-peer";
 /** What stops handing links on, once this tab holds the lock; it returns the links no tab answered yet, oldest first. */
@@ -130,6 +140,7 @@ await becomeThePeer(peerLock, () => {
   draw(sharing ? "sharing" : link ? "link" : "plain");
   // The lock is there but the browser refuses it: the same screen as a browser without it.
 }).catch((error: unknown) => (error instanceof PeerLockUnavailable ? cannotRun(["locks"], error) : Promise.reject(error)));
+bootMark("peer-lock");
 // Links no tab answered while this one waited are this tab's to open, unless another page is there now: the first back
 // in the address, each later one once the app took the one before (`openInTurn`). Before the check below, so a reload
 // into a new version opens the first one too.
@@ -150,6 +161,7 @@ countInstallVisit();
 // never enrolled a device is `single` and goes on exactly as before. On a device that is not the active one nothing
 // below touches the profile: no session sync, no share taken in, and the host starts device-link-only mode.
 const gate = await openDeviceGate();
+bootMark("device-gate");
 // What a handoff reads and writes of a profile's storage (WISP 06 § The handoff), before the host starts the engine.
 setHandoffProfileHost(handoffProfileHost(webHost.version, "web"));
 setBrowserHost(webHost);
@@ -173,6 +185,7 @@ if (gate.full && (APPS_ENABLED || import.meta.env.VITE_APPS_TEST === "1")) {
   installLazyWebApps(profileTranslator);
 }
 
+bootMark("render");
 root.render(
   <StrictMode>
     <Root />

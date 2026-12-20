@@ -82,6 +82,7 @@ import type {
 } from "./escrowOps";
 import { LazyEscrowOps } from "./escrowLazy";
 import type { PlsMarketListingFrame, PlsMarketListingType } from "@ghostly/core";
+import { bootMark } from "../shared/bootMarks";
 
 /** The same items, each as many times, in any order: a list sent again reordered is not a new one. */
 function sameItems(a: readonly unknown[], b: readonly unknown[]): boolean {
@@ -354,6 +355,8 @@ export class GhostlyNode implements EngineImplementation {
   }
 
   async startNow(): Promise<void> {
+    // Each step of the start, for the page's start-up times (shared/bootMarks.ts): local reads until `engine-chats`.
+    bootMark("engine-start");
     if (!this.options.singleDevice && !this.limitedMode && (knownDeviceGate()?.state ?? "single") === "single" && isRestoreUnchecked(await this.deviceOps.restoreMark())) {
       this.limitedMode = true;
       this.restoreCheck = "checking";
@@ -361,6 +364,7 @@ export class GhostlyNode implements EngineImplementation {
     await this.deviceOps.raiseCounters();
     const stored = await this.storage.getSettings();
     this.settings = { ...DEFAULT_SETTINGS, ...stored };
+    bootMark("engine-settings");
     const blocked = blockedKeys(this.settings.blockedContacts);
     if (blocked.length) this.settings.blockedContacts = blocked;
     else delete this.settings.blockedContacts;
@@ -371,7 +375,9 @@ export class GhostlyNode implements EngineImplementation {
     this.services = await this.storage.getServices();
     this.backupsLoaded = true;
     await this.identityOps.loadAndStart();
+    bootMark("engine-identities");
     if (!this.limitedMode) await this.startWallets();
+    bootMark("engine-wallets");
 
     const links = await this.storage.getLinks();
     this.appOps.unshareServicesOfGone(links);
@@ -388,7 +394,11 @@ export class GhostlyNode implements EngineImplementation {
     if (!this.limitedMode) await this.deviceOps.dropUnheldGroupMutes();
     this.groupsLoaded = true;
     this.groupsLoadedNow();
-    this.emitState();
+    bootMark("engine-groups");
+    // The pages hear it now, not after `emitState`'s wait: the chat list draws once it has the groups and every chat
+    // (apps/ui/src/lib/sessionHydration.ts), and in the web app the wait ran on the same thread as the chats' reads.
+    this.emitState(0);
+    this.stateSnapshot.flushPending();
     for (const row of links) {
       if (row.group) continue;
       const newestAt = await this.chatOps.settleHistory(row.id);
@@ -401,6 +411,11 @@ export class GhostlyNode implements EngineImplementation {
     }
     this.transfersRestored = true;
     this.chatsRestoredNow();
+    bootMark("engine-chats");
+    // The state with every chat goes to the pages now as well: left to the wait, it went out once the escrow, the
+    // public profiles and the links had started (110 ms later at 40 chats on a phone's pace), and the list waited.
+    this.metaChanged(0);
+    this.stateSnapshot.flushPending();
     await this.escrowOps.start().catch(() => {});
     this.walletOps.awaitingSoon();
     this.publicProfiles.start();
@@ -409,6 +424,7 @@ export class GhostlyNode implements EngineImplementation {
       if (!this.links.get(linkId)?.stored.group) void this.refreshPublicProfiles({ linkId }).catch(() => {});
     });
     if (this.shuttingDown) return;
+    bootMark("engine-links");
     this.emitState();
     if (this.networkOn) { this.hold.start(); this.startGroupEntries(); this.prepareSpare(STARTUP_QUIET_MS); this.announceOnline(); }
     // Off the network (`NodeOptions.offline`): no payment asked about, no source, SDK or first-run wallet opened.
@@ -861,6 +877,7 @@ export class GhostlyNode implements EngineImplementation {
   requestClosed(paymentId: string): boolean { return this.walletOps.requestClosed(paymentId); }
   providers(): ProviderRegistry { return this.walletOps.providers(); }
   loadWalletProviders(): Promise<void> { return this.walletOps.loadWalletProviders(); }
+  walletPage(params: { open: boolean; wallet?: string }): void { this.walletOps.walletPage(params); }
   get lightnings(): PerNetwork<LightningCards> { return this.walletOps.lightnings; }
   get bitcoins(): PerNetwork<BitcoinService> { return this.walletOps.bitcoins; }
   get desk(): PaymentDesk { return this.walletOps.desk; }
