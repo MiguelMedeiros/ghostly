@@ -76,6 +76,8 @@
     "goneBy": "{{by}} removeu {{name}} do grupo",
     "goneByYou": "Você removeu {{name}} do grupo",
     "joined": "{{name}} entrou",
+    "keptBefore": "As mensagens da sua passagem anterior pelo grupo ficam como você as tinha: edições e exclusões feitas nelas desde então não chegam até você.",
+    "keptBeforeCommunity": "As mensagens da sua passagem anterior pelo grupo ficam como você as tinha: alterações feitas nelas enquanto você estava fora não chegam até você.",
     "left": "{{name}} saiu",
     "pictureChanged": "{{name}} alterou a foto do grupo",
     "pictureChangedNoName": "A foto do grupo foi alterada",

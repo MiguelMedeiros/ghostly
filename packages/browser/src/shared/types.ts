@@ -537,6 +537,13 @@ export interface GroupView {
   myKey?: string;
   /** Private groups: removed and invited back, the member keys I held before `myKey` (`StoredGroup.myFormerKeys`). */
   myFormerKeys?: string[];
+  /**
+   * Private groups: removed and invited back, the epoch I came back in under `myKey`. A message of an earlier epoch
+   * (`keptFromBefore`) is one I kept from before: the members' edits and deletions for everyone of it go to that
+   * epoch's members only, so none reaches me, and it reads as it was (no Edit, Delete for everyone or Pin; a pin of it
+   * shows as none here). Derived from the group's chain, nothing on the wire.
+   */
+  keptBefore?: number;
   /** Communities: let back in under a new member key, since when I hold `myKey` (`StoredGroup.myKeySince`). */
   myKeySince?: number;
   isAdmin: boolean;
@@ -656,6 +663,12 @@ export interface GroupP2PCallPresence {
   screen: boolean;
   screenSound?: boolean;
 }
+
+/**
+ * Why the engine keeps this side out of a group's call without a call node whatever the call holds (`Groups.p2pCallRefusal`):
+ * `hubs`, a private group that runs on hubs (WISP 603 § The call, Hubs). The group's view says it as `hubs`.
+ */
+export type GroupP2PCallRefusal = "hubs";
 
 /** A WebRTC signal for one member in a group's call: `offer` and `answer` carry an SDP, `restart` carries an SDP or asks for one without it, and `candidates` carry their lines. */
 export interface GroupP2PCallSignal {
