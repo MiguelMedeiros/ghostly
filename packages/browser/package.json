@@ -1,7 +1,7 @@
 {
   "name": "@ghostly/browser",
   "private": true,
-  "version": "1.20.0",
+  "version": "1.21.0",
   "type": "module",
   "sideEffects": [
     "./src/engine/paymentAdapters/fedimintWorker.ts",
