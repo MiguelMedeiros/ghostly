@@ -1668,12 +1668,15 @@ export class Communities {
       const up = new Set(edges.map(([, id]) => id));
       for (const id of quiet.keys()) if (!up.has(id)) quiet.delete(id);
       const due = (id: string) => { const q = quiet.get(id); return !q || sinceLast(q.at, now) >= QUIET_SYNC_MS[q.step]; };
-      // A hub has more edges than the three asked each time: an edge that just carried something goes first.
+      // A hub has more edges than the three asked each time: an edge that just carried something goes first, and is not
+      // held to the three (a hub relays to every member at once, and the one whose copy got lost would wait its turn).
       const ready = edges.filter(([key, id]) => this.host.linkReady(id, 2) && !s.wasRemoved(key) && due(id))
         .sort(([, a], [, b]) => (quiet.get(a)?.step ?? -1) - (quiet.get(b)?.step ?? -1));
       if (ready.length) live.lastCatchUp = now;
-      for (const [key, id] of ready.slice(0, 3)) {
-        s.catchUp(key);
+      const stirred = ready.filter(([, id]) => quiet.get(id)?.step === 0);
+      for (const [key, id] of [...stirred, ...ready.filter((edge) => !stirred.includes(edge)).slice(0, 3)]) {
+        // Asked a moment ago, no sync went: its pace stays where it is, for the next round.
+        if (!s.catchUp(key)) continue;
         quiet.set(id, { at: now, step: Math.min((quiet.get(id)?.step ?? -1) + 1, QUIET_SYNC_MS.length - 1) });
       }
     }

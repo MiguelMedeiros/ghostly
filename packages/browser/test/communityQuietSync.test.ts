@@ -69,4 +69,25 @@ describe("the periodic community sync on a quiet edge", { timeout: 240_000 }, ()
     expect(gone).toBeGreaterThan(0);
     expect(tookToo).toBeLessThanOrEqual(90_000);
   });
+
+  it("brings a hub's members the copies it relayed and lost, more than three of them, at the 30 s pace", async () => {
+    const { world, peers, id, hubs } = await idleGroup(24);
+    await world.run(15 * 60_000);
+    const hub = [...hubs][0], writer = peers.find(p => !hubs.has(p))!;
+    // The hub relays to each member edge at once, and every one of those copies is lost: each edge it stirred syncs
+    // again within the 30 s round, not three a round.
+    const lost = new Set<Peer>();
+    const until = world.now + 3_000;
+    world.drop = (from, to, frame) => {
+      if (frame.t !== "group-msg" || from !== hub || to === writer || hubs.has(to) || lost.has(to) || world.now > until) return false;
+      lost.add(to);
+      return true;
+    };
+    await writer.groups.send(id, "lost on the last hops");
+    const sent = world.now;
+    await world.run(3_000);
+    expect(lost.size).toBeGreaterThan(3);
+    await world.until(() => [...lost].every(p => world.texts(p, id).includes("lost on the last hops")), 6 * 60_000);
+    expect(world.now - sent).toBeLessThanOrEqual(90_000);
+  });
 });

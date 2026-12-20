@@ -3939,12 +3939,16 @@ export class CommunitySession {
     this.dropStale(this.pendingCommits, this.hooks.clock?.() ?? Date.now());
     return !this.state.secrets[this.topHash] || this.waiting.some(w => !w.stranger) || this.pendingCommits.size > 0;
   }
-  /** Asks a member I have an edge to for what I lack (the engine calls it now and then while `needsCatchUp`). */
-  catchUp(to: string): void { this.ask(to); }
+  /**
+   * Asks a member I have an edge to for what I lack (the engine calls it now and then while `needsCatchUp`). False when
+   * no sync went: that member was asked a moment ago.
+   */
+  catchUp(to: string): boolean { return this.ask(to); }
 
-  private ask(from: string): void {
+  private ask(from: string): boolean {
     const sync = this.question(from);
     if (sync) this.hooks.direct(from, sync);
+    return !!sync;
   }
   /** My sync for a member, unless I asked it a moment ago. */
   private question(from: string): CommunitySyncFrame | null {
