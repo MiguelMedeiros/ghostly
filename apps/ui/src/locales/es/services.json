@@ -2,6 +2,7 @@
   "added": "{{app}} añadida. Elige quién puede abrirla en Personas.",
   "allowNamed": "Permitir {{app}}",
   "allowNext": "Permitir pide al navegador acceso a {{host}}, en todos los puertos. Quitar todas las apps en {{host}} lo devuelve.",
+  "blockedContact": "Bloqueado: no abre ninguna de tus apps",
   "fromContacts": "De tus contactos",
   "fromContactsEmpty": "Aquí aparecen las apps que comparten tus contactos.",
   "ghostlyOnline": "Ghostly en línea",
