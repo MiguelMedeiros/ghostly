@@ -120,8 +120,6 @@ const COMMANDS: &[&str] = &[
     "paired_native_took",
     "pkarr_network_changed",
     "pkarr_status",
-    "pubky_session_close",
-    "pubky_session_fetch",
     "publish_messages",
     "publish_records",
     "publish_signed_packet",
