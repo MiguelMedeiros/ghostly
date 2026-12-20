@@ -190,6 +190,8 @@ export interface MintInfo {
   /** Lightning in / out: allowed amounts in sats. */
   receive: { min: number | null; max: number | null } | null;
   send: { min: number | null; max: number | null } | null;
+  /** Bitcoin Layer 1 out: allowed amounts in sats, null when the mint doesn't pay out on-chain. */
+  onchain: { min: number | null; max: number | null } | null;
 }
 
 export interface WalletTransaction {

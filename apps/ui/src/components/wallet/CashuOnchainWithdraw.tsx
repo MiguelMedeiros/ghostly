@@ -170,7 +170,7 @@ export function CashuOnchainWithdrawPanel({
   state: WalletState;
   target: CashuOnchainTarget;
   spendableBalance: number;
-  /** The most one withdrawal can spend: it is paid from a single mint, so the fullest mint's balance. */
+  /** The most one withdrawal can spend: it is paid from a single mint, so the fullest that pays out on-chain. */
   maxSendSats: number;
   onClearTarget: () => void;
   onSwapCreated: (swap: PendingOnchainSwapView) => void;
