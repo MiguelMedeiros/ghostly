@@ -2142,6 +2142,65 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn a_sent_frame_is_read_from_a_raw_body_and_its_header_or_from_json() {
+        let raw = InvokeBody::Raw(vec![4, 0, 255, 10]);
+        let header = |value: &str| {
+            let mut headers = tauri::http::HeaderMap::new();
+            headers.insert("x-frame", value.parse().unwrap());
+            headers
+        };
+        let json = InvokeBody::Json;
+        let none = tauri::http::HeaderMap::new();
+
+        let sent = Sent::of(
+            &raw,
+            &header(r#"{"endpointId":1,"connectionId":7,"seq":2}"#),
+        )
+        .unwrap();
+        assert_eq!((sent.endpoint_id, sent.connection_id, sent.seq), (1, 7, 2));
+        assert_eq!(sent.bytes, Some(vec![4, 0, 255, 10]));
+        assert_eq!(sent.text, None);
+
+        for (headers, error) in [
+            (none.clone(), "Missing x-frame"),
+            (header("not json"), "Invalid frame"),
+            (header(r#"{"connectionId":7,"text":"x"}"#), "Invalid frame"),
+            (
+                header(r#"{"connectionId":7,"bytes":"eA=="}"#),
+                "Invalid frame",
+            ),
+        ] {
+            assert_eq!(Sent::of(&raw, &headers).err().unwrap(), error);
+        }
+
+        // Android: a binary message in base64 in the JSON arguments.
+        let sent = Sent::of(
+            &json(serde_json::json!({"connectionId": 7, "bytes": "BAD/Cg=="})),
+            &none,
+        )
+        .unwrap();
+        assert_eq!(sent.bytes, Some(vec![4, 0, 255, 10]));
+        assert_eq!(sent.text, None);
+        assert_eq!(
+            Sent::of(
+                &json(serde_json::json!({"connectionId": 7, "bytes": "not base64!"})),
+                &none,
+            )
+            .err()
+            .unwrap(),
+            "Invalid binary frame"
+        );
+
+        let sent = Sent::of(
+            &json(serde_json::json!({"connectionId": 7, "text": "hi"})),
+            &none,
+        )
+        .unwrap();
+        assert_eq!(sent.text.as_deref(), Some("hi"));
+        assert_eq!(sent.bytes, None);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn closing_tells_the_other_end_and_a_reconnect_is_a_new_handshake() {
         let app = app();
