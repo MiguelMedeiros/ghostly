@@ -31,7 +31,7 @@
   },
   "block": {
     "blocked": "Vous avez bloqué ce contact",
-    "body": "Cette personne ne peut plus vous appeler ni rien vous envoyer, et rien ne l’en avertit. La conversation reste. Débloquez-la depuis ce menu ou dans Réglages → Confidentialité et sécurité.",
+    "body": "Cette personne ne peut plus vous appeler ni rien vous envoyer, ni ouvrir les apps que vous partagez, et rien ne l’en avertit. La conversation reste. Une nouvelle invitation de la même personne est un nouveau contact. Débloquez-la depuis ce menu ou dans Réglages → Confidentialité et sécurité.",
     "confirm": "Bloquer",
     "failed": "Contact non bloqué",
     "title": "Bloquer {{name}} ?",

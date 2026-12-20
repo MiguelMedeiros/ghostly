@@ -6,16 +6,15 @@ import { passportUrl, PUBKY_CLIENT_ID, withPubkyApproval } from "../src/proofs/p
 // covers: proofs.pubky
 
 /**
- * Asking for a Pubky approval (proofs/pubky.ts) with the SDK replaced: one request for one folder in two forms, a grant
- * request behind the Passport button and a cookie request in Ring's QR code, and the first approval wins; a session
- * granted anything else is refused and signed out; a cancel, a time-out or a failure ends both, frees both once no
- * poll is in flight, and an approval landing afterwards is signed out; the requests never reach a log.
+ * Asking for a Pubky approval (proofs/pubky.ts) with the SDK replaced: one grant request for one folder, behind the
+ * Passport button and in Ring's QR code alike; a session granted anything else is refused and signed out; a cancel, a
+ * time-out or a failure ends the wait, frees the request once no poll is in flight, and an approval landing afterwards
+ * is signed out; the request never reaches a log.
  */
 
 /** Look like real ones: the relay secrets are in them. */
 const GRANT_URL = "pubkyauth://signin_grant?caps=%2Fpub%2Fghostly.app%2Fproofs%2F&relay=https%3A%2F%2Fhttprelay.pubky.app%2Finbox&secret=Z3JhbnQtcmVsYXkta2V5&cid=ghostly.tools&cpk=cG9wLWtleQ&x-source=Ghostly";
-const COOKIE_URL = "pubkyauth://signin?caps=%2Fpub%2Fghostly.app%2Fproofs%2F&relay=https%3A%2F%2Fhttprelay.pubky.app%2Finbox&secret=Y29va2llLXJlbGF5LWtleQ&x-source=Ghostly";
-const SECRETS = ["Z3JhbnQtcmVsYXkta2V5", "Y29va2llLXJlbGF5LWtleQ"];
+const SECRETS = ["Z3JhbnQtcmVsYXkta2V5"];
 
 interface FakeSession {
   info: { publicKey: { z32(): string; free(): void }; capabilities: string[]; free(): void };
@@ -25,18 +24,18 @@ interface FakeSession {
 }
 
 const sdk = vi.hoisted(() => ({
-  started: [] as { form: "grant" | "cookie"; capabilities: string; kind: unknown; relay: unknown; xCallback: unknown; clientId?: unknown }[],
-  /** What each form's next poll answers (undefined: nothing approved yet). */
-  answer: {} as Partial<Record<"grant" | "cookie", () => Promise<unknown>>>,
-  polls: { grant: 0, cookie: 0 },
-  pending: { grant: 0, cookie: 0 },
-  freed: [] as ("grant" | "cookie")[],
+  started: [] as { form: "grant"; capabilities: string; kind: unknown; relay: unknown; xCallback: unknown; clientId?: unknown }[],
+  /** What the next poll answers (undefined: nothing approved yet). */
+  answer: {} as Partial<Record<"grant", () => Promise<unknown>>>,
+  polls: { grant: 0 },
+  pending: { grant: 0 },
+  freed: [] as "grant"[],
   pollsAfterFree: 0,
-  failCookieStart: false,
+  failStart: false,
 }));
 
 vi.mock("@synonymdev/pubky", () => {
-  const flow = (form: "grant" | "cookie", authorizationUrl: string) => {
+  const flow = (form: "grant", authorizationUrl: string) => {
     let freed = false;
     return {
       authorizationUrl,
@@ -58,15 +57,9 @@ vi.mock("@synonymdev/pubky", () => {
     AuthFlowKind: { signin: () => ({ intent: "signin" }) },
     GrantAuthFlow: {
       start(capabilities: string, kind: unknown, options: { clientId: unknown; relay: unknown; xCallback: unknown }) {
+        if (sdk.failStart) throw new Error("Invalid capability in pubkyauth://signin_grant?secret=Z3JhbnQtcmVsYXkta2V5");
         sdk.started.push({ form: "grant", capabilities, kind, relay: options.relay, xCallback: options.xCallback, clientId: options.clientId });
         return flow("grant", "pubkyauth://signin_grant?caps=%2Fpub%2Fghostly.app%2Fproofs%2F&relay=https%3A%2F%2Fhttprelay.pubky.app%2Finbox&secret=Z3JhbnQtcmVsYXkta2V5&cid=ghostly.tools&cpk=cG9wLWtleQ&x-source=Ghostly");
-      },
-    },
-    AuthFlow: {
-      start(capabilities: string, kind: unknown, relay: unknown, xCallback: unknown) {
-        if (sdk.failCookieStart) throw new Error("Invalid capability in pubkyauth://signin?secret=Y29va2llLXJlbGF5LWtleQ");
-        sdk.started.push({ form: "cookie", capabilities, kind, relay, xCallback });
-        return flow("cookie", "pubkyauth://signin?caps=%2Fpub%2Fghostly.app%2Fproofs%2F&relay=https%3A%2F%2Fhttprelay.pubky.app%2Finbox&secret=Y29va2llLXJlbGF5LWtleQ&x-source=Ghostly");
       },
     },
   };
@@ -99,8 +92,8 @@ function context(overrides: Partial<SignerContext> = {}) {
   return { ctx, requests, controller };
 }
 
-const bothFreed = () => expect([...sdk.freed].sort()).toEqual(["cookie", "grant"]);
-const reset = () => Object.assign(sdk, { started: [], answer: {}, polls: { grant: 0, cookie: 0 }, pending: { grant: 0, cookie: 0 }, freed: [], pollsAfterFree: 0, failCookieStart: false });
+const freed = () => expect(sdk.freed).toEqual(["grant"]);
+const reset = () => Object.assign(sdk, { started: [], answer: {}, polls: { grant: 0 }, pending: { grant: 0 }, freed: [], pollsAfterFree: 0, failStart: false });
 
 const statementFor = (subject: string) => identityStatement(newIdentityBinding({ provider: "pubky", subject, validitySeconds: 86_400 }).binding);
 
@@ -140,22 +133,18 @@ describe("Pubky approval", () => {
       evidence = await s.sign(made);
     });
 
-    // The same request in two forms: a grant for Passport, a cookie request for Ring, same capability and relay.
-    expect(sdk.started.map(started => started.form)).toEqual(["grant", "cookie"]);
-    const [grant, cookie] = sdk.started;
+    // One grant request, for Passport and Ring alike.
+    expect(sdk.started.map(started => started.form)).toEqual(["grant"]);
+    const [grant] = sdk.started;
     const { capabilities } = grant;
     expect(capabilities).toMatch(new RegExp(`^${PUBKY_PROOF_ROOT.replaceAll(".", "\\.")}[a-f0-9]{64}/:w$`));
     expect(capabilities).not.toContain(",");
     expect(grant).toMatchObject({ clientId: PUBKY_CLIENT_ID, relay: null, xCallback: { xSource: "Ghostly" } });
-    expect(cookie).toMatchObject({ capabilities, relay: null, xCallback: { xSource: "Ghostly" } });
-    // A sign-in each, each its own: the SDK moves the kind into the flow it starts.
     expect(grant.kind).toEqual({ intent: "signin" });
-    expect(cookie.kind).toEqual({ intent: "signin" });
-    expect(cookie.kind).not.toBe(grant.kind);
     expect(evidence!.folder).toBe(capabilities.slice(PUBKY_PROOF_ROOT.length, -"/:w".length));
 
-    // One screen: a Passport button and a Ring QR code (the cookie request); gone once approved.
-    expect(requests[0]).toMatchObject({ qr: { value: COOKIE_URL, label: "Or scan with Pubky Ring" }, open: { label: "Approve in your browser (Pubky Passport)" } });
+    // One screen: a Passport button and a Ring QR code, both the grant request; gone once approved.
+    expect(requests[0]).toMatchObject({ qr: { value: GRANT_URL, label: "Or scan with Pubky Ring" }, open: { label: "Approve in your browser (Pubky Passport)" } });
     expect(requests[0]!.notes!.join(" ")).toMatch(/Google plus Passport/);
     expect(requests.at(-1)).toBeNull();
     // Passport's authorize page, the grant request in the fragment, encoded exactly once.
@@ -168,15 +157,15 @@ describe("Pubky approval", () => {
     expect(approved.storage.delete).not.toHaveBeenCalled();
     expect(approved.signout).toHaveBeenCalledTimes(1);
     expect(approved.free).toHaveBeenCalledTimes(1);
-    await vi.waitFor(bothFreed);
+    await vi.waitFor(freed);
     expect(sdk.pollsAfterFree).toBe(0);
   });
 
-  it("refuses a session granted any other permission, from either side, writes nothing and signs it out", async () => {
-    for (const [form, granted] of [["grant", ["/pub/ghostly.app/:w"]], ["cookie", ["/:rw"]], ["grant", []], ["cookie", ["X", "Y"]]] as const) {
+  it("refuses a session granted any other permission, writes nothing and signs it out", async () => {
+    for (const granted of [["/pub/ghostly.app/:w"], ["/:rw"], [], ["X", "Y"]]) {
       reset();
       const approved = session(me, [...granted]);
-      sdk.answer[form] = async () => approved;
+      sdk.answer.grant = async () => approved;
       await expect(withPubkyApproval({ capability: `/pub/ghostly.app/proofs/${"a".repeat(64)}/:w`, ...context().ctx, onApproval: () => {} }, async () => { throw new Error("work must not run"); }))
         .rejects.toThrow(/different permissions/);
       expect(approved.storage.putText).not.toHaveBeenCalled();
@@ -214,131 +203,112 @@ describe("Pubky approval", () => {
     expect(approved.storage.putText).not.toHaveBeenCalled();
   });
 
-  it("keeps polling both until one of them approves, and a cancel ends it at once; late approvals are signed out", async () => {
-    const grantPoll = deferred<unknown>(), cookiePoll = deferred<unknown>();
-    sdk.answer = { grant: () => grantPoll.promise, cookie: () => cookiePoll.promise };
+  it("keeps polling until the request is approved, and a cancel ends it at once; a late approval is signed out", async () => {
+    const grantPoll = deferred<unknown>();
+    sdk.answer = { grant: () => grantPoll.promise };
     const { ctx, requests, controller } = context();
     const work = vi.fn();
     const run = withPubkyApproval({ capability: `/pub/ghostly.app/proofs/${"b".repeat(64)}/:w`, signal: ctx.signal, onApproval: ctx.onApproval!, onProgress: ctx.onProgress }, work);
-    await vi.waitFor(() => expect(sdk.pending).toEqual({ grant: 1, cookie: 1 }));
+    await vi.waitFor(() => expect(sdk.pending).toEqual({ grant: 1 }));
     controller.abort(new Error("Cancelled"));
     await expect(run).rejects.toThrow(/Cancelled/);
     expect(work).not.toHaveBeenCalled();
     expect(requests.at(-1)).toBeNull();
-    // Neither flow is freed while its poll is in flight...
+    // The flow is not freed while its poll is in flight...
     expect(sdk.freed).toEqual([]);
-    // ...and the approvals that land late never become usable sessions.
-    const late = [session(), session()];
-    grantPoll.resolve(late[0]);
-    cookiePoll.resolve(late[1]);
-    for (const s of late) {
-      await vi.waitFor(() => expect(s.signout).toHaveBeenCalled());
-      expect(s.free).toHaveBeenCalled();
-      expect(s.storage.putText).not.toHaveBeenCalled();
-    }
-    await vi.waitFor(bothFreed);
-    expect(sdk.polls).toEqual({ grant: 1, cookie: 1 });
+    // ...and the approval that lands late never becomes a usable session.
+    const late = session();
+    grantPoll.resolve(late);
+    await vi.waitFor(() => expect(late.signout).toHaveBeenCalled());
+    expect(late.free).toHaveBeenCalled();
+    expect(late.storage.putText).not.toHaveBeenCalled();
+    await vi.waitFor(freed);
+    expect(sdk.polls).toEqual({ grant: 1 });
     expect(sdk.pollsAfterFree).toBe(0);
   });
 
-  it("takes the first approval from either side; the other request is freed at once and polled no more", async () => {
-    for (const [winner, loser] of [["grant", "cookie"], ["cookie", "grant"]] as const) {
-      reset();
-      const approved = session();
-      let asked = 0;
-      // The winner is approved on its third poll; the loser never is.
-      sdk.answer[winner] = async () => (++asked === 3 ? approved : undefined);
-      const run = withPubkyApproval({ capability: `/pub/ghostly.app/proofs/${"a".repeat(64)}/:w`, ...context().ctx, onApproval: () => {} }, async s => {
-        await s.put(`/pub/ghostly.app/proofs/${"a".repeat(64)}/x.txt`, "hello");
-        return s.key;
-      });
-      await expect(run).resolves.toBe(me);
-      expect(approved.storage.putText).toHaveBeenCalledTimes(1);
-      expect(approved.signout).toHaveBeenCalledTimes(1);
-      // The loser's wait between polls is cut short: freed well before the next poll would be due (1 s).
-      await vi.waitFor(bothFreed, { timeout: 300, interval: 10 });
-      const polls = { ...sdk.polls };
-      expect(polls[winner]).toBe(3);
-      expect(polls[loser]).toBeGreaterThanOrEqual(1);
-      await new Promise(resolve => setTimeout(resolve, 50));
-      expect(sdk.polls).toEqual(polls);
-      expect(sdk.pollsAfterFree).toBe(0);
-    }
+  it("takes the approval on the poll that brings it, then frees the request and polls no more", async () => {
+    const approved = session();
+    let asked = 0;
+    // Approved on the third poll.
+    sdk.answer.grant = async () => (++asked === 3 ? approved : undefined);
+    const run = withPubkyApproval({ capability: `/pub/ghostly.app/proofs/${"a".repeat(64)}/:w`, ...context().ctx, onApproval: () => {} }, async s => {
+      await s.put(`/pub/ghostly.app/proofs/${"a".repeat(64)}/x.txt`, "hello");
+      return s.key;
+    });
+    await expect(run).resolves.toBe(me);
+    expect(approved.storage.putText).toHaveBeenCalledTimes(1);
+    expect(approved.signout).toHaveBeenCalledTimes(1);
+    await vi.waitFor(freed, { timeout: 300, interval: 10 });
+    expect(sdk.polls).toEqual({ grant: 3 });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(sdk.polls).toEqual({ grant: 3 });
+    expect(sdk.pollsAfterFree).toBe(0);
   });
 
-  it("ends both when either request fails, and frees both", async () => {
-    const grantPoll = deferred<unknown>();
-    sdk.answer = { grant: () => grantPoll.promise, cookie: async () => { throw new Error("The homeserver refused the token"); } };
+  it("ends the wait when a poll fails, and frees the request", async () => {
+    sdk.answer = { grant: async () => { throw new Error("The homeserver refused the token"); } };
     const { ctx, requests } = context();
     await expect(withPubkyApproval({ capability: `/pub/ghostly.app/proofs/${"9".repeat(64)}/:w`, signal: ctx.signal, onApproval: ctx.onApproval!, onProgress: ctx.onProgress }, vi.fn()))
       .rejects.toThrow(/The Pubky request failed: The homeserver refused the token/);
     expect(requests.at(-1)).toBeNull();
-    // The grant request's poll is still out: it is freed when that settles, and what it brings is signed out.
-    expect(sdk.freed).toEqual(["cookie"]);
-    const late = session();
-    grantPoll.resolve(late);
-    await vi.waitFor(() => expect(late.signout).toHaveBeenCalled());
-    await vi.waitFor(bothFreed);
+    await vi.waitFor(freed);
   });
 
-  it("frees the grant request when the cookie request cannot start", async () => {
-    sdk.failCookieStart = true;
+  it("says a request that cannot start could not, without the request", async () => {
+    sdk.failStart = true;
     const { ctx, requests } = context();
     const error = await withPubkyApproval({ capability: `/pub/ghostly.app/proofs/${"8".repeat(64)}/:w`, signal: ctx.signal, onApproval: ctx.onApproval!, onProgress: ctx.onProgress }, vi.fn()).catch(e => e as Error);
     expect(error.message).toMatch(/^Could not start a Pubky request: Invalid capability in \(request\)$/);
-    expect(sdk.freed).toEqual(["grant"]);
+    expect(sdk.freed).toEqual([]);
     expect(requests).toEqual([]);
   });
 
   it("gives up after its deadline, even with a poll in flight, and polls no more", async () => {
     const stuck = deferred<unknown>();
-    // The grant request's poll never answers in time; the cookie request answers "not yet" each time.
-    sdk.answer = { grant: () => stuck.promise, cookie: async () => undefined };
+    // The poll never answers in time.
+    sdk.answer = { grant: () => stuck.promise };
     const { ctx, requests } = context();
     await expect(withPubkyApproval({ capability: `/pub/ghostly.app/proofs/${"c".repeat(64)}/:w`, signal: ctx.signal, onApproval: ctx.onApproval!, onProgress: ctx.onProgress, timeoutMs: 30 }, vi.fn()))
       .rejects.toThrow(/in time/);
     expect(requests.at(-1)).toBeNull();
-    await vi.waitFor(() => expect(sdk.freed).toEqual(["cookie"]), { timeout: 300, interval: 10 });
+    // Not freed while that poll is in flight; freed once it settles.
+    expect(sdk.freed).toEqual([]);
     stuck.resolve(undefined);
-    await vi.waitFor(bothFreed);
+    await vi.waitFor(freed);
     expect(sdk.polls.grant).toBe(1);
     expect(sdk.pollsAfterFree).toBe(0);
   });
 
-  it("says a blocked cookie is why a Ring session could not write, and signs it out", async () => {
+  it("says a write the homeserver refused in its own words, and signs the session out", async () => {
     const statusError = (statusCode: number) => Object.assign(new Error(`Request failed with status ${statusCode}`), { name: "RequestError", data: { statusCode } });
-    for (const [form, statusCode, message] of [
-      ["cookie", 401, /^Pubky Ring approved, but this browser blocks your homeserver's sign-in cookie/],
-      ["cookie", 403, /blocks your homeserver.s sign-in cookie/],
-      ["cookie", 500, /^Could not write to your homeserver: Request failed with status 500$/],
-      ["grant", 401, /^Could not write to your homeserver: Request failed with status 401$/],
-    ] as const) {
+    for (const statusCode of [401, 403, 500]) {
       reset();
       const approved = session();
       approved.storage.putText.mockRejectedValue(statusError(statusCode));
-      sdk.answer[form] = async () => approved;
+      sdk.answer.grant = async () => approved;
       await expect(withPubkyApproval({ capability: `/pub/ghostly.app/proofs/${"7".repeat(64)}/:w`, ...context().ctx, onApproval: () => {} },
-        s => s.put(`/pub/ghostly.app/proofs/${"7".repeat(64)}/x.txt`, "x")), `${form} ${statusCode}`).rejects.toThrow(message);
+        s => s.put(`/pub/ghostly.app/proofs/${"7".repeat(64)}/x.txt`, "x")), String(statusCode)).rejects.toThrow(new RegExp(`^Could not write to your homeserver: Request failed with status ${statusCode}$`));
       expect(approved.signout).toHaveBeenCalled();
       expect(approved.free).toHaveBeenCalled();
     }
   });
 
-  it("closes the Passport window once the request is approved (by either of them: here Ring)", async () => {
+  it("closes the Passport window once the request is approved (by Passport or Ring)", async () => {
     const window = { closed: false, close: vi.fn() };
     const poll = deferred<unknown>();
-    sdk.answer.cookie = () => poll.promise;
+    sdk.answer.grant = () => poll.promise;
     const { ctx } = context({ onApproval: r => r?.open?.run() });
     const run = withPubkyApproval({ capability: `/pub/ghostly.app/proofs/${"d".repeat(64)}/:w`, signal: ctx.signal, onApproval: ctx.onApproval!, onProgress: ctx.onProgress,
       openPassport: () => window as unknown as Window }, async () => "done");
-    await vi.waitFor(() => expect(sdk.pending.cookie).toBe(1));
+    await vi.waitFor(() => expect(sdk.pending.grant).toBe(1));
     poll.resolve(session());
     await expect(run).resolves.toBe("done");
     expect(window.close).toHaveBeenCalled();
   });
 
   it("never shows the request in an error it passes on", async () => {
-    sdk.answer.grant = async () => { throw new Error(`relay said no to ${GRANT_URL} and ${COOKIE_URL} (see ${passportUrl(GRANT_URL)})`); };
+    sdk.answer.grant = async () => { throw new Error(`relay said no to ${GRANT_URL} (see ${passportUrl(GRANT_URL)})`); };
     const { ctx } = context();
     const error = await withPubkyApproval({ capability: `/pub/ghostly.app/proofs/${"e".repeat(64)}/:w`, signal: ctx.signal, onApproval: ctx.onApproval!, onProgress: ctx.onProgress }, vi.fn()).catch(e => e as Error);
     expect(error.message).toMatch(/The Pubky request failed/);

@@ -25,6 +25,10 @@ const GENESIS: Record<BdkNetwork, string> = {
   signet: "00000008819873e925422c1ff0f99f7cc9bbb232af63a077a480a3633bee1ef6",
   mutinynet: "00000008819873e925422c1ff0f99f7cc9bbb232af63a077a480a3633bee1ef6",
 };
+/** The confirmation target a send is priced at when none is asked, in blocks (about 4 hours). */
+const FEE_TARGET_BLOCKS = 24;
+/** The most a send is priced at from the server's estimate, in sat/vB: test coins, so a slow send beats a spam-priced one. */
+const TEST_NETWORK_MAX_FEE_RATE = 10;
 /** What a chain's block 0 says about it, to name the network an Esplora server is really on. */
 const CHAIN_OF_GENESIS: Record<string, string> = {
   "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f": "Bitcoin mainnet",
@@ -349,11 +353,20 @@ export class BdkOnchain implements OnchainProvider {
     if (paid !== 1 || outgoing !== 0 || sats(this.wallet.calculate_fee(tx)) !== fee) throw new Error("The signed transaction does not match the payment");
   }
 
+  /**
+   * Every network this wallet runs on is a test network, where the short targets are often spam-priced
+   * (Signet's 1-12 block estimate at 3,903 sat/vB while 24 blocks was 10.5): the estimate for about
+   * 24 blocks (the nearest target under it the server gives, else the nearest over), at most
+   * `TEST_NETWORK_MAX_FEE_RATE`.
+   */
   private async estimateFeeRate(): Promise<number> {
     try {
       const estimates = await this.esplora.json<Record<string, number>>("/fee-estimates");
-      const rate = estimates["3"] ?? estimates["6"] ?? estimates["1"];
-      if (typeof rate === "number" && Number.isFinite(rate) && rate > 0) return Math.max(1, rate);
+      const targets = Object.keys(estimates).map(Number).filter((target) => Number.isSafeInteger(target) && target > 0
+        && typeof estimates[target] === "number" && Number.isFinite(estimates[target]) && estimates[target] > 0);
+      const under = targets.filter((target) => target <= FEE_TARGET_BLOCKS);
+      const target = under.length ? Math.max(...under) : Math.min(...targets);
+      if (targets.length) return Math.min(TEST_NETWORK_MAX_FEE_RATE, Math.max(1, estimates[target]));
     } catch { /* A test network often has none: the minimum relays there. */ }
     return 1;
   }

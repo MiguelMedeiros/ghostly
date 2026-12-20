@@ -31,7 +31,7 @@
   },
   "block": {
     "blocked": "Hai bloccato questo contatto",
-    "body": "Non potrà più chiamarti né inviarti nulla, e niente glielo dice. La chat resta. Sbloccalo da questo menu o in Opzioni → Privacy e sicurezza.",
+    "body": "Non potrà più chiamarti né inviarti nulla, né aprire le app che condividi, e niente glielo dice. La chat resta. Un nuovo invito dalla stessa persona è un nuovo contatto. Sbloccalo da questo menu o in Opzioni → Privacy e sicurezza.",
     "confirm": "Blocca",
     "failed": "Contatto non bloccato",
     "title": "Bloccare {{name}}?",

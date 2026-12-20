@@ -5,10 +5,11 @@ import {
   GROUP_HAVE_FRAME, GROUP_VERSION_FILES, GROUP_WANT_FRAME, GROUP_WANT_NO_FRAME, type GroupFileMeta,
   type GhostRecord, type PeerPresence, type PollIntervals, type GroupEdit, type GroupIncomingEdit, type GroupMention, type WireReply, type StatusCard, type WireReaction, type WirePin, type GroupPinFrame, type GroupCommit, type GroupEdgeFrame, type GroupEntryLink, type GroupMeta, type GroupMetaChange, type GroupState, type Identity, type Roster, type TypingActivity,
 } from "@ghostly/core";
-import type { CommunitySeq, GroupEvent, GroupJoinStage, GroupLight, GroupLive, GroupP2PCallPresence, GroupP2PCallSignal, GroupP2PCallSignalIn, GroupView, MessagePage, OtherGroup, StoredGroup, StoredLeftCommunity, StoredMessage, StoredPin } from "../shared/types";
+import type { CommunitySeq, GroupEvent, GroupJoinStage, GroupLight, GroupLive, GroupP2PCallPresence, GroupP2PCallRefusal, GroupP2PCallSignal, GroupP2PCallSignalIn, GroupView, MessagePage, OtherGroup, StoredGroup, StoredLeftCommunity, StoredMessage, StoredPin } from "../shared/types";
 import { isHiddenPlsEscrowProtocolMessage } from "../shared/plsEscrowFilter";
 import type { Removal } from "./removals";
 import { groupReply } from "../shared/replies";
+import { keptFromBefore } from "../shared/edits";
 import { droppedPin, pinOfFormerMember, pinView } from "./pins";
 import type { ReactionOutcome } from "./reactions";
 import { db, type ChatMessageSummary, type MessageSummaryOptions } from "./db";
@@ -1006,6 +1007,17 @@ const keptAdminChat = (kept?: StoredGroup): string | undefined => {
 function myFormerKeys(kept: StoredGroup | undefined): string[] {
   return kept?.state ? [...new Set([...kept.myFormerKeys ?? [], identityFromSeedB64(kept.state.seedB64).pubKeyZ32])] : [];
 }
+/**
+ * Removed and invited back (`myFormerKeys`): the first epoch whose roster holds the member key I hold now, which is new.
+ * Every message of an earlier epoch was kept from before: an edit or a deletion for everyone of it goes only to that
+ * epoch's members (`GroupSession.sendEdit`), and I am none of them under this key, nor hold its secret any more.
+ * Read from the chain the session holds (its index is the epoch), so nothing is stored or said for it.
+ */
+function keptBeforeOf(group: StoredGroup, session: GroupSession): { keptBefore?: number } {
+  if (!group.myFormerKeys?.length) return {};
+  const e = session.state.chain.findIndex(c => !!c && rosterHas(c.m, session.myKey));
+  return e > 0 ? { keptBefore: e } : {};
+}
 /** What an invitation says of its group, kept as a claim within what a group can be: an epoch from 0, a roster of 1 to the most a group holds. */
 function invitationClaims(frame: Record<string, unknown>): { e: number; n: number } {
   const e = Number.isSafeInteger(frame.e) ? frame.e as number : 0, n = Number.isSafeInteger(frame.n) ? frame.n as number : 1;
@@ -1406,11 +1418,13 @@ export class Groups {
 
   /**
    * The group's pin as it is shown: one naming a message deleted for everyone is unpinned (no `id`), its number kept.
-   * What an unpin goes by, so a pin shown gone is not removed again.
+   * What an unpin goes by, so a pin shown gone is not removed again. So is one naming a message I kept from before I
+   * was removed and invited back (`GroupView.keptBefore`): its deletion for everyone would never reach me, and the pin
+   * would stay here alone, over a text the others may have changed since.
    */
   pinShown(groupId: string): StoredPin | undefined {
     const kept = this.pinOf(groupId);
-    if (!kept || !this.pinGone(groupId)) return kept;
+    if (!kept || !(this.pinGone(groupId) || this.pinKeptFromBefore(groupId))) return kept;
     const { messageId: _m, k: _k, sig: _s, ...shown } = kept;
     return { ...shown, id: "" };
   }
@@ -1560,6 +1574,12 @@ export class Groups {
     return !!kept && !kept.id && kept.by !== "me" && !!session && !rosterHas(session.roster, kept.by);
   }
 
+  /** Whether a private group's pin names a message I kept from before I was invited back (`keptBeforeOf`). */
+  private pinKeptFromBefore(groupId: string): boolean {
+    const group = this.stored.get(groupId), session = this.sessions.get(groupId);
+    return !!group?.pin?.id && !!session && keptFromBefore(group.pin.id, keptBeforeOf(group, session).keptBefore);
+  }
+
   private meshViews(): GroupView[] {
     return [...this.stored.values()].flatMap(group => this.meshView(group) ?? []);
   }
@@ -1590,7 +1610,7 @@ export class Groups {
     const typing = this.typings.view(session), p2pCall = this.meshCalls.view({ id: session.id, active: session.status === "active" });
     // A name outlives its member's place in the roster: the messages stay, and are still theirs.
     const former = Object.entries(nicks).filter(([key]) => !rosterHas(session.roster, key));
-    return { ...base, name: session.name, ...(former.length ? { formerNames: Object.fromEntries(former) } : {}), ...(group.myFormerKeys?.length ? { myFormerKeys: group.myFormerKeys } : {}), status: session.status, statusReason: session.state.statusReason, epoch: session.epoch, myKey: session.myKey, isAdmin: session.isAdmin,
+    return { ...base, name: session.name, ...(former.length ? { formerNames: Object.fromEntries(former) } : {}), ...(group.myFormerKeys?.length ? { myFormerKeys: group.myFormerKeys } : {}), ...keptBeforeOf(group, session), status: session.status, statusReason: session.state.statusReason, epoch: session.epoch, myKey: session.myKey, isAdmin: session.isAdmin,
       ...(entry ? { entryLink: encodeGroupEntryLink(entry.link) } : {}), ...(entry && (this.unansweredEntries.get(group.id)?.length ?? 0) >= JAMMED_ENTRIES ? { entryJammed: true as const } : {}), ...(session.picture ? { picture: session.picture } : {}),
       canSend: session.status === "active" && session.readableEpochs.includes(session.epoch),
       ...(onHubs ? { hubs: { hub: this.hubs.isHub(group.id) } } : {}), ...(typing ? { typing } : {}), ...(p2pCall ? { p2pCall } : {}),
@@ -1679,6 +1699,14 @@ export class Groups {
     if (!session) return "You are not in this group";
     const result = await session.sendEdit(edit.id, { v: edit.e, ts: edit.ts, text: edit.m, mentions: edit.k, ...(edit.sc && { card: edit.sc }), ...(edit.rm && { remove: true }) }, to);
     return "error" in result ? result.error : null;
+  }
+  /**
+   * Says my message again to the members of a private group let in after it, when the app needs them to read it (an
+   * open escrow proposal, WISP 208 § 4.1): `GroupSession.sayAgainToNewcomers`. A community has no such copy: `"gone"`.
+   */
+  sayAgainToNewcomers(groupId: string, messageId: string): Promise<"sent" | "reached" | "wait" | "gone"> {
+    const session = this.isCommunity(groupId) ? undefined : this.sessions.get(groupId);
+    return session ? session.sayAgainToNewcomers(messageId) : Promise.resolve("gone");
   }
   /**
    * Whether my edit of `messageId` may mention everyone: a private group's admin who was its admin when the message
@@ -2053,18 +2081,39 @@ export class Groups {
 
   /**
    * This side came into the call of a group without a call node, is still in it, or left it (WISP 603). False when a
-   * join finds it full, or the group cannot carry it (not active, a community whose admin named a call node). Nothing
-   * is stored.
+   * join finds it full, or the group cannot carry it (not active, a community whose admin named a call node, a private
+   * group on hubs: `p2pCallRefusal`). Nothing is stored.
    */
   sendP2PCallPresence(groupId: string, presence: GroupP2PCallPresence): boolean {
     const group = this.callGroup(groupId);
-    return !!group && this.meshCalls.presence(group, presence);
+    if (!group) return false;
+    if (presence.action !== "leave" && this.p2pCallRefusal(groupId)) {
+      // A place held from before the group moved onto hubs goes, said on the edges still up: the call's frames no longer
+      // reach the members this side has no edge with, so it would fall apart unsaid (WISP 603 § The call, Hubs).
+      this.meshCalls.giveUp(group);
+      return false;
+    }
+    return this.meshCalls.presence(group, presence);
   }
 
   /** A WebRTC signal for one member in that call, to it alone. False when it did not go. */
   sendP2PCallSignal(groupId: string, signal: GroupP2PCallSignal): boolean {
     const group = this.callGroup(groupId);
-    return !!group && this.meshCalls.signal(group, signal);
+    return !!group && !this.p2pCallRefusal(groupId) && this.meshCalls.signal(group, signal);
+  }
+
+  /**
+   * Why this side cannot be in the group's call without a call node now, whatever the call holds, or undefined:
+   * `hubs`, a private group that runs on hubs (`MeshHubs.active`, the same test that puts `hubs` in its view). A member
+   * keeps edges with its hubs alone there, and a hub does not pass a `group-call-p2p` frame on (sealed with its sender
+   * in the additional data, WISP 603), so two members that are not hubs would never hear each other in the call. Back
+   * at 16 members or fewer, or with no hub known, the group is a full mesh and the call can be joined again. A
+   * community's call is carried by its hubs and is never refused here.
+   */
+  p2pCallRefusal(groupId: string): GroupP2PCallRefusal | undefined {
+    if (this.isCommunity(groupId)) return undefined;
+    const session = this.sessions.get(groupId);
+    return session?.status === "active" && this.hubs.active(groupId, session, this.now()) ? "hubs" : undefined;
   }
 
   /** The group as its call without a node sees it: a private group's edges, or a community naming no call node. */

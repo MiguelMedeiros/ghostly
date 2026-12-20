@@ -831,8 +831,6 @@
     "profileCleared": "I dati di questo profilo sono stati cancellati",
     "profileFull": "Il tuo profilo non può tenere altre identità",
     "profileFullNext": "Rimuovine prima una.",
-    "pubkyCookieBlocked": "Questo browser blocca il cookie di accesso del tuo homeserver",
-    "pubkyCookieBlockedNext": "Non è stato scritto nulla. Approva invece con Pubky Passport, oppure usa Firefox o l'app desktop di Ghostly.",
     "pubkyFileGone": "Il file della prova non è sull'homeserver",
     "pubkyFileOther": "Il file sull'homeserver non è questa prova",
     "pubkyHomeserverNoRecords": "L'homeserver di questa chiave Pubky non ha record sui relay Pkarr",

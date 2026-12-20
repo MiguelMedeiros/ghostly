@@ -25,14 +25,14 @@ import { APPS_ENABLED } from "@ghostly/browser/shared/features";
 import { registerPlatformHost } from "../../ui/src/lib/platformHost";
 import { installLazyWebApps } from "./lazyWebApps";
 import { closeOnlineWakeNotices, closeWakeNotices, currentPush, pushSupported, subscribePush, syncWakeTable, syncWakeText, unsubscribePush } from "./pwa/push";
-import { SHARE_FORWARD_AFTER_MS, askForShare, followNewVersion, handShareOver, keepLanguageOffline, listenForShares, listenForTaps, openedForShare, registerServiceWorker, shareCarriedOver } from "./pwa/serviceWorker";
+import { SHARE_FORWARD_AFTER_MS, askForShare, controlledByServiceWorker, followNewVersion, handShareOver, keepLanguageOffline, listenForShares, listenForTaps, openedForShare, registerServiceWorker, shareCarriedOver } from "./pwa/serviceWorker";
 import { bootMark, exposeBootMarks } from "@ghostly/browser/shared/bootMarks";
 
 // The start, step by step (Settings › About's start-up times, `__ghostlyBootMarks()` in the console): the entry's
 // files have arrived and run once this line does.
 bootMark("entry");
 exposeBootMarks(window);
-if (navigator.serviceWorker?.controller) bootMark("sw-controlled");
+if (controlledByServiceWorker()) bootMark("sw-controlled");
 
 // A build for the e2e suite runs mini-apps through the real runner and broker before the app has a screen for them.
 if (import.meta.env.VITE_APPS_TEST === "1") void import("../../ui/src/lib/apps/testHook").then((hook) => hook.installAppsTestHook());

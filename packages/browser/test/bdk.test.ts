@@ -323,6 +323,29 @@ describe("the BDK wallet", () => {
     expect((await provider.prepareSend({ address, amount: 1_000, feeCap: 5_000 })).feeRate).toBe(8);
   });
 
+  it("prices a send at the estimate for about 24 blocks, capped, so a spam-priced short target does not price it out", async () => {
+    const provider = await funded();
+    const address = fakeAddress();
+    const rate = async (estimates: Record<string, number>) => {
+      esplora.feeEstimates = estimates;
+      const prepared = await provider.prepareSend({ address, amount: 1_000, feeCap: 2_000 });
+      await provider.release(prepared);
+      return prepared.feeRate;
+    };
+    // Signet on 2026-12-02: 3,902.9 sat/vB for 1-12 blocks, 10.5 for 13-24, 0.1 from 25.
+    const signet: Record<string, number> = { "144": 0.1, "504": 0.1, "1008": 0.1 };
+    for (let target = 1; target <= 25; target++) signet[target] = target <= 12 ? 3_902.9 : target <= 24 ? 10.5 : 0.1;
+    expect(await rate(signet)).toBe(10);
+    expect(await rate({ ...signet, "24": 4.2 })).toBe(5);
+    // A server without 24 gives the nearest target under it, else the nearest over it.
+    expect(await rate({ "3": 9, "6": 3, "144": 2 })).toBe(3);
+    expect(await rate({ "144": 2, "504": 1 })).toBe(2);
+    // The minimum relays when the estimate is under it or missing.
+    expect(await rate({ "24": 0.1 })).toBe(1);
+    expect(await rate({ "24": -5, "abc": 7 })).toBe(1);
+    expect(await rate({})).toBe(1);
+  });
+
   it("reserves the coins of a review until it is broadcast or released", async () => {
     const provider = await funded(20_000);
     const first = await provider.prepareSend({ address: fakeAddress(), amount: 5_000, feeCap: 2_000 });
