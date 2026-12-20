@@ -2,6 +2,7 @@
   "added": "{{app}} を追加しました。開ける人を「相手」で選んでください。",
   "allowNamed": "{{app}} を許可",
   "allowNext": "「許可」はブラウザに {{host}} のすべてのポートへのアクセスを求めます。{{host}} のアプリをすべて削除すると、このアクセスは返されます。",
+  "blockedContact": "ブロック中：あなたのアプリはどれも開けません",
   "fromContacts": "連絡先から",
   "fromContactsEmpty": "連絡先が共有したアプリがここに表示されます。",
   "ghostlyOnline": "Ghostly オンライン",
