@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { COMMUNITY_PIN_FRAME, CommunitySession, PIN_CLOCK_SKEW_MS, pinIsNewer, readPin, type CommunityFrame, type CommunityState, type WirePin } from "@ghostly/core";
+import { COMMUNITY_PIN_FRAME, CommunitySession, PIN_CLOCK_SKEW_MS, createIdentity, pinIsNewer, readPin, type CommunityFrame, type CommunityState, type WirePin } from "@ghostly/core";
 import { pinKey } from "../src/engine/groups";
 import { GroupOps } from "../src/engine/groupOps";
 import { CommunityWorld, sameRun, seededRandom, type Peer } from "./communityWorld";
@@ -35,16 +35,16 @@ function addPeer(world: CommunityWorld, name: string): Peer {
   return peer;
 }
 
-/** Alice (the admin), Bob and Carol in a community, everyone online. */
-async function community(seed: number) {
+/** Alice (the admin), Bob and Carol in a community, and the members named in `more`, everyone online. */
+async function community(seed: number, more: string[] = []) {
   const world = new CommunityWorld(undefined, null, seededRandom(seed));
   restore = sameRun(world, seed);
-  const [alice, bob, carol] = ["alice", "bob", "carol"].map(name => addPeer(world, name));
+  const [alice, bob, carol, ...others] = ["alice", "bob", "carol", ...more].map(name => addPeer(world, name));
   const id = await alice.groups.create("Pins");
   const link = await alice.groups.enableLink(id);
   await world.run(5_000);
-  for (const p of [bob, carol]) await p.groups.joinByLink(link);
-  await world.until(() => [bob, carol].every(p => world.member(p, id)), 10 * 60_000);
+  for (const p of [bob, carol, ...others]) await p.groups.joinByLink(link);
+  await world.until(() => [bob, carol, ...others].every(p => world.member(p, id)), 10 * 60_000);
   await world.run(60_000);
   const session = (p: Peer) => p.groups.communities.session(id)!;
   const key = (p: Peer) => session(p).myKey;
@@ -67,7 +67,7 @@ async function community(seed: number) {
   const kept = (p: Peer) => session(p).state.lasting?.[COMMUNITY_PIN_FRAME];
   /** The kept pin's number (its rank), not its frame's counter. */
   const keptPin = (p: Peer) => session(p).state.lastingRank?.[COMMUNITY_PIN_FRAME];
-  return { world, id, alice, bob, carol, session, key, pin, handOver, back, kept, keptPin };
+  return { world, id, alice, bob, carol, others, session, key, pin, handOver, back, kept, keptPin };
 }
 
 describe("a community's pin said before the admin role moved", { timeout: 600_000 }, () => {
@@ -193,6 +193,52 @@ describe("a community's pin said before the admin role moved", { timeout: 600_00
     expect(session(bob).saidAsAdmin(key(alice), role.e - 1, first)).toBe(true);
     expect(session(bob).saidAsAdmin(key(alice), role.e - 1, next.ts + PIN_CLOCK_SKEW_MS)).toBe(true);
     expect(session(bob).saidAsAdmin(key(alice), role.e - 1, next.ts + PIN_CLOCK_SKEW_MS + 1)).toBe(false);
+  });
+
+  it("a commit dated as far ahead by another member key does not keep the window open either: only one by the member the role went to bounds the hand-over", async () => {
+    const { world, alice, bob, carol, others: [dave], session, pin, back, kept, keptPin, key } = await community(11, ["dave"]);
+    const first = await pin(alice, "somebody:1");
+    await world.run(10_000);
+    expect(shown.get(carol)?.id).toBe("somebody:1");
+    carol.online = false;
+    await world.run(5_000);
+    const before: CommunityState = structuredClone(session(alice).state);
+    // The role handed on dated a day ahead, and Dave (a second key of the former admin's, already a member) lets a
+    // key nobody holds in, its commit dated just as far ahead.
+    const ahead = world.now + 24 * 3_600_000;
+    await session(alice).transferAdmin(key(bob), ahead);
+    await world.until(() => session(bob).isAdmin && session(dave).admin === key(bob), 5 * 60_000);
+    await session(dave).admit(createIdentity().pubKeyZ32, ahead);
+    await world.until(() => session(bob).state.chain.at(-1)?.by === key(dave), 5 * 60_000);
+    const role = session(bob).state.chain.find(c => c.k === "role")!;
+    expect(session(bob).state.chain.slice(-2).map(c => [c.k, c.by, c.ts])).toEqual([["role", key(alice), ahead], ["add", key(dave), ahead]]);
+    await world.run(3_600_000);
+    const said: CommunityFrame[] = [];
+    const copy = new CommunitySession(structuredClone(before), {
+      save: async () => {}, broadcast: frame => { said.push(frame); }, direct: () => {}, addressed: () => {}, message: () => {}, changed: () => {}, clock: () => world.now,
+    });
+    const sent = await copy.sendApp({ t: COMMUNITY_PIN_FRAME, id: "somebody:2", n: world.now }, "alice", world.now);
+    if ("error" in sent) throw new Error(sent.error);
+    const stale = [...said];
+    for (const frame of stale) await session(bob).handle(key(alice), structuredClone(frame));
+    await world.run(5_000);
+    await back(carol, () => session(carol).admin === key(bob) && session(carol).state.chain.at(-1)?.by === key(dave));
+    for (const frame of stale) await session(carol).handle(key(alice), structuredClone(frame));
+    await world.run(5_000);
+    for (const p of [bob, carol]) {
+      expect(shown.get(p)).toEqual({ id: "somebody:1", n: first });
+      expect(keptPin(p)).toBe(first);
+      expect(kept(p)?.s).toBe(key(alice));
+      expect(handed.get(p)!.filter(h => h.frame.id === "somebody:2").map(h => h.admin)).not.toContain(true);
+      expect(session(p).saidAsAdmin(key(alice), role.e - 1, first)).toBe(false);
+    }
+    // A commit Bob signs (an admission of his) is one the former admin does not date: its time bounds the hand-over's.
+    await session(bob).admit(createIdentity().pubKeyZ32, world.now);
+    const add = session(bob).state.chain.at(-1)!;
+    expect([add.k, add.by]).toEqual(["add", key(bob)]);
+    expect(session(bob).saidAsAdmin(key(alice), role.e - 1, first)).toBe(true);
+    expect(session(bob).saidAsAdmin(key(alice), role.e - 1, add.ts + PIN_CLOCK_SKEW_MS)).toBe(true);
+    expect(session(bob).saidAsAdmin(key(alice), role.e - 1, add.ts + PIN_CLOCK_SKEW_MS + 1)).toBe(false);
   });
 });
 
