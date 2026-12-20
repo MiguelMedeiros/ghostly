@@ -144,21 +144,25 @@ function useEngineCall(group: P2PGroupCallGroup, joining: (sessionId: string) =>
           joining(presence.sessionId);
         }
         void engine.call("sendGroupP2PCallPresence", { groupId, presence }).then((taken) => {
-          // The engine kept this side out (the call filled meanwhile, or another page is in it): the call leaves and says
-          // why, as the group's call is now, unless a later join took its place.
+          // The group as the engine shows it now: whether it runs on hubs, where the engine keeps everyone out of the call.
+          const shown = engine.state?.groups.find((g) => g.id === groupId);
+          const onHubs = !!(shown ? shown.hubs : group.hubs);
+          // The engine kept this side out (the call filled meanwhile, or another page is in it, or the group moved onto
+          // hubs): the call leaves and says why, as the group's call is now, unless a later join took its place.
           if (taken === false && presence.action === "join" && joined.current.session === presence.sessionId) {
-            const now = engine.state?.groups.find((g) => g.id === groupId)?.p2pCall ?? group.p2pCall;
+            const now = shown?.p2pCall ?? group.p2pCall;
             const there = now?.here?.sessionId;
             const full = now?.full || (now?.occupants.length ?? 0) >= MAX_P2P_GROUP_CALL_PEERS;
-            options.takenOut(there && there !== presence.sessionId ? "elsewhere" : full ? "full" : "refused");
+            options.takenOut(there && there !== presence.sessionId ? "elsewhere" : onHubs ? "hubs" : full ? "full" : "refused");
           }
           // A heartbeat refused, the others holding every place: a join that crossed this one took its place (WISP 603).
           // Or another page of this engine is in the call with its own session: the engine started again (the extension's
-          // offscreen peer) and that page joined before this one's heartbeat took the place back. Here, it goes on unheard.
+          // offscreen peer) and that page joined before this one's heartbeat took the place back. Or the group moved
+          // onto hubs, and the engine said this side's leave. Here, it goes on unheard.
           const here = group.p2pCall?.here?.sessionId;
           const elsewhere = !!here && here !== presence.sessionId;
-          const out = presence.action === "heartbeat" && ((group.p2pCall?.occupants.length ?? 0) >= MAX_P2P_GROUP_CALL_PEERS || elsewhere);
-          if (taken === false && out && joined.current.session === presence.sessionId) options.takenOut(elsewhere ? "elsewhere" : "full");
+          const out = presence.action === "heartbeat" && ((group.p2pCall?.occupants.length ?? 0) >= MAX_P2P_GROUP_CALL_PEERS || elsewhere || onHubs);
+          if (taken === false && out && joined.current.session === presence.sessionId) options.takenOut(elsewhere ? "elsewhere" : onHubs ? "hubs" : "full");
         }).catch(() => {});
       },
       // The engine's false (the edge to that member is not up now): the call sends it again later.

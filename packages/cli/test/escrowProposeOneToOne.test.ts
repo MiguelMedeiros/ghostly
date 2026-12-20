@@ -89,6 +89,16 @@ describe("ghostly escrow propose between two paired profiles", { timeout: 240_00
     ok(await as(bob, "invite", "join", invite.invite as string, "--label", "alice"));
     ok(await as(alice, "chat", "wait", "bob", "--until", "live", "--timeout", "90"));
     chat = ok(await as(alice, "chat", "show", "bob")).id as string;
+    // A fresh pairing greets itself once live: Bob says "👋 joined" and Alice answers. Both lines can still be on their
+    // way when `chat wait` returns, so the chat history only counts as settled once both are in it.
+    await vi.waitFor(
+      async () => {
+        const messages = ok(await as(alice, "chat", "history", "bob")).messages as { from: string; text: string }[];
+        const joins = messages.filter((m) => m.text === "👋 joined").map((m) => m.from).sort();
+        expect(joins).toEqual(["me", "peer"]);
+      },
+      { timeout: 90_000, interval: 200 },
+    );
   }, 200_000);
 
   afterAll(async () => {

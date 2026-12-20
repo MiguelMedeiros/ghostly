@@ -188,8 +188,8 @@ function withoutOnce(names: string[], less: string[]): string[] {
  * and sizes; their bytes are read into the page, as a paste's, only when the chat picked takes them. At most a paste's
  * size in all: a file that would pass it is left out, and named, as are those Android did not copy. A share taken
  * later wins over one that waits in the picker; one sent to a chat waits for that chat's composer, whatever comes
- * after it. Once read (or none of it taken, or a later share took its place in the picker), the share's copies in the
- * app's cache go (`incoming_share_done`): the page holds what it needs. Rust hands
+ * after it. Once read (or none of it taken, put aside with Cancel, or a later share took its place in the picker), the
+ * share's copies in the app's cache go (`incoming_share_done`): the page holds what it needs. Rust hands
  * a share over once, so one that waits when the page restarts (a profile switch, `carryIncomingShare`) is kept for the
  * next page in session storage, its tokens with it (the shelf lasts as long as the process); one not kept goes with
  * the page, its copies too. One share is kept, as the next page's picker shows one: the picker's, else the last sent
@@ -267,6 +267,11 @@ export function takeIncomingShares(invoke: Invoke, listen: Listen): void {
       },
       // Out of the picker, waiting for the chat's composer: a later share no longer lets these go under it.
       sent: () => { if (letGo === done) letGo = null; },
+      // Put aside (Cancel): nothing of it is taken, so its copies go now.
+      putAside: () => {
+        if (letGo === done) letGo = null;
+        done();
+      },
     };
     withPage.add(done);
     if (!clips.length) done();

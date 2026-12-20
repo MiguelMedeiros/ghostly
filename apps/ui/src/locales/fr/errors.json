@@ -834,8 +834,6 @@
     "profileCleared": "Les données de ce profil ont été effacées",
     "profileFull": "Votre profil ne peut pas garder plus d'identités",
     "profileFullNext": "Retirez-en une d'abord.",
-    "pubkyCookieBlocked": "Ce navigateur bloque le cookie de connexion de votre homeserver",
-    "pubkyCookieBlockedNext": "Rien n'a été écrit. Approuvez plutôt avec Pubky Passport, ou utilisez Firefox ou l'app de bureau Ghostly.",
     "pubkyFileGone": "Le fichier de la preuve n'est pas sur le homeserver",
     "pubkyFileOther": "Le fichier sur le homeserver n'est pas cette preuve",
     "pubkyHomeserverNoRecords": "Le homeserver de cette clé Pubky n'a aucun enregistrement sur les relais Pkarr",
