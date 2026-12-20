@@ -259,7 +259,7 @@ export function messageJson(message: StoredMessage): MessageJson {
       ...(message.replyTo.member ? { member: message.replyTo.member } : {}), found: !!message.replyTo.messageId,
       ...(message.replyTo.button ? { button: message.replyTo.button } : {}) } } : {}),
     ...(reactionsJson(message).length ? { reactions: reactionsJson(message) } : {}),
-    ...(message.edit ? { edits: message.edit.seq, editedAt: message.edit.at, ...(message.edit.pending ? { editPending: true } : {}), ...(message.edit.unconfirmed ? { editUnconfirmed: true } : {}) } : {}),
+    ...(message.edit ? { edits: message.edit.seq, editedAt: message.edit.at, ...(message.edit.pending ? { editPending: true } : {}) } : {}),
     ...(message.forwarded ? { forwarded: message.forwarded } : {}),
     ...(message.card ? { card: message.card } : {}),
     ...(message.press ? { press: { messageId: message.press.messageId, button: message.press.button, label: message.press.label, ...(message.press.inferred ? { inferred: true as const } : {}) } } : {}),
