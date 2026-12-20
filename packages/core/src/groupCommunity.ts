@@ -4410,6 +4410,8 @@ export class CommunitySession {
    * at most `PIN_CLOCK_SKEW_MS` past the time of the commit that moved the role away from them (WISP 903 § Pinned
    * message). The admin's pin said while a member was away counts the same for that member once the role moved; the
    * former admin, who still holds the secrets of the epochs before, cannot have a pin it says later taken as the admin's.
+   * That commit's time is the former admin's own word: it counts up to the time of the first commit after it another
+   * member signed, and, with none yet, not at all while it is dated more than the skew past my clock.
    */
   saidAsAdmin(member: string, e: number, at: number): boolean {
     if (member === this.admin) return true;
@@ -4419,8 +4421,12 @@ export class CommunitySession {
     const then = roster ? rosterAdmin(roster) : cp && i < 0 ? checkpointAdminAt(cp, e) : undefined;
     if (then !== member) return false;
     // The first role commit after `e` signed by them: the hand-over (older ones only in the checkpoint's list).
-    const moved = [...(cp?.handovers ?? []), ...chain].find(c => c.k === "role" && c.e > e && c.by === member);
-    return !!moved && at <= moved.ts + PIN_CLOCK_SKEW_MS;
+    const commits = [...(cp?.handovers ?? []), ...chain];
+    const k = commits.findIndex(c => c.k === "role" && c.e > e && c.by === member);
+    if (k < 0) return false;
+    const moved = commits[k], next = commits.slice(k + 1).find(c => c.e > moved.e && c.by !== member);
+    if (!next && moved.ts > (this.hooks.clock?.() ?? Date.now()) + PIN_CLOCK_SKEW_MS) return false;
+    return at <= Math.min(moved.ts, next?.ts ?? moved.ts) + PIN_CLOCK_SKEW_MS;
   }
 
   /** The roster after the last commit of my main branch under which `admin` was the admin. */

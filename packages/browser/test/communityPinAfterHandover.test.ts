@@ -152,6 +152,48 @@ describe("a community's pin said before the admin role moved", { timeout: 600_00
     expect(kept(carol)?.n).toBe(kept(bob)?.n);
     expect(world.view(carol, id)?.members.find(m => m.role === "admin")?.key).toBe(key(bob));
   });
+
+  it("a hand-over dated a day ahead does not keep the window open: the former admin's pin an hour later is refused by the new admin and by a member back from away", async () => {
+    const { world, id, alice, bob, carol, session, pin, back, kept, keptPin, key } = await community(11);
+    const first = await pin(alice, "somebody:1");
+    await world.run(10_000);
+    expect(shown.get(carol)?.id).toBe("somebody:1");
+    carol.online = false;
+    await world.run(5_000);
+    const before: CommunityState = structuredClone(session(alice).state);
+    // The role handed on with the device's clock a day fast: the commit is dated a day ahead.
+    await session(alice).transferAdmin(key(bob), world.now + 24 * 3_600_000);
+    await world.until(() => session(bob).isAdmin, 5 * 60_000);
+    const role = session(bob).state.chain.find(c => c.k === "role")!;
+    await world.run(3_600_000);
+    const said: CommunityFrame[] = [];
+    const copy = new CommunitySession(structuredClone(before), {
+      save: async () => {}, broadcast: frame => { said.push(frame); }, direct: () => {}, addressed: () => {}, message: () => {}, changed: () => {}, clock: () => world.now,
+    });
+    const sent = await copy.sendApp({ t: COMMUNITY_PIN_FRAME, id: "somebody:2", n: world.now }, "alice", world.now);
+    if ("error" in sent) throw new Error(sent.error);
+    const stale = [...said];
+    for (const frame of stale) await session(bob).handle(key(alice), structuredClone(frame));
+    await world.run(5_000);
+    await back(carol, () => session(carol).admin === key(bob));
+    for (const frame of stale) await session(carol).handle(key(alice), structuredClone(frame));
+    await world.run(5_000);
+    for (const p of [bob, carol]) {
+      expect(shown.get(p)).toEqual({ id: "somebody:1", n: first });
+      expect(keptPin(p)).toBe(first);
+      expect(kept(p)?.s).toBe(key(alice));
+      expect(handed.get(p)!.filter(h => h.frame.id === "somebody:2").map(h => h.admin)).not.toContain(true);
+    }
+    expect(session(bob).saidAsAdmin(key(alice), role.e - 1, first)).toBe(false);
+    // Once another member signs a commit after it, that commit's time bounds the hand-over's.
+    await bob.groups.makeAdmin(id, key(carol));
+    await world.until(() => session(carol).isAdmin, 5 * 60_000);
+    const next = session(bob).state.chain.filter(c => c.k === "role").at(-1)!;
+    expect(next.by).toBe(key(bob));
+    expect(session(bob).saidAsAdmin(key(alice), role.e - 1, first)).toBe(true);
+    expect(session(bob).saidAsAdmin(key(alice), role.e - 1, next.ts + PIN_CLOCK_SKEW_MS)).toBe(true);
+    expect(session(bob).saidAsAdmin(key(alice), role.e - 1, next.ts + PIN_CLOCK_SKEW_MS + 1)).toBe(false);
+  });
 });
 
 describe("the engine showing a community's pin (`GroupOps.receiveGroupPin`)", () => {
