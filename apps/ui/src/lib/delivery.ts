@@ -138,6 +138,7 @@ export function useDeliveryWords() {
       : group && delivery === "sent" ? t("chat.delivery.hint.sentGroup")
       : delivery === "waiting" && live ? t(live === "you" ? "chat.delivery.hint.waitingLiveYou" : "chat.delivery.hint.waitingLiveContact")
       : waitsFor(delivery, error) ? t(waitsFor(delivery, error)!.hint)
+      : delivery === "failed" && error === NotSent.REMOVED ? t("chat.delivery.hint.failedRemoved")
       : t(`chat.delivery.hint.${delivery}`),
     retry: t("chat.delivery.retry"),
   };

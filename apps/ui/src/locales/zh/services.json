@@ -2,6 +2,7 @@
   "added": "已添加 {{app}}。在“联系人”中选择谁可以打开它。",
   "allowNamed": "允许 {{app}}",
   "allowNext": "“允许”会请求浏览器访问 {{host}} 的所有端口。移除 {{host}} 上的所有应用即可收回此访问。",
+  "blockedContact": "已屏蔽：无法打开你的任何应用",
   "fromContacts": "来自联系人",
   "fromContactsEmpty": "联系人共享的应用会显示在这里。",
   "ghostlyOnline": "Ghostly 在线",

@@ -2,10 +2,10 @@ import {
   homeserverWebEndpoint, IdentityCheckUnavailable, openRelayPayload, pubkyHomeserverOf, PUBKY_PROOF_MAX_BYTES, RELAY_PAYLOAD_MAX_BYTES,
   type HomeserverEndpoint,
 } from "@ghostly/core";
-import type { AuthFlow, GrantAuthFlow, Session } from "@synonymdev/pubky";
+import type { GrantAuthFlow, Session } from "@synonymdev/pubky";
 import { englishSay, SignerTimeout, type ApprovalRequest, type IdentityFetch, type ProviderSay } from "./contract";
 import { assertPublicHost, chosenResolver, type DohResolverId } from "./domain";
-import { getBrowserHost, type PubkyCookieSession } from "../host";
+import { getBrowserHost } from "../host";
 import { PUBKY_RELAYS } from "./pubkyRelays";
 import { loadPubky } from "./pubkySdk";
 
@@ -140,14 +140,8 @@ export function openPassportWindow(url: string): Window | null | void {
   return window.open(url, "pubky-passport", "popup,width=520,height=760");
 }
 
-/** What a request of either kind offers while it waits: one poll at a time, freed once no poll is in flight. */
+/** What a request offers while it waits: one poll at a time, freed once no poll is in flight. */
 interface PendingRequest { tryPollOnce(): Promise<Session | undefined>; free(): void }
-
-/** A 401 or 403 from the homeserver: the session it was given is not one it accepts. */
-const refused = (e: unknown) => {
-  const status = (e as { data?: { statusCode?: unknown } } | null)?.data?.statusCode;
-  return status === 401 || status === 403;
-};
 
 /**
  * Polls every request until one of them is approved and resolves with that session and its request; a cancel, the
@@ -199,75 +193,21 @@ function firstApproval(requests: readonly PendingRequest[], signal: AbortSignal,
 }
 
 /**
- * A request of a cookie session (Ring's approval) to its homeserver: its `/session` or a file of its storage
- * (`/storage/<key>/pub/…`, or `/pub/…` where the homeserver does not address storage by path), sent with the
- * browser's credentials. A grant session's requests carry an `Authorization` header instead, and the relay's
- * and the Pkarr relays' are elsewhere: those stay the page's.
- */
-const cookieSessionRequest = (request: Request) =>
-  request.credentials === "include" && !request.headers.has("authorization") && /^\/(?:session$|storage\/|pub\/)/.test(new URL(request.url).pathname);
-
-/** Statuses a Response carries no body with. */
-const NO_BODY = new Set([204, 205, 304]);
-
-/**
- * Sends the SDK's cookie-session requests through `transport` until the returned function runs. The SDK fetches with
- * the global fetch, so this wraps it; everything else goes on to the page's fetch as it was. The cookie the
- * homeserver sets stays in the transport: the page, and so the SDK, never sees it.
- */
-function routeCookieSession(transport: PubkyCookieSession): () => void {
-  const pageFetch = globalThis.fetch;
-  let closed = false;
-  const routed = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    // A Request made from another takes its body over: whatever is made here is what goes on.
-    const request = input instanceof Request && init === undefined ? input : new Request(input, init);
-    // Once closed, a wrapper something else has wrapped since stays in place: it only passes requests on.
-    if (closed || !cookieSessionRequest(request)) return pageFetch(request);
-    request.signal.throwIfAborted();
-    const body = request.body ? new Uint8Array(await request.arrayBuffer()) : null;
-    let answer;
-    try { answer = await transport.fetch({ url: request.url, method: request.method, headers: [...request.headers], body }); }
-    catch (e) { throw Object.assign(new TypeError(e instanceof Error ? e.message : String(e)), { cause: e }); }
-    const response = new Response(NO_BODY.has(answer.status) ? null : answer.body as BodyInit, { status: answer.status, headers: answer.headers });
-    // The SDK parses the answer's URL, which a Response made here does not have: it is the request's (no redirects).
-    Object.defineProperty(response, "url", { value: request.url });
-    return response;
-  };
-  globalThis.fetch = routed;
-  return () => {
-    if (closed) return;
-    closed = true;
-    if (globalThis.fetch === routed) globalThis.fetch = pageFetch;
-    transport.close();
-  };
-}
-
-/** The host's way around a page that drops the homeserver's cookie, if it has one. */
-function cookieSessionTransport(): PubkyCookieSession | undefined {
-  try { return getBrowserHost().pubkyCookieSession?.(); } catch { return undefined; }
-}
-
-/**
- * Starts one request for `capability` in each of the two forms Pubky signers read (a grant request for Passport, a
- * cookie request for Ring's QR code: see below), shows both on one screen, and waits for whichever is approved
- * first, then runs `work` with that session. The session lives only in this renderer's memory while `work` runs,
+ * Starts one grant request for `capability` (`pubkyauth://signin_grant?…`), offers it both ways a Pubky signer takes
+ * it (Passport's button and Ring's QR code), waits for its approval, then runs `work` with that session. The session lives only in this renderer's memory while `work` runs,
  * and is signed out afterwards; nothing about it is stored. An approval that arrives after the end is signed out.
  */
 export async function withPubkyApproval<T>(options: PubkyApprovalOptions, work: (session: PubkyApprovedSession) => Promise<T>): Promise<T> {
   const { signal } = options;
   signal.throwIfAborted();
-  const { AuthFlow, GrantAuthFlow, AuthFlowKind } = await loadPubky();
+  const { GrantAuthFlow, AuthFlowKind } = await loadPubky();
   signal.throwIfAborted();
   const relay = options.relay ?? null;
-  let grant: GrantAuthFlow, cookie: AuthFlow;
+  let grant: GrantAuthFlow;
   try {
     // The flow's proof-of-possession key stays in this flow's memory (not the SDK's delegated IndexedDB key).
     grant = GrantAuthFlow.start(options.capability, AuthFlowKind.signin(), { clientId: PUBKY_CLIENT_ID, relay, xCallback: { xSource: "Ghostly" } });
   } catch (e) { throw failure("Could not start a Pubky request", e); }
-  try {
-    // Same capability and relay, its own secret. The SDK deprecates this flow, but it is the one Ring's store build reads.
-    cookie = AuthFlow.start(options.capability, AuthFlowKind.signin(), relay, { xSource: "Ghostly" });
-  } catch (e) { grant.free(); throw failure("Could not start a Pubky request", e); }
 
   const opened: { window?: Window | null } = {};
   const say = options.say ?? englishSay;
@@ -282,42 +222,25 @@ export async function withPubkyApproval<T>(options: PubkyApprovalOptions, work: 
         if (window === null) options.onProgress(say("progress.popupBlocked", "Your browser blocked the Passport window: allow pop-ups for Ghostly and press the button again, or scan the code with Pubky Ring."));
       },
     },
-    // Ring gets the cookie request (`pubkyauth://signin?…`), not the grant one: the Ring in the app stores (1.19)
-    // predates pubky/pubky-ring#360 and answers "Unrecognized format" to a `signin_grant` link. Move this to
-    // grant.authorizationUrl, and drop the cookie flow, once Ring's store build parses `signin_grant`.
-    qr: { value: cookie.authorizationUrl, label: say("approval.ring", "Or scan with Pubky Ring") },
+    // The same request: Ring reads `signin_grant` links from 2.0 (pubky/pubky-ring#360). SDK 0.20 has no cookie request.
+    qr: { value: grant.authorizationUrl, label: say("approval.ring", "Or scan with Pubky Ring") },
     notes: [
       say("approval.googleNote", "An identity Passport makes with Google is recovered with Google plus Passport: both are needed, neither alone can."),
       say("approval.qrNote", "The code is your request: scan it yourself, and do not share it."),
     ],
   });
 
-  // Where the page would drop the cookie session's cookie (the desktop app), its requests go through the host, from
-  // the first poll (an approval is redeemed inside one) until the last poll has settled and the work is over.
-  const transport = cookieSessionTransport();
-  const unroute = transport ? routeCookieSession(transport) : () => {};
-  let settled!: () => void;
-  const polled = new Promise<void>(done => { settled = done; });
-  try {
-    return await approveAndWork(options, work, { grant, cookie, opened, settled, cookieKept: !!transport });
-  } finally {
-    void polled.then(unroute);
-  }
+  return approveAndWork(options, work, { grant, opened });
 }
 
-/**
- * The rest of `withPubkyApproval`, once both requests are shown: the wait, the check, and the work. `cookieKept`: the
- * host keeps a cookie session's cookie, so a refusal is not the page's cookie policy.
- */
-async function approveAndWork<T>(options: PubkyApprovalOptions, work: (session: PubkyApprovedSession) => Promise<T>, { grant, cookie, opened, settled, cookieKept }: {
-  grant: GrantAuthFlow; cookie: AuthFlow; opened: { window?: Window | null }; settled: () => void; cookieKept: boolean;
+/** The rest of `withPubkyApproval`, once the request is shown: the wait, the check, and the work. */
+async function approveAndWork<T>(options: PubkyApprovalOptions, work: (session: PubkyApprovedSession) => Promise<T>, { grant, opened }: {
+  grant: GrantAuthFlow; opened: { window?: Window | null };
 }): Promise<T> {
   const { signal } = options;
-  let session: Session, viaCookie: boolean;
+  let session: Session;
   try {
-    const first = await firstApproval([grant, cookie], signal, options.timeoutMs ?? PUBKY_APPROVAL_TIMEOUT, settled);
-    session = first.session;
-    viaCookie = first.request === cookie;
+    session = (await firstApproval([grant], signal, options.timeoutMs ?? PUBKY_APPROVAL_TIMEOUT, () => {})).session;
   } finally {
     options.onApproval(null);
     try { if (opened.window && !opened.window.closed) opened.window.close(); } catch { /* another origin's window: best effort */ }
@@ -340,13 +263,7 @@ async function approveAndWork<T>(options: PubkyApprovalOptions, work: (session: 
     throw e;
   }
 
-  // A cookie session lives in the homeserver's cookie, a third-party cookie in a page. WebKit (Safari) and Vanadium drop it, so the
-  // homeserver then refuses the session's writes: say that, not "401". The desktop app keeps it outside its WebView.
-  const fail = (what: string) => (e: unknown) => {
-    if (viaCookie && !cookieKept && refused(e))
-      throw new Error("Pubky Ring approved, but this browser blocks your homeserver's sign-in cookie (Vanadium and Safari block cookies from other sites), so nothing was written. Approve with Pubky Passport instead, or use Firefox or the Ghostly desktop app.");
-    throw failure(what, e);
-  };
+  const fail = (what: string) => (e: unknown) => { throw failure(what, e); };
   const approved = session;
   try {
     return await work({

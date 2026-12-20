@@ -91,7 +91,7 @@
     "@hyperswarm/dht-relay": "0.4.3",
     "@noble/curves": "^2.5.0",
     "@playwright/test": "^1.65.0",
-    "@synonymdev/pubky": "0.18.0",
+    "@synonymdev/pubky": "0.20.0",
     "@tailwindcss/node": "^4.3.5",
     "@tailwindcss/vite": "^4.3.5",
     "@tauri-apps/cli": "^2.12.4",

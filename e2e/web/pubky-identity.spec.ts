@@ -148,9 +148,9 @@ test("a Pubky identity approved by scanning the QR code, as Pubky Ring does", { 
     const alice = await peer("pubky-ring");
     await attachPubky(alice.context, relay);
     const add = await startPubky(alice);
-    // Ring's QR code is the cookie request (`signin?`), the form the Ring in the app stores reads.
+    // Ring's QR code is the grant request (`signin_grant?`), the same one Passport gets: SDK 0.20 has no cookie request.
     const scanned = await scanApprovalQr(alice.page);
-    expect(scanned.startsWith("pubkyauth://signin?")).toBe(true);
+    expect(scanned.startsWith("pubkyauth://signin_grant?")).toBe(true);
     await approver.approve(scanned);
     await expect(add).toHaveCount(0, { timeout: 90_000 });
     await expect(alice.page.getByTestId("identity-proof")).toHaveCount(1);

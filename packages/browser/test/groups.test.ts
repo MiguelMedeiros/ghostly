@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FAREWELL_KEPT_MS, FAREWELL_OPEN_MS, Groups, type GroupStore, type GroupsHost } from "../src/engine/groups";
 import { GROUP_LIMITS, SESSION_RECEIVE_PENDING, createIdentity, encodeGroupEntryLink, decodeGroupEntryLink, knockIdentity, knockRecords, readKnocks, identityFromSeedB64, randomBytes, toBase64Url, type GhostRecord, type GroupState } from "@ghostly/core";
+import { NotSent } from "../src/engine/notSent";
 import type { GroupLive, StoredGroup, StoredMessage } from "../src/shared/types";
 // covers: groups.picture.set, groups.rename, groups.create, groups.invite, groups.send, groups.leave, groups.forget, groups.link.enable, groups.link.join, groups.link.replace, groups.protocol.entry, groups.protocol.mentions
 
@@ -93,6 +94,7 @@ class World {
       resolve: async key => this.pkarr.get(key) ?? null,
       edgeNick: () => undefined,
       storeMessage: async message => { if (!messages.some(m => m.id === message.id)) messages.push(message); },
+      notSent: async (linkId, ids, error) => { for (const m of messages) if (m.linkId === linkId && ids.includes(m.id)) Object.assign(m, { delivery: "failed", deliveryError: error }); },
       emit: () => {},
     };
     const store = memoryStore(messages);
@@ -817,6 +819,26 @@ describe("group engine: admission over a contact chat, edges from the roster", (
         await alice.tick(Date.now() + 16_000); await world.settle();
         expect(edgesOf(world, "alice")).not.toContain(bobKey);
         expect(await farewells(world, "alice")).toBeUndefined();
+      });
+
+      it("finds its lines written after the removal, which nobody got, marked not sent; those from before stay as they were", async () => {
+        const { world, alice, bob, groupId, key, edge } = await trio();
+        await bob.send(groupId, "bob before"); await world.settle();
+        edge("alice", bob, false); edge("carol", bob, false);
+        world.chats.delete("chat-ab");
+        await alice.remove(groupId, key(bob)); await world.settle();
+        // Bob's app opens, still holding the group as active: he writes at once, before the admin's edge is up.
+        expect(await bob.send(groupId, "bob unaware")).toMatchObject({ error: null });
+        await world.settle();
+        expect(world.texts("alice")).not.toContain("bob unaware");
+        edge("alice", bob, true);
+        await world.meet(); await world.settle();
+        expect(bob.views()[0]).toMatchObject({ status: "removed" });
+        const row = (text: string) => world.peers.get("bob")!.messages.find(m => m.text === text)!;
+        expect(row("bob unaware")).toMatchObject({ delivery: "failed", deliveryError: NotSent.REMOVED });
+        expect(row("bob before").delivery).toBeUndefined();
+        expect(world.texts("alice")).not.toContain("bob unaware");
+        expect(world.texts("carol")).not.toContain("bob unaware");
       });
 
       it("that was behind on the chain gets the commits between, with no secret", async () => {

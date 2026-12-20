@@ -31,7 +31,7 @@
   },
   "block": {
     "blocked": "Bloqueaste a este contacto",
-    "body": "Ya no podrá llamarte ni enviarte nada, y nada se lo avisa. El chat se queda. Desbloquéalo desde este menú o en Ajustes → Privacidad y seguridad.",
+    "body": "Ya no podrá llamarte ni enviarte nada, ni abrir las apps que compartes, y nada se lo avisa. El chat se queda. Una nueva invitación de la misma persona es un contacto nuevo. Desbloquéalo desde este menú o en Ajustes → Privacidad y seguridad.",
     "confirm": "Bloquear",
     "failed": "Contacto no bloqueado",
     "title": "¿Bloquear a {{name}}?",
@@ -61,6 +61,7 @@
     "hint": {
       "delivered": "La app de tu contacto lo recibió.",
       "failed": "No enviado. Toca para enviarlo de nuevo.",
+      "failedRemoved": "No enviado: ya te habían eliminado del grupo. Nadie lo recibió.",
       "held": "Guardado para tu contacto hasta que esté en línea.",
       "offline": "Se envía solo cuando vuelvas a estar en línea.",
       "queued": "Aún sin confirmación. Se reenvía solo.",
