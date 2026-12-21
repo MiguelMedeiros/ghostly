@@ -57,7 +57,7 @@ tauri = { version = "2", features = ["test"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 # The test TURN server's long-term key (src/native_call/turn_lab.rs): the MD5 the call engine's TURN client already brings.
-md-5 = "0.10"
+md-5 = "0.11"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "net", "test-util"] }
 
 # Desktop only (Android and iOS have neither): the updater plugin, and the system clipboard.
