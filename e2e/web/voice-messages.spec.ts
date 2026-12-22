@@ -254,6 +254,30 @@ test("voice messages: locked, one click on send sends one message (click to lock
   await expect(voices(alice)).toHaveCount(2);
 });
 
+/** Its bars are a fixed number: spread over a wide window's field they stood far apart, a row of dots. */
+test("voice messages: the preview of a paused recording is a compact strip beside the clock, in a wide window too", { tag: ["@feature:files.voice.record"] }, async ({ peer }, testInfo) => {
+  const [alice, bob] = await Promise.all([peer("voice-wide-alice", { viewport: { width: 1600, height: 800 } }), peer("voice-wide-bob")]);
+  await pair(alice, bob);
+  const page = alice.page;
+  const bar = page.getByTestId("voice-bar");
+  await expect(mic(page)).not.toHaveAttribute("aria-disabled");
+  await mic(page).click();
+  await expect(bar).toHaveAttribute("data-phase", "recording");
+  await page.waitForTimeout(1_500);
+  await page.getByTestId("voice-pause").click();
+  await expect(bar).toHaveAttribute("data-phase", "paused");
+
+  const strip = (await page.getByTestId("voice-preview-wave").boundingBox())!;
+  const field = (await bar.boundingBox())!;
+  const clock = (await bar.getByTestId("voice-timer").boundingBox())!;
+  expect(field.width, "a field much wider than the strip").toBeGreaterThan(600);
+  expect(strip.width).toBeGreaterThan(200);
+  expect(strip.width).toBeLessThanOrEqual(240);
+  expect(clock.x - (strip.x + strip.width), "the clock right after the strip").toBeLessThanOrEqual(12);
+  expect(field.x + field.width - (clock.x + clock.width), "both at the end, by the resume button").toBeLessThanOrEqual(64);
+  await page.screenshot({ path: testInfo.outputPath("voice-preview-wide.png") });
+});
+
 test("voice messages: hands-free with a click, pause and preview, Enter, Esc; the next one plays on", { tag: ["@feature:files.voice.record", "@feature:files.voice.autoplay", "@feature:files.voice.play"] }, async ({ peer }) => {
   const [alice, bob] = await Promise.all([peer("voice-free-alice"), peer("voice-free-bob")]);
   await pair(alice, bob);
