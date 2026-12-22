@@ -271,6 +271,7 @@ test("voice messages: the preview of a paused recording is a compact strip besid
   const field = (await bar.boundingBox())!;
   const clock = (await bar.getByTestId("voice-timer").boundingBox())!;
   expect(field.width, "a field much wider than the strip").toBeGreaterThan(600);
+  expect(strip.width).toBeGreaterThan(200);
   expect(strip.width).toBeLessThanOrEqual(240);
   expect(clock.x - (strip.x + strip.width), "the clock right after the strip").toBeLessThanOrEqual(12);
   expect(field.x + field.width - (clock.x + clock.width), "both at the end, by the resume button").toBeLessThanOrEqual(64);
