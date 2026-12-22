@@ -269,6 +269,38 @@ describe("group roster changes: only the admin, and someone removed reads nothin
     expect(world.peers.get("bob")!.store.groups.get(groupId)!.myFormerKeys).toEqual([first, second]);
   });
 
+  it("a member removed and invited again reads what it kept from before as it was: a pin of it shows as none on its side", async () => {
+    // Back under a new member key, the members' edits and deletions for everyone of a message from before go to that
+    // epoch's members only, never to it: the message stays as it had it, and a pin of it would stay pinned here alone
+    // once the others deleted it.
+    const { world, alice, others: [bob], groupId, key } = await groupOf(["bob"]);
+    expect((await alice.send(groupId, "a1 before")).error).toBeNull();
+    await world.settle();
+    await alice.remove(groupId, key(bob)); await world.settle();
+    await alice.invite(groupId, "chat-ab"); await world.settle();
+    await bob.accept(groupId); await world.settle(); await world.meet();
+    expect((await alice.send(groupId, "a2 after")).error).toBeNull();
+    await world.settle();
+    const row = (text: string) => world.peers.get("bob")!.messages.find(m => m.text === text)!.id;
+    const epochOf = (id: string) => Number(id.split(":")[1]);
+    // Alice's pin of the kept message, as it comes over an edge: taken (its number holds, so the same pin said again is
+    // no newer), shown as none.
+    const now = Date.now();
+    expect(await bob.setPin(groupId, { id: row("a1 before"), n: now, by: key(alice), at: now })).toBe(true);
+    expect(view(bob, groupId).pin).toMatchObject({ id: "" });
+    // Her pin of a message since shows.
+    expect(await bob.setPin(groupId, { id: row("a2 after"), n: now + 1, by: key(alice), at: now })).toBe(true);
+    expect(view(bob, groupId).pin).toMatchObject({ id: row("a2 after") });
+    // The epoch it came back in, read from the chain: the kept message's is earlier, the one since is not.
+    const back = view(bob, groupId).keptBefore!;
+    expect(back).toBeGreaterThan(epochOf(row("a1 before")));
+    expect(epochOf(row("a2 after"))).toBeGreaterThanOrEqual(back);
+    // Alice never left: nothing of hers is from before, and her pin of the first message shows.
+    expect(view(alice, groupId).keptBefore).toBeUndefined();
+    await alice.setPin(groupId, { id: row("a1 before"), n: now + 2, by: "me", at: now });
+    expect(view(alice, groupId).pin).toMatchObject({ id: row("a1 before") });
+  });
+
   it("a member keeps when it joined under the key it holds, stored with the group from the join on, a new one when invited back", async () => {
     // A change or take-back of a reaction of mine asks it (`Reactions.mine`): read from the history, it read the whole
     // group each time.

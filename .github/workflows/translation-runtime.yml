@@ -62,14 +62,34 @@ jobs:
         with:
           persist-credentials: false
 
+      # The npm cache is restored, never saved: this workflow never runs on dev, and setup-node's `cache: "npm"` saved a
+      # copy into each pull request's own scope (200-450 MB) that no other run could read. ci.yml's npm-cache job saves
+      # dev's entries for Linux and macOS; Windows keeps npm's cache elsewhere and has no dev entry from ci.yml, so it
+      # restores the one desktop-media.yml saves on dev, if any.
       - name: Setup Node.js
+        if: runner.os != 'Windows'
+        uses: ./.github/actions/node-npm
+
+      - name: Setup Node.js (Windows)
+        if: runner.os == 'Windows'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
-          cache: "npm"
-          cache-dependency-path: |
-            package-lock.json
-            native/translation/package-lock.json
+          package-manager-cache: false
+
+      - name: Where npm keeps its cache (Windows)
+        id: npm-dir
+        if: runner.os == 'Windows'
+        run: echo "dir=$(npm config get cache)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the npm cache (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.npm-dir.outputs.dir }}
+          key: npm-${{ runner.os }}-${{ runner.arch }}-package-lock.json-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            npm-${{ runner.os }}-${{ runner.arch }}-package-lock.json-
 
       - name: Build the runtime's archive
         run: node tools/scripts/prepare-translation-runtime.mjs

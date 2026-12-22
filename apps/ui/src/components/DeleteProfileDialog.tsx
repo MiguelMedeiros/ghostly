@@ -77,6 +77,7 @@ export function DeleteProfileDialog({ entry, onClose, returnFocus }: { entry: Pr
         <div className="space-y-1">
           <h2 id="delete-profile-title" className="text-base font-semibold text-text-primary break-words">{fillNames(t("profile.delete.title"), { name: entry.name })}</h2>
           <p className="text-sm text-text-muted" data-testid="delete-profile-summary">{summary ? parts.join(" · ") : t("profile.delete.reading")}</p>
+          {!!summary?.removalsPending && <p className="text-sm text-text-muted" data-testid="delete-profile-removals">{t("profile.delete.removalsPending", { count: summary.removalsPending })}</p>}
           <p className="text-sm text-danger">{t("profile.delete.warning")}</p>
         </div>
 

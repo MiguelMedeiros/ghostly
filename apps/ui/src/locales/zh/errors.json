@@ -835,8 +835,6 @@
     "profileCleared": "此资料的数据已被清除",
     "profileFull": "你的资料无法再保存更多身份",
     "profileFullNext": "请先移除一个。",
-    "pubkyCookieBlocked": "此浏览器拦截了你 homeserver 的登录 Cookie",
-    "pubkyCookieBlockedNext": "没有写入任何内容。请改用 Pubky Passport 批准，或使用 Firefox 或 Ghostly 桌面应用。",
     "pubkyFileGone": "证明文件不在 homeserver 上",
     "pubkyFileOther": "homeserver 上的文件不是这份证明",
     "pubkyHomeserverNoRecords": "此 Pubky 密钥的 homeserver 在 Pkarr 中继上没有记录",

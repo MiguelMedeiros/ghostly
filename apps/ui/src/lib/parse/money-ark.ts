@@ -83,7 +83,7 @@ export function findArkAddress(text: string): { request: ArkRequest; rest: strin
   }
   for (const match of text.matchAll(ARK_WORD)) {
     const decoded = insideUrl(text, match.index!) ? null : decodeArkAddress(match[0]);
-    if (decoded) return { request: { address: match[0].toLowerCase(), ...decoded }, rest: aroundAddress(text, match.index!, match[0].length) };
+    if (decoded) return { request: { address: match[0].toLowerCase(), ...decoded }, rest: aroundAddress(text) };
   }
   return null;
 }

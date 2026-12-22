@@ -1,23 +1,24 @@
 import { STORES, store, transact, wrap } from "../../../shared/idb";
 import type { WalletMode } from "../../../shared/mints";
 import { ModeChanged, ModeGate } from "../modeGate";
-import { newDeviceKey, sealSeed, unsealSeed, type EncryptedSeed } from "../persistence";
+import { openRecordSecret, recordSealer, type RecordSecret } from "../../dataKey";
 import { requireTurn } from "../away";
 import { AskBackoff } from "../../askBackoff";
 import { describeProvider, networkMode, offeredIn, redact, sourceProblem, type ProviderDescriptor, type ProviderDescriptorView, type ProviderHost, type ProviderKind, type ProviderNetwork, type ProviderSettings, type SourceProblem } from "./types";
 
 /**
  * What is stored for a source, under `<kind>Source-<mode>` (or `<kind>Source-<mode>-<key>`, one Lightning card of
- * several) in the settings store: never in the Settings object (which the UI sees), and its secrets sealed with a
- * device key, like the Ark and USDT seeds.
+ * several) in the settings store: never in the Settings object (which the UI sees), and its secrets sealed like the
+ * Ark and USDT seeds (`dataKey.ts`): with a device key beside them, or under the profile's data key with none.
  */
 interface StoredSource {
   providerId: string;
   config: Record<string, string>;
-  secrets?: EncryptedSeed;
+  secrets?: RecordSecret;
   deviceKey?: string;
   savedAt: number;
 }
+const SECRETS = "providerSource.secrets";
 
 /** The last balance a source read, under `<kind>SourceSeen-<mode>`: shown while it reconnects after a restart. */
 interface SeenBalance { providerId: string; balance?: number; unconfirmed?: number; at: number }
@@ -116,6 +117,13 @@ export const SUSTAINED_MS = 30_000;
 export const REFRESH_SLOW_MS = 30 * 60_000;
 const REFRESH_MS = 15_000;
 
+/** What a source's errors must not show: its secrets as typed, and what it hands on in their place. */
+function concealed(descriptor: ProviderDescriptor<unknown> | undefined, settings: ProviderSettings, mode: WalletMode): Record<string, string> {
+  let hidden: string[] = [];
+  try { hidden = descriptor?.hidden?.(settings, mode) ?? []; } catch { /* the typed secrets still are */ }
+  return Object.fromEntries([...Object.values(settings.secrets), ...hidden].entries());
+}
+
 /**
  * Gives up on a connection when its signal aborts (a change of settings interrupts an attempt), even if the
  * provider does not listen to it; what still arrives afterwards is closed.
@@ -201,6 +209,12 @@ export class ProviderSources<P extends Connectable> {
 
   async start() { await this.load(this.mode); this.view = this.idle(); }
 
+  /** Where this source is stored, and what its secrets are bound to. */
+  private get storageKey() { return sourceKey(this.options.kind, this.mode, this.options.key); }
+  private async unsealed(stored: StoredSource): Promise<Record<string, string>> {
+    return stored.secrets ? JSON.parse(await openRecordSecret(stored.secrets, stored.deviceKey, { store: STORES.settings, key: this.storageKey, field: SECRETS })) as Record<string, string> : {};
+  }
+
   /**
    * One saved secret of the source (a handoff asks whether an LND card pins its certificate, and a Breez phrase), or
    * undefined. A connected source reads the secrets it connected with, as `holds` does; one that is not unseals them.
@@ -208,7 +222,7 @@ export class ProviderSources<P extends Connectable> {
   async secret(name: string): Promise<string | undefined> {
     const stored = this.stored;
     if (!stored?.secrets) return undefined;
-    const secrets = (this.provider ? this.secrets : JSON.parse(await unsealSeed(stored.secrets, stored.deviceKey ?? ""))) as Record<string, unknown>;
+    const secrets: Record<string, unknown> = this.provider ? this.secrets : await this.unsealed(stored);
     const value = secrets[name];
     return typeof value === "string" && value ? value : undefined;
   }
@@ -290,7 +304,7 @@ export class ProviderSources<P extends Connectable> {
     const signal = this.controller.signal;
     let secrets: Record<string, string> = {};
     try {
-      if (this.stored?.secrets) secrets = JSON.parse(await unsealSeed(this.stored.secrets, this.stored.deviceKey ?? "")) as Record<string, string>;
+      if (this.stored?.secrets) secrets = await this.unsealed(this.stored);
       const { provider, network, alias } = await this.open(descriptor, { config: this.stored?.config ?? {}, secrets });
       this.descriptor = descriptor; this.provider = provider; this.secrets = secrets;
       this.failures = 0; this.failingSince = undefined;
@@ -307,7 +321,7 @@ export class ProviderSources<P extends Connectable> {
       const problem = sourceProblem(error);
       const sustained = problem === "config" || (this.failures >= SUSTAINED_FAILURES && elapsed - this.failingSince >= SUSTAINED_MS);
       const delay = (this.options.backoff ?? retryDelay)(this.failures);
-      this.view = { ...this.idle(), status: sustained ? "error" : "connecting", error: `Could not connect to ${descriptor.label}: ${redact(error, secrets)}`, problem, failures: this.failures, retryAt: now + delay };
+      this.view = { ...this.idle(), status: sustained ? "error" : "connecting", error: `Could not connect to ${descriptor.label}: ${redact(error, concealed(descriptor, { config: this.stored?.config ?? {}, secrets }, this.mode))}`, problem, failures: this.failures, retryAt: now + delay };
       this.options.changed();
       this.retry = setTimeout(() => void this.ensureReady(), delay);
     }
@@ -365,7 +379,7 @@ export class ProviderSources<P extends Connectable> {
     const stored = this.stored;
     if (!stored || stored.providerId !== providerId) return false;
     const connected = this.provider ? this.secrets : undefined;
-    const unseal = async () => connected ?? (stored.secrets ? JSON.parse(await unsealSeed(stored.secrets, stored.deviceKey ?? "")) as Record<string, string> : {});
+    const unseal = async () => connected ?? await this.unsealed(stored);
     const wallet = this.find(providerId)?.wallet;
     if (wallet) {
       const secrets = await unseal();
@@ -398,8 +412,7 @@ export class ProviderSources<P extends Connectable> {
         if (!value && !field.optional) throw new Error(`Enter ${field.label.toLowerCase()}`);
         if (value) config[field.name] = value; else delete config[field.name];
       }
-      const secrets = stored.secrets ? JSON.parse(await unsealSeed(stored.secrets, stored.deviceKey ?? "")) as Record<string, string> : {};
-      const settings: ProviderSettings = { config, secrets };
+      const settings: ProviderSettings = { config, secrets: await this.unsealed(stored) };
       descriptor.validate?.(settings, this.mode);
       await this.apply(descriptor, settings, true);
     }));
@@ -428,10 +441,10 @@ export class ProviderSources<P extends Connectable> {
     // Its own signal: closing the source it replaces aborts that one's, not this one's.
     const controller = new AbortController();
     try { opened = await this.open(descriptor, settings, controller); }
-    catch (error) { throw error instanceof ModeChanged ? error : new Error(`Could not connect to ${descriptor.label}: ${redact(error, settings.secrets)}`); }
-    const deviceKey = newDeviceKey();
+    catch (error) { throw error instanceof ModeChanged ? error : new Error(`Could not connect to ${descriptor.label}: ${redact(error, concealed(descriptor, settings, this.mode))}`); }
+    const sealer = recordSealer({ store: STORES.settings, key: this.storageKey });
     const stored: StoredSource = { providerId, config: settings.config, savedAt: Date.now(),
-      ...(Object.keys(settings.secrets).length ? { secrets: await sealSeed(JSON.stringify(settings.secrets), deviceKey), deviceKey } : {}) };
+      ...(Object.keys(settings.secrets).length ? { secrets: await sealer.seal(JSON.stringify(settings.secrets), SECRETS), ...sealer.beside } : {}) };
     // The default with nothing to configure is what an empty mode already uses: nothing to store.
     const plain = providerId === this.options.defaultId && !Object.keys(settings.config).length && !stored.secrets;
     // Another wallet's last balance is not this one's.
@@ -522,7 +535,7 @@ export class ProviderSources<P extends Connectable> {
     } catch (error) {
       if (provider !== this.provider) return;
       // Its error stays shown until a read answers.
-      this.view = { ...this.view, error: `Could not read the balance: ${redact(error, this.secrets)}` };
+      this.view = { ...this.view, error: `Could not read the balance: ${redact(error, concealed(this.descriptor, { config: this.stored?.config ?? {}, secrets: this.secrets }, this.mode))}` };
       wait = this.reads.missed("balance", Date.now());
       // The source answered another call while this read was under way (it may have started before the source was
       // back): the next read comes soon, once, and the wait goes on doubling from where it was.

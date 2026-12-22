@@ -118,6 +118,8 @@
     "lockPassword": "Su contraseña de bloqueo",
     "lockPasswordLabel": "Contraseña de bloqueo de {{name}}",
     "reading": "Leyendo…",
+    "removalsPending": "{{count}} mensajes que eliminaste para todos aún no han llegado a los demás de sus chats: si eliminas el perfil ahora, los conservarán.",
+    "removalsPending_one": "Un mensaje que eliminaste para todos aún no ha llegado a los demás de su chat: si eliminas el perfil ahora, lo conservarán.",
     "serviceCount": "{{count}} apps",
     "serviceOne": "1 app",
     "title": "¿Eliminar «{{name}}»?",

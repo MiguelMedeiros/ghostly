@@ -835,8 +835,6 @@
     "profileCleared": "This profile's data was cleared",
     "profileFull": "Your profile can't keep more identities",
     "profileFullNext": "Remove one first.",
-    "pubkyCookieBlocked": "This browser blocks your homeserver's sign-in cookie",
-    "pubkyCookieBlockedNext": "Nothing was written. Approve with Pubky Passport instead, or use Firefox or the Ghostly desktop app.",
     "pubkyFileGone": "The proof file is not on the homeserver",
     "pubkyFileOther": "The file on the homeserver is not this proof",
     "pubkyHomeserverNoRecords": "The homeserver of this Pubky key has no records on the Pkarr relays",

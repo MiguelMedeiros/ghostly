@@ -2,6 +2,7 @@
   "added": "{{app}} ajoutée. Choisissez qui peut l’ouvrir dans Personnes.",
   "allowNamed": "Autoriser {{app}}",
   "allowNext": "Autoriser demande au navigateur l'accès à {{host}}, sur tous les ports. Retirer toutes les apps sur {{host}} le rend.",
+  "blockedContact": "Bloqué : n’ouvre aucune de vos apps",
   "fromContacts": "De vos contacts",
   "fromContactsEmpty": "Les apps que vos contacts partagent apparaissent ici.",
   "ghostlyOnline": "Ghostly en ligne",

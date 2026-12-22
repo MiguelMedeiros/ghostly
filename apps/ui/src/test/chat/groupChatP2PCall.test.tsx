@@ -211,6 +211,21 @@ describe("a private group's call in its page", () => {
     await waitFor(() => expect(mesh.leaves).toBe(1));
   });
 
+  it("ends the call when the group moves onto hubs, where the engine refuses its heartbeat from then on, and says why", async () => {
+    fakeEngine.on("sendGroupP2PCallPresence", ({ presence }) => presence.action !== "heartbeat");
+    fakeEngine.update({ groups: [group({ p2pCall: call() })] });
+    page();
+    fireEvent.click(await screen.findByTestId("p2p-group-call-join"));
+    await waitFor(() => expect(mesh.starts).toBe(1));
+    mesh.port!.sendPresence({ action: "join", sessionId: "my-session-1", mic: false, camera: false, screen: false });
+    await waitFor(() => expect(fakeEngine.callsTo("sendGroupP2PCallPresence")).toHaveLength(1));
+    act(() => fakeEngine.update({ groups: [group({ hubs: { hub: false }, p2pCall: call({ here: { sessionId: "my-session-1" } }) })] }));
+    mesh.port?.sendPresence({ action: "heartbeat", sessionId: "my-session-1", mic: false, camera: false, screen: false });
+    await waitFor(() => expect(mesh.leaves).toBe(1));
+    expect(await screen.findByText("Call ended: this group is past 16 members now")).toBeInTheDocument();
+    expect(screen.getByTestId("p2p-group-call-join")).toHaveAttribute("aria-disabled", "true");
+  });
+
   it("ends the call left behind when its window is left from another chat", async () => {
     fakeEngine.update({ groups: [group({ p2pCall: call() })] });
     page();

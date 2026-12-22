@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { createHmac, createPrivateKey, sign } from "node:crypto";
 import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import { createRequire } from "node:module";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -209,8 +209,27 @@ describe("the group-token mock's moderation route (POST /sfu/group-moderate)", (
     close.push(s.close);
     const post = (route: string, body: unknown) => fetch(`${s.url}/sfu/${route}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const moderate = async (body: unknown) => { const res = await post("group-moderate", body); return { status: res.status, body: await res.json() }; };
-    return { ...s, calls, moderate, pass: (body: unknown) => post("group-token", body) };
+    return { ...s, calls, post, moderate, pass: (body: unknown) => post("group-token", body) };
   }
+
+  /** A POST from another address of this host, so it is not counted against the member's address: its status. */
+  const postFrom = (url: string, body: unknown) => new Promise<number>((done, fail) => {
+    const req = httpRequest(url, { method: "POST", localAddress: "127.0.0.2", headers: { "content-type": "application/json" } }, (res) => { res.resume(); done(res.statusCode!); });
+    req.on("error", fail);
+    req.end(JSON.stringify(body));
+  });
+
+  it("counts toward a key's limit only requests that key signed: junk naming the admin's key keeps none of the routes from them", async () => {
+    const { url, post, moderate, pass } = await service();
+    // Bodies that only name the key, and one of the right shape under a signature that does not verify.
+    const junk = [{ k: K }, { ...request(), sig: "A".repeat(86) }];
+    for (const route of ["group-token", "group-moderate", "group-occupancy"]) {
+      for (let i = 0; i < 30; i++) expect(await postFrom(`${url}/sfu/${route}`, junk[i % 2]), `${route} junk ${i + 1}`).toBe(403);
+    }
+    expect((await pass(request())).status).toBe(200);
+    expect((await moderate(moderation({ act: "state", target: "", src: [] }))).status).toBe(200);
+    expect((await post("group-occupancy", occupancyAsk())).status).toBe(200);
+  });
 
   it("mutes, allows, removes and unbans as the roster's admin, on LiveKit and in the target's next pass", async () => {
     const { moderate, pass, calls } = await service();
@@ -428,7 +447,7 @@ describe("the group-token mock's occupancy route (POST /sfu/group-occupancy)", (
 
   it("slows one address down past 240 a minute, whatever keys it asks for, apart from the passes", async () => {
     const { ask, post, clock } = await service({});
-    // 240 asks for keys of no roster: each counted against the address (and its own key), each the one 403.
+    // 240 asks for keys of no roster: each counted against the address (not a key: none verifies), each the one 403.
     for (let i = 0; i < 240; i++) expect((await ask(occupancyAsk({ k: `key${i}` }))).status, `ask ${i + 1}`).toBe(403);
     const slow = await post("group-occupancy", occupancyAsk());
     expect([slow.status, slow.headers.get("access-control-expose-headers")]).toEqual([429, "Retry-After"]);

@@ -4,6 +4,320 @@
 
 <!-- Notes for the next release. A new entry goes in docs/changelog/unreleased/ (one file per change, see docs/changelog/unreleased/README.md), not here: tools/scripts/bump-version.mjs adds those files below at release and turns this heading into the version. Editing a line already here is fine. -->
 
+## 1.21.0
+
+### Security
+
+- Groups: a former admin can no longer change a group's name, picture, hubs or call node after handing the admin role to another member.
+- Group calls: a request counts toward a member key's rate limit only when that key signed it, so requests naming someone else's key can no longer keep that member or the group's admin out of a call.
+- Devices: removing a device, or marking it lost or stolen, now gives this device a new companion sync key and asks you to pair your companions again, so the removed device can no longer sync with them.
+
+### For users
+
+**Chat**
+
+- The Block question now says all a block does: the contact can no longer reach the apps you share either, and a new invite from the same person is a new contact, not blocked.
+
+**Wallets**
+
+- An Ark, Bark or Spark wallet made by the default setup that is still empty and that you never opened stays quiet: Ark
+  reads once at start, Bark and Spark do not even load, and then they read only while the Wallet page is open, when a
+  coin arrives on Ark, or when a payment needs them. Once one has held money or you opened it, it keeps the usual pace.
+
+**Everywhere**
+
+- Adding or removing a Pubky identity asks Pubky Ring for the same grant request Pubky Passport gets (Pubky SDK 0.20), so a Ring approval now works in every browser, Safari and Vanadium included. It needs Pubky Ring 2.0 or later: an older Ring cannot read the QR code, so update it or approve with Pubky Passport.
+- Services no longer counts a contact you blocked among those an app is shared with, and its line under People says it is blocked: a blocked contact reaches none of your apps. Its switch stays as you set it, so an unblock gives the app back.
+- Settings › About shows the start-up time: how long the app took to show your chats as it opened, with each step of the start behind the ⓘ (also `__ghostlyBootMarks()` in the browser console), to tell what a slow start waits for. Only times, nothing of your chats or keys.
+
+### Fixed
+
+**Android**
+
+- In the Android app, a share from another app that sends an empty subject and its name as the title opens the Share to… picker with that title, instead of being dropped without a word.
+- In the Android app, a share from another app put aside with Cancel in the Share to… picker no longer keeps its copied files in the app's storage until the app starts again.
+
+**Everywhere**
+
+- When the app opens, your chat list appears sooner: it no longer waits for payments, public profiles and connections to start before it shows your chats.
+- Screen readers name the Name and Local address fields of Share a local service, and the box of a Nostr note, in the app's language, also once something is typed.
+- Share to…: picking a chat for something shared from another app works again after its short pause even if the device's clock is set back right as the share comes in. Before, Enter and picks did nothing for as long as the clock had been set back, minutes or hours.
+- On an iPhone or iPad, a message's sound (or any other sound of the app) no longer pauses a video or music playing in another app, such as YouTube: it now plays over it. A call (and its ring), a voice message you record and a voice message, audio file or video you play still take the audio as before.
+
+**Wallets**
+
+- A Cashu withdrawal to a Bitcoin address that the mint never received now gives its sats back to the balance a few
+  minutes after it was sent, whatever the device clock reads. On a clock behind the mint's they stayed set aside (and
+  the Cashu wallet could not be removed) until the clock caught up with the mint's quote, a day later on a clock a day
+  behind. After the clock stepped forward they could come back while the mint might still pay the withdrawal.
+- A mediator or seller who joins a private group by its link after a Protected Payment request was sent there now gets that request and can take their place in it. A new member gets none of the group's history, so before, they never saw the request and the payment waited for them for good. While the request is still open, the buyer's app sends it once more to each member let in after it: the same request, never the card again, and once per member. Members who already have it see nothing new.
+- The Testnet Bitcoin wallet (Signet, Mutinynet) prices a send at the fee estimate for about 24 blocks, at most 10 sat/vB, instead of the 3-block estimate. When spam pushed Signet's short-target estimate to thousands of sat/vB, a Send or an escrow deposit from the wallet was refused as over its fee limit or as short of sats.
+
+**Chat**
+
+- The date that stays at the top of a chat while you scroll (such as "Today") no longer covers a message's text: it shows while you scroll and fades a moment after you stop. The date above each day's first message stays where it is.
+- After the device clock is set back (an NTP step, or automatic date and time turned on), a chat's earlier messages no longer slide in as if they had just arrived each time the chat opens or you scroll back to them.
+- While the app opens, the chat list shows the shapes of its rows and says your chats are loading, instead of an empty list that looked like you had no chats until they came.
+- A message that is only a Bitcoin, Monero or Ark address now shows the address as its text, with the address card's Copy address, Open wallet and QR below it. It used to show the card alone. The card no longer writes the address a second time right under it, and an address among other words keeps the text and the card as before.
+- On an iPhone (the installed web app, or Safari with its bar hidden), the message field sits right above the home indicator: the empty band under it was 10 px taller than the space the home indicator needs. Phones without one, and wide screens, look as before.
+- Delete profile now says when a message you deleted for everyone has not reached your contact or the group yet: deleting the profile drops that delete, and they keep the message. Before, the dialog listed the profile's chats and wallets but said nothing of it, as Delete chat and Leave group now do.
+- An edit of a message that your contact has not received yet is no longer given up unsent when the device clock jumps a week or more ahead, which left your contact with the old text. If the clock is set back instead, the edit is given up a week after you made it, not a week plus the time the clock went back.
+- A voice message slid away to cancel on a phone is no longer sent anyway when the finger lets go quickly. While you hold
+  the mic, it now follows your finger, past the line "Slide to cancel" turns into a red "Release to cancel" with the bin,
+  and letting go there throws the recording away (sliding back keeps it). The hint no longer covers the edge of the
+  message field as it slides.
+- A voice message shorter than half a second, or one in which the microphone heard no sound at all, is not sent, and
+  the app says why.
+
+**CLI**
+
+- The `escrow.release`, `escrow.refund`, `escrow.arbitrate` and `escrow.sweep` socket methods refuse a `feeRate` under 1 sat/vB as `refused` with `details.reason: fee_below_relay_floor`, the reason the engine gives, instead of `bad_request`. When the engine itself refuses a rate as under the relay floor, `ghostly escrow release`, `refund`, `arbitrate` and `sweep` now say `refused` too; before, they said `bad_request`.
+- `ghostly escrow fund` no longer offers `--fee-rate`: the connected wallet sets the deposit's fee, and the rate given was never used. The option is now an unknown option (usage error, exit 2), and `feeRate` on the `escrow.fund` socket method is refused as a key it does not take (`bad_request`). Use `--max-fee <sats>` with `--confirm` to cap the deposit's fee.
+- Error codes a bot can act on, in place of codes that read as the engine failing or as worth a retry. `ghostly group send` to a group you are not in yet is `refused` (it said `unavailable`), exit 1 as before. `ghostly group leave` on a private group's invitation or knock is `refused` (it said `engine`), and now before `--yes` is asked, as nothing is deleted: without `--yes` it said `confirm`, exit 5, and is now exit 1; a community you knock at is still left with `group leave --yes`. `ghostly group join` of a link to a group you are out of, or whose invitation was taken back, is `refused` instead of `engine`, exit 1 as before. An admin's `group leave` with nobody else online is `unavailable` (try again once a member is) instead of `engine`, as is a one-shot admin's `group leave` or `group forget` once its 30 s wait for a member ends, exit 1 as before. The `--json` error keeps its shape; only its `code` changes.
+- In a private group, `group send`, `file send`, `group edit`, `group rename` and the other writes that wait until a member took them (`--wait sent`, a one-shot's default) answer `sent: true` only once a member's app has the message. Before, they said so as soon as the connection took it, and a one-shot could exit before it arrived: the member never got it until the profile was online again.
+- A one-shot `ghostly profile picture <jpeg>` with no daemon running now checks the file before any saved chat or
+  group starts, and refuses at once one that is not a JPEG, too large, or whose metadata cannot be removed. Before,
+  it started every chat and group first, only to refuse the file in the same words. A picture that is sent starts the
+  chats as before.
+- `payment list` no longer calls a request that can be paid in ecash or over Lightning `lightning`: its `method` is `cashu`, the way `chat pay-request` pays it (a Fedimint request with an invoice says `lightning`, as its invoice is what it pays, and a Lightning-only request stays `lightning`), and a request's new `methods` lists every way it can be paid.
+
+**Groups**
+
+- In a community, a member who has not written anything now shows with the name they set to every other member, in the members list, the @ list and on their reactions. Before, only the members whose app relays for the others learned that name, so even in a community of three the two members who do not relay saw each other as "Member" and a key, for good. Members on an app from before still see such a member as before, until they update.
+- When a device's clock runs ahead for a moment (a wrong time zone, a time set by hand and then put right), the records a community's members use to find each other no longer stay stuck for as long as the clock was ahead. Before, after a new admin's clock ran an hour ahead for a few seconds, relays refused later updates of those records for that hour, so a member that had read them before (such as the former admin, after a restart) found no one to connect to and kept the old invite link after the new admin reset it. On the default relays, two kept the records dated an hour ahead while the third refused the new admin's updates and kept handing out the old records. Now the new admin's next update also reaches the relays that refused it, dated by its clock, and members end on the latest records whichever relay they read. The ten-minute limit on how far ahead of a reader's clock a record may be dated is unchanged; records dated more than a day ahead are still refused as before.
+- Back in a private group after you were removed and invited again, the messages you kept from before stay as you had them, and the app now says so: a line under "You joined again" explains that the members' edits and deletions of those messages no longer reach you. They no longer offer Pin, and a pin of one of them no longer shows on your side alone (it used to stay pinned there after the others deleted the message for everyone). A community you were let into again says the same of what changed while you were away.
+- In a private group, a text you wrote after the admin had removed you, while your app was closed and did not know yet, is now marked not sent once your app learns it, with why ("Not sent: you had been removed from the group. Nobody got it."). Before, it kept its tick and "Sent" though no member ever got it.
+
+**Calls**
+
+- In a private group past 16 members that runs on hubs, the app's engine now refuses a call with members' devices linked directly, as the call button already did, and a call you are in when the group moves onto hubs ends and says why ("Call ended: this group is past 16 members now"), instead of going on while the members stop hearing each other. Below 17 members again, the call can be joined as before.
+
+**Relays**
+
+- The Pkarr relay pkarr.miguelmedeiros.dev (and any self-hosted Pkarr relay in front of an upstream one) tries a publish once more, about 1.5 s later, when the upstream answered that no DHT node confirmed it, so an occasional publish no longer fails there. Before, that answer always reached the app as `502 Upstream relay unavailable` and the relay kept nothing. The retry only runs while the app's 10 s request time still leaves it a few seconds, and is cut short before that time ends, whatever the upstream timeout (`GHOSTLY_RELAY_UPSTREAM_PUT_RETRY_MS`, `GHOSTLY_RELAY_UPSTREAM_PUT_BUDGET_MS`, `GHOSTLY_RELAY_UPSTREAM_PUT_RETRY_MIN_MS`), and the relay's log now gives the reason an upstream gave for a `5xx` (`upstream put_http_500 <reason>`), with no key or address in it.
+
+**Apps**
+
+- On the web, an app whose module script starts when the page is ready (`DOMContentLoaded`) now starts, as it does in the Desktop app, instead of staying blank.
+
+### For developers
+
+**CLI**
+
+- `chat show` and `chat list` say the status a contact set (`status`: text, emoji, availability, until; null when none or ended) and, when they share it, whether they are active or idle (`presence`); the event stream says `chat.status` when either changes. A bot can now tell that a contact set Do not disturb without `engine getState`.
+
+## 1.20.0
+
+### Security
+
+- Wallets: the chat line saying a contact's ecash payment could not be received shows the amount the token or notes actually hold, not the amount the sender stated.
+- Wallets: a Breez Lightning card's error messages no longer show the recovery phrase, in any form it was entered, or the built-in service key.
+
+### For users
+
+**CLI**
+
+- `ghostly contact block <chat>` blocks a chat's contact: nothing it sends in a 1:1 chat is kept, shown or rung, and the chats keep what they had. `contact unblock <chat|key>` lifts it, `contact blocked` lists the blocked contacts, and `chat list` and `chat show` say `blocked` per chat.
+
+**Wallets**
+
+- Every profile now has the wallets that need no setup, on by default: Cashu, USDT, Ark (Arkade), Bark (Second's Ark)
+  and, in the official apps, Spark. Profiles you already have get the ones they are missing once, at the next start, in
+  the background; a wallet you already have of a kind is left as it is, and one you remove from now on, or skip, is
+  never made again. One you removed before this version left no trace, so it may come back once, empty and with new
+  keys. Bitcoin on-chain is not one of them: on Mainnet it needs a source of your own. Create your first wallet makes
+  the same ones on the network you pick.
+- Each of these wallets reaches its own servers at every start: the Cashu mints, the Ethereum RPC for USDT, Breez for
+  Spark, arkade.computer and mempool.space for Ark, ark.second.tech and mempool.second.tech for Bark. Hide my IP from
+  contacts still hides your address from contacts only; these servers see it, as they did for the wallets you made
+  yourself. They hold nothing until you receive, and an empty wallet never asks for a backup.
+
+### Fixed
+
+**Calls**
+
+- In the Android app, a call ended by the app starting again (a tap on another profile's notification switches to it) no longer leaves its "Call with …" notification behind: its Hang up did nothing, and the phone was kept awake for up to 12 hours until the app was swiped away.
+- A long contact name cut short in the call window shows in full when you point at it.
+- In Spanish a voice call is called "Llamada de voz" everywhere, and in Arabic "Calling" and "Connecting" no longer read as the same words.
+- On Ghostly Desktop for Linux, the camera's picture in Settings → Audio & video, in a photo taken from the composer, and in Scan QR (Join, and a wallet's Send) no longer leaves part of its player running once it stops: each Preview, photo or scan kept its threads and connections inside the app until it was closed, as video calls did.
+- In a group call over a white or bright shared screen, a turned-off microphone or camera button can be seen: it is on a solid red backing there, ringed in white, instead of a faint red one. The ⓘ beside the controls (what an admin turned off) sits on a dark backing there too.
+- A group call refuses an offer or answer that names an audio or video codec number above 127, which no call can send, instead of taking it and leaving that member silent.
+- On Ghostly Desktop for Linux, a long group call no longer piles up picture and sound players: each person who left, camera turned off or screen share that stopped kept one running inside the app, with two threads and nine connections, until the app was closed. They now stop as the picture or voice leaves the call window, and when the call ends.
+
+**Apps**
+
+- An app you install again from a store while the update check is still running no longer shows an Update that the store never listed and that then fails with "The store no longer lists this update", nor keeps the update the check downloaded for it on the device until the next start.
+- The Apps page and the update check no longer go through every listing of every store for each installed app: each
+  app looks up its own listing. With 50 apps installed by link and 10 stores listing 4096 apps each, the installed list
+  took about 7 ms instead of 70, and an update check about 70 ms instead of 145.
+- A store list your device refused (dated too far ahead of a late clock, or with a signature that does not hold) is no longer read and checked whole again at every visit to the Apps page and every update check while it stays the same: up to about 100 ms per large store list each time.
+- On the web and the installed web app, the Apps page no longer turns every store's listings into text again each time
+  it reads the stores (as it opens, and after each update check or Refresh) to see what changed: a store whose lists are
+  the ones it already shows is taken as it is. With 4 stores of 4096 listings that read held the page for about 47 ms,
+  and 10 such stores about 140 ms; now under 1 ms.
+- In PLS Escrow Studio, the keyboard focus on the chosen tab shows clearly: its outline now stands a little off the tab, with the tab list's background between, instead of blending into the tab's own colour. This holds in every colour theme, light and dark, and in Windows Contrast themes.
+
+**Wallets**
+
+- An Ark or Bark wallet that cannot be made because its server or explorer is out of reach (offline, a network that blocks it, the server down) now says "Could not reach arkade.computer" (or the Bark explorer's host) in the app's language, as Cashu and USDT already did. Before, it said the wallet library's own English in every language: "Network request failed" for Ark, "Failed to create chain source: error sending request" for Bark, on the Wallet page, in New and in Create your first wallet.
+- An open Ark wallet reads its coins from the Ark server once per refresh, not twice: its expired coins and the date
+  its next coin expires come from the same read. That is a third fewer requests to the server every 10 seconds while
+  the app is open, an empty wallet too.
+- On a CLI profile with a passphrase, the wallet no longer unlocks every Cashu coin of every mint to show its balance:
+  after each payment or wallet change, for each payment request, and at each start (the check of coins a restored
+  backup brought back). Only the coins a payment spends or a check asks about are unlocked.
+- On the Wallet page, a default wallet that could not be made keeps its "Try … again" button (disabled until the setup
+  ends) while the setup goes on making the other wallets. It said "Creating…" for the whole run, up to a minute and a
+  half while Bark gave up on a server out of reach, though nothing was making that wallet. "Creating…" now shows only
+  on the wallet being made: the one you asked to try again, or the one the setup is at.
+- Wallets stop checking their servers while the network switch is off or the app is in the background. The Ark, Bark,
+  Spark and USDT wallets read their balance every 8 to 10 seconds even then; now they wait, and read once as soon as
+  you come back or turn the network on, so a payment that arrived meanwhile shows at once. Sending, receiving and the
+  wallet's refresh work as before. The command line keeps checking while its network setting is on.
+
+**Chat**
+
+- On a touch screen 768 px or wider (a phone on its side, a tablet), a tap on a chat's time in the chat list opens the chat. It used to land on the row's hidden Pin, Mute or Delete instead.
+- After something is shared into a chat from another app, Enter sends it again once the short pause that lets you see it is over, even if the device clock was set back right then. Before, Enter did nothing in the message field and on the attachment sheet for as long as the clock had gone back (Send still worked).
+- Delete chat now says when a message you deleted for everyone has not reached your contact yet: deleting the chat then drops that delete, and your contact keeps the message. Before, the dialog said nothing of it. The line goes as soon as the delete reaches them, and Delete chat still works.
+- Escrow card in Arabic: an output's amount and the approval code read in the sentence's order, an error the app has no words for keeps its own direction, and escrow amounts use the same digits as the wallet.
+- A file you receive is no longer ended with "The offer expired", and what arrived of it thrown away, when the device clock jumps a week or more ahead while it waits for its next part. A file that goes quiet is also asked for again after 30 seconds when the clock was set back meanwhile, not an hour later.
+- A file you receive whose storage fails as it is closed for its checksum check (no room left on the device then) now says there is no room here, and its sender sees there is not enough space on your device. Before, it said the file "arrived damaged" and told its sender to send it again, which failed the same way.
+- A file you receive on a device with no room left for its last part (or for all of it, under 256 KB) now says there is no room here, and its sender sees there is not enough space on your device. Before, it said the file "arrived damaged" and told its sender to send it again, which failed the same way.
+- A did: or Pubky identity card in your own message draws its pill ("Your DID", "Not proved in your chats", a contact's "Proved by") in the bubble's text colour, so it reads at full contrast on your sent bubble in every theme; it read at 2.7-4.2:1 in the dark themes (an amber "expiring" pill in the light ones too).
+- On a small phone on its side with the keyboard up and the text at 200 %, a chat shows its last message again. The chat's header and the message field filled the whole space above the keyboard, so the message list had no height and new messages were out of sight.
+- Sending a video that is converted to MP4 first: its progress in the composer keeps moving if the device's clock is set back meanwhile (an automatic time correction, for example). Before, it stopped for as long as the clock went back, minutes or hours, while the video kept converting.
+
+**CLI**
+
+- `ghostly chat send`, `chat edit`, `chat react`, `chat typing`, `chat pin`, `chat forward` and `chat file` (guessed from `group send` and its kin) now name the command that does it (`ghostly send <chat> [text...]`, `edit`, `react`, `typing`, `pin`, `forward`, `file send`) and its help; `chat delete` names `chat remove`, `group delete` names `group forget`, and `group file` names `file send <group>`. Before, each listed `chat`'s or `group`'s commands, none of which does it.
+- `ghostly chat unpin` now names `ghostly pin <chat> --remove`, `chat reply` names `send <chat> --reply <message>`, `group reply` names `group send <group> --reply <message>` and `group forward` names `forward <group> <message> --to <chat|group>`, each with its help. Before, each listed `chat`'s or `group`'s commands, none of which does it.
+- `ghostly group leave` of a community nobody is connected to, and an admin's `ghostly group forget` of one, now answer with code `unavailable` instead of `engine`: a state that changes once a member is connected, as a contact who is not connected is. The exit code stays 1.
+- When a community's admin has turned its link off, `ghostly group link <group>` no longer turns it back on. Before, it made a new link without a word, every member's app offered Share again, and anyone handed the new link could join. Now the command is `refused` (exit 1): it says the link is off and that `ghostly group link <group> --reset` makes a new one to share. Over the socket, `group.link` with `on` left out does the same, and `on: true` or `reset: true` still turns the link on. A private group starts with no link, and `group link` still turns its link on. The help line says both.
+- In a 1:1 chat on the DHT only, `ghostly file send --json` answers a `note` saying that the file waits for a live session, whose choice it is and what ends it; a `--wait sent` or `ghostly file wait` timeout carries it as `details.note` (so does a file's copy in a `ghostly forward --wait sent` timeout), and `ghostly file list` gives the waiting file that `note` with `waitingFor: "me"` when it is your choice (`"contact"` when it is theirs). A chat that holds items for the contact sends the file without a live session and says none of it.
+- In a private group with nobody else in it, `ghostly file send` (a voice note too) says in a `note` that nobody gets the file, not even someone who joins later, as `group send` does. It answered `sent: false` with nothing more.
+- `ghostly group leave` and `ghostly group forget` (and `ghostly engine leaveGroup` / `forgetGroup`) are refused while a message you deleted for everyone has not reached the members yet: they answer `confirm` (exit 5) with the message ids, as `chat remove` already does for a chat. Before, leaving or forgetting the group then dropped that delete with the group, and the members kept the message. Keep the profile online until the delete goes, or pass `--force` to go on anyway; a group you were removed from, or one with nobody else in it, is not held up.
+- In a private group with nobody else in it, `ghostly group react`, `group edit`, a group pin, `message delete --everyone`, `button update`, `button press`, cards and forwards say in a `note` that nobody gets it, not even someone who joins later, as `group send` does. They answered `sent: false` with nothing more.
+- In a chat held on the DHT for a while (`ghostly chat disconnect --hold`), an edit too long for the DHT packet (about 215 bytes and up) is no longer refused: it is kept and goes when the hold ends, as a long text does, and `edit` says when. A chat on the DHT only by choice still refuses it.
+- `ghostly settings set irohRelays` and `settings set hyperdhtRelay` given a relay with a user and password in it (`https://user:secret@relay.example.org`) say "leave the user and password out of the address", as `settings set relays` does. Before, they said "not a relay address" and named the address without its user and password, which is an address they then take, so the one thing wrong with it went unsaid. The code (`bad_request`) and the exit code (1) are the same.
+- `listen --cursor` writes its file in place, the number over the one before, instead of making a new file and renaming it over the cursor for every event it handles. On a busy Linux disk each of those renames could hold the listener (and the daemon, when `listen` is it) for up to seconds. The file now holds the number padded to 19 digits; a cursor written by an older version is read as before, and older versions read the new one.
+- `ghostly listen --cursor <file>` with a named pipe left where the cursor goes says "is not a file: name a file" and stops at once. Before, it waited for ever at the start, printing nothing, to read the pipe (with or without `--since`); its writes already refused a pipe.
+- A one-shot `ghostly group accept`, `decline`, `invite`, `remove` or `admin` with no daemon running now looks the
+  group, the member and the chat it names up before any saved chat or group starts, and refuses at once one that is
+  none, an accept of a group you are in, and an invitation over a chat nobody joined yet. Before, it started every
+  chat and group first: with 12 chats and seven groups, 34 relay requests to be refused, and the next command waited
+  behind them. A command that goes ahead starts the chats as before.
+- A `pay` that the mint has not settled yet also answers `pending: true`, the invoice's `paymentHash` and the sats set aside (`setAside`). `wallet list` gives the Cashu wallet's `setAside`, as the app's card says it, and `wallet history` lists the Lightning cards' latest payments under `recent`, each by its `paymentHash`: pending until it settles, then paid or failed. Paying the same invoice again while it is pending is now `refused` (it was `engine`), naming the payment.
+- `payment list` names a group's payment's `group` whichever member's link it went over, as the `payment.created` and `payment.updated` events already did: a member paying my group request over their link, a member's request that came to me, and a community payment. Only a request to the whole group carried it, so a bot catching up from the list after a restart saw those with only `chat`, an id `chat show` does not know.
+- `ghostly settings set` refuses a Pkarr relay given with a user and password in it (`https://user:secret@relay.example.org`), as Settings > Network now does: it says "relays: leave the user and password out of the address" with the address named without them, and saves nothing. Before, it answered with exit 0 and the relay was saved without its user and password, so a relay that needs them was asked without them.
+- `ghostly settings set` refuses a Pkarr relay given with a query or a fragment in it (`https://relay.example.org/?token=abc`), as Settings > Network now does: it says "relays: leave the ?query and #fragment out of the address" with the address named without them, and saves nothing. Before, it answered with exit 0 and the relay was saved without its query, so a relay that needs a token there was asked without it.
+- A received file that stops because the disk is full now says so like every other full disk: `file wait` answers `unavailable` with "No room left on the disk for this file: free some space, then ask the contact to send it again" (a group's file: "… then ask for it again (file request)") and `details.reason: "no_space"`, and `file list`, `file resume`, `file save` and the `file.failed` event carry the same words with `reason: "no_space"`. Before, it was `engine` with Node's raw "ENOSPC: no space left on device, write".
+- `profile restore` of a backup whose person is still a profile in the same home is now refused with code `confirm`
+  and exit status 5, as every other refusal that a flag lifts (`--yes`, `--force`, `--confirm-real`, `--grant`); here
+  `--copy` restores it anyway. Before, it was code `refused` with exit status 1, which a script that retries with the
+  flag on exit 5 read as a failure. A script that checked for exit 1 or `refused` there now gets exit 5 and `confirm`.
+  The `--json` shape (`{"error":{"code","message","details"}}`), `details.reason: "same-profile"`, `details.profiles`
+  and the message are unchanged. The second of two restores of one backup run at once is refused the same way.
+- On a CLI profile (one device only), the engine's device calls that would add, remove, move or take over a device are refused (`refused`, exit 1) in one wording with `details.reason` `single_device`, and `deviceRemove` no longer asks for `--yes` first. `deviceEnrollReady` answers `single` instead of `ready`.
+- Over the daemon's socket, an empty or blank value (as an unset variable in a script sends it) is now refused as `bad_request` naming the key in `companion.sync`'s `device`, `companion.on`'s `role` and `deviceSetSecret`, the `chat` of the `escrow.*` methods that take one optionally, `escrow.list`'s `state` and `escrow.market.list`'s `type` and `search`, as `ghostly companion sync ""`, `companion on --role ""` and `escrow list|market list --chat|--state|--type|--search ""` already refuse it. It was read as left out: the call synced with every enrolled device, took the default role, made a new random device-set secret, or listed every chat's escrows and every listing. Leaving the key out (or `null`) keeps the default as before.
+- A request on the daemon's socket that gives a field as `null` reads it as left out, as it reads every other field. Before, a null was read as false, 0, Testnet, Cashu or Lightning: `call.auto` or `group.auto` with `"on": null` wiped the chats they answer or join from (left out, they only say them), `profile.set` with `"shareProfile": null` stopped sharing the profile, and `chat.disconnect` with `"hold": null` lifted a hold and did not disconnect. Socket answers that change: `wallet.list` with `"network": null` lists every network (Testnet only before); `payment.list` with `"chat": null` lists every payment and `status.set` with `"until": null` sets a status with no end (both refused before); `chat.accept` with `"method": null` says what the chat takes (it turned Cashu on, or off with `"on": false`), and with `"networks": null` keeps the networks (refused before); `pay` and `chat.payRequest` with `"maxFee": null` pay with no ceiling (any fee was refused), and `chat.payRequest` with `"via": null` pays as with `via` left out (over Lightning before); `chat.request` with a null `method` or `rail` asks as with them left out. The same for the escrow and other methods: `escrow.fund` with `"maxFee": null` sets no fee cap (a cap of 0 before, so every fee was asked again) and with `"amount": null` funds the escrow's own amount (0 sats before, refused as dust); a null `feeRate`, `maxFeePercent`, `autoApproveSats` or `timeout` on `escrow.fund`, `escrow.release`, `escrow.refund`, `escrow.arbitrate` and `escrow.sweep`, a null `sellerBond`, `minConfirmations`, `timelockBlocks` or `deadlineAt` on `escrow.propose` and a null `priceSats` on `escrow.market.post` are left out (their fallback before); `wallet.withdrawOnchain` with `"feeRate": null` lets the engine pick the rate (0 sat/vB before, refused as `invalid_input`); `companion.sync` with `"timeout": null` lets the companion pick it; `pay`, `file.save` and the other file methods with `"chat": null` name no chat (looked up as one and refused before); `file.send` with `"voice": null` sends a plain file (a voice note before, refused for a file that is not audio); `profile.set` with `"name": null` keeps the name, `chat.send` with `"buttonsId": null` and no buttons sends a plain text, and a typing stop with a null `kind` stops (all three refused before); a null `wait` on `chat.send` and `chat.forward` waits as a left-out one does. A switch that is on when left out (`group.link`, `chat.accept`'s `on`) still reads `null` as off, and `app.send` still takes `"data": null` as the app's message.
+- `ghostly engine <call>` given less than the call takes now says so as a usage error (exit 2) before the profile opens, and before `--yes` is asked. Before, `ghostly engine switchGroup` or `removeLink` with no parameters first asked to confirm the deletion (exit 5), and only after `--yes` said the parameters were missing (exit 1). Over the socket, `engine.call` also answers `bad_request` before asking for `yes`.
+- `ghostly escrow join`, `status`, `fund`, `release`, `refund`, `arbitrate` and `sweep` check `--esplora` as `escrow propose` does (https, or http on this machine; no credentials, query or fragment; a local one for regtest) and refuse a bad one (`bad_request`, the same words). They kept any text as the escrow's Esplora, even `escrow status` without `--refresh`, and the escrow then stopped following its deposit and settlement: a funding with 2 confirmations still read `joined`.
+
+**Groups**
+
+- Each message you receive in a community no longer saves the group's whole membership history again (130 KB in a
+  community of 250, up to about 1 MB in a large one, for every message from a member). The time of the message a
+  member's name came from is now saved with the name, apart from the history, as messages you send already are.
+- In a community, a member back after more than the last 256 messages were said is sent those 256 twice by each member it catches up from, not four times. The members it catches up from, often a phone, upload half of what they did for each member that comes back.
+- On a touch screen 768 px or wider (a phone on its side, a tablet), a group invitation's Accept, Decline, Try again and Delete in the chat list are 44 px tall and set apart, as on a phone held upright. They used to be 24 px tall and 8 px apart.
+- In a private group, a message you deleted for everyone that no member still in the group can receive (you deleted it while alone in the group, everyone who had it left, or it is too old) no longer counts as not sent yet: Leave group and Delete group stop warning about it, and the CLI's `group leave` and `group forget` no longer ask for `--force` because of it.
+- An edit or a delete for everyone that a group or a chat refuses now says why in the app's language, with what to do next: an edit that reads as a join notice ("👋 … joined"), a message deleted meanwhile, or one sent before you were removed from the group and invited back. It read "Something went wrong" with the English refusal in every language.
+- In a private group, an edit that adds @everyone to a message sent before you became the group's admin is refused with a clear message, in the app and in `group edit --mention everyone` (exit 1, `refused`), and nothing changes. It went out without the mention while your own copy showed @everyone and the CLI answered as sent: members take @everyone in an edit only of a message sent while its author was the admin.
+
+**Devices**
+
+- Companion sync keeps a sibling device's acknowledgements only for what this device sent, and at most as many chats
+  as it can load again. A sibling that named many more chats could make the saved sync state too big to load, so
+  companion sync stayed off with "failed safety check" until its file was removed and every device paired again.
+- Add a device no longer lists a device as Not finished, or moves your devices to a new device secret, when the new device stops just as you press They match.
+- Devices: Settings, Network takes no Pkarr relay address and no TURN or STUN server address longer than a device set's
+  copy of the network settings holds (2048 characters), and says under the field to use a shorter one. Before, a longer
+  one was saved, and then adding a device always failed (the new device refused what the active device sent it), and
+  for a Pkarr relay the other devices' copy stopped following the settings. An address saved longer before keeps
+  working as saved: only a new or changed one is asked to be shorter.
+- CLI: `ghostly settings set relays` with a relay longer than that is refused with code `bad_request` (exit 1), and
+  `ghostly settings set iceServers` with a server whose `urls` is longer is refused (exit 1); nothing is changed.
+- Devices: Settings, Network takes no more than a device set's copy of the network settings holds: at most 16 Pkarr
+  relays (each counted once) and a push relay address of at most 2048 characters, said under the field. Before, more
+  were saved, and then adding a device failed and the other devices' copy stopped following the settings. Settings
+  saved over these before keep working as saved, the Read relays and Hide my IP switches and the Save of another field
+  included: only a changed list or address is asked to come under.
+- CLI: `ghostly settings set relays` with more than 16 relays and `ghostly settings set iceServers` with more than 8
+  servers are refused with code `bad_request` (exit 1), `relays: use at most 16 Pkarr relays` and `iceServers: use at
+  most 8 ICE servers`, and nothing is changed; `--json` gives the same code and message. Before, both were taken with
+  exit 0.
+
+**Identities**
+
+- In the browser extension, cancelling the sign-in for an identity proof (an account at a provider, or Bluesky / AT Protocol) now says that Chrome's sign-in window is still open and should be closed: the extension cannot close that window, and signing in there afterwards does nothing. Cancel on a provider's sign-in now goes back to the form with that line instead of closing the dialog; Keep while a Bluesky proof's record is being taken down says it too.
+- The twice-daily check of your contacts' identity proofs for a revocation writes far less to disk: each save of its progress now holds only the proofs checked since the last save, instead of the whole list so far once a minute. With 1,000 contacts of 3 proofs each, one check wrote about 25 MB; it now writes about 0.3 MB. Its progress is now kept in parts beside the single record earlier versions kept: a check an earlier version began goes on from where it was, and if you go back to an earlier version during a check, that version starts the check again from the beginning, so no proof is skipped. Clear all data removes the parts too.
+- Nostr publishing: a post, follow or profile update you are asked to sign stays valid for its 10 minutes even if the device's clock changes meanwhile. Before, a clock set back kept the draft signable and publishable for hours, possibly replacing newer changes to your follow list or profile, and a clock set forward made it "too old" the moment you signed.
+- A published Public DID stays Published when only its hourly refresh fails (offline, or a relay hiccup), instead of turning to Not published with a red relay error, for as long as the last copy that went out can still be found (about two hours); after that it says Not published again, also when the device's clock was set back since that copy went out. While the device has no network, a DID not yet published says it is waiting for the network, and with the network turned off in Settings it no longer says it is trying again.
+
+**Relays**
+
+- Settings > Network says "Leave the user and password out of the address" for an Iroh relay or the HyperDHT relay typed with a user and password in it (`https://user:secret@relay.example.org`, `wss://user:secret@relay.example.org`), under that field, as the Pkarr and push relays do. Before, it said "Not a relay address" naming the address without them, which is one the same field takes, so the person looked for a typo that was not there. An address with something else wrong too is still said as before. For developers: `updateSettings` refuses such an Iroh or HyperDHT relay with these words instead of "Not a relay address: …", and the CLI's `GHOSTLY_IROH_RELAYS` says "GHOSTLY_IROH_RELAYS: Leave the user and password out of the address" (still a usage error).
+- Settings > Network no longer says "Saved" for a Pkarr relay typed with a user and password in it (`https://user:secret@relay.example.org`): it says "Leave the user and password out of the address" under the relay list, as the push relay already did, and saves nothing. Before, the relay was saved without its user and password, which were dropped without a word, so a relay that needs them was asked without them.
+- Settings > Network no longer says "Saved" for a Pkarr relay typed with a query or a fragment in it (`https://relay.example.org/?key=abc`): it says "Not a relay address" with that relay under the relay list, as the Iroh relays already did, and saves nothing. Before, the relay was saved without its query or fragment, which were dropped without a word, so a relay that needs its `?key=` was asked without it.
+- A self-hosted HyperDHT or Pkarr relay that closes a client for a message past its largest size or sent in too many fragments now says so in its log, naming the limit and the setting that moves it (`dropped message size: 262144 bytes in one message (GHOSTLY_RELAY_PAYLOAD_BYTES)`, `refused ws message fragments (16 fragments a message)`). Before, the HyperDHT relay logged it as `dropped socket error`, the line of a broken connection, and the Pkarr relay logged nothing. Both READMEs now list the fragments setting each relay reads, `GHOSTLY_RELAY_MESSAGE_FRAGMENTS` and `GHOSTLY_RELAY_WS_MAX_FRAGMENTS`.
+
+**Payments**
+
+- Protected Payments: on a tablet or a phone on its side (640 px wide or more), the Mainnet (Beta) confirmation in Settings now keeps clear of the screen's cutout and home bar, as Create escrow does. Before, its margin dropped to a flat 16 px at that width and the dialog could sit under them.
+
+**Everywhere**
+
+- On a touch screen 768 px or wider (a phone on its side, a tablet), the escrow bar's pill, steppers, actions and ×, a wallet total's ×, the escrow studio's evidence picker and protected-payment buttons, the name step's Skip, a device's × and ⋮, a Board card's chips and parts toggle, a contact's shared apps and the reaction bar's Copy, Details and Select grow to a thumb's size, as on a phone held upright. They used to stay at the mouse's size there.
+- On a touch screen 768 px or wider (a phone on its side, a tablet), a wallet's fields, Send, Pay, Max and other buttons, the update banner's Reload and ×, the install hint, Tasks, Apps, Saved, a device's Check connection, Profile's Remove picture, Share's list and the escrow studio's buttons are 44 px tall, as on a phone held upright. They used to stay at the mouse's size there.
+
+**Web**
+
+- A link (an invite, a group's) that reaches a tab waiting behind another tab while that tab reloads into a new version now opens after the reload. Before, the waiting tab reloaded on the home screen and the link was lost.
+
+**Transports**
+
+- A direct (WebRTC) connection is no longer misjudged when the device clock changes while it connects. Before, a clock set back took every failure in the next minute for a refused answer and offered again at once, without learning that the network blocks direct connections, and a clock set forward stopped a contact's new answer from going out while its offer still stood.
+
+### For developers
+
+- The engine's `settings.walletSetup` (in `getState`) gains `version` (2 now; absent means 1): the version of the
+  default wallet list a profile was brought to. A profile without the record is set up too, not only a new one.
+- It also gains `removed`: the default kinds whose Mainnet wallet the person removed (`walletRemove`, from the app or
+  the CLI). The setup never makes them again, at any later start or list version. A removal on a profile without the
+  record writes one at `version: 0` (not set up yet), so a CLI-only profile has a record once it removes a default
+  Mainnet wallet. Only the engine writes the record; a settings patch cannot.
+- `GhostlyNode.shutdown()` drops the state update still waiting to go out, and a change asked for after it sends none:
+  a stopped engine used to send one more state to the pages up to its short wait later.
+
+**Dependencies**
+
+- The Android build moves to Gradle 9.9.4 and the Kotlin Gradle plugin 2.5.0, and the app now ships androidx appcompat 1.8.0, material 1.14.0 and jackson 2.23.0. The dependency scan's accepted entry for the old Kotlin Gradle plugin is gone with it.
+- The Desktop's Rust dependencies take their patch releases: tauri 2.12.7, serde 1.0.230, rand 0.10.5, rustls 0.23.49, cookie 0.18.4, tokio 1.54.2, sha2 0.11.3, fs4 1.1.1, icu_normalizer and icu_properties 2.4.0, jni 0.22.5, webrtc 0.21.4 and rcgen 0.14.12. rustls 0.23.49 deprecates its ring provider, which has no post-quantum key exchange, so the connection to your own LND node now uses its aws-lc-rs provider, the one iroh already builds in on every platform; the node's certificate is still pinned and checked as before. webrtc 0.21.4's TURN client drops a success answer that does not carry a valid MESSAGE-INTEGRITY, as RFC 8489 asks: TURN servers such as coturn sign theirs, and the test TURN server of the Desktop's call tests now does too. iroh stays at 1.5.0 here: it moves with the browsers' build in a change of its own.
+- HyperDHT moves from 6.36.0 to 6.37.0 in every copy at once: the packages, the Desktop's sidecar and the relay for browsers, with `tools/patches/hyperdht+6.37.0.patch` renamed to match (6.37.0 does not carry our open-NAT fix yet). Upstream: a server can turn a connection away as busy, and the dialler then fails fast with PEER_BUSY; Ghostly turns none away.
+- Iroh moves from 1.5.0 to 1.7.0 in the Desktop, its transports and the browsers' build at once, with `packages/iroh-web/pkg` rebuilt (2.82 MB wasm, 1.07 MB gzipped, from 2.78 and 1.05). The relay client still offers every relay protocol version by default, so relays on older iroh-relay keep working, and it still looks relay names up through the Desktop's own resolver (its shared cache and its pause after a failed lookup). A browser on 1.7.0 pairs with a Desktop still on 1.5.0.
+
+**CI**
+
+- `bump-version.mjs` refuses a version that is not after the tree's (a typo, 1.13.9 → 1.13.8) or whose `v*` tag already exists, before it writes any file: it used to write a second changelog section for that version and file dev's entries under a release that never had them.
+
+**Wallets**
+
+- Contract change for scripts: in `engine getState` (and `engine.call` on the CLI's socket), `wallet.setup` may carry
+  `making`, the wallet type the default-wallet setup is making right now (`"cashu"`, `"bark"`, ...). It is absent
+  between two kinds and once the setup ends, and it is never stored, so a script that reads the setup's fields by name
+  is unaffected; one that compares the whole `wallet.setup` object sees the new field while a kind is being made.
+
 ## 1.19.1
 
 ### Security

@@ -43,6 +43,7 @@
   },
   "join": "参加",
   "joinChat": "チャットに参加",
+  "loadingChats": "チャットを読み込んでいます…",
   "new": "新規",
   "newChat": "新規チャット",
   "newChatShort": "新規",

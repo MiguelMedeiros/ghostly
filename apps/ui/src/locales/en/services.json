@@ -2,6 +2,7 @@
   "added": "{{app}} added. Choose who can open it under People.",
   "allowNamed": "Allow {{app}}",
   "allowNext": "Allow asks your browser for access to {{host}}, on every port. Removing every app at {{host}} gives it back.",
+  "blockedContact": "Blocked: reaches none of your apps",
   "fromContacts": "From your contacts",
   "fromContactsEmpty": "Apps your contacts share show up here.",
   "ghostlyOnline": "Ghostly online",

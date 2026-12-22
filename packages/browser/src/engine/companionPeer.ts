@@ -1360,6 +1360,55 @@ export class CompanionPeerManager {
     return this.status();
   }
 
+  /**
+   * After a device is removed from the device set (Remove, or Lost or stolen): that device's copy of the profile holds
+   * this companion key and shared secret, which move with the profile. Both are made again, so the copy no longer
+   * passes for this device, and every companion is asked to pair again: until then it still accepts the old pair,
+   * since nothing on the wire tells it. Nothing when companion sync was never set up here.
+   */
+  async rotateIdentity(): Promise<void> {
+    await this.load();
+    this.throwIfLoadFailed();
+    if (!this.initialized || !this.signer || !this.roster || !this.engine) return;
+    const seed = randomBytes(32);
+    const signer = seedSigner(Uint8Array.from(seed));
+    const seedB64 = toBase64Url(seed);
+    seed.fill(0);
+    const nextEngine = new CompanionSyncEngine({
+      deviceKey: signer.publicKey,
+      role: this.role,
+      roster: this.roster,
+      defaultMaxBatchBytes: LINK_MAX_BATCH_BYTES,
+      defaultMaxBatchItems: LINK_MAX_BATCH_ITEMS,
+    });
+    const restored = nextEngine.restoreSnapshot(this.engine.exportSnapshot());
+    if (!restored.ok) throw companionRefusalError(restored.error, restored.detail);
+
+    this.peerResume.clear();
+    await this.closeAllPeerLinks();
+    const activeEntries: CompanionDeviceEntry[] = [
+      { key: signer.publicKey, role: this.role },
+      ...this.peers.map((p) => ({
+        key: fromBase64Url(p.key),
+        role: p.role,
+        ...(p.name ? { name: p.name } : {}),
+      })),
+    ];
+    const secret = newDeviceSetSecret();
+    this.roster.rotateDeviceSet(secret, activeEntries);
+    secret.fill(0);
+    for (const revId of this.revokedIds) this.roster.revokeDevice(revId);
+    this.signer = signer;
+    this.deviceSeedB64 = seedB64;
+    this.engine = nextEngine;
+    for (const p of this.peers) this.rePairDeviceIds.add(deviceKeyZ32(fromBase64Url(p.key)));
+
+    this.scheduleSave();
+    await this.flushSave();
+    if (this.enabled && this.host.online()) this.reconcilePeerLinks();
+    this.host.emitState();
+  }
+
   async setEnabled(enabled: boolean): Promise<CompanionStatusView> {
     await this.load();
     if (enabled) {

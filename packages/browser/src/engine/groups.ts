@@ -5,10 +5,11 @@ import {
   GROUP_HAVE_FRAME, GROUP_VERSION_FILES, GROUP_WANT_FRAME, GROUP_WANT_NO_FRAME, type GroupFileMeta,
   type GhostRecord, type PeerPresence, type PollIntervals, type GroupEdit, type GroupIncomingEdit, type GroupMention, type WireReply, type StatusCard, type WireReaction, type WirePin, type GroupPinFrame, type GroupCommit, type GroupEdgeFrame, type GroupEntryLink, type GroupMeta, type GroupMetaChange, type GroupState, type Identity, type Roster, type TypingActivity,
 } from "@ghostly/core";
-import type { CommunitySeq, GroupEvent, GroupJoinStage, GroupLight, GroupLive, GroupP2PCallPresence, GroupP2PCallSignal, GroupP2PCallSignalIn, GroupView, MessagePage, OtherGroup, StoredGroup, StoredLeftCommunity, StoredMessage, StoredPin } from "../shared/types";
+import type { CommunitySeq, GroupEvent, GroupJoinStage, GroupLight, GroupLive, GroupP2PCallPresence, GroupP2PCallRefusal, GroupP2PCallSignal, GroupP2PCallSignalIn, GroupView, MessagePage, OtherGroup, StoredGroup, StoredLeftCommunity, StoredMessage, StoredPin } from "../shared/types";
 import { isHiddenPlsEscrowProtocolMessage } from "../shared/plsEscrowFilter";
 import type { Removal } from "./removals";
 import { groupReply } from "../shared/replies";
+import { keptFromBefore } from "../shared/edits";
 import { droppedPin, pinOfFormerMember, pinView } from "./pins";
 import type { ReactionOutcome } from "./reactions";
 import { db, type ChatMessageSummary, type MessageSummaryOptions } from "./db";
@@ -22,6 +23,7 @@ import { GroupAuthorOrder } from "./groupAuthorOrder";
 import { GroupLineOrder } from "./groupLineOrder";
 import { MeshSignals } from "./meshSignals";
 import { GroupFileDesk, groupFileText, groupOfFile, type GroupFileMembership, type GroupFilesHost } from "./groupFiles";
+import { NotSent } from "./notSent";
 
 /** What the engine gives the groups: its links, its storage and its state emitter. */
 /**
@@ -140,6 +142,11 @@ export interface GroupsHost {
    * `place`: the one `placeAbove` gave it, else it goes where it comes.
    */
   storeMessage(message: StoredMessage, live?: boolean, place?: number): Promise<boolean | void>;
+  /**
+   * These rows of mine reached nobody, for `error`: they are marked not sent (`delivery` "failed"). Absent: they keep
+   * their mark.
+   */
+  notSent?(linkId: string, ids: readonly string[], error: string): Promise<void>;
   /** True when `EscrowOps` accepted `(linkId, id)` as a quiet WISP 208 protocol row so unread/mention marks stay unchanged. */
   isEscrowProtocol?(linkId: string, id: string): boolean;
   /**
@@ -236,10 +243,11 @@ export const pinKey = (n: number) => `#p${n}`;
 export const metaKey = (e: number, r: number) => `#m${e}.${r}`;
 
 /**
- * Which of my frames an edge took (handed to an open session), per group: what `ghostly group send --wait sent` waits
- * for. A message by its id, an edit by `editKey`, a reaction by `reactionKey`, a pin by `pinKey`, a rename (or any
- * statement of the group's metadata) by `metaKey`: what a one-shot `group rename` waits for. A group has no
- * receipts: this is as far as the author can see.
+ * Which of my frames an edge took (handed to an open session; a private group's messages, edits and metadata once the
+ * member's app handled them, `HandledTakes`), per group: what `ghostly group send --wait sent` waits for. A message by
+ * its id, an edit by `editKey`, a reaction by `reactionKey`, a pin by `pinKey`, a rename (or any statement of the
+ * group's metadata) by `metaKey`: what a one-shot `group rename` waits for. A group has no receipts: this is as far as
+ * the author can see.
  */
 export class FramesTaken {
   private readonly counts = new Map<string, number>();
@@ -252,6 +260,42 @@ export class FramesTaken {
     this.taken?.(groupId, key);
   }
   count(groupId: string, key: string): number { return this.counts.get(`${groupId}\n${key}`) ?? 0; }
+}
+
+/**
+ * My frames on each edge of a private group, counted in `FramesTaken` once the member's app said it handled them (a
+ * ping it answered after them, `GroupsHost.linkHandled`), not when the edge's channel took them: a one-shot leaves as
+ * soon as one is counted, and a frame its transport had not had acknowledged yet (UDX, SCTP and QUIC resend from the
+ * process itself) left with it. `file send <group>` answered `sent: true`, `edges: 1`, and the member never heard of
+ * it. One ping at a time per edge covers every frame said before it; those said while it is out wait for the next.
+ */
+export class HandledTakes {
+  private readonly waiting = new Map<string, { groupId: string; key: string }[]>();
+  constructor(private readonly frames: FramesTaken, private readonly host: Pick<GroupsHost, "linkHandled" | "linkOpen">) {}
+
+  took(linkId: string, groupId: string, key: string): void {
+    if (!this.host.linkHandled) { this.frames.add(groupId, key); return; }
+    const waiting = this.waiting.get(linkId);
+    if (waiting) { waiting.push({ groupId, key }); return; }
+    this.waiting.set(linkId, [{ groupId, key }]);
+    void this.ask(linkId);
+  }
+
+  private async ask(linkId: string): Promise<void> {
+    const ask = () => this.host.linkHandled!(linkId).catch(() => false as const);
+    try {
+      for (let these = this.waiting.get(linkId)!.splice(0); these.length; these = this.waiting.get(linkId)!.splice(0)) {
+        let answer = await ask();
+        // Late: its app is still handling what came before (a phone with a long history), so it is asked again.
+        while (answer === "late") answer = await ask();
+        // No answer can come: its session ended first (what was on its way goes again with the edge's next sync, and
+        // counts then), or the app there answers no ping, which says nothing either way, so it counts as before.
+        if (answer || this.host.linkOpen?.(linkId)) for (const { groupId, key } of these) this.frames.add(groupId, key);
+      }
+    } finally {
+      this.waiting.delete(linkId);
+    }
+  }
 }
 
 /** Where groups and their history are kept: the engine's database, or a test's memory. */
@@ -968,6 +1012,17 @@ const keptAdminChat = (kept?: StoredGroup): string | undefined => {
 function myFormerKeys(kept: StoredGroup | undefined): string[] {
   return kept?.state ? [...new Set([...kept.myFormerKeys ?? [], identityFromSeedB64(kept.state.seedB64).pubKeyZ32])] : [];
 }
+/**
+ * Removed and invited back (`myFormerKeys`): the first epoch whose roster holds the member key I hold now, which is new.
+ * Every message of an earlier epoch was kept from before: an edit or a deletion for everyone of it goes only to that
+ * epoch's members (`GroupSession.sendEdit`), and I am none of them under this key, nor hold its secret any more.
+ * Read from the chain the session holds (its index is the epoch), so nothing is stored or said for it.
+ */
+function keptBeforeOf(group: StoredGroup, session: GroupSession): { keptBefore?: number } {
+  if (!group.myFormerKeys?.length) return {};
+  const e = session.state.chain.findIndex(c => !!c && rosterHas(c.m, session.myKey));
+  return e > 0 ? { keptBefore: e } : {};
+}
 /** What an invitation says of its group, kept as a claim within what a group can be: an epoch from 0, a roster of 1 to the most a group holds. */
 function invitationClaims(frame: Record<string, unknown>): { e: number; n: number } {
   const e = Number.isSafeInteger(frame.e) ? frame.e as number : 0, n = Number.isSafeInteger(frame.n) ? frame.n as number : 1;
@@ -1177,6 +1232,8 @@ export class Groups {
   readonly communities: Communities;
   /** My messages and edits an edge of a private group took. */
   private readonly frames = new FramesTaken((groupId, key) => this.frameTaken(groupId, key));
+  /** Of those, the ones said on an edge: counted once the member's app handled them. */
+  private readonly handledTakes: HandledTakes;
   /** Each member's messages in the order that member wrote them, though catch-up answers race (WISP 400, requirement 10). */
   private readonly authorOrder: GroupAuthorOrder;
   /** The lines of each history among the messages of their moment (`GroupLineOrder`). */
@@ -1212,6 +1269,7 @@ export class Groups {
   constructor(private readonly host: GroupsHost, store: GroupStore = db, private readonly timings: EntryTimings = ENTRY_TIMINGS, communityTimings: CommunityTimings = COMMUNITY_TIMINGS, random?: () => number, hubTimings: MeshHubTimings = MESH_HUB_TIMINGS) {
     this.rows = new GroupRows(store);
     this.store = this.rows.store;
+    this.handledTakes = new HandledTakes(this.frames, host);
     this.communities = new Communities(host, this.store, communityTimings, random);
     this.hubs = new MeshHubs(host, { stored: id => this.stored.get(id), save: group => { if (this.stored.get(group.id) === group) void this.store.putGroup(group).catch(() => {}); } }, hubTimings);
     this.typings = new GroupTypings(host);
@@ -1365,11 +1423,13 @@ export class Groups {
 
   /**
    * The group's pin as it is shown: one naming a message deleted for everyone is unpinned (no `id`), its number kept.
-   * What an unpin goes by, so a pin shown gone is not removed again.
+   * What an unpin goes by, so a pin shown gone is not removed again. So is one naming a message I kept from before I
+   * was removed and invited back (`GroupView.keptBefore`): its deletion for everyone would never reach me, and the pin
+   * would stay here alone, over a text the others may have changed since.
    */
   pinShown(groupId: string): StoredPin | undefined {
     const kept = this.pinOf(groupId);
-    if (!kept || !this.pinGone(groupId)) return kept;
+    if (!kept || !(this.pinGone(groupId) || this.pinKeptFromBefore(groupId))) return kept;
     const { messageId: _m, k: _k, sig: _s, ...shown } = kept;
     return { ...shown, id: "" };
   }
@@ -1519,6 +1579,12 @@ export class Groups {
     return !!kept && !kept.id && kept.by !== "me" && !!session && !rosterHas(session.roster, kept.by);
   }
 
+  /** Whether a private group's pin names a message I kept from before I was invited back (`keptBeforeOf`). */
+  private pinKeptFromBefore(groupId: string): boolean {
+    const group = this.stored.get(groupId), session = this.sessions.get(groupId);
+    return !!group?.pin?.id && !!session && keptFromBefore(group.pin.id, keptBeforeOf(group, session).keptBefore);
+  }
+
   private meshViews(): GroupView[] {
     return [...this.stored.values()].flatMap(group => this.meshView(group) ?? []);
   }
@@ -1550,7 +1616,7 @@ export class Groups {
     const typing = this.typings.view(session), p2pCall = this.meshCalls.view({ id: session.id, active: session.status === "active" });
     // A name outlives its member's place in the roster: the messages stay, and are still theirs.
     const former = Object.entries(nicks).filter(([key]) => !rosterHas(session.roster, key));
-    return { ...base, name: session.name, ...(former.length ? { formerNames: Object.fromEntries(former) } : {}), ...(group.myFormerKeys?.length ? { myFormerKeys: group.myFormerKeys } : {}), status: session.status, statusReason: session.state.statusReason, epoch: session.epoch, myKey: session.myKey, isAdmin: session.isAdmin,
+    return { ...base, name: session.name, ...(former.length ? { formerNames: Object.fromEntries(former) } : {}), ...(group.myFormerKeys?.length ? { myFormerKeys: group.myFormerKeys } : {}), ...keptBeforeOf(group, session), status: session.status, statusReason: session.state.statusReason, epoch: session.epoch, myKey: session.myKey, isAdmin: session.isAdmin,
       ...(entry ? { entryLink: encodeGroupEntryLink(entry.link) } : {}), ...(entry && (this.unansweredEntries.get(group.id)?.length ?? 0) >= JAMMED_ENTRIES ? { entryJammed: true as const } : {}), ...(session.picture ? { picture: session.picture } : {}),
       canSend: session.status === "active" && session.readableEpochs.includes(session.epoch),
       ...(onHubs ? { hubs: { hub: this.hubs.isHub(group.id) } } : {}), ...(typing ? { typing } : {}), ...(p2pCall ? { p2pCall } : {}),
@@ -1639,6 +1705,14 @@ export class Groups {
     if (!session) return "You are not in this group";
     const result = await session.sendEdit(edit.id, { v: edit.e, ts: edit.ts, text: edit.m, mentions: edit.k, ...(edit.sc && { card: edit.sc }), ...(edit.rm && { remove: true }) }, to);
     return "error" in result ? result.error : null;
+  }
+  /**
+   * Says my message again to the members of a private group let in after it, when the app needs them to read it (an
+   * open escrow proposal, WISP 208 § 4.1): `GroupSession.sayAgainToNewcomers`. A community has no such copy: `"gone"`.
+   */
+  sayAgainToNewcomers(groupId: string, messageId: string): Promise<"sent" | "reached" | "wait" | "gone"> {
+    const session = this.isCommunity(groupId) ? undefined : this.sessions.get(groupId);
+    return session ? session.sayAgainToNewcomers(messageId) : Promise.resolve("gone");
   }
   /**
    * Whether my edit of `messageId` may mention everyone: a private group's admin who was its admin when the message
@@ -2033,18 +2107,39 @@ export class Groups {
 
   /**
    * This side came into the call of a group without a call node, is still in it, or left it (WISP 603). False when a
-   * join finds it full, or the group cannot carry it (not active, a community whose admin named a call node). Nothing
-   * is stored.
+   * join finds it full, or the group cannot carry it (not active, a community whose admin named a call node, a private
+   * group on hubs: `p2pCallRefusal`). Nothing is stored.
    */
   sendP2PCallPresence(groupId: string, presence: GroupP2PCallPresence): boolean {
     const group = this.callGroup(groupId);
-    return !!group && this.meshCalls.presence(group, presence);
+    if (!group) return false;
+    if (presence.action !== "leave" && this.p2pCallRefusal(groupId)) {
+      // A place held from before the group moved onto hubs goes, said on the edges still up: the call's frames no longer
+      // reach the members this side has no edge with, so it would fall apart unsaid (WISP 603 § The call, Hubs).
+      this.meshCalls.giveUp(group);
+      return false;
+    }
+    return this.meshCalls.presence(group, presence);
   }
 
   /** A WebRTC signal for one member in that call, to it alone. False when it did not go. */
   sendP2PCallSignal(groupId: string, signal: GroupP2PCallSignal): boolean {
     const group = this.callGroup(groupId);
-    return !!group && this.meshCalls.signal(group, signal);
+    return !!group && !this.p2pCallRefusal(groupId) && this.meshCalls.signal(group, signal);
+  }
+
+  /**
+   * Why this side cannot be in the group's call without a call node now, whatever the call holds, or undefined:
+   * `hubs`, a private group that runs on hubs (`MeshHubs.active`, the same test that puts `hubs` in its view). A member
+   * keeps edges with its hubs alone there, and a hub does not pass a `group-call-p2p` frame on (sealed with its sender
+   * in the additional data, WISP 603), so two members that are not hubs would never hear each other in the call. Back
+   * at 16 members or fewer, or with no hub known, the group is a full mesh and the call can be joined again. A
+   * community's call is carried by its hubs and is never refused here.
+   */
+  p2pCallRefusal(groupId: string): GroupP2PCallRefusal | undefined {
+    if (this.isCommunity(groupId)) return undefined;
+    const session = this.sessions.get(groupId);
+    return session?.status === "active" && this.hubs.active(groupId, session, this.now()) ? "hubs" : undefined;
   }
 
   /** The group as its call without a node sees it: a private group's edges, or a community naming no call node. */
@@ -4166,6 +4261,30 @@ export class Groups {
     return session;
   }
 
+  /**
+   * Out of a private group by the commit made at `removedAt` (its signer's clock): my lines written after it, while this
+   * app still held the group as active, reached nobody (the admin's edge kept to tell me reads my sync alone, the members
+   * closed theirs) and nothing says them again. They are marked not sent, not left "Sent" for a text nobody got. Read
+   * from the newest back, as far as that commit.
+   */
+  private async unsentAfterRemoval(groupId: string, me: string, removedAt: number): Promise<void> {
+    if (!this.host.notSent) return;
+    const linkId = MESSAGE_LINK(groupId), ids: string[] = [];
+    const take = (rows: readonly StoredMessage[]) => {
+      for (const m of rows) if (m.sender === "me" && !m.event && !m.delivery && m.timestamp > removedAt && meshMessageRef(m.id)?.s === me) ids.push(m.id);
+    };
+    if (this.store.getMessagePage) {
+      let page = await this.store.getMessagePage(linkId, { limit: 64 });
+      take(page.messages);
+      while (page.more && page.messages.length && page.messages[0]!.timestamp > removedAt) {
+        const oldest = page.messages[0]!;
+        page = await this.store.getMessagePage(linkId, { limit: 64, before: { timestamp: oldest.timestamp, id: oldest.id } });
+        take(page.messages);
+      }
+    } else take(await this.store.getMessages(linkId));
+    if (ids.length) await this.host.notSent(linkId, ids, NotSent.REMOVED);
+  }
+
   /** Tells a group's session the numbers its own rows hold (`GroupSession.ownRows`). */
   private ownRows(groupId: string, history: readonly StoredMessage[]): void {
     const session = this.sessions.get(groupId);
@@ -4227,15 +4346,15 @@ export class Groups {
           if (entry) { try { this.host.sendOnLink(entry, frame); } catch { /* closed: the edge's sync carries it */ } }
           return false;
         }
-        // Mine, taken by an edge (the first time, or again in a catch-up): what `--wait sent` waits for. A frame said
-        // again (I was behind when I wrote it) counts for the message it first was.
+        // Mine, taken by an edge (the first time, or again in a catch-up), once the member's app handled it: what
+        // `--wait sent` waits for. A frame said again (I was behind when I wrote it) counts for the message it first was.
         if ((frame.t === "group-msg" || frame.t === GROUP_EDIT_FRAME) && frame.s === session.myKey) {
           const id = session.messageIdOf(frame);
-          this.frames.add(state.id, frame.t === GROUP_EDIT_FRAME ? editKey(id, frame.v) : id);
+          this.handledTakes.took(edge, state.id, frame.t === GROUP_EDIT_FRAME ? editKey(id, frame.v) : id);
         }
         // My statement of the group's name (or picture, or hubs), said when it was made or handed again to an edge whose
         // sync holds an older one: what a one-shot `group rename` waits for, or it ends before any edge was open.
-        if (frame.t === "group-meta" && frame.by === session.myKey) this.frames.add(state.id, metaKey(frame.e, frame.r));
+        if (frame.t === "group-meta" && frame.by === session.myKey) this.handledTakes.took(edge, state.id, metaKey(frame.e, frame.r));
         return true;
       },
       message: async m => {
@@ -4333,7 +4452,11 @@ export class Groups {
     // When the change was made (its commit's time), not when it got here: a member back after a while reads each line
     // among the messages of its moment. Stamped on arrival, they all came after everything it had missed.
     const when = moved ? receivedTimestamp(top.ts) : Date.now();
-    if (session.status === "removed") { if (statusChanged) await this.event(groupId, "removed", session.state.statusReason ?? "You were removed from this group", when, session.epoch); }
+    if (session.status === "removed") {
+      if (statusChanged) await this.event(groupId, "removed", session.state.statusReason ?? "You were removed from this group", when, session.epoch);
+      // The commit that took me out is here (told out of band first, it may come later): what I wrote after it went nowhere.
+      if ((statusChanged || moved) && !rosterHas(top.m, session.myKey)) await this.unsentAfterRemoval(groupId, session.myKey, top.ts);
+    }
     else if (session.status === "forked") { if (statusChanged) await this.event(groupId, "forked", session.state.statusReason ?? "The membership history forked", when, session.epoch); }
     else if (session.status === "active" && moved) {
       for (const [key] of after) if (!rosterHas(before, key) && key !== session.myKey) await this.event(groupId, "joined", `${name(key)} joined`, when, top.e, key);

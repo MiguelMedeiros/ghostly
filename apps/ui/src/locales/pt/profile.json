@@ -118,6 +118,8 @@
     "lockPassword": "A senha de bloqueio dele",
     "lockPasswordLabel": "Senha de bloqueio de {{name}}",
     "reading": "Lendo…",
+    "removalsPending": "{{count}} mensagens que você apagou para todos ainda não chegaram aos outros das conversas: se excluir o perfil agora, eles vão continuar com elas.",
+    "removalsPending_one": "Uma mensagem que você apagou para todos ainda não chegou aos outros da conversa: se excluir o perfil agora, eles vão continuar com ela.",
     "serviceCount": "{{count}} apps",
     "serviceOne": "1 app",
     "title": "Excluir “{{name}}”?",
