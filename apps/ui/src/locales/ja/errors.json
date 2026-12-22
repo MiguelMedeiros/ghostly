@@ -832,8 +832,6 @@
     "profileCleared": "このプロフィールのデータは消去されました",
     "profileFull": "このプロフィールにはこれ以上 ID を保存できません",
     "profileFullNext": "先に 1 つ削除してください。",
-    "pubkyCookieBlocked": "このブラウザーはホームサーバーのサインイン Cookie をブロックしています",
-    "pubkyCookieBlockedNext": "何も書き込まれていません。代わりに Pubky Passport で承認するか、Firefox または Ghostly のデスクトップアプリを使ってください。",
     "pubkyFileGone": "証明ファイルがホームサーバーにありません",
     "pubkyFileOther": "ホームサーバー上のファイルはこの証明ではありません",
     "pubkyHomeserverNoRecords": "この Pubky キーのホームサーバーには Pkarr リレー上のレコードがありません",

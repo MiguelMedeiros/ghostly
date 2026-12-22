@@ -31,6 +31,9 @@ describe("⋮ → Block contact", () => {
     const { user, menu, engine } = await openMenu();
     await user.click(menu.getByTestId("chat-block"));
     expect(asked()).toHaveAccessibleDescription(/can no longer call you or send you anything/);
+    // What a block holds on to: the contact's key, made per invite; and it cuts them off from the apps you share too.
+    expect(asked()).toHaveAccessibleDescription(/nor reach the apps you share/);
+    expect(asked()).toHaveAccessibleDescription(/A new invite from the same person is a new contact\./);
     let dialog = within(asked()!);
     await user.click(dialog.getByRole("button", { name: "Cancel" }));
     expect(asked()).toBeNull();

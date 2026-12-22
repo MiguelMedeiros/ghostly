@@ -390,6 +390,20 @@
       }
       placed.push([placeholder, element]);
     }
+    // A module put in by the DOM runs only after every script before it, on a list that does not hold the page's
+    // DOMContentLoaded back; the Desktop runner's parser runs it before that event. So where the entry has a module, a
+    // last one of the runner's own, in order after the app's, closes the page: the app's modules see DOMContentLoaded
+    // and the load, as on Desktop. An app that takes `document.close` away stops only itself (the broker's start timeout).
+    let closer = null;
+    for (let i = 0; i < scripts.length; i++) {
+      if (!scripts[i].module) continue;
+      closer = document.createElement("script");
+      closer.type = "module";
+      closer.async = false;
+      reflectApply(setNonce, closer, [nonce]);
+      closer.textContent = "document.close();";
+      break;
+    }
     // An index loop: a for-of or a destructuring would ask Array.prototype, which the app's first script may have changed.
     const count = placed.length;
     for (let i = 0; i < count; i++) {
@@ -397,7 +411,10 @@
       if (pair[1]) reflectApply(replaceWithNode, pair[0], [pair[1]]);
       else reflectApply(removeElement, pair[0], []);
     }
-    reflectApply(documentClose, document, []);
+    // A script is checked against the policy as it goes in, so the last policy goes on once all of them are in.
+    const root = reflectApply(rootOf, document, []);
+    if (closer && root) reflectApply(appendTo, root, [closer]);
+    else reflectApply(documentClose, document, []);
     lock("script-src 'wasm-unsafe-eval'");
   };
 

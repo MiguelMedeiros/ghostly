@@ -106,6 +106,35 @@ describe("a pasted Bitcoin address or bitcoin: link", () => {
     expect(JSON.parse(screen.getByTestId("where").dataset.state!)).toMatchObject({ newWallet: { type: "bitcoin", network: "testnet" } });
   });
 
+  // guards: #8973
+  it("keeps a message that is only an address as its text, written once, with the card's actions below it", () => {
+    bubble(`  ${BC1Q}\n`);
+    const card = screen.getByTestId("onchain-bubble");
+    // The address is the message's text, laid out by its own direction, and the card comes after it.
+    const text = screen.getByText(BC1Q);
+    expect(card).not.toContainElement(text);
+    expect(text.closest("[dir]")).toHaveAttribute("dir", "auto");
+    expect(text.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The card does not write it a second time, and still offers what it offers for an address.
+    expect(within(card).queryByTestId("money-detail")).toBeNull();
+    expect(within(card).getByRole("button", { name: "Copy address" })).toBeInTheDocument();
+    expect(within(card).getByTestId("onchain-open-wallet")).toHaveAttribute("href", `bitcoin:${BC1Q}`);
+    expect(within(card).getByRole("button", { name: "QR" })).toBeInTheDocument();
+  });
+
+  it("keeps an address among other words where it was written, and its card still writes it in full", () => {
+    bubble(`send to ${BC1Q} please`);
+    const card = screen.getByTestId("onchain-bubble");
+    expect(screen.getByText(`send to ${BC1Q} please`)).toBeInTheDocument();
+    expect(within(card).getByTestId("money-detail")).toHaveTextContent(BC1Q);
+  });
+
+  it("still writes a lone address in full on its card when the text folds it to one line", () => {
+    bubble(XMR_STAGENET);
+    expect(screen.getByTestId("rich-blob")).toHaveTextContent(XMR_STAGENET);
+    expect(within(screen.getByTestId("monero-bubble")).getByTestId("money-detail")).toHaveTextContent(XMR_STAGENET);
+  });
+
   it("refuses an address of another test chain than the wallet's", () => {
     wallets({ testnet: { bitcoin: regtestBitcoin } });
     bubble(TB1Q);

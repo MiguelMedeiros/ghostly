@@ -118,7 +118,7 @@ export function findMoneroAddress(text: string): { request: MoneroRequest; rest:
   if (/(?<![A-Za-z0-9])monero:/i.test(text)) return null;
   for (const match of text.matchAll(BARE)) {
     const decoded = insideUrl(text, match.index!) ? null : decodeMoneroAddress(match[0]);
-    if (decoded) return { request: { address: match[0], ...decoded, uri: `monero:${match[0]}` }, rest: aroundAddress(text, match.index!, match[0].length) };
+    if (decoded) return { request: { address: match[0], ...decoded, uri: `monero:${match[0]}` }, rest: aroundAddress(text) };
   }
   return null;
 }

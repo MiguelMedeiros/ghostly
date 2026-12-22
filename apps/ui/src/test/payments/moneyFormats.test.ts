@@ -53,11 +53,13 @@ describe("Bitcoin addresses: checksums and networks", () => {
   });
 
   // guards: #8973
-  it("keeps a bare address among other words in the text above the card, and shows a lone address as the card alone", () => {
-    expect(findBitcoinAddress(`  ${BC1Q}  `)?.rest).toBe("");
+  it("keeps a bare address in the text where it was written, a lone address too, above its card", () => {
+    expect(findBitcoinAddress(`  ${BC1Q}  `)?.rest).toBe(BC1Q);
     expect(findBitcoinAddress(`${BC1Q}, thanks`)?.rest).toBe(`${BC1Q}, thanks`);
+    expect(findBitcoinAddress(`${BC1Q}\n${TB1Q}`)?.rest).toBe(`${BC1Q}\n${TB1Q}`);
     expect(findMoney(`my ark: ${BARK_TESTNET}`)?.rest).toBe(`my ark: ${BARK_TESTNET}`);
-    expect(findMoneroAddress(` ${XMR_SUBADDRESS}\n`)?.rest).toBe("");
+    expect(findMoney(BARK_TESTNET)?.rest).toBe(BARK_TESTNET);
+    expect(findMoneroAddress(` ${XMR_SUBADDRESS}\n`)?.rest).toBe(XMR_SUBADDRESS);
     // A payment link is still cut out: its card holds it all.
     expect(findMoney(`pay bitcoin:${BC1Q}?amount=0.001 now`)?.rest).toBe("pay  now");
   });

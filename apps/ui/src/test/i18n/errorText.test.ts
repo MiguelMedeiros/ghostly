@@ -862,7 +862,6 @@ const SAMPLES: readonly (readonly [string, string, string?])[] = [
   ["No NIP-07 signer in this window. Use a bunker connection from your Nostr signer.", `${BROWSER}/proofs/nostr.ts`],
   ["The signer granted different permissions than Ghostly asked for (one proof folder). Nothing was written.", `${BROWSER}/proofs/pubky.ts`],
   ["The homeserver of this Pubky key publishes no address a browser can reach", `${BROWSER}/proofs/pubky.ts`],
-  ["Pubky Ring approved, but this browser blocks your homeserver's sign-in cookie (Vanadium and Safari block cookies from other sites), so nothing was written. Approve with Pubky Passport instead, or use Firefox or the Ghostly desktop app.", `${BROWSER}/proofs/pubky.ts`],
   ["Your DID has no room for another identity (1000 bytes). Take one out first.", `${BROWSER}/engine/did.ts`],
   ["This identity cannot be listed in your DID", `${BROWSER}/engine/did.ts`],
   // Companion sync's Save companion (Profile): what the code, key, shared secret and name fields can be refused with.

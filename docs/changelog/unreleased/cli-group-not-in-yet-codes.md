@@ -1,4 +1,0 @@
----
-section: Fixed / CLI
----
-- Error codes a bot can act on, in place of codes that read as the engine failing or as worth a retry. `ghostly group send` to a group you are not in yet is `refused` (it said `unavailable`), exit 1 as before. `ghostly group leave` on a private group's invitation or knock is `refused` (it said `engine`), and now before `--yes` is asked, as nothing is deleted: without `--yes` it said `confirm`, exit 5, and is now exit 1; a community you knock at is still left with `group leave --yes`. `ghostly group join` of a link to a group you are out of, or whose invitation was taken back, is `refused` instead of `engine`, exit 1 as before. An admin's `group leave` with nobody else online is `unavailable` (try again once a member is) instead of `engine`, as is a one-shot admin's `group leave` or `group forget` once its 30 s wait for a member ends, exit 1 as before. The `--json` error keeps its shape; only its `code` changes.

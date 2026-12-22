@@ -97,7 +97,7 @@ const PauseIcon = ({ size = 18 }: { size?: number }) => (
 
 /**
  * The mic that takes the send button's place while the message is empty, as in WhatsApp.
- * Hold to record and release to send; slide sideways to cancel, up to lock. A mouse click (or the
+ * Hold to record and release to send; slide sideways and let go to cancel, up to lock. A mouse click (or the
  * keyboard) records hands-free straight away, like WhatsApp Web. Hands-free, the mic becomes the
  * send button at once: one press sends. Beside it: discard, pause (listen back while paused) and
  * resume. Enter sends (on one of those buttons reached from the keyboard, it presses that button);
@@ -133,7 +133,8 @@ export function VoiceRecorderButton({ onSend, unavailable, disabled, onError, on
   /** The bar's button a pointer pressed, while it keeps the focus that press gave it. */
   const pressedRef = useRef<Element | null>(null);
   const keepRef = useRef<HTMLButtonElement>(null);
-  const gestureRef = useRef<{ id: number; x: number; y: number; at: number; mouse: boolean } | null>(null);
+  /** `armed`: slid past the cancel line, so letting go there throws the recording away. */
+  const gestureRef = useRef<{ id: number; x: number; y: number; at: number; mouse: boolean; armed: boolean } | null>(null);
   /** A press on the send button (hands-free): it sends when that pointer lets go on it. */
   const sendPressRef = useRef<number | null>(null);
   /**
@@ -245,7 +246,7 @@ export function VoiceRecorderButton({ onSend, unavailable, disabled, onError, on
     try {
       const recording = await recorder.stop();
       reset();
-      if (!recording) { showHint(locked ? t("chat.voice.tooShort") : t("chat.voice.tooShortHold")); return; }
+      if (!recording) { showHint(recorder.silent ? t("chat.voice.silent") : locked ? t("chat.voice.tooShort") : t("chat.voice.tooShortHold")); return; }
       setAnnounce(t("chat.voice.sent"));
       const error = await onSend(recording.file, recording.voice);
       if (error) onError(error);
@@ -466,25 +467,34 @@ export function VoiceRecorderButton({ onSend, unavailable, disabled, onError, on
 
   const direction = () => (buttonRef.current && getComputedStyle(buttonRef.current).direction === "rtl" ? -1 : 1);
 
+  /** A short buzz where the device has one (Android): the cancel line crossed, a recording thrown away. */
+  const buzz = () => { try { navigator.vibrate?.(10); } catch { /* no vibration here */ } };
+
   const onPointerDown = (event: PointerEvent<HTMLButtonElement>) => {
     suppressClickRef.current = false;
     if (event.button !== 0) return;
     if (modeRef.current === "locked") { sendPressRef.current = event.pointerId; return; }
     if (modeRef.current !== "idle") return;
     event.preventDefault();
-    gestureRef.current = { id: event.pointerId, x: event.clientX, y: event.clientY, at: Date.now(), mouse: event.pointerType === "mouse" };
+    gestureRef.current = { id: event.pointerId, x: event.clientX, y: event.clientY, at: Date.now(), mouse: event.pointerType === "mouse", armed: false };
     try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* synthetic events have no pointer to hold */ }
     void begin("hold");
   };
 
+  /**
+   * Sideways, the mic follows the finger; past the cancel line the hint turns into the bin, and letting go there throws
+   * the recording away (sliding back takes that back). Up, it locks at once, unless the bin is showing.
+   */
   const onPointerMove = (event: PointerEvent<HTMLButtonElement>) => {
     const gesture = gestureRef.current;
     if (!gesture || gesture.id !== event.pointerId || modeRef.current !== "hold") return;
     const x = (event.clientX - gesture.x) * direction();
     const y = event.clientY - gesture.y;
-    if (x < -CANCEL_PX) { suppressClickRef.current = true; cancel(t("chat.voice.discarded")); bin(); return; }
-    if (y < -LOCK_PX) { suppressClickRef.current = true; lock(); return; }
-    setDrag({ x: Math.min(0, x), y: Math.min(0, y) });
+    const armed = x <= -CANCEL_PX;
+    if (!armed && y < -LOCK_PX) { suppressClickRef.current = true; lock(); return; }
+    if (armed && !gesture.armed) buzz();
+    gesture.armed = armed;
+    setDrag({ x: Math.min(0, x), y: armed ? 0 : Math.min(0, y) });
   };
 
   /** A hold whose microphone has not answered yet because the browser asks the person for it (or took a person's time). */
@@ -509,6 +519,14 @@ export function VoiceRecorderButton({ onSend, unavailable, disabled, onError, on
     // Let go to answer the browser's question about the microphone: what it allows is recorded hands-free.
     if (askedDuringHold()) return lock();
     gestureRef.current = null;
+    // Let go past the cancel line: thrown away, never sent. Where it lets go counts too, for a quick flick whose last
+    // stretch no move reported.
+    if (gesture.armed || (event.clientX - gesture.x) * direction() <= -CANCEL_PX) {
+      cancel(t("chat.voice.discarded"));
+      bin();
+      buzz();
+      return;
+    }
     const tap = Date.now() - gesture.at < TAP_MS;
     if (gesture.mouse) {
       const recorder = recorderRef.current;
@@ -588,6 +606,12 @@ export function VoiceRecorderButton({ onSend, unavailable, disabled, onError, on
   const sending = phase === "sending";
   const nearLock = drag.y < -LOCK_PX / 2;
   const slideFade = Math.max(0.15, 1 - Math.abs(drag.x) / CANCEL_PX);
+  const armed = mode === "hold" && drag.x <= -CANCEL_PX;
+  // The mic and the hint move with the finger together, as far as the cancel line: the mic on screen (to the right where
+  // the app reads right to left), the hint by its end margin, so a longer language's words shorten between the clock and
+  // the mic rather than run under either.
+  const travel = mode === "hold" ? Math.min(CANCEL_PX, -drag.x) : 0;
+  const follow = -travel * direction();
   const time = formatVoiceDuration(elapsed);
   // The clock in words, for a screen reader: a name on a plain span is no name, and it read the bare "0:03". Not live:
   // read where it is, not every second.
@@ -599,7 +623,7 @@ export function VoiceRecorderButton({ onSend, unavailable, disabled, onError, on
   return (
     <>
       {recording && (
-        <div ref={barRef} className="voice-bar" data-testid="voice-bar" data-mode={mode} data-phase={phase} data-confirming={confirming || undefined} role="group" aria-label={t("chat.voice.message")}
+        <div ref={barRef} className="voice-bar" data-testid="voice-bar" data-mode={mode} data-phase={phase} data-confirming={confirming || undefined} data-cancel={armed ? "armed" : undefined} role="group" aria-label={t("chat.voice.message")}
           onPointerDownCapture={(event) => { pressedRef.current = event.target instanceof Element ? event.target.closest("button") : null; }}
           onPointerUpCapture={keepPressOnlyWithFocus}
           onClickCapture={keepPressOnlyWithFocus}
@@ -629,17 +653,22 @@ export function VoiceRecorderButton({ onSend, unavailable, disabled, onError, on
                 </>
               ) : (
                 <>
-                  <span className="voice-bar-dot" aria-hidden="true" />
+                  {/* Past the cancel line the bin takes the dot's place, in the dot's room: nothing beside it moves. */}
+                  {armed ? <span className="voice-bar-bin" aria-hidden="true"><BinIcon size={18} /></span> : <span className="voice-bar-dot" aria-hidden="true" />}
                   <span className="text-[15px] tabular-nums text-text-primary min-w-[40px]" data-testid="voice-timer" aria-hidden="true">{time}</span>
                   {said}
                   {mode === "hold" ? (
                     <>
                       <LiveWaveform levels={levels} bars={24} className="voice-hold-live" />
-                      <span className="voice-slide" style={{ transform: `translateX(${drag.x * direction() * 0.6}px)` }} data-testid="voice-slide">
-                        <span className="voice-slide-fade" style={{ opacity: slideFade }}>
-                          <svg className="voice-slide-arrow" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true"><polyline points="15 18 9 12 15 6" /></svg>
-                          {t("chat.voice.slideCancel")}
-                        </span>
+                      <span className="voice-slide" style={{ marginInlineEnd: travel }} data-testid="voice-slide">
+                        {armed ? (
+                          <span className="voice-slide-text voice-slide-armed">{t("chat.voice.releaseCancel")}</span>
+                        ) : (
+                          <span className="voice-slide-fade" style={{ opacity: slideFade }}>
+                            <svg className="voice-slide-arrow" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true"><polyline points="15 18 9 12 15 6" /></svg>
+                            <span className="voice-slide-text">{t("chat.voice.slideCancel")}</span>
+                          </span>
+                        )}
                       </span>
                     </>
                   ) : (
@@ -682,6 +711,8 @@ export function VoiceRecorderButton({ onSend, unavailable, disabled, onError, on
         type="button"
         data-testid={locked ? "voice-send" : "voice-record"}
         data-mode={mode}
+        data-cancel={armed ? "armed" : undefined}
+        data-dragging={drag.x < 0 || undefined}
         aria-label={locked ? t("chat.send") : t("chat.voice.record")}
         aria-disabled={disabled || !!unavailable || undefined}
         aria-busy={sending || undefined}
@@ -696,7 +727,7 @@ export function VoiceRecorderButton({ onSend, unavailable, disabled, onError, on
         onClick={onClick}
         onKeyDown={onKeyDown}
         onContextMenu={(event) => event.preventDefault()}
-        style={{ touchAction: "none" }}
+        style={{ touchAction: "none", ...(follow ? { ["--voice-drag" as string]: `${follow}px` } : {}) }}
         className={`voice-record-button relative w-11 h-11 touch:w-12 touch:h-12 flex items-center justify-center rounded-full shrink-0 cursor-pointer select-none bg-accent text-on-accent hover:bg-accent-hover forced-colors:border forced-colors:border-[color:ButtonText] forced-colors:disabled:border-[color:GrayText] transition-colors disabled:opacity-30 disabled:cursor-not-allowed ${unavailable ? "opacity-60" : ""}`}
       >
         {/* One element either way (so a press's target never leaves the page); the send icon pops in by CSS. */}

@@ -977,7 +977,6 @@ const RULES: readonly Rule[] = [
   exact("No NIP-07 signer in this window. Use a bunker connection from your Nostr signer.", "errors.proof.nostrNoNip07", "errors.proof.nostrNoNip07Next"),
   exact("The signer granted different permissions than Ghostly asked for (one proof folder). Nothing was written.", "errors.proof.pubkyOtherPermissions", "errors.proof.nothingWritten"),
   exact("The homeserver of this Pubky key publishes no address a browser can reach", "errors.proof.pubkyNoBrowserAddress"),
-  exact("Pubky Ring approved, but this browser blocks your homeserver's sign-in cookie (Vanadium and Safari block cookies from other sites), so nothing was written. Approve with Pubky Passport instead, or use Firefox or the Ghostly desktop app.", "errors.proof.pubkyCookieBlocked", "errors.proof.pubkyCookieBlockedNext"),
   exact("Your DID has no room for another identity (1000 bytes). Take one out first.", "errors.proof.didFull", "errors.proof.profileFullNext"),
   exact("This identity cannot be listed in your DID", "errors.proof.didNotListable"),
   { match: /^Enter at least one relay address \((?:https|wss):\/\/…\)$/, key: "errors.relays.atLeastOne" },
