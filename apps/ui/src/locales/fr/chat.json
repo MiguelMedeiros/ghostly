@@ -31,7 +31,7 @@
   },
   "block": {
     "blocked": "Vous avez bloqué ce contact",
-    "body": "Cette personne ne peut plus vous appeler ni rien vous envoyer, et rien ne l’en avertit. La conversation reste. Débloquez-la depuis ce menu ou dans Réglages → Confidentialité et sécurité.",
+    "body": "Cette personne ne peut plus vous appeler ni rien vous envoyer, ni ouvrir les apps que vous partagez, et rien ne l’en avertit. La conversation reste. Une nouvelle invitation de la même personne est un nouveau contact. Débloquez-la depuis ce menu ou dans Réglages → Confidentialité et sécurité.",
     "confirm": "Bloquer",
     "failed": "Contact non bloqué",
     "title": "Bloquer {{name}} ?",
@@ -61,6 +61,7 @@
     "hint": {
       "delivered": "L'app de votre contact l'a reçu.",
       "failed": "Non envoyé. Touchez pour renvoyer.",
+      "failedRemoved": "Non envoyé : vous ne faisiez déjà plus partie du groupe. Personne ne l'a reçu.",
       "held": "Gardé pour votre contact jusqu'à ce qu'il soit en ligne.",
       "offline": "Part tout seul quand vous êtes de nouveau en ligne.",
       "queued": "Pas encore d'accusé. Renvoyé automatiquement.",
@@ -565,8 +566,10 @@
     "recordHint": "Maintenez pour enregistrer, ou cliquez pour le mode mains libres",
     "recorded": "Enregistré {{time}}",
     "recording": "Enregistrement en cours",
+    "releaseCancel": "Relâchez pour annuler",
     "resumeAfterCall": "Reprendre après l’appel",
     "sent": "Message vocal envoyé",
+    "silent": "Aucun son n'est arrivé au micro, rien n'a donc été envoyé. Vérifiez qu'il n'est pas coupé.",
     "slideCancel": "Glissez pour annuler",
     "speed": "Vitesse {{speed}}",
     "tooShort": "Trop court pour être envoyé",

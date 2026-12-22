@@ -843,8 +843,6 @@
     "profileCleared": "مُسحت بيانات هذا الملف الشخصي",
     "profileFull": "لا يتسع ملفك الشخصي لمزيد من الهويات",
     "profileFullNext": "أزل هوية أولًا.",
-    "pubkyCookieBlocked": "يحظر هذا المتصفح ملف تعريف الارتباط الخاص بتسجيل الدخول في خادمك المنزلي",
-    "pubkyCookieBlockedNext": "لم يُكتب شيء. وافق عبر Pubky Passport بدلًا من ذلك، أو استخدم Firefox أو تطبيق Ghostly لسطح المكتب.",
     "pubkyFileGone": "ملف الإثبات غير موجود على الخادم المنزلي",
     "pubkyFileOther": "الملف على الخادم المنزلي ليس هذا الإثبات",
     "pubkyHomeserverNoRecords": "لا توجد سجلات للخادم المنزلي لمفتاح Pubky هذا على مرحّلات Pkarr",

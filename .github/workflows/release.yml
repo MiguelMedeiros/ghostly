@@ -229,7 +229,7 @@ jobs:
           echo "LDAI_RUNTIME_FILE=$RUNNER_TEMP/appimage-runtime" >> "$GITHUB_ENV"
 
       - name: Build Tauri app
-        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Signs the bundles the app updates itself with. The app installs
@@ -559,7 +559,7 @@ jobs:
         run: echo "title=Ghostly ${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
 
       - name: Create Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: ${{ steps.title.outputs.title }}
@@ -575,7 +575,7 @@ jobs:
 
       - name: Retry Release on failure
         if: steps.release.outcome == 'failure'
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: ${{ steps.title.outputs.title }}

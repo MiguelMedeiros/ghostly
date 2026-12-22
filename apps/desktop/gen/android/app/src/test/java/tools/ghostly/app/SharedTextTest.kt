@@ -49,4 +49,14 @@ class SharedTextTest {
     assertEquals("", SharedText.title(null, null))
     assertEquals("", SharedText.title(arrayListOf("a"), 7))
   }
+
+  // An app that puts its subject field as it is, empty or only spaces, and the share's name as the title: the title
+  // was lost under the blank subject, and a share of that title alone was dropped without the picker opening.
+  @Test
+  fun aBlankSubjectGivesWayToTheTitle() {
+    assertEquals("Trip notes", SharedText.title("", "Trip notes"))
+    assertEquals("Trip notes", SharedText.title("  \n", StringBuilder("Trip notes")))
+    assertEquals("", SharedText.title("", ""))
+    assertEquals("", SharedText.title(" ", null))
+  }
 }

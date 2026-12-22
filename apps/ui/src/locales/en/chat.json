@@ -31,7 +31,7 @@
   },
   "block": {
     "blocked": "You blocked this contact",
-    "body": "They can no longer call you or send you anything, and nothing tells them. The chat stays. Unblock them from this menu or in Settings → Privacy & security.",
+    "body": "They can no longer call you or send you anything, nor reach the apps you share, and nothing tells them. The chat stays. A new invite from the same person is a new contact. Unblock them from this menu or in Settings → Privacy & security.",
     "confirm": "Block",
     "failed": "Contact not blocked",
     "title": "Block {{name}}?",
@@ -61,6 +61,7 @@
     "hint": {
       "delivered": "Your contact's app received it.",
       "failed": "Not sent. Tap to send again.",
+      "failedRemoved": "Not sent: you had been removed from the group. Nobody got it.",
       "held": "Kept for your contact until they are online.",
       "offline": "Sends by itself when you are back online.",
       "queued": "No receipt yet. Sends again by itself.",
@@ -560,8 +561,10 @@
     "recordHint": "Hold to record, or click for hands-free",
     "recorded": "Recorded {{time}}",
     "recording": "Recording",
+    "releaseCancel": "Release to cancel",
     "resumeAfterCall": "Resume after the call",
     "sent": "Voice message sent",
+    "silent": "No sound reached the microphone, so nothing was sent. Check that it is not muted.",
     "slideCancel": "Slide to cancel",
     "speed": "Playback speed {{speed}}",
     "tooShort": "Too short to send",

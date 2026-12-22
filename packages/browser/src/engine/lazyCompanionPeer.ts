@@ -114,6 +114,10 @@ export function lazyCompanionPeer(host: CompanionPeerHost) {
     async revoke(params: { device: string; rotateSecret?: boolean }): Promise<CompanionStatusView> {
       return (await ensure()).revoke(params);
     },
+    async rotateIdentity(): Promise<void> {
+      if (!instance && !loading && !(await hasSavedState())) return;
+      return (await ensure()).rotateIdentity();
+    },
     async setEnabled(enabled: boolean): Promise<CompanionStatusView> {
       if (!enabled && !instance && !loading && !(await hasSavedState())) {
         return { ...EMPTY_STATUS, companions: [], devices: [] };

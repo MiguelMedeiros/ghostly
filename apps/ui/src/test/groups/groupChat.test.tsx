@@ -3,6 +3,7 @@ import { Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { readStatusCard } from "@ghostly/core";
 import type { GroupJoinStage, GroupMemberView, GroupView, StoredMessage } from "@ghostly/browser/shared/types";
+import { NotSent } from "@ghostly/browser/engine/notSent";
 import { Sidebar } from "../../components/Sidebar";
 import { UpdateProvider } from "../../contexts/UpdateContext";
 import { GroupChat } from "../../pages/GroupChat";
@@ -1704,6 +1705,17 @@ describe("GroupChat: the mark on a message of mine", () => {
     expect(mark).toHaveAccessibleName("Sent");
     await user.click(mark);
     expect(screen.getByTestId("message-delivery-tip")).toHaveTextContent("Sent to the group. Groups have no receipts.");
+  });
+
+  it("marks a text I wrote after I had been removed not sent, says why, and offers nothing to send it again", async () => {
+    const { user } = openGroup(active(), [stored({ id: "m3", sender: "me", member: ME, text: "anyone?", delivery: "failed", deliveryError: NotSent.REMOVED })]);
+    const mark = await screen.findByTestId("message-delivery");
+    expect(mark).toHaveAttribute("data-delivery", "failed");
+    expect(mark).toHaveAccessibleName("Not sent");
+    expect(mark.tagName).not.toBe("BUTTON");
+    await user.click(mark);
+    expect(screen.getByTestId("message-delivery-tip")).toHaveTextContent("Not sent: you had been removed from the group. Nobody got it.");
+    expect(screen.queryByRole("button", { name: /send again/i })).toBeNull();
   });
 });
 

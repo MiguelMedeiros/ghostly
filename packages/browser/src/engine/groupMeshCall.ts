@@ -127,6 +127,15 @@ export class GroupMeshCalls {
     return true;
   }
 
+  /**
+   * This side's place in the group's call goes, whatever session holds it, with a `leave` to every member it still
+   * reaches: the group can no longer carry the call (a private group that moved onto hubs). Nothing when it holds none.
+   */
+  giveUp(group: CallGroup): void {
+    const own = this.own.get(group.id);
+    if (own) this.presence(group, { action: "leave", sessionId: own.sessionId, mic: own.mic, camera: own.camera, screen: own.screen });
+  }
+
   /** A signal for one member in the call, to it alone, its SDP and candidates checked first. False when it did not go. */
   signal(group: CallGroup, said: GroupP2PCallSignal): boolean {
     const own = this.own.get(group.id);

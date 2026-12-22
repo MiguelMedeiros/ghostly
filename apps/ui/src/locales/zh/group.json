@@ -76,6 +76,8 @@
     "goneBy": "{{by}} 将 {{name}} 移出了群组",
     "goneByYou": "你将 {{name}} 移出了群组",
     "joined": "{{name}} 已加入",
+    "keptBefore": "你之前在群组时的消息会保持你当时看到的样子：此后对它们的编辑和删除不会传到你这里。",
+    "keptBeforeCommunity": "你之前在群组时的消息会保持你当时看到的样子：你离开期间对它们的更改不会传到你这里。",
     "left": "{{name}} 已退出",
     "pictureChanged": "{{name}} 更换了群组头像",
     "pictureChangedNoName": "群组头像已更换",
