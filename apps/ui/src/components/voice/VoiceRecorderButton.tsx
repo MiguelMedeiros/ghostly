@@ -643,11 +643,11 @@ export function VoiceRecorderButton({ onSend, unavailable, disabled, onError, on
               )}
               {paused && preview ? (
                 <>
-                  <button type="button" className="voice-icon-button tap-target" data-testid="voice-preview"
+                  <button type="button" className="voice-icon-button voice-preview-play tap-target" data-testid="voice-preview"
                     aria-label={preview.playing ? t("chat.voice.pausePlayback") : t("chat.voice.playback")} title={preview.playing ? t("chat.voice.pausePlayback") : t("chat.voice.playback")} onClick={() => void togglePreview()}>
                     {preview.playing ? <PauseIcon /> : <PlayIcon />}
                   </button>
-                  <Waveform ref={previewWave} peaks={preview.peaks} className="flex-1 min-w-0" data-testid="voice-preview-wave" style={{ ["--voice-fill" as string]: "var(--color-accent)" }} />
+                  <Waveform ref={previewWave} peaks={preview.peaks} className="voice-preview-wave" data-testid="voice-preview-wave" style={{ ["--voice-fill" as string]: "var(--color-accent)" }} />
                   <span className="text-[13px] tabular-nums text-text-secondary min-w-[36px]" data-testid="voice-timer" aria-hidden="true">{time}</span>
                   {said}
                 </>
