@@ -106,6 +106,7 @@ import { chatPath, inviteShareText } from "../lib/url";
 import { copySecret } from "../lib/shareLink";
 import { continueInNewChat } from "../lib/continueChat";
 import { engine } from "@ghostly/browser/platform/engine";
+import { usableIceServers } from "@ghostly/browser/shared/ice";
 import { fileMessageText, inviteQrSegments, isPlayableVideoType, PAIRED_CALL_CANDIDATES, type VoiceMeta } from "@ghostly/core";
 import { videoMetaOf } from "../lib/videoPoster";
 import type { ChatParams, CallEventType, ChatMessage } from "../lib/types";
@@ -369,8 +370,9 @@ export function Chat({ sessionId, visible, onCallChange, callLayer, holdForUnloc
     // Only a line of this side's own (a call that lost a glare): the contact never had it, so nothing goes out.
     removeCallEventMessage,
     media: platform?.callMedia?.(),
-    // The profile's ICE servers (a TURN relay) serve calls too; a signal on the chat session carries every path.
-    iceServers: engine.state?.settings.iceServers,
+    // The profile's ICE servers (a TURN relay) serve calls too; a signal on the chat session carries every path. One the
+    // settings refuse is left out, as the engine's connections leave it out: the browser would refuse the call with it.
+    iceServers: usableIceServers(engine.state?.settings.iceServers),
     // "Hide my IP from contacts" (Settings → Network): through that TURN server only.
     relayOnly: engine.state?.settings.relayOnly === true,
     // The Android app shows a dialog per device at each request: a video call asks each alone, once.

@@ -38,7 +38,8 @@ impl std::fmt::Debug for IceServer {
 }
 
 /// Whether a URL is one ICE can use: `stun:`, `turn:` or `turns:`, a host (and port), and nothing else but a
-/// transport.
+/// transport. A user or password in it (`turn:alice:pw@host`) is not: they go in the username and credential, and
+/// `Debug` prints the URLs whole.
 fn usable_url(url: &str) -> bool {
     if url.len() > MAX_TEXT {
         return false;
@@ -57,7 +58,7 @@ fn usable_url(url: &str) -> bool {
     if host.is_empty()
         || host
             .chars()
-            .any(|c| c.is_whitespace() || matches!(c, '/' | '?' | '#'))
+            .any(|c| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '@'))
     {
         return false;
     }
@@ -171,6 +172,18 @@ mod tests {
             server(&[], None, None),
         ];
         assert!(usable(&bad).is_empty());
+        // Each alone: `usable` reads only the first MAX_SERVERS.
+        for urls in [
+            "turn:alice:pw@turn.example.org:3478",
+            "turn:alice@turn.example.org:3478",
+            "turns:alice:pw@turn.example.org:5349?transport=tcp",
+            "stun:alice:pw@stun.example.org",
+        ] {
+            assert!(
+                usable(&[server(&[urls], Some("u"), Some("c"))]).is_empty(),
+                "{urls}"
+            );
+        }
         let many = vec![server(&["stun:a.example.org"], None, None); MAX_SERVERS + 3];
         assert_eq!(usable(&many).len(), MAX_SERVERS);
     }
