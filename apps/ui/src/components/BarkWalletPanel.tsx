@@ -7,6 +7,7 @@ import { BackupRows } from "./wallet/BackupRows";
 import { Actions, Address, Amount, Block, Button, Notice, Row, Section, Segmented, input, type Action } from "./wallet/ui";
 import { useRun } from "./wallet/run";
 import { SendScan } from "./wallet/SendScan";
+import { useHandedSend, type HandedSend } from "./wallet/handedSend";
 import { routeArkSend } from "../lib/sendRoute";
 import { externalLinkProps } from "../lib/externalLink";
 import { useI18n, type Translate } from "../contexts/I18nContext";
@@ -33,7 +34,7 @@ const feeCap = (amount: number) => Math.max(100, Math.ceil(amount / 100));
  * Second's Ark: its own server, its own addresses. It pays Bark addresses of the same server, not Arkade ones.
  * `backupNow`: a Mainnet wallet just made with New opens on its backup rows, asking for a copy of its phrase first.
  */
-export function BarkWalletPanel({ wallet, state, backupNow = false }: { wallet: WalletPlatform; state: WalletState; backupNow?: boolean }) {
+export function BarkWalletPanel({ wallet, state, backupNow = false, send }: { wallet: WalletPlatform; state: WalletState; backupNow?: boolean; send?: HandedSend }) {
  const bark = state.bark;
  const { t } = useI18n();
  // The button pressed is busy while it works and keeps the keys (`loading`, by the key `run` was given); the others wait.
@@ -50,6 +51,7 @@ export function BarkWalletPanel({ wallet, state, backupNow = false }: { wallet: 
   if (route.kind !== "address") { setNotUsable(route.kind); setAddress(""); setAmount(""); return; }
   setNotUsable(null); setAddress(route.address); setAmount(route.amountSat === undefined ? "" : String(route.amountSat));
  };
+ const handed = useHandedSend(send, action, s => { setAction("send"); given(s.text); if (s.amount) setAmount(String(s.amount)); });
  const [custom, setCustom] = useState(false), [provider, setProvider] = useState(""), [explorer, setExplorer] = useState("");
  const network: Network = bark?.network ?? "signet";
  const real = network === "bitcoin";
@@ -80,7 +82,7 @@ export function BarkWalletPanel({ wallet, state, backupNow = false }: { wallet: 
     </div>}
    </div>}
    {action === "send" && <div className="bg-surface rounded-xl p-4 space-y-3 animate-fade-in">
-    <SendScan onText={given} disabled={busy} scanOnOpen>
+    <SendScan onText={given} disabled={busy} scanOnOpen={!handed}>
     <input aria-label={t("wallet.panel.recipient", { wallet: "Bark" })} placeholder={t("wallet.panel.recipientPlaceholder", { wallet: "Bark" })} {...exactText} className={`${input} font-mono text-xs`} value={address} onChange={e => { const text = e.target.value.trim(); if (/^bitcoin:/i.test(text)) given(text); else { setNotUsable(null); setAddress(text); } }} />
     {notUsable === "refused" && <Notice tone="error" testId="wallet-send-refused">{t("payments.formats.unsupported")}</Notice>}
     {notUsable === "unknown" && <Notice tone="error" testId="wallet-send-unknown">{t("wallet.panel.notAddress", { wallet: "Bark" })}</Notice>}

@@ -964,6 +964,20 @@
     "unknown": "今は読み取れません。合計に含みません",
     "waiting": "{{amount}} {{unit}} はまだ使えません"
   },
+  "totalSend": {
+    "about": "支払うカードは Ghostly が選びます。変更もできます。",
+    "continue": "続ける",
+    "named": "金額: {{amount}} {{unit}}",
+    "none": "このネットワークのカードでは支払えません。このネットワーク向けか確認するか、支払えるウォレットを追加してください。",
+    "notEnough": "{{name}} ですぐ使えるのは {{balance}} で、この支払いに足りません。別のカードを選ぶか、金額を減らしてください。",
+    "note": "送る前に、カードが支払い内容を確認します。",
+    "open": "送る",
+    "short": "不足 · {{balance}}",
+    "title": "送る",
+    "to": "支払い先",
+    "toPlaceholder": "インボイス、Lightning アドレスまたは Bitcoin アドレス",
+    "unknown": "残高は今わかりません"
+  },
   "ui": {
     "amountIn": "{{unit}} での金額",
     "amountUnclear": "金額があいまいです。{{example}} のように入力してください",

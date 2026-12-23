@@ -18,6 +18,7 @@ import { RemoveWalletSection } from "../components/wallet/RemoveWallet";
 import { TestCoins } from "../components/wallet/TestCoins";
 import { WalletAway } from "../components/wallet/WalletAway";
 import { WalletTotals } from "../components/wallet/WalletTotals";
+import type { HandedSend } from "../components/wallet/handedSend";
 import { sharedBalanceCards, sharedSources } from "../components/walletTotals";
 import { BackupReminder } from "../components/wallet/BackupReminder";
 import { SentEcash } from "../components/wallet/SentEcash";
@@ -117,7 +118,10 @@ export function Wallet() {
   // away from where the person is (and in WebKit, the page down to the field). Only the chosen card's panel takes it:
   // the one before, still there for a render, would take the focus and lose it to the page as it goes.
   const [focusPanel, setFocusPanel] = useState(false);
-  const show = (next: WalletNetwork) => {
+  // Send on the Bitcoin total handed what to pay to the card it picked (`sendWith`): that card comes up, its Send filled
+  // in. Choosing another card ends it: coming back to that card later does not fill its Send again.
+  const [handed, setHanded] = useState<{ card: string; send: HandedSend } | null>(null);
+  const show =(next: WalletNetwork) => {
     if (next !== network) setSwap(NETWORKS.indexOf(next) > NETWORKS.indexOf(network) ? "next" : "prev");
     setTab(next);
     try { localStorage.setItem(NETWORK_KEY, next); } catch { /* storage unavailable */ }
@@ -127,9 +131,19 @@ export function Wallet() {
     if (!card) return;
     setChosen((c) => c[card.network] === next ? c : { ...c, [card.network]: next });
     setFocusPanel(focus);
+    setHanded((h) => h && h.card !== next ? null : h);
     setBackup((b) => b === next ? b : null);
     show(card.network);
     try { sessionStorage.setItem(CARD_KEY, next); } catch { /* storage unavailable */ }
+  };
+  const handOffs = useRef(0);
+  const sendWith = (card: string, send: Omit<HandedSend, "at">) => {
+    select(card, false);
+    setHanded({ card, send: { ...send, at: ++handOffs.current } });
+    requestAnimationFrame(() => {
+      focusInPlace(page.current?.querySelector<HTMLElement>(`[data-testid="${walletCardTestId(card)}"]`));
+      page.current?.querySelector("#wallet-panel")?.scrollIntoView({ block: "nearest" });
+    });
   };
   const ids = cards.map((c) => c.id).join();
   useLayoutEffect(() => {
@@ -247,7 +261,7 @@ export function Wallet() {
             {due && <BackupReminder key={due.id} due={due} busy={puttingOff} problem={laterProblem?.wallet === due.id ? laterProblem.problem : null} onBackUp={() => backUp(due)} onLater={() => later(due)} />}
             <div key={network} className="wallet-network-view space-y-3" data-swap={swap ?? undefined} onAnimationEnd={(e) => { if (e.target === e.currentTarget) setSwap(null); }}>
               <p className="text-xs text-text-muted" data-testid="wallet-network-about">{t(network === "mainnet" ? "wallet.page.about.mainnet" : "wallet.page.about.testnet")}</p>
-              {selected && <WalletTotals state={state} network={network} cards={shown} />}
+              {selected && <WalletTotals state={state} network={network} cards={shown} onSend={sendWith} />}
               {selected ? <WalletDeck network={network} cards={sharedBalanceCards(state, network, shown, t)} selected={selected.id} marks={marks} onSelect={(id) => select(id, false)} onChoose={() => setFocusPanel(true)} /> : (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-border px-4 py-3" data-testid={`wallet-network-${network}-empty`}>
                   <p className="text-sm text-text-secondary">{t("wallet.page.none", { network: NETWORK_NAME[network] })}</p>
@@ -268,7 +282,7 @@ export function Wallet() {
               {panel && awayWallet(state, panel) && <WalletAway wallet={awayWallet(state, panel)!} platform={cardWallet(wallet, parseCardId(panel)!)} />}
               {/* Test coins only when asked for: Receive never fills a Testnet wallet by itself. */}
               {panel && !awayWallet(state, panel) && parseCardId(panel)?.network === "testnet" && <TestCoins key={`coins-${panel}`} rail={parseCardId(panel)!.rail} network="testnet" wallet={cardWallet(wallet, parseCardId(panel)!)} state={networkState(state, "testnet", parseCardId(panel)!.card)} />}
-              {panel && !awayWallet(state, panel) && <WalletPanel id={panel} wallet={wallet} state={state} sharedWith={parseCardId(panel) && sharedSources(state, parseCardId(panel)!.network, cards).get(panel)} focus={focusPanel && panel === selected.id} backup={backup === panel} onOpen={select} onRemoved={() => removed(panel)} />}
+              {panel && !awayWallet(state, panel) && <WalletPanel id={panel} wallet={wallet} state={state} sharedWith={parseCardId(panel) && sharedSources(state, parseCardId(panel)!.network, cards).get(panel)} focus={focusPanel && panel === selected.id} backup={backup === panel} send={handed?.card === panel ? handed.send : undefined} onOpen={select} onRemoved={() => removed(panel)} />}
               {panel && !awayWallet(state, panel) && parseCardId(panel) && <RemoveWalletSection key={panel} type={parseCardId(panel)!.rail} network={parseCardId(panel)!.network} card={parseCardId(panel)!.card} wallet={wallet} state={state} onOpen={select} onRemoved={() => removed(panel)} />}
             </div>}
           </div>
@@ -294,18 +308,18 @@ function awayWallet(state: WalletState, id: string): WalletInstanceView | undefi
  * The chosen wallet's panel, on its own network: its calls and its state are that network's. `onRemoved` when the
  * wallet went from inside it (Cashu's last mint), as from Remove below it.
  */
-function WalletPanel({ id, wallet, state, sharedWith, focus, backup, onOpen, onRemoved }: { id: string; wallet: WalletPlatform; state: WalletState; sharedWith?: string; focus: boolean; backup: boolean; onOpen: (id: InstanceCard["id"]) => void; onRemoved: () => void }) {
+function WalletPanel({ id, wallet, state, sharedWith, focus, backup, send, onOpen, onRemoved }: { id: string; wallet: WalletPlatform; state: WalletState; sharedWith?: string; focus: boolean; backup: boolean; send?: HandedSend; onOpen: (id: InstanceCard["id"]) => void; onRemoved: () => void }) {
   const card = parseCardId(id);
   if (!card) return null;
   const { rail, network } = card;
   const scoped = cardWallet(wallet, card), shown = networkState(state, network, card.card);
   switch (rail) {
-    case "cashu": case "lightning": return <CashuWallet key={id} wallet={scoped} state={shown} rail={rail} sharedWith={sharedWith} onOpenCashu={() => onOpen(cardId("cashu", network))} onRemoved={onRemoved} focusAmount={focus} />;
-    case "arkade": return <ArkWalletPanel key={id} wallet={scoped} state={shown} backupNow={backup} />;
-    case "bark": return <BarkWalletPanel key={id} wallet={scoped} state={shown} backupNow={backup} />;
-    case "spark": return <SparkWalletPanel key={id} wallet={scoped} state={shown} backupNow={backup} />;
+    case "cashu": case "lightning": return <CashuWallet key={id} wallet={scoped} state={shown} rail={rail} sharedWith={sharedWith} onOpenCashu={() => onOpen(cardId("cashu", network))} onRemoved={onRemoved} focusAmount={focus} send={send} />;
+    case "arkade": return <ArkWalletPanel key={id} wallet={scoped} state={shown} backupNow={backup} send={send} />;
+    case "bark": return <BarkWalletPanel key={id} wallet={scoped} state={shown} backupNow={backup} send={send} />;
+    case "spark": return <SparkWalletPanel key={id} wallet={scoped} state={shown} backupNow={backup} send={send} />;
     case "usdt": return <UsdtWalletPanel key={id} wallet={scoped} state={shown} backupNow={backup} />;
-    case "bitcoin": return <BitcoinWalletPanel key={id} wallet={scoped} state={shown} />;
+    case "bitcoin": return <BitcoinWalletPanel key={id} wallet={scoped} state={shown} send={send} />;
     case "fedimint": return <FedimintWalletPanel key={id} wallet={scoped} state={shown} backupNow={backup} />;
   }
 }

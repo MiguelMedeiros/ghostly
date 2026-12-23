@@ -980,6 +980,20 @@
     "waiting_one": "{{amount}} {{unit}} aún no disponible",
     "waiting_other": "{{amount}} {{unit}} aún no disponibles"
   },
+  "totalSend": {
+    "about": "Ghostly elige la tarjeta que paga. Puedes cambiarla.",
+    "continue": "Continuar",
+    "named": "Importe: {{amount}} {{unit}}",
+    "none": "Ninguna de tus tarjetas de esta red puede pagar esto. Comprueba que es para esta red o añade una cartera que lo pague.",
+    "notEnough": "{{name}} tiene {{balance}} disponibles, menos que este pago. Elige otra tarjeta o envía menos.",
+    "note": "La tarjeta revisa el pago antes de enviar nada.",
+    "open": "Enviar",
+    "short": "No alcanza · {{balance}}",
+    "title": "Enviar",
+    "to": "Qué pagar",
+    "toPlaceholder": "Factura, dirección Lightning o dirección Bitcoin",
+    "unknown": "Saldo desconocido ahora"
+  },
   "ui": {
     "amountIn": "Cantidad en {{unit}}",
     "amountUnclear": "Importe ambiguo: escríbelo como {{example}}",

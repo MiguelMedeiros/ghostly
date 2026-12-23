@@ -984,6 +984,20 @@
     "waiting_one": "{{amount}} {{unit}} ainda não disponível",
     "waiting_other": "{{amount}} {{unit}} ainda não disponíveis"
   },
+  "totalSend": {
+    "about": "O Ghostly escolhe o cartão que paga. Você pode trocá-lo.",
+    "continue": "Continuar",
+    "named": "Valor: {{amount}} {{unit}}",
+    "none": "Nenhum dos seus cartões nesta rede pode pagar isto. Confira se é para esta rede ou adicione uma carteira que pague.",
+    "notEnough": "{{name}} tem {{balance}} disponíveis, menos que este pagamento. Escolha outro cartão ou envie menos.",
+    "note": "O cartão revisa o pagamento antes de enviar qualquer coisa.",
+    "open": "Enviar",
+    "short": "Não basta · {{balance}}",
+    "title": "Enviar",
+    "to": "O que pagar",
+    "toPlaceholder": "Fatura, endereço Lightning ou endereço Bitcoin",
+    "unknown": "Saldo desconhecido agora"
+  },
   "ui": {
     "amountIn": "Valor em {{unit}}",
     "amountUnclear": "Valor ambíguo: escreva como {{example}}",

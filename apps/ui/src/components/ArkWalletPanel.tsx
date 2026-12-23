@@ -7,6 +7,7 @@ import { BackupRows } from "./wallet/BackupRows";
 import { Actions, Address, Amount, Block, Button, Notice, Row, Section, Segmented, input, type Action } from "./wallet/ui";
 import { useRun } from "./wallet/run";
 import { SendScan } from "./wallet/SendScan";
+import { useHandedSend, type HandedSend } from "./wallet/handedSend";
 import { routeArkSend } from "../lib/sendRoute";
 import { InputGroup, Truncate } from "./layout";
 import { useI18n } from "../contexts/I18nContext";
@@ -26,7 +27,7 @@ const NETWORKS: Record<Network, { label: string; provider: string; explorer: str
 /** Ark payments cost nothing today; the cap only stops a surprise, and the review shows the real fee. */
 const feeCap = (amount: number) => Math.max(100, Math.ceil(amount / 100));
 
-export function ArkWalletPanel({ wallet, state, backupNow = false }: { wallet: WalletPlatform; state: WalletState; backupNow?: boolean }) {
+export function ArkWalletPanel({ wallet, state, backupNow = false, send }: { wallet: WalletPlatform; state: WalletState; backupNow?: boolean; send?: HandedSend }) {
  const ark = state.ark;
  const { t } = useI18n();
  // The button pressed is busy while it works and keeps the keys (`loading`, by the key `run` was given); the others wait.
@@ -43,6 +44,7 @@ export function ArkWalletPanel({ wallet, state, backupNow = false }: { wallet: W
   if (route.kind !== "address") { setNotUsable(route.kind); setAddress(""); setAmount(""); return; }
   setNotUsable(null); setAddress(route.address); setAmount(route.amountSat === undefined ? "" : String(route.amountSat));
  };
+ const handed = useHandedSend(send, action, s => { setAction("send"); given(s.text); if (s.amount) setAmount(String(s.amount)); });
  const [password, setPassword] = useState("");
  const [custom, setCustom] = useState(false), [provider, setProvider] = useState(""), [explorer, setExplorer] = useState("");
  const network = (ark?.network ?? "bitcoin") as Network;
@@ -81,7 +83,7 @@ export function ArkWalletPanel({ wallet, state, backupNow = false }: { wallet: W
    </div>}
    {!!ark.incoming && <Notice tone="warning" testId="ark-incoming">{t("wallet.ark.incoming", { amount: formatAmount(ark.incoming, t.language), unit })}</Notice>}
    {action === "send" && <div className="bg-surface rounded-xl p-4 space-y-3 animate-fade-in">
-    <SendScan onText={given} disabled={busy} scanOnOpen>
+    <SendScan onText={given} disabled={busy} scanOnOpen={!handed}>
     <input aria-label={t("wallet.panel.recipient", { wallet: "Ark" })} placeholder={t("wallet.panel.recipientPlaceholder", { wallet: "Ark" })} {...exactText} className={`${input} font-mono text-xs`} value={address} onChange={e => { const text = e.target.value.trim(); if (/^bitcoin:/i.test(text)) given(text); else { setNotUsable(null); setAddress(text); } }} />
     {notUsable === "refused" && <Notice tone="error" testId="wallet-send-refused">{t("payments.formats.unsupported")}</Notice>}
     {notUsable === "unknown" && <Notice tone="error" testId="wallet-send-unknown">{t("wallet.panel.notAddress", { wallet: "Ark" })}</Notice>}

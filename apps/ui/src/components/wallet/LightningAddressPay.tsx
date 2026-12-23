@@ -28,10 +28,11 @@ interface Invoice { invoice: string; note: string; successAction?: { tag: "messa
  * Lightning source, then the payment. Used by the wallet's Send tab and by an address pasted in a chat.
  * `via: "cashu"`: the Cashu mints pay, whatever the Lightning source (the Cashu card).
  */
-export function LightningAddressPay({ wallet, text, via, onDone, dense }: { wallet: WalletPlatform; text: string; via?: "cashu"; onDone?: () => void; dense?: boolean }) {
+export function LightningAddressPay({ wallet, text, via, onDone, dense, initialAmount }: { wallet: WalletPlatform; text: string; via?: "cashu"; onDone?: () => void; dense?: boolean; initialAmount?: string }) {
   const { t } = useI18n();
   const [info, setInfo] = useState<LightningAddressInfo | null>(null);
-  const [amount, setAmount] = useState("");
+  // `initialAmount`: chosen before, on Send from the Bitcoin total.
+  const [amount, setAmount] = useState(initialAmount ?? "");
   const [comment, setComment] = useState("");
   /**
    * The comment reaches the address's owner with the invoice request, as a chat payment's memo reaches the contact: one
