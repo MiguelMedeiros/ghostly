@@ -336,6 +336,16 @@ describe("mirroring what the peer stores into the chat", () => {
     expect(sync.toChatMessage(message({ id: "me_y", sender: "me", edit: { seq: 1, at: 5, history: [], pending: true } }), "peer-1", "me-1", true).edit).toEqual({ seq: 1, at: 5, history: [], pending: true });
   });
 
+  it("drops my group edit's not-confirmed mark once a member took it, the edit itself unchanged", async () => {
+    const shown = { id: "me_e", sender: "me" as const, text: "typo", timestamp: 10, delivery: "sent" as const };
+    const stored = await mirror([message({ id: "me_e", sender: "me", text: "fixed", delivery: "sent", edit: { seq: 1, at: 20, history: [{ at: 10, text: "typo" }], unconfirmed: true } })], { messages: [shown] });
+    expect(stored.messages[0]).toMatchObject({ id: "me_e", text: "fixed", edit: { seq: 1, unconfirmed: true } });
+    changes = 0;
+    engine.messageListeners[0]("link-1", [message({ id: "me_e", sender: "me", text: "fixed", delivery: "sent", edit: { seq: 1, at: 20, history: [{ at: 10, text: "typo" }] } })]);
+    expect(storage.loadSession("s1")!.messages[0]!.edit).toEqual({ seq: 1, at: 20, history: [{ at: 10, text: "typo" }] });
+    expect(await told()).toBe(1);
+  });
+
   it("shows a contact request's text as not confirmed, and drops the mark once the engine's row is confirmed", async () => {
     const stored = await mirror([message({ id: "peer_contact_k", text: "Hi, it's me", unconfirmed: true })]);
     expect(stored.messages[0]).toMatchObject({ id: "peer_contact_k", unconfirmed: true });

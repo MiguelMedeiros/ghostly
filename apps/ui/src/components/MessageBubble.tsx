@@ -308,14 +308,15 @@ function EditGlyph() {
 
 /**
  * "edited" beside the time of an edited text (WISP 400 § Edits); the time of the edit on hover, or that the contact has
- * not been shown it yet. The earlier versions are in the message's details. On a picture's dark chip, light as its time.
+ * not been shown it yet, or that no member of the group confirmed it. The earlier versions are in the message's
+ * details. On a picture's dark chip, light as its time.
  */
 function EditedMark({ edit, group, onPicture }: { edit: NonNullable<ChatMessage["edit"]>; group?: boolean; onPicture?: boolean }) {
   const { t, language } = useI18n();
   const time = clockTime(edit.at, language);
   return (
-    <span data-testid="message-edited" data-pending={edit.pending || undefined} className={`chat-text-tag italic ${onPicture ? "text-[hsla(0,0%,100%,0.9)]" : "text-text-primary/65"}`}
-      title={edit.pending ? t(group ? "chat.message.editPendingGroup" : "chat.message.editPending") : t("chat.message.editedAt", { time })}>
+    <span data-testid="message-edited" data-pending={edit.pending || undefined} data-unconfirmed={edit.unconfirmed || undefined} className={`chat-text-tag italic ${onPicture ? "text-[hsla(0,0%,100%,0.9)]" : "text-text-primary/65"}`}
+      title={edit.pending ? t(group ? "chat.message.editPendingGroup" : "chat.message.editPending") : edit.unconfirmed ? t("chat.message.editUnconfirmedGroup") : t("chat.message.editedAt", { time })}>
       {t("chat.message.edited")}
     </span>
   );

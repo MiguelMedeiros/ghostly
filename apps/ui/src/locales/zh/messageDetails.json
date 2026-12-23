@@ -235,6 +235,7 @@
     "fileCancelled": "未发送：文件已取消",
     "fileDeclined": "未发送：联系人拒绝了文件",
     "fileFailed": "未发送：文件没有传出",
+    "groupNotConfirmed": "未确认：成员可能仍看到之前的文本",
     "groupNotSent": "尚未发送：群组可以接收时立即发出",
     "heldItem": "邮箱中的 #{{seq}}",
     "heldItemSealed": "邮箱中的 #{{seq}}，密封 {{size}}",

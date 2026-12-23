@@ -326,6 +326,7 @@
     "edit": "Modifica",
     "editPending": "Il tuo contatto non lo vede ancora",
     "editPendingGroup": "Non ancora inviato al gruppo",
+    "editUnconfirmedGroup": "Non confermato dal gruppo",
     "edited": "modificato",
     "editedAt": "Modificato alle {{time}}",
     "keysHint": "Le chiavi non vengono mai mostrate qui.",
