@@ -1,4 +1,4 @@
-import type { IdentityLedger, ProofLedger } from "@ghostly/core";
+import type { GroupMessageFrame, IdentityLedger, ProofLedger } from "@ghostly/core";
 import { foldText } from "../shared/fold";
 import { isHiddenPlsEscrowProtocolMessage } from "../shared/plsEscrowFilter";
 import { isSealedField } from "../shared/profileKey";
@@ -215,6 +215,9 @@ export interface StoragePort {
   putGroupLive(groupId: string, live: GroupLive): Promise<void>;
   getGroupLight(): Promise<Map<string, GroupLight>>;
   putGroupLight(groupId: string, light: GroupLight): Promise<void>;
+  /** A private group's frames of my log, each in a row of its own (`GroupLive.frames`); `deleteGroup` deletes them. */
+  getGroupFrames(): Promise<Map<string, GroupMessageFrame[]>>;
+  putGroupFrames(groupId: string, put: readonly GroupMessageFrame[], drop: readonly string[]): Promise<void>;
   /** A community's counter, written alone for a fleeting frame (`CommunitySeq`); `deleteGroup` deletes it. */
   getCommunitySeqs(): Promise<Map<string, CommunitySeq>>;
   putCommunitySeq(groupId: string, seq: CommunitySeq): Promise<void>;

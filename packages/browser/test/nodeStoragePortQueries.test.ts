@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import { IDBIndex, IDBObjectStore } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CommunitySession, createIdentity, createLink, dhtFileId, identityFromSeedB64, readStatusCard } from "@ghostly/core";
+import { CommunitySession, createIdentity, createLink, dhtFileId, identityFromSeedB64, readStatusCard, type GroupMessageFrame } from "@ghostly/core";
 import { SEARCH_KEPT_MS } from "../src/engine/chatSearch";
 import { db } from "../src/engine/db";
 import { Groups, type GroupStore, type GroupsHost } from "../src/engine/groups";
@@ -65,6 +65,7 @@ function createMemoryStoragePort() {
   const groups = new Map<string, StoredGroup>();
   const groupLive = new Map<string, GroupLive>();
   const groupLight = new Map<string, GroupLight>();
+  const groupFrames = new Map<string, Map<string, GroupMessageFrame>>();
   const communitySeqs = new Map<string, CommunitySeq>();
   const services = new Map<string, StoredService>();
   let settings: Partial<Settings> = {};
@@ -309,7 +310,7 @@ function createMemoryStoragePort() {
     async putGroup(group, live) {
       groups.set(group.id, structuredClone(group));
       groupLight.delete(group.id);
-      if (live === null) groupLive.delete(group.id);
+      if (live === null) { groupLive.delete(group.id); groupFrames.delete(group.id); }
       else if (live !== undefined) groupLive.set(group.id, structuredClone(live));
     },
     async getGroupLive() {
@@ -323,6 +324,15 @@ function createMemoryStoragePort() {
     },
     async putGroupLight(groupId, light) {
       groupLight.set(groupId, structuredClone(light));
+    },
+    async getGroupFrames() {
+      return new Map([...groupFrames].map(([id, rows]) => [id, [...rows.values()].map((f) => structuredClone(f))]));
+    },
+    async putGroupFrames(groupId, put, drop) {
+      const rows = groupFrames.get(groupId) ?? new Map<string, GroupMessageFrame>();
+      for (const id of drop) rows.delete(id);
+      for (const f of put) rows.set(`${f.e}:${f.n}`, structuredClone(f));
+      groupFrames.set(groupId, rows);
     },
     async getCommunitySeqs() {
       return new Map(communitySeqs);
@@ -339,6 +349,7 @@ function createMemoryStoragePort() {
       groups.delete(groupId);
       groupLive.delete(groupId);
       groupLight.delete(groupId);
+      groupFrames.delete(groupId);
       communitySeqs.delete(groupId);
       messages.delete(`group:${groupId}`);
     },
