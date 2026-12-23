@@ -696,8 +696,11 @@ export interface EngineApi {
    * Nothing of them is stored or granted; `appPreview({ builtIn: ref })` reads one from the build, with no request.
    */
   appBuiltIns(): import("../engine/apps").BuiltInAppOffer[];
-  /** The stores the person has, with the last index read of each. No request. */
-  appStoreList(): import("../engine/apps").AppStoreSummary[];
+  /**
+   * The stores the person has, with the last index read of each. No request. `held`: the `lists` the page holds; a store
+   * whose lists are still those comes without them (`listsHeld`). An engine from before answers every store whole.
+   */
+  appStoreList(params?: { held?: string[] }): import("../engine/apps").AppStoreSummary[];
   /** Reads a store at a URL (a GitHub repository, or a URL of `ghostly-store.json`) for the person to see. Nothing is kept. */
   appStorePreview(params: { url: string }): import("../engine/apps").AppStorePreview;
   /** Adds a store, pinned to its key (`key`: the one the person saw; another is refused). */
