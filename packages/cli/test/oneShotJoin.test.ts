@@ -39,6 +39,7 @@ describe("one-shot invite join", () => {
   });
 
   it("says a paired chat paired, without a note", async () => {
+    // `invite.join`'s stage is the engine's (`pairingProgress`), not the chat summary's, which is null once paired: `live`.
     expect(await oneShotJoinWait(session(), { chat: "c1", paired: true, stage: "live" })).toEqual({ answer: { chat: "c1", paired: true, stage: "live" } });
   });
 });

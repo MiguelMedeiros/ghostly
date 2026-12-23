@@ -2,7 +2,7 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { MAX_AVATAR_LENGTH, MAX_AVATAR_SIDE, MAX_GROUP_CALL_SFU, NO_PICTURE_METADATA, sanitizeAvatar, stripPictureMetadata } from "@ghostly/core";
 import type { GroupView } from "@ghostly/browser/shared/types";
-import { bool, contactKeyOf, groupById, groupNameOf, groupOf, node, nobodyJoined, notInYet, num, oneOf, ownChatOf, settingsOf, str, type ApiContext, type Lookup, type Method, type Params } from "./apiKit";
+import { bool, contactKeyOf, groupById, groupCalled, groupNameOf, groupOf, node, nobodyJoined, notInYet, num, oneOf, ownChatOf, settingsOf, str, type ApiContext, type Lookup, type Method, type Params } from "./apiKit";
 import { callNodeProblem } from "./callNode";
 import { CliError, localFileError, shownRelay, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
@@ -199,6 +199,22 @@ const MEMBER_LEFT = "This member has left the group. Make someone else the admin
 
 const view = (ctx: ApiContext, id: string, params: Params) => groupJson(groupOf(ctx, { group: id }), bool(params, "showSecret"));
 
+/** A community's hand-over with no edge to a member to carry it (the engine's `makeAdmin`, as its leave). */
+const NOBODY_FOR_ADMIN = "Nobody in the group is connected right now to take the hand-over. Try again in a moment.";
+
+/**
+ * A community's hand-over nobody was connected to take, said as `group leave` says its own (api.ts `nobodyForLeave`):
+ * `unavailable`, a state that changes, with the CLI's next step, as a one-shot has no edge yet when it runs.
+ * Undefined for other errors.
+ */
+function nobodyForAdmin(ctx: ApiContext, group: GroupView, params: Params, key: string, error: unknown): CliError | undefined {
+  if (!(error instanceof Error) || error.message !== NOBODY_FOR_ADMIN) return undefined;
+  const shown = shellWord(str(params, "group", true), group.id), show = `ghostly group show ${shown} says who is`;
+  return new CliError("unavailable", ctx.mode === "one-shot"
+    ? `Nobody in ${groupCalled(group)} is connected to take the hand-over, and a command without a daemon has no connection yet: keep this profile online (ghostly daemon --detach), then ghostly group admin ${shown} ${key} once a member is (${show})`
+    : `Nobody in ${groupCalled(group)} is connected to take the hand-over: try again when a member is online (${show})`);
+}
+
 /** The member `group remove` names, in a group this profile administers: a profile out of it or no admin is refused first. */
 function toRemove(ctx: ApiContext, params: Params): { group: GroupView; removed: GroupView["members"][number] } {
   const group = joined(ctx, params);
@@ -255,6 +271,8 @@ export const GROUP_ADMIN_METHODS: Record<string, Method> = {
     try {
       await node(ctx).makeGroupAdmin({ groupId: group.id, key: chosen.key });
     } catch (error) {
+      const nobody = nobodyForAdmin(ctx, group, params, chosen.key, error);
+      if (nobody) throw nobody;
       if (!(error instanceof Error) || error.message !== MEMBER_LEFT) throw error;
       throw new CliError("refused", `${chosen.nick?.trim() || "This member"} (${chosen.key.slice(0, 8)}…) has left ${group.name}: make someone else the admin (${memberList(group, str(params, "group", true))})`, { member: chosen.key });
     }

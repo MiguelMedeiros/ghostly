@@ -4,6 +4,21 @@
 
 <!-- Notes for the next release. A new entry goes in docs/changelog/unreleased/ (one file per change, see docs/changelog/unreleased/README.md), not here: tools/scripts/bump-version.mjs adds those files below at release and turns this heading into the version. Editing a line already here is fine. -->
 
+## 1.22.0
+
+### Fixed
+
+**CLI**
+
+- A chat's `stage` is given only while its first pairing is under way, and is null once it is over (it got to `live`, the pairing is `ready`, or the contact is kept, as on a chat paired over the DHT). This is every answer that gives a chat: `ghostly chat list`, `chat show`, `chat wait`, `chat connect`, `chat disconnect`, `chat rename`, `chat verify` and `chat transport`, and the socket methods `chat.list`, `chat.get`, `chat.wait`, `chat.connect`, `chat.disconnect`, `chat.rename`, `chat.verify` and `chat.transport`. Before, a chat paired by this daemon said `stage: "live"` while its session was up, and one paired over the DHT kept `"on-dht"` (or `"knocking"`), while the same chat on a daemon restarted since said `stage: null`; `chat wait --until live --json` answered `stage: "live"` on a chat paired by this daemon and now answers `null`, as `--until paired` does once paired. `live` and `pairing` say the connection now; `chat show`'s `progress`, the `chat.pairing` events and the `invite join` answer (`stage: "live"` once paired) are as before.
+- `ghostly group invite` to a contact you blocked, and `ghostly group accept` of a blocked contact's invitation, are now refused with nothing sent: the error is `refused` (exit 1) with `details.reason` `contact_blocked`. Before, `group invite` sent the invitation and `group accept` answered done for an accept that never went. A script that invites or accepts through a blocked contact's chat now gets this error. `group show` marks such an invitation with `"blocked": true`, and `group auto` no longer accepts invitations over a blocked contact's chat.
+
+**Groups**
+
+- Handing a community's admin role on while nobody in the group is connected is refused now, as leaving is: "Nobody is online to take the hand-over. Try again in a moment." Before, the app said the member was the admin and the role went from this device, but it reached nobody until this device was online with a member again, so the group had no admin anyone could act as. In the CLI, `ghostly group admin` then exits 1 with the error code `unavailable` (`{"error": {"code": "unavailable", "message": ...}}` with `--json`), as `ghostly group leave` does in the same case, and says the next step, where it exited 0 and printed the group.
+- A private group's invitation from a contact you blocked now says so in the chat list and on its page, and offers Decline but no Accept: your app sends that contact no answer, so Accept went on to "Joining…" and then waited for nothing. Unblock them to accept it.
+- Blocking a contact now takes back your invitations to them that were still waiting, so they free their place in the group at once instead of a week later, and the contact's app stops waiting on "Joining…". The app uses the message it already sends to take an invitation back.
+
 ## 1.21.0
 
 ### Security

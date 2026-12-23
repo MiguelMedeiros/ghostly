@@ -139,9 +139,9 @@ dependencies {
     // 2.15.3); Gradle links the highest version any module asks for, so these are what the APK ships. Constraints, so
     // nothing new comes in (tauri excludes org.json, which Android has). The security scan reads both sides.
     constraints {
-        implementation("com.fasterxml.jackson.core:jackson-databind:2.23.0")
-        implementation("com.fasterxml.jackson.core:jackson-core:2.23.0")
-        implementation("com.fasterxml.jackson.datatype:jackson-datatype-json-org:2.23.0")
+        implementation("com.fasterxml.jackson.core:jackson-databind:2.23.1")
+        implementation("com.fasterxml.jackson.core:jackson-core:2.23.1")
+        implementation("com.fasterxml.jackson.datatype:jackson-datatype-json-org:2.23.1")
     }
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
