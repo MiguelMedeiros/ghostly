@@ -226,7 +226,7 @@ function distance(a: string, b: string): number {
 
 /** The kind of value each key `settings set` takes has (api.ts `SETTABLE`). */
 export type SettingKind = "strings" | "string" | "boolean" | "ice" | "number";
-const SETTINGS_SET = "ghostly settings set <key> <json-value> [--force]";
+const SETTINGS_SET = "ghostly settings set <key> <json-value> [--force] [--confirm] [--confirm-real]";
 
 /**
  * A key `settings set` does not take is a usage error that names the nearest one (whatever its case: `sendtyping`)
