@@ -1444,11 +1444,15 @@ export class CompanionManager {
   }
 
   /**
-   * Records a deletion tombstone (`deleted: true`, empty payload `{}`) for `messageId` in `rawScope` (`chat:<id>` or
-   * `group:<id>`), along with any reaction or pin item referencing it. Also updates an existing stored item while
-   * companion mode is disabled so deleted message text never remains in `companion.json`.
+   * Records a deletion tombstone (`deleted: true`, payload `{ everyone }`) for `messageId` in `rawScope` (`chat:<id>` or
+   * `group:<id>`), along with any reaction item referencing it, and a pin item of it for a delete for everyone. Also
+   * updates an existing stored item while companion mode is disabled so deleted message text never remains in
+   * `companion.json`. `removal`: deleted for everyone (`true`: mine or its author's removal) or here only (`false`,
+   * Delete for me), which my other devices apply as such (WISP 07 § Delete items); unknown (`undefined`, an event that
+   * does not say) keeps what an earlier call said of it, else for everyone. A removal of a message deleted here says it
+   * again, now for everyone.
    */
-  noteMessageDeleted(rawScope: string, messageId: string, at?: number): boolean {
+  noteMessageDeleted(rawScope: string, messageId: string, at?: number, removal?: boolean): boolean {
     if (this.loadError || !this.initialized || !this.engine || !isCompanionScope(rawScope)) return false;
     const isGroup = rawScope.startsWith("group:");
     if (!isGroup && !rawScope.startsWith("chat:")) return false;
@@ -1457,9 +1461,11 @@ export class CompanionManager {
     const itemId = safeItemId(messageId);
     const timestamp = Math.max(0, Math.floor(at ?? this.now()));
     const existing = this.engine.getItem(rawScope, itemId);
+    const hereOnly = this.engine.hasTombstone(rawScope, itemId) && this.engine.getWinning(rawScope, itemId)?.payload.everyone === false;
+    const everyone = removal ?? !hereOnly;
     let changed = false;
 
-    if (existing !== undefined || (this.enabled && !this.engine.hasTombstone(rawScope, itemId))) {
+    if (existing !== undefined || (this.enabled && (!this.engine.hasTombstone(rawScope, itemId) || (hereOnly && everyone)))) {
       const ts = existing ? Math.max(timestamp, existing.timestamp) : timestamp;
       if (
         this.appendWhenLoaded(
@@ -1470,7 +1476,7 @@ export class CompanionManager {
             kind: isGroup ? "group.delete" : "chat.delete",
             timestamp: ts,
             deleted: true,
-            payload: {},
+            payload: { everyone },
           },
           false,
         )
@@ -1480,7 +1486,9 @@ export class CompanionManager {
     }
 
     for (const rel of this.engine.getScopeSnapshot(rawScope)) {
+      // A delete here only leaves the chat's pin as it is: the contact, and my other devices, still have it pinned.
       const isPinRef =
+        everyone &&
         (rel.kind === "chat.pin" || (rel.kind === "group.meta" && rel.itemId === "pin")) &&
         (rel.payload.messageId === messageId || rel.payload.ref === messageId);
       if (
@@ -1809,7 +1817,8 @@ export class CompanionManager {
                 kind: isGroup ? "group.delete" : "chat.delete",
                 timestamp: Math.max(this.now(), existing.timestamp),
                 deleted: true,
-                payload: {},
+                // Why it went is not known here: for everyone, as before the flag.
+                payload: { everyone: true },
               },
               false,
             )
@@ -1831,7 +1840,8 @@ export class CompanionManager {
                 kind: isGroup ? "group.delete" : "chat.delete",
                 timestamp: Math.max(this.now(), existing.timestamp),
                 deleted: true,
-                payload: {},
+                // Why it went is not known here: for everyone, as before the flag.
+                payload: { everyone: true },
               },
               false,
             )
