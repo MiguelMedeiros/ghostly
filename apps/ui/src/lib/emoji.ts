@@ -174,9 +174,10 @@ const inWord = (char: string | undefined) => char !== undefined && /[\p{L}\p{N}\
 interface Match { tier: number; score: number }
 
 /**
- * How well every word typed matches `text` (one language's words of an emoji, comma separated): `score` adds up where
- * each first appears, and `tier` is 2 when each is a whole word of it, 3 when each at least starts a word, 4 when one
- * is only inside another word (Japanese and Chinese put no spaces between words: there a keyword of its own is whole).
+ * How well every word typed matches `text` (one language's words of an emoji, comma separated): `tier` is 2 when each
+ * is a whole word of it, 3 when each at least starts a word, 4 when one is only inside another word (Japanese and
+ * Chinese put no spaces between words: there a keyword of its own is whole), and `score` adds up where each appears
+ * as well as that, or 0 where it starts the text: so 🐈‍⬛ 黒猫 ranks by where its keyword 猫 is, not by the 猫 inside 黒猫.
  */
 function matchOf(text: string, words: string[]): Match | null {
   let tier = 2;
@@ -184,11 +185,13 @@ function matchOf(text: string, words: string[]): Match | null {
   for (const word of words) {
     const first = text.indexOf(word);
     if (first < 0) return null;
-    score += first;
     let best = 4;
+    let where = first;
     for (let at = first; at >= 0 && best > 2; at = text.indexOf(word, at + 1)) {
-      if (!inWord(text[at - 1])) best = Math.min(best, inWord(text[at + word.length]) ? 3 : 2);
+      const here = inWord(text[at - 1]) ? 4 : inWord(text[at + word.length]) ? 3 : 2;
+      if (here < best) [best, where] = [here, at];
     }
+    score += first === 0 ? 0 : where;
     tier = Math.max(tier, best);
   }
   return { tier, score };

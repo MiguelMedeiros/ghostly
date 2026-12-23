@@ -133,6 +133,19 @@ describe("the emoji search and names in the app's language", () => {
     expect(top("笑", "zh", 2)).toEqual([emojiOf("🤣"), emojiOf("😂")]);
   });
 
+  it("ranks a Japanese whole-word match by where that word is, not by where the typed letters first appear inside another word", async () => {
+    // 🐈‍⬛ 黒猫 matched 猫 as a whole word by a later keyword but ranked by the 猫 inside 黒猫: every cat face came before
+    // 🐈, whose keyword is just 猫 (11th of 13), and 月 put 🌙 8th. A word that starts the name still comes first (😽 猫のキス).
+    await loadEmojiNames("ja");
+    const at = (word: string, native: string) => searchEmoji(word, "ja").indexOf(emojiOf(native)!);
+    expect(at("猫", "😽")).toBe(0);
+    expect(at("猫", "🐈")).toBeGreaterThanOrEqual(0);
+    expect(at("猫", "🐈")).toBeLessThan(3);
+    expect(at("猫", "🐈")).toBeLessThan(at("猫", "🐈‍⬛"));
+    expect(at("月", "🌙")).toBeGreaterThanOrEqual(0);
+    expect(at("月", "🌙")).toBeLessThan(5);
+  });
+
   it("finds Japanese words typed in hiragana, as an input method shows them before they are converted, and in katakana", async () => {
     // CLDR writes "ネコ" and "ハート" in katakana and "いいね" in hiragana: the field holds "ねこ" until it is converted.
     await loadEmojiNames("ja");
