@@ -2201,15 +2201,16 @@ export class Groups {
       await session.transferAdmin(next);
     }
     const admin = session.admin!;
-    // With hubs, my leave is signed so that they carry it to an admin I have no edge with; the tombstone keeps the
-    // edges to them and says it again whenever one opens.
+    // My leave is signed so that the members online now keep it and hand it to an admin that is away when their edge
+    // with it opens, with hubs or without. With hubs, they carry it to an admin I have no edge with; the tombstone keeps
+    // the edges to them and says it again whenever one opens.
     const onHubs = this.hubs.active(groupId, session, this.now());
     const hubs = onHubs ? [...this.host.edges(groupId).keys()].filter(key => key !== admin && this.hubs.hubs(groupId, session, this.now()).includes(key)) : [];
-    const bye = onHubs ? session.byeFrame() : undefined;
+    const bye = session.byeFrame();
     // The history goes with the row; what stays is a tombstone the list does not show. Written
-    // before anyone is told, so the admin's answer cannot arrive before it and be undone by it. The signed leave is kept
-    // without hubs too: a join by the link before the admin heard it says it on the new key's edge (`owedBye`).
-    group.left = { at: Date.now(), admin, ...(hubs.length ? { hubs } : {}), bye: bye ?? session.byeFrame() };
+    // before anyone is told, so the admin's answer cannot arrive before it and be undone by it. The signed leave is also
+    // what a join by the link before the admin heard it says on the new key's edge (`owedBye`).
+    group.left = { at: Date.now(), admin, ...(hubs.length ? { hubs } : {}), bye };
     delete group.entry;
     this.declineOthers(group);
     this.takeBack(groupId, group);
@@ -2231,16 +2232,15 @@ export class Groups {
     this.host.emit(undefined, groupId);
     // A hub's members hear its leave on their edges and stop counting on it at once, and its entry leaves the beacon:
     // as the only hub, nobody else would tell them, and they would wait for the beacon to forget it.
-    // Said before the session leaves: that closes the edges to members.
-    if (this.hubs.isHub(groupId)) {
-      await this.hubs.stepDown(groupId, session, this.now());
-      if (bye) for (const [key, edge] of this.host.edges(groupId)) if (!hubs.includes(key) && this.host.linkReady(edge)) { try { this.host.sendOnLink(edge, bye); } catch { /* closing */ } }
-    }
+    if (this.hubs.isHub(groupId)) await this.hubs.stepDown(groupId, session, this.now());
+    // The other members on edges up keep my signed leave for the admin (the admin hears `group-leave`, the hubs hear it
+    // below). Said before the session leaves: that closes the edges to members.
+    for (const [key, edge] of this.host.edges(groupId)) if (key !== admin && !hubs.includes(key) && this.host.linkReady(edge)) { try { this.host.sendOnLink(edge, bye); } catch { /* closing */ } }
     await session.leave(() => this.nextAdmin(groupId, session, session.top.k === "role" && session.top.s === session.myKey ? session.top.by : undefined));
     // The role reached me while this leave was under way, and went on as it is handed above: my leave goes to that admin.
     const holder = session.admin, handed = !next && session.top.k === "role" && session.top.by === session.myKey ? holder : undefined;
     if (holder && holder !== admin && holder !== session.myKey && group.left) { group.left = { ...group.left, admin: holder }; await this.store.putGroup(group); }
-    if (bye) for (const key of hubs) { const edge = this.host.edges(groupId).get(key); if (edge && this.host.linkReady(edge)) { try { this.host.sendOnLink(edge, bye); } catch { /* when it opens again */ } } }
+    for (const key of hubs) { const edge = this.host.edges(groupId).get(key); if (edge && this.host.linkReady(edge)) { try { this.host.sendOnLink(edge, bye); } catch { /* when it opens again */ } } }
     // The admin may be off; its contact chat, if that is how I got here, hears it too.
     const contact = group.contacts?.[group.left?.admin ?? admin];
     if (contact) { try { this.host.sendOnLink(contact, { t: "group-leave", g: groupId }); } catch { /* the edge already carried it, or nobody is there */ } }
@@ -2307,6 +2307,23 @@ export class Groups {
   private noteFarewell(group: StoredGroup, key: string, e: number): void {
     const kept = Object.entries(group.farewells ?? {}).filter(([k]) => k !== key).sort(([, a], [, b]) => b.at - a.at).slice(0, MAX_FAREWELLS - 1);
     group.farewells = Object.fromEntries([...kept, [key, { at: this.now(), e }]]);
+  }
+  /**
+   * Members I took out on the signed leaves I kept when the role came to me (`takeByesCommitted`), with their edge with
+   * me down: each is told when its edge opens, as a member removed while away. Its tombstone goes only on a commit of
+   * the admin its leave follows, and that leave may still be following the role to me.
+   */
+  private async leftWhileAway(groupId: string, session: GroupSession, removed: { k: string; e: number }[]): Promise<void> {
+    const group = this.stored.get(groupId), edges = this.host.edges(groupId);
+    if (!group || session.status !== "active") return;
+    let noted = false;
+    for (const { k: key, e } of removed) {
+      const edge = edges.get(key);
+      if (edge && this.host.linkReady(edge)) continue;
+      this.noteFarewell(group, key, e);
+      noted = true;
+    }
+    if (noted) { await this.store.putGroup(group); this.reconcileEdges(groupId); }
   }
   private dropFarewell(group: StoredGroup, key: string): void {
     if (!group.farewells?.[key]) return;
@@ -3533,6 +3550,8 @@ export class Groups {
       return;
     }
     const taken = await session.handle(peerKey, frame);
+    const byes = session.takeByesCommitted();
+    if (byes.length) await this.leftWhileAway(groupId, session, byes);
     // A signed leave a hub passed on: that member leaves for me too, so it stands in for nobody (WISP 902 § Stand-ins).
     for (const f of taken) if (f.t === "group-bye" && f.k !== peerKey && this.hubs.departs(groupId, f.k)) this.host.emit(undefined, groupId);
     // A message over this edge written before this member was asked: its answer is still coming (`holdSync`).
