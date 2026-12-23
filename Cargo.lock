@@ -2128,7 +2128,7 @@ dependencies = [
  "icu_normalizer",
  "icu_properties",
  "iroh",
- "javascriptcore-rs",
+ "javascriptcore-rs 2.1.0",
  "jni 0.22.5",
  "libc",
  "mainline",
@@ -3197,7 +3197,18 @@ checksum = "ca5671e9ffce8ffba57afc24070e906da7fc4b1ba66f2cabebf61bf2ea257fcc"
 dependencies = [
  "bitflags 1.3.2",
  "glib 0.18.5",
- "javascriptcore-rs-sys",
+ "javascriptcore-rs-sys 1.1.1",
+]
+
+[[package]]
+name = "javascriptcore-rs"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7481d6ae0ba570cd25ac36481911395bb00715859d520da3444ad77c08762baa"
+dependencies = [
+ "bitflags 2.11.0",
+ "glib 0.22.10",
+ "javascriptcore-rs-sys 2.1.0",
 ]
 
 [[package]]
@@ -3210,6 +3221,18 @@ dependencies = [
  "gobject-sys 0.18.0",
  "libc",
  "system-deps 6.2.2",
+]
+
+[[package]]
+name = "javascriptcore-rs-sys"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6d0ad3598dd4db3a85224e1447764b62f3762c9298892474a2cf3ccd1cd11ff"
+dependencies = [
+ "glib-sys 0.22.9",
+ "gobject-sys 0.22.9",
+ "libc",
+ "system-deps 9.0.0",
 ]
 
 [[package]]
@@ -7935,7 +7958,7 @@ dependencies = [
  "gobject-sys 0.18.0",
  "gtk",
  "gtk-sys",
- "javascriptcore-rs",
+ "javascriptcore-rs 1.1.2",
  "libc",
  "once_cell",
  "soup3",
@@ -7955,7 +7978,7 @@ dependencies = [
  "glib-sys 0.18.1",
  "gobject-sys 0.18.0",
  "gtk-sys",
- "javascriptcore-rs-sys",
+ "javascriptcore-rs-sys 1.1.1",
  "libc",
  "pkg-config",
  "soup3-sys",
@@ -8676,7 +8699,7 @@ dependencies = [
  "gdkx11",
  "gtk",
  "http",
- "javascriptcore-rs",
+ "javascriptcore-rs 1.1.2",
  "jni 0.21.1",
  "libc",
  "ndk",
