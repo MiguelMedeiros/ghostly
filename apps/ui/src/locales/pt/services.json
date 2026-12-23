@@ -41,6 +41,7 @@
     "stopped": "Parado"
   },
   "targetLabel": "Endereço local",
+  "webCookies": "Na web, apps que precisam ler os próprios cookies (alguns logins e formulários) podem não funcionar. Abra esses no app do Ghostly para computador.",
   "window": {
     "blocked": "Este navegador bloqueia o que {{app}} precisa para abrir aqui: armazenamento para um site dentro de outro. Permita isso para este site, ou abra {{app}} no app Ghostly para desktop ou na extensão.",
     "busy": "{{app}} está carregando páginas demais ao mesmo tempo na máquina do seu contato. Tente de novo daqui a pouco.",

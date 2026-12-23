@@ -35,6 +35,45 @@ describe("Services → From your contacts", () => {
   });
 });
 
+// A contact's app that reads a cookie in its script (a CSRF token sent back as a header) or sets one there for its
+// server fails on the web, where the tab keeps the app's cookies; the page said nothing, so a sign-in just failed.
+describe("Services → From your contacts, where the tab keeps an opened app's cookies", () => {
+  const words = {
+    en: "On the web, apps that need to read their own cookies (some sign-ins and forms) may not work. Open those in the Ghostly desktop app.",
+    ar: "على الويب، قد لا تعمل التطبيقات التي تحتاج إلى قراءة ملفات تعريف الارتباط الخاصة بها (بعض عمليات تسجيل الدخول والنماذج). افتحها في تطبيق Ghostly على الكمبيوتر.",
+  } as const;
+
+  it.each(["en", "ar"] as const)("says which apps may not work there and where to open them (%s)", async (language) => {
+    fakeEngine.features = { ...fakeEngine.features, openServices: true, appCookiesInPage: true };
+    try {
+      renderApp(<Services />, { language });
+      const section = await screen.findByTestId("contact-services");
+      await within(section).findByTestId("contact-service-open");
+      expect(within(section).getByTestId("contact-services-cookies")).toHaveTextContent(words[language]);
+    } finally {
+      fakeEngine.features = { ...fakeEngine.features, openServices: false, appCookiesInPage: false };
+    }
+  });
+
+  it("says nothing of it where the app's origin keeps its cookies (Desktop, the extension), or with no app listed", async () => {
+    fakeEngine.features = { ...fakeEngine.features, openServices: true };
+    try {
+      const { unmount } = renderApp(<Services />);
+      await screen.findByTestId("contact-service-open");
+      expect(screen.queryByTestId("contact-services-cookies")).toBeNull();
+      unmount();
+
+      fakeEngine.features = { ...fakeEngine.features, appCookiesInPage: true };
+      fakeEngine.update({ links: [linkView({ peerServices: [] })] });
+      renderApp(<Services />);
+      await screen.findByText("Apps your contacts share show up here.");
+      expect(screen.queryByTestId("contact-services-cookies")).toBeNull();
+    } finally {
+      fakeEngine.features = { ...fakeEngine.features, openServices: false, appCookiesInPage: false };
+    }
+  });
+});
+
 // The same for an app this device shares: in Arabic its Latin name, its address and the contacts in its People list
 // lost their start where they were cut ("…ery long local web application").
 describe("Services → Your apps, in Arabic", () => {

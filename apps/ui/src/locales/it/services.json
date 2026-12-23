@@ -41,6 +41,7 @@
     "stopped": "Fermo"
   },
   "targetLabel": "Indirizzo locale",
+  "webCookies": "Sul web, le app che devono leggere i propri cookie (alcuni accessi e moduli) potrebbero non funzionare. Aprile nell’app desktop di Ghostly.",
   "window": {
     "blocked": "Questo browser blocca ciò che serve a {{app}} per aprirsi qui: lo spazio di archiviazione per un sito dentro un altro. Consentilo per questo sito, oppure apri {{app}} nell’app desktop di Ghostly o nell’estensione.",
     "busy": "{{app}} sta caricando troppe pagine insieme sulla macchina del tuo contatto. Riprova tra poco.",
