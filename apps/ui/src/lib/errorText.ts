@@ -139,6 +139,9 @@ const RULES: readonly Rule[] = [
   // A call the peer was answering when it went away (an extension's offscreen restart, Clear all data or a profile
   // switch in another tab): the old peer may have done it before it went, so it says to look before trying again.
   exact("Lost the Ghostly peer", "errors.app.lostPeer", "errors.app.lostPeerNext"),
+  // One that keeps what it does before it answers (a file, a forward, an edit…), which the next peer may send: never said
+  // lost, it says to look in the chat before doing it again.
+  exact("Ghostly went away before this was confirmed", "errors.app.maybeSent", "errors.app.maybeSentNext"),
   { match: PART_NOT_LOADED, key: "errors.app.partNotLoaded", next: "app.pageNotLoaded.hint", detail: true },
   // A call whose storage write the browser refused for want of space (engine/server.ts): a group made, a text sent. A
   // forward's copy that found no room (engine/forwards.ts forwardError) says Desktop's io error the same way.

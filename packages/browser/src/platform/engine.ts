@@ -160,7 +160,8 @@ class EngineClient {
   private connection: EngineConnection | null = null;
   private connecting: Promise<void> | null = null;
   private nextId = 1;
-  private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; text?: SentText }>();
+  /** `kept`: a call that keeps what it does before it answers, which the next peer may send (`MAYBE_KEPT`). */
+  private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; text?: SentText; kept?: true }>();
   /** Per chat, the rows this page's last texts were answered with: a text lost later is never taken for one of them. */
   private readonly answeredRows = new Map<string, string[]>();
   private readonly stateListeners = new Set<() => void>();
@@ -367,10 +368,12 @@ class EngineClient {
     if (!connection) throw new Error("Ghostly is starting…");
     const id = this.nextId++;
     const text = method === "sendMessage" ? sentText(params[0] as Parameters<EngineApi["sendMessage"]>[0])
-      : method === "sendGroupMessage" ? sentGroupText(params[0] as Parameters<EngineApi["sendGroupMessage"]>[0]) : undefined;
+      : method === "sendGroupMessage" ? sentGroupText(params[0] as Parameters<EngineApi["sendGroupMessage"]>[0])
+      : method === "sendFile" ? sentFile(params[0] as Parameters<EngineApi["sendFile"]>[0])
+      : method === "sendGroupFile" ? sentGroupFile(params[0] as Parameters<EngineApi["sendGroupFile"]>[0]) : undefined;
     return new Promise<Result<M>>((resolve, reject) => {
       const answered = text ? (result: unknown) => { this.noteAnswered(text.linkId, result); resolve(result as Result<M>); } : resolve as (v: unknown) => void;
-      this.pending.set(id, { resolve: answered, reject, ...(text && { text }) });
+      this.pending.set(id, { resolve: answered, reject, ...(text && { text }), ...(MAYBE_KEPT.has(method) && { kept: true }) });
       connection.send({ kind: "request", id, method, params: params[0] } as Parameters<EngineConnection["send"]>[0]);
     });
   }
@@ -393,18 +396,20 @@ class EngineClient {
           this.held.clear();
           const lostAt: LostAt = { wall: Date.now(), mono: performance.now() };
           const texts: { resolve: (v: unknown) => void; reject: (e: Error) => void; text: SentText }[] = [];
-          for (const { resolve, reject, text } of this.pending.values()) {
+          for (const { resolve, reject, text, kept } of this.pending.values()) {
             if (text) texts.push({ resolve, reject, text });
-            else reject(new Error("Lost the Ghostly peer"));
+            else reject(new Error(kept ? MAYBE_SENT : "Lost the Ghostly peer"));
           }
-          // The peer stores a text before its send answers, and the next peer sends what it stored: one kept is sent,
-          // not handed back to be sent twice. Only a text not in the chat failed. One at a time, in the order they were
-          // sent, and no row taken twice: of two "ok" in flight, the one that did not go comes back to the field.
+          // The peer stores a text or a file before its send answers, and the next peer sends what it stored: one kept is
+          // sent, not handed back to be sent twice. Only one not in the chat failed; one the next peer could not be asked
+          // of may have gone. One at a time, in the order they were sent, and no row taken twice: of two "ok" in flight,
+          // the one that did not go comes back to the field.
           void texts.reduce(async (before, { resolve, reject, text }) => {
             await before;
             const lost = new Error("Lost the Ghostly peer");
-            const messageId = await this.keptRow(text, lostAt).catch(() => undefined);
-            if (messageId) resolve({ error: null, messageId }); else reject(lost);
+            const messageId = await this.keptRow(text, lostAt).catch(() => null);
+            if (messageId === null) reject(new Error(MAYBE_SENT));
+            else if (messageId) resolve(text.bare ? undefined : { error: null, messageId }); else reject(lost);
           }, Promise.resolve());
           this.pending.clear();
           this.reconnect(500);
@@ -435,15 +440,16 @@ class EngineClient {
   }
 
   /**
-   * The id of the row a text cut off by the peer going away was kept under, read from the next peer; none when not kept.
-   * `lostAt`: when the peer went, the latest a group text's row can be dated (`rowSpans`).
+   * The id of the row a text or a file cut off by the peer going away was kept under, read from the next peer; none when
+   * not kept. `lostAt`: when the peer went, the latest a group's row can be dated (`rowSpans`).
    */
   private async keptRow(sent: SentText, lostAt: LostAt): Promise<string | undefined> {
-    const { linkId, text } = sent;
+    const { linkId, text, fileId } = sent;
     for (const [first, last] of rowSpans(sent, lostAt)) {
       const { messages } = await this.call("messagePage", { linkId, after: first - 1, before: last + 1, limit: 100 });
       const taken = this.answeredRows.get(linkId) ?? [];
-      const kept = messages.find((m) => m.sender === "me" && m.timestamp >= first && m.timestamp <= last && m.text === text && !taken.includes(m.id));
+      const kept = messages.find((m) => m.sender === "me" && m.timestamp >= first && m.timestamp <= last
+        && (fileId ? m.file?.id === fileId : m.text === text && !taken.includes(m.id)));
       if (kept) return kept.id;
     }
     return undefined;
@@ -647,14 +653,27 @@ function sessionWord(method: string, params: unknown): { key: string; kept: bool
  * A text sent, and the times its row can carry: what finds that row in the chat. A chat's is dated at the page's own time
  * (`sendMessage`'s `timestamp`); a group's at the peer's, after the page asked and before the peer went (no `until`;
  * `sentAt`, the monotonic time of the page's call, measures that span whatever the device clock did: `rowSpans`).
+ * A file's row is found by the file's id (`fileId`), its own to this send, not by its text; `bare`: its send answers
+ * nothing (a chat's file), so a kept one answers nothing either.
  */
 interface SentText {
   linkId: string;
-  text: string;
+  text?: string;
+  fileId?: string;
+  bare?: true;
   from: number;
   until?: number;
   sentAt?: number;
 }
+
+/**
+ * Calls that keep what they do before they answer, and whose next peer may send it, but whose row the page cannot tell
+ * apart in the next peer: one cut off by the peer going away may have gone (`MAYBE_SENT`), never said lost.
+ */
+const MAYBE_KEPT: ReadonlySet<string> = new Set(["forwardMessages", "pressButton", "editMessage", "react"]);
+
+/** What a call that may have gone before the peer went away rejects with (`MAYBE_KEPT`, a send the next peer was not asked of). */
+export const MAYBE_SENT = "Ghostly went away before this was confirmed";
 
 /** When the peer went: the wall clock (what rows are dated by) and the monotonic one (`performance.now()`). */
 interface LostAt {
@@ -682,6 +701,20 @@ function sentGroupText(params: Parameters<EngineApi["sendGroupMessage"]>[0]): Se
   const { groupId, text } = params ?? {};
   return typeof groupId === "string" && typeof text === "string" && text.trim()
     ? { linkId: `group:${groupId}`, text: text.trim(), from: Date.now() - GROUP_ROW_SLACK_MS, sentAt: performance.now() } : undefined;
+}
+
+/** A chat's file: its row is stored at the page's time (`me_<timestamp>`) before its send answers (`FileOps.sendFile`). */
+function sentFile(params: Parameters<EngineApi["sendFile"]>[0]): SentText | undefined {
+  const { linkId, file, timestamp } = params ?? {};
+  return typeof linkId === "string" && typeof file?.id === "string" && Number.isSafeInteger(timestamp)
+    ? { linkId, fileId: file.id, bare: true, from: timestamp, until: timestamp } : undefined;
+}
+
+/** A group's file: announced and saved as a group text is (`sendGroupMessage`), at the peer's time. */
+function sentGroupFile(params: Parameters<EngineApi["sendGroupFile"]>[0]): SentText | undefined {
+  const { groupId, file } = params ?? {};
+  return typeof groupId === "string" && typeof file?.id === "string"
+    ? { linkId: `group:${groupId}`, fileId: file.id, from: Date.now() - GROUP_ROW_SLACK_MS, sentAt: performance.now() } : undefined;
 }
 
 /**

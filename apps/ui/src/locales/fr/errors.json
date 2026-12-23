@@ -6,6 +6,8 @@
     "localAddressNext": "Réessayez et choisissez Autoriser quand la question s'affiche.",
     "lostPeer": "Cet onglet a perdu Ghostly avant la fin",
     "lostPeerNext": "C'est peut-être déjà fait. Vérifiez au retour de Ghostly, puis réessayez.",
+    "maybeSent": "Cet onglet a perdu Ghostly avant la confirmation",
+    "maybeSentNext": "C'est peut-être déjà envoyé. Regardez la discussion au retour de Ghostly avant de réessayer.",
     "noRoom": "Pas assez d'espace sur cet appareil",
     "noRoomNext": "Libérez de l'espace, puis réessayez.",
     "noRoomToSave": "Plus d'espace sur cet appareil",
