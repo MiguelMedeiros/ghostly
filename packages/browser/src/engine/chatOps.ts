@@ -1524,14 +1524,29 @@ export class ChatOps {
   async cardWentBare(linkId: string, message: Pick<StoredMessage, "id" | "card" | "cardRestore" | "buttonsRestore">): Promise<void> {
     if (!message.card || message.cardRestore || message.buttonsRestore) return;
     const due = await this.node.storage.patchMessage(linkId, message.id, current => current.sender === "me" && current.card && !current.cardRestore && !current.buttonsRestore ? { cardRestore: "due" } : null);
-    if (due) {
-      const live = this.node.links.get(linkId);
-      void live?.cardsDue?.then(known => known.add(message.id), () => {});
-      void this.notePendingCardDue(linkId, message.id, true).catch(() => {});
-      // The session opened while the floor carried it (sent just before, the floor answers in seconds): its look found
-      // none due, and the next session's is far off. This one takes it.
-      if (live?.link?.supportsEdits) this.restoreCardsSoon(linkId);
-    }
+    if (due) this.cameDue(linkId, message.id);
+  }
+
+
+  /**
+   * An edit of mine went on the DHT floor, which carries its text alone (WISP 403 § Edits): the contact's app dropped the
+   * message's link preview, which my copy keeps, and the floor's receipt settled the edit. The preview is due to go again
+   * live (`restoreCards`). Each time: one restored already is dropped again by the next edit that goes on the floor.
+   */
+  async previewWentBare(linkId: string, messageId: string): Promise<void> {
+    const due = await this.node.storage.patchMessage(linkId, messageId, current => current.sender === "me" && current.preview && !current.card
+      && current.cardRestore !== "due" ? { cardRestore: "due", buttonsRestore: undefined } : null);
+    if (due) this.cameDue(linkId, messageId);
+  }
+
+
+  private cameDue(linkId: string, messageId: string): void {
+    const live = this.node.links.get(linkId);
+    void live?.cardsDue?.then(known => known.add(messageId), () => {});
+    void this.notePendingCardDue(linkId, messageId, true).catch(() => {});
+    // The session opened while the floor carried it (sent just before, the floor answers in seconds): its look found
+    // none due, and the next session's is far off. This one takes it.
+    if (live?.link?.supportsEdits) this.restoreCardsSoon(linkId);
   }
 
 
@@ -1554,7 +1569,8 @@ export class ChatOps {
    * (kind and id: a bot may send a task again as a new message), the newest `CARD_RESTORE_MOST` such cards of the last
    * `CARD_RESTORE_MS`; the others are given up. The edit queue spaces them (`CARD_RESTORE_GAP_MS`), so a reconnect does
    * not burst. The edit is marked `restore`: the bot's own event stream says nothing of it, while its number counts, so a
-   * later edit of the bot's takes the next one.
+   * later edit of the bot's takes the next one. A link preview that an edit on the floor dropped (`previewWentBare`) goes
+   * again the same way, to any app that takes edits.
    */
   async restoreCards(linkId: string): Promise<void> {
     const live = this.node.links.get(linkId), link = live?.link;
@@ -1594,8 +1610,8 @@ export class ChatOps {
         if (current.sender !== "me" || (current.cardRestore ?? current.buttonsRestore) !== "due") return null;
         const done = { cardRestore: "sent" as const, buttonsRestore: undefined };
         const seq = (current.edit?.seq ?? 0) + 1;
-        // Too old, its card gone since (an edit that left none), or no edit left to carry it: nothing to restore.
-        if (stale || !current.card || !current.wireId || seq > STATUS_CARD_LIMITS.edits) return done;
+        // Too old, its card or preview gone since (an edit that left none), or no edit left to carry it: nothing to restore.
+        if (stale || !(current.card || current.preview) || !current.wireId || seq > (current.card ? STATUS_CARD_LIMITS.edits : MAX_EDITS_PER_MESSAGE)) return done;
         // An update of the author's already on its way carries the card.
         if (current.edit?.pending) return done;
         const next = withEdit(current, { seq, at, text: current.text, preview: current.preview, card: current.card, pending: true });
@@ -1662,12 +1678,18 @@ export class ChatOps {
           const live = this.node.links.get(linkId), link = live?.link;
           return !!link && (link.supportsEdits || (link.textDelivery === "dht" && this.takesDhtEdits(live)));
         },
-        send: (edit, message) => {
+        send: async (edit, message) => {
           const live = this.node.links.get(linkId), link = live?.link;
           if (!link) return "You are offline";
+          const floor = !link.isDataLinkOpen;
           // On the DHT floor an edit follows its message's receipt: the contact must have the message to find it.
-          if (!link.isDataLinkOpen && message.delivery && message.delivery !== "delivered") return "Waits for its message's receipt";
-          return link.sendEdit(edit, { dht: this.takesDhtEdits(live) });
+          if (floor && message.delivery && message.delivery !== "delivered") return "Waits for its message's receipt";
+          // A card or preview going again would reach the contact without it, as what dropped it did.
+          if (floor && message.edit?.restore) return "A restore goes when you are live";
+          const error = await link.sendEdit(edit, { dht: this.takesDhtEdits(live) });
+          // On the floor the edit goes as its text alone: the contact's copy loses the preview mine keeps.
+          if (!error && floor && edit.pv) await this.previewWentBare(linkId, message.id);
+          return error;
         },
         receiptMs: () => this.node.links.get(linkId)?.link?.isDataLinkOpen ? 20_000 : DHT_MESSAGE_TTL,
         settle: async (messageId, seq) => {
