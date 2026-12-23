@@ -382,6 +382,8 @@ export class GhostlyNode implements EngineImplementation {
     const links = await this.storage.getLinks();
     this.appOps.unshareServicesOfGone(links);
     this.lastRunDeparted = await this.deviceOps.takeDepartedMark();
+    // Before any chat's outbox recovers: the deadlines a move brought are read by the clock that stamped them.
+    this.chatOps.releaseClockAhead = await this.deviceOps.takeReleaseClock();
     if (this.options.deferChats) for (const row of links) {
       if (!row.group) this.deferredChats.add(row.id);
       else if (!row.groupEntry) this.deferredGroups.add(row.group);

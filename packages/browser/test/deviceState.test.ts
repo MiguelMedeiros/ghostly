@@ -90,6 +90,14 @@ describe("a change of state", () => {
     expect(transition(record("taking", { heldFiles }), "ghostly", "superseded").heldFiles).toEqual(heldFiles);
   });
 
+  it("the giver's clock a release brought stays for the first start, and goes with a take that lost", () => {
+    const taking = record("taking", { releaseClockAhead: -8 * 86_400_000 });
+    expect(transition(taking, "ghostly", "active", { handoff: undefined }).releaseClockAhead).toBe(-8 * 86_400_000);
+    for (const to of ["standby", "superseded"] as const) expect(transition(taking, "ghostly", to).releaseClockAhead).toBeUndefined();
+    expect(parseDeviceRecord(structuredClone(taking))).toEqual(taking);
+    expect(() => parseDeviceRecord({ ...taking, releaseClockAhead: 1.5 })).toThrow(DeviceRecordError);
+  });
+
   it("refuses an illegal change and says which", () => {
     const refused = (() => { try { transition(record("standby"), "ghostly", "releasing"); } catch (error) { return error; } })();
     expect(refused).toBeInstanceOf(DeviceTransitionError);
