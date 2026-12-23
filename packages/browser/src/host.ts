@@ -180,12 +180,6 @@ export interface BrowserHost {
    */
   openPubkyPassport?(url: string): Promise<void>;
   /**
-   * A Pubky cookie session's requests to the homeserver, made outside the page with a cookie jar of their own: the
-   * desktop app, whose WKWebView drops the homeserver's session cookie (a third-party one there). Left out where
-   * the page's own fetch keeps it.
-   */
-  pubkyCookieSession?(): PubkyCookieSession;
-  /**
    * Keeps the computer from sleeping while idle, or lets it sleep again ("Keep this computer awake", WISP 06 § User
    * experience): the desktop app, so a phone can take the profile over while the person is out. Resolves to whether
    * it is held now. Left out where the platform cannot (a web page, the extension). `files`: a file on its way is
@@ -200,12 +194,6 @@ export interface BrowserHost {
    * late for it. Left out where the page's cover is enough.
    */
   hideFromSwitcher?(on: boolean): Promise<void>;
-}
-
-/** One approval's cookie session, outside the page: its cookies never reach the page, and `close` forgets them. */
-export interface PubkyCookieSession {
-  fetch(request: { url: string; method: string; headers: [string, string][]; body: Uint8Array | null }): Promise<{ status: number; headers: [string, string][]; body: Uint8Array }>;
-  close(): void;
 }
 
 /** Where a share sheet points: the button that opened it, in CSS pixels from the page's top left. */

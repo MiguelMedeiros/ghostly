@@ -2117,7 +2117,6 @@ dependencies = [
  "base64 0.23.1",
  "block2",
  "bytes",
- "cookie",
  "crypto_secretbox",
  "fs4",
  "futures-util",
