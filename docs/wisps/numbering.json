@@ -567,6 +567,15 @@
     "numberAssignment": "defined"
   },
   {
+    "oldId": "none",
+    "id": "1003",
+    "oldFile": "10xx-node-storage.md",
+    "file": "10xx-node-storage.md",
+    "kind": "Adapter",
+    "displayNumber": "10xx",
+    "numberAssignment": "unassigned"
+  },
+  {
     "oldId": "11xx-headless",
     "id": "1100",
     "oldFile": "11xx-headless.md",
