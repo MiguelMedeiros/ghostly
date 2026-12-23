@@ -405,6 +405,7 @@ ghostly escrow market list --chat crew --type arbitrator
 ```bash
 ghostly call auto on --from alice                  # answer alice's calls by themselves (needs the daemon)
 ghostly call start alice                           # the result names the call's audio socket: raw s16le mono PCM
+ghostly call join team                             # a private group's call (nothing rings: group.call.joined says a member came in); one socket, the members mixed
 ghostly call hangup
 ghostly identity contact alice                     # what alice proved to you ("verified" when it checks out)
 ghostly service add docs http://127.0.0.1:8080     # a web app on this machine

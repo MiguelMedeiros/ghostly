@@ -5,6 +5,7 @@ import { replyRef } from "@ghostly/browser/shared/replies";
 import type { EngineState, GroupView, LinkView, PaymentView, Settings, StoredMessage } from "@ghostly/browser/shared/types";
 import { CliError, shownValue } from "./errors";
 import { shellWord } from "./shellWord";
+import type { GroupCallManager } from "./calls/groupManager";
 import type { CallManager } from "./calls/manager";
 import type { CompanionManager } from "./companion";
 import type { EventHub } from "./events";
@@ -20,6 +21,8 @@ export interface ApiContext {
   hub: EventHub;
   /** Voice calls (WISP 1100 § Calls). */
   calls: CallManager;
+  /** Group calls without a call node this daemon is in (WISP 603). */
+  groupCalls: GroupCallManager;
   /** Group invitations accepted by themselves (`group auto`). */
   groupAuto: GroupAutoJoin;
   /** 24/7 E2E companion peer sync (`companion-sync/1`, WISP 07). */

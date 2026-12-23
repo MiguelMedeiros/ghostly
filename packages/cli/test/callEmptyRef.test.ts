@@ -44,7 +44,9 @@ function ringing(): { ctx: ApiContext; calls: CallManager; id: string } {
   const offer = { t: "o", ts: Date.now(), u: "ufra", p: "p".repeat(22), f: "ab".repeat(32), s: "actpass", c: [], v: 0 };
   calls.onSignal("chat-ba", heardCallSignal(JSON.stringify(offer), Date.now()));
   const [call] = calls.list();
-  return { ctx: { calls } as unknown as ApiContext, calls, id: call.call as string };
+  // No group's call is on: a call left out is the 1:1 call.
+  const groupCalls = { count: 0, has: () => false };
+  return { ctx: { calls, groupCalls } as unknown as ApiContext, calls, id: call.call as string };
 }
 
 describe("an empty call ref over the socket", () => {

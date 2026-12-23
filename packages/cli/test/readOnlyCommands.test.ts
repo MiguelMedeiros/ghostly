@@ -35,7 +35,7 @@ const LIVE_ONLY = ["group typing", "typing"];
  * Done only by a daemon: a one-shot refuses them whatever the network says ("start `ghostly daemon --detach`"), so it
  * opens offline. Online it waited for the relays first: 10 s to say so with a relay that does not answer.
  */
-const DAEMON_ONLY = ["app close", "app open", "app send", "call answer", "call flush", "call start", "identity complete", "service close", "service open"];
+const DAEMON_ONLY = ["app close", "app open", "app send", "call answer", "call flush", "call join", "call start", "identity complete", "service close", "service open"];
 const ONLINE = [
   "profile picture", "companion sync",
   "button press", "button update", "chat connect", "chat disconnect", "chat transport", "chat verify", "chat wait",
