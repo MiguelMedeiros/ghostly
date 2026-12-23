@@ -1,5 +1,5 @@
 import { APP_DATA_MAX_BYTES, APP_SEND_LIMIT, STATUS_CARD_LIMITS, appCardId, type AppCard, type AppSendError } from "@ghostly/core";
-import { bool, chatOf, node, str, type ApiContext, type Method, type Params } from "./apiKit";
+import { bool, chatOf, node, onlyKeys, str, type ApiContext, type Method, type Params } from "./apiKit";
 import { peerVersion } from "./appEvents";
 import { refuseRevoked, servedApp, servedApps, type ServedApp } from "./appServe";
 import { CliError } from "./errors";
@@ -27,6 +27,8 @@ async function engine<T>(run: () => T | Promise<T>): Promise<T> {
 
 export const APP_CHAT_METHODS: Record<string, Method> = {
   async "app.open"(ctx, params) {
+    // A key it does not take is refused before anything opens: `"no-card": true` (the command line's flag) sent the card.
+    onlyKeys(params, "app.open", ["chat", "ref", "noCard"]);
     const { chat, live, app } = target(ctx, params);
     // Its publisher may have revoked it since it was served: a card for it is one every client refuses.
     await refuseRevoked(app);
@@ -52,12 +54,14 @@ export const APP_CHAT_METHODS: Record<string, Method> = {
   },
 
   async "app.close"(ctx, params) {
+    onlyKeys(params, "app.close", ["chat", "ref"]);
     const { chat, app } = target(ctx, params);
     await engine(() => node(ctx).appClose({ linkId: chat, ref: app.ref }));
     return { chat, app: app.ref, closed: true };
   },
 
   async "app.send"(ctx, params) {
+    onlyKeys(params, "app.send", ["chat", "ref", "data"]);
     const { chat, app } = target(ctx, params);
     if (!("data" in params) || params.data === undefined) throw new CliError("bad_request", "data is required: the app's message, any JSON value");
     const { error } = await engine(() => node(ctx).appSend({ linkId: chat, ref: app.ref, data: params.data }));
