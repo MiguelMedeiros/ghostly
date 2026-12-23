@@ -966,6 +966,12 @@ const SERVICE_WORKER_GUARD_CSP: &str = "frame-src 'self'; object-src 'self'";
 /// The `Sec-Fetch-Dest` of a worker's own script: its answer's policy is the worker's.
 const WORKER_DESTINATIONS: [&str; 3] = ["worker", "sharedworker", "serviceworker"];
 
+/// The `Accept` of a request with no `Sec-Fetch-Dest` whose answer's policy is the worker's. WebKitGTK and WKWebView
+/// send no `Sec-Fetch-Dest` to the scheme; they ask for a worker's script (and `importScripts`, a script, a fetch)
+/// with exactly this, and for a page, a frame, an `<object>` or `<embed>` (a form's, `window.open`'s, a reload's too)
+/// with the HTML `Accept`, which a page's script cannot change. A script or a fetch takes no policy from its answer.
+const WORKER_ACCEPT: &str = "*/*";
+
 /// The contact's headers that are not passed on: each makes the WebView send
 /// something to a place it names, outside `connect-src` (violation and
 /// network-error reports, and the endpoints they go to; `Link` preloads,
@@ -1744,15 +1750,18 @@ pub async fn handle<R: tauri::Runtime>(
     }
     // The guards' own, whatever the setting: the clipboard guard runs in every frame, and a worker takes the
     // worker's variant of its policy.
-    let worker = request
-        .headers()
-        .get("sec-fetch-dest")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|destination| {
-            WORKER_DESTINATIONS
-                .iter()
-                .any(|worker| worker.eq_ignore_ascii_case(destination))
-        });
+    let header = |name: &str| {
+        request
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+    };
+    let worker = match header("sec-fetch-dest") {
+        Some(destination) => WORKER_DESTINATIONS
+            .iter()
+            .any(|worker| worker.eq_ignore_ascii_case(destination)),
+        None => header("accept").is_some_and(|accept| accept.trim() == WORKER_ACCEPT),
+    };
     policies.push(
         if worker {
             SERVICE_WORKER_GUARD_CSP
@@ -2819,25 +2828,37 @@ mod routing_tests {
 
     /// With Hide my IP on, a worker's own script is sent without Trusted Types: no guard runs in a worker to make
     /// the `default` policy, so every `importScripts` and `eval` there would be refused. A page keeps them.
+    /// WebKitGTK and WKWebView send no `Sec-Fetch-Dest` to the scheme: there a worker's script asks with
+    /// `Accept: */*`, and a page, a frame, an `<object>` or `<embed>` with the HTML one.
     #[test]
     fn with_hide_my_ip_on_a_workers_script_gets_no_trusted_types() {
         // covers: settings.network.relay-only
         let app = app();
         bind_relay_only(&app);
         let asked = requests(&app);
-        for (destination, guard) in [
-            (Some("worker"), SERVICE_WORKER_GUARD_CSP),
-            (Some("SharedWorker"), SERVICE_WORKER_GUARD_CSP),
-            (Some("serviceworker"), SERVICE_WORKER_GUARD_CSP),
-            (Some("document"), SERVICE_GUARD_CSP),
-            (Some("iframe"), SERVICE_GUARD_CSP),
-            (Some("script"), SERVICE_GUARD_CSP),
-            (None, SERVICE_GUARD_CSP),
+        let page = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+        for (destination, accept, guard) in [
+            (Some("worker"), None, SERVICE_WORKER_GUARD_CSP),
+            (Some("SharedWorker"), None, SERVICE_WORKER_GUARD_CSP),
+            (Some("serviceworker"), None, SERVICE_WORKER_GUARD_CSP),
+            (Some("document"), None, SERVICE_GUARD_CSP),
+            (Some("iframe"), None, SERVICE_GUARD_CSP),
+            (Some("script"), None, SERVICE_GUARD_CSP),
+            (None, None, SERVICE_GUARD_CSP),
+            (None, Some("*/*"), SERVICE_WORKER_GUARD_CSP),
+            (None, Some(page), SERVICE_GUARD_CSP),
+            (None, Some("text/html"), SERVICE_GUARD_CSP),
+            (None, Some("*/*;q=0.8"), SERVICE_GUARD_CSP),
+            (Some("iframe"), Some("*/*"), SERVICE_GUARD_CSP),
+            (Some("document"), Some("*/*"), SERVICE_GUARD_CSP),
         ] {
             let mut sent = request("GET", &format!("{SCHEME}://atlas.{PEER}.{TAG}/w.js"), b"");
             if let Some(destination) = destination {
                 sent.headers_mut()
                     .insert("sec-fetch-dest", destination.parse().unwrap());
+            }
+            if let Some(accept) = accept {
+                sent.headers_mut().insert("accept", accept.parse().unwrap());
             }
             let pending =
                 tauri::async_runtime::spawn(handle(app.handle().clone(), "svc-1".into(), sent));
@@ -2855,7 +2876,7 @@ mod routing_tests {
             assert_eq!(
                 response.headers()["content-security-policy"],
                 format!("{guard}, {SERVICE_CSP_RELAY_ONLY}").as_str(),
-                "{destination:?}"
+                "{destination:?} {accept:?}"
             );
         }
         assert!(!SERVICE_WORKER_GUARD_CSP.contains("trusted-types"));
