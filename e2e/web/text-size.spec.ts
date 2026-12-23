@@ -7,7 +7,8 @@ import { injectNostrSigner } from "../support/nostrSigner";
 /**
  * The browser's own text size (Chrome's Settings → Font size, a user style sheet) reaches the smallest text too: the
  * tab names, the identity card and the wordmark grow with the rest, and look as before at the default 16 px. On a
- * phone a Settings section's name shows in full in its header, at any text size.
+ * phone a tab's name grows until its tab is full, and a Settings section's name shows in full in its header, at any
+ * text size.
  */
 const PHONE = { width: 375, height: 667 };
 
@@ -149,7 +150,30 @@ test("a phone at 150% and 200% text size: New and Join stay on the screen at the
   await expect(page.locator(".sidebar-wordmark")).toBeVisible();
 });
 
-test("a phone at a doubled text size: the tab names and the identity card grow, and a Settings section's name shows in full", { tag: ["@feature:app.accessibility", "@feature:app.mobile-layout", "@feature:settings.sections"] }, async ({ peer }) => {
+test("a phone at 150% and 200% text size: every tab's name grows until its tab is full, and none is cut, in every language", { tag: ["@feature:app.accessibility", "@feature:app.mobile-layout", "@feature:app.i18n"] }, async ({ peer }) => {
+  // At 24px the names grew past their 69px tab: "Portef…", "Discus…", "Identid…", "ウォレ…". One word does not wrap.
+  const { page } = await peer("text-size-tabs", { mobile: true, viewport: PHONE });
+  const names = page.getByTestId("mobile-tabs").locator("button > span:last-child");
+  const cut: string[] = [];
+  for (const language of ["en", "pt", "es", "fr", "it", "ar", "ja", "zh"]) {
+    await useLanguage(page, language);
+    await expect(names).toHaveCount(5);
+    for (const px of [24, 32]) {
+      await textSize(page, px);
+      for (const name of await names.all()) {
+        const { text, size, over } = await name.evaluate((element) => ({ text: element.textContent, size: parseFloat(getComputedStyle(element).fontSize), over: element.scrollWidth - element.clientWidth }));
+        if (over > 0) cut.push(`${language} at ${px}px: ${text} (${over}px over)`);
+        // Larger than the 11px of the default text size, and at most the share of the tab's width it may take.
+        expect.soft(size, `${language} at ${px}px: ${text}`).toBeGreaterThan(PHONE_AT_16['[data-testid="mobile-tab-chats"] > span:last-child']);
+        expect.soft(size, `${language} at ${px}px: ${text}`).toBeLessThan(px * 0.6875);
+      }
+    }
+    await textSize(page, 16);
+  }
+  expect(cut).toEqual([]);
+});
+
+test("a phone at a doubled text size: the identity card grows, and a Settings section's name shows in full", { tag: ["@feature:app.accessibility", "@feature:app.mobile-layout", "@feature:settings.sections"] }, async ({ peer }) => {
   const { page } = await peer("text-size-phone", { mobile: true, viewport: PHONE });
   await page.getByTestId("mobile-tab-identities").click();
   await expect(page.getByTestId("identities-page").locator(".id-card-face").first()).toBeVisible();
@@ -161,8 +185,9 @@ test("a phone at a doubled text size: the tab names and the identity card grow, 
   await expectCardLinesApart(page);
 
   await textSize(page, 32);
-  const at32 = await sizes(page, selectors);
-  expectGrown(at16, at32);
+  // The tab names grow only until their tab is full (the test above).
+  const at32 = await sizes(page, CARD);
+  expectGrown(Object.fromEntries(CARD.map((selector) => [selector, at16[selector]])), at32);
   await expectCardLinesApart(page);
 
   // The section's name, whole, in the header (the page's only heading on screen there), in each language's length.
