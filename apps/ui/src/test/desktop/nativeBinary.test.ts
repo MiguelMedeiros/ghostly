@@ -10,6 +10,8 @@ vi.mock("@tauri-apps/api/core", () => ({
   convertFileSrc: (path: string) => path,
   Channel: class { onmessage: ((event: unknown) => void) | null = null; constructor() { tauri.channels.push(this); } },
 }));
+const touchOnly = vi.hoisted(() => ({ android: false }));
+vi.mock("../../lib/touchOnly", async (actual) => ({ ...await actual<object>(), androidApp: () => touchOnly.android }));
 
 import { createHyperEndpoint, createIrohEndpoint } from "../../desktop/nativeTransports";
 
@@ -28,20 +30,24 @@ async function incoming(create: typeof createHyperEndpoint) {
 describe("the Desktop's native channels and binary messages", () => {
   beforeEach(() => {
     tauri.channels.length = 0;
+    touchOnly.android = false;
     tauri.invoke.mockReset();
     tauri.invoke.mockImplementation(async (command: string) => command.endsWith("_start") ? { id: 1, descriptor: { publicKey: "ab".repeat(32) } } : null);
   });
 
-  it("HyperDHT's carries them: a binary message goes to Rust as bytes and comes back as one", async () => {
+  it("HyperDHT's carries them: a binary message goes to Rust as raw bytes and comes back as one", async () => {
     const { channel, heard } = await incoming(createHyperEndpoint);
     expect(channel.binary).toBe(true);
-    channel.send(new Uint8Array([0x04, 0, 255, 10]));
+    const sent = new Uint8Array([0x04, 0, 255, 10]);
+    channel.send(sent);
+    // The page's own buffer may be used again once `send` returned: Rust gets the bytes as they were then.
+    sent.fill(0);
     channel.send("{\"t\":\"ping\"}");
-    await vi.waitFor(() => expect(tauri.invoke.mock.calls.filter(([command]) => command === "paired_hyperdht_send").map(([, args]) => args)).toEqual([
-      { endpointId: 1, connectionId: 7, seq: 1, bytes: "BAD/Cg==" },
-      { endpointId: 1, connectionId: 7, seq: 2, text: "{\"t\":\"ping\"}" },
+    await vi.waitFor(() => expect(sends("paired_hyperdht_send")).toEqual([
+      [new Uint8Array([0x04, 0, 255, 10]), { headers: { "x-frame": "{\"endpointId\":1,\"connectionId\":7,\"seq\":1}" } }],
+      [{ endpointId: 1, connectionId: 7, seq: 2, text: "{\"t\":\"ping\"}" }, undefined],
     ]));
-    tauri.channels[0].onmessage!({ type: "frame", id: 7, bytes: "BAD/Cg==" });
+    tauri.channels[0].onmessage!(raw(7, [0x04, 0, 255, 10]));
     tauri.channels[0].onmessage!({ type: "frame", id: 7, text: "hello" });
     expect(heard).toEqual([new Uint8Array([0x04, 0, 255, 10]), "hello"]);
   });
@@ -86,18 +92,29 @@ describe("the Desktop's native channels and binary messages", () => {
     expect(channel.bufferedAmount).toBe(0);
   });
 
-  it("Iroh's carries them too: a file between two Desktops goes as its bytes, not as base64 text a third larger", async () => {
+  it("Iroh's carries them too: a file between two Desktops goes as its bytes, not as base64 text in JSON", async () => {
     const { channel, heard } = await incoming(createIrohEndpoint);
     expect(channel.binary).toBe(true);
     channel.send(new Uint8Array([0x04, 0, 255, 10]));
     channel.send("{\"t\":\"ping\"}");
-    await vi.waitFor(() => expect(tauri.invoke.mock.calls.filter(([command]) => command === "paired_native_send").map(([, args]) => args)).toEqual([
-      { endpointId: 1, connectionId: 7, bytes: "BAD/Cg==" },
-      { endpointId: 1, connectionId: 7, text: "{\"t\":\"ping\"}" },
+    await vi.waitFor(() => expect(sends("paired_native_send")).toEqual([
+      [new Uint8Array([0x04, 0, 255, 10]), { headers: { "x-frame": "{\"endpointId\":1,\"connectionId\":7}" } }],
+      [{ endpointId: 1, connectionId: 7, text: "{\"t\":\"ping\"}" }, undefined],
     ]));
-    tauri.channels[0].onmessage!({ type: "frame", id: 7, bytes: "BAD/Cg==" });
+    tauri.channels[0].onmessage!(raw(7, [0x04, 0, 255, 10]));
     tauri.channels[0].onmessage!({ type: "frame", id: 7, text: "hello" });
+    // Another connection's frame is not this one's.
+    tauri.channels[0].onmessage!(raw(8, [1]));
     expect(heard).toEqual([new Uint8Array([0x04, 0, 255, 10]), "hello"]);
+  });
+
+  it("Android's WebView sends no raw body: there a binary message goes and comes in base64, as before", async () => {
+    touchOnly.android = true;
+    const { channel, heard } = await incoming(createIrohEndpoint);
+    channel.send(new Uint8Array([0x04, 0, 255, 10]));
+    await vi.waitFor(() => expect(sends("paired_native_send")).toEqual([[{ endpointId: 1, connectionId: 7, bytes: "BAD/Cg==" }, undefined]]));
+    tauri.channels[0].onmessage!({ type: "frame", id: 7, bytes: "BAD/Cg==" });
+    expect(heard).toEqual([new Uint8Array([0x04, 0, 255, 10])]);
   });
 
   it("tells Rust the frames it took, every few or soon after the last, so Rust reads no further than the page takes", async () => {
@@ -109,7 +126,8 @@ describe("the Desktop's native channels and binary messages", () => {
       const { heard } = await incoming(create);
       const told = () => tauri.invoke.mock.calls.filter(([name]) => name === command).map(([, args]) => args);
       const event = tauri.channels[0].onmessage!;
-      for (let i = 0; i < 5; i++) event({ type: "frame", id: 7, text: `m${i}` });
+      // A raw binary message is a frame taken as a text one is.
+      for (let i = 0; i < 5; i++) event(i % 2 ? raw(7, [i]) : { type: "frame", id: 7, text: `m${i}` });
       expect(heard).toHaveLength(5);
       expect(told()).toEqual([{ endpointId: 1, connectionId: 7, frames: 4 }]);
       // The one after the last four is told once no more come.
@@ -117,3 +135,14 @@ describe("the Desktop's native channels and binary messages", () => {
     }
   });
 });
+
+/** The sends of `command` that reached Rust: their arguments (or raw body) and options. */
+const sends = (command: string) => tauri.invoke.mock.calls.filter(([name]) => name === command).map(([, args, options]) => [args, options]);
+
+/** A binary message as Rust's channel hands it (`Message::Binary`): the connection's id in 8 bytes, then the bytes. */
+function raw(id: number, bytes: number[]): ArrayBuffer {
+  const body = new Uint8Array(8 + bytes.length);
+  new DataView(body.buffer).setBigUint64(0, BigInt(id));
+  body.set(bytes, 8);
+  return body.buffer;
+}

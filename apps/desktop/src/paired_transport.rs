@@ -8,7 +8,7 @@ use iroh::{
     endpoint::Connection,
     Endpoint, Watcher,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
@@ -17,7 +17,10 @@ use std::{
     },
     time::Duration,
 };
-use tauri::{ipc::Channel, State};
+use tauri::{
+    ipc::{Channel, InvokeBody, InvokeResponseBody, IpcResponse, Request},
+    State,
+};
 use tokio::sync::{mpsc, oneshot};
 
 #[derive(Clone, Serialize)]
@@ -32,12 +35,6 @@ pub enum Event {
         id: u64,
         text: String,
     },
-    /// A binary message (WISP 102 § Frames), in base64, as HyperDHT's (`hyperdht.rs`).
-    #[serde(rename = "frame")]
-    Binary {
-        id: u64,
-        bytes: String,
-    },
     Closed {
         id: u64,
     },
@@ -47,6 +44,83 @@ pub enum Event {
     },
     /// The endpoint is connected to its home relay again, after it lost it (`tell_relay_back`).
     RelayBack {},
+}
+/// What an endpoint's channel tells the page: an event as JSON, or a binary message (WISP 102 and 103 § Frames) as a
+/// raw body, its connection's id in 8 bytes big-endian and then the message. A file's frames go this way on both
+/// transports (HyperDHT's from `hyperdht.rs`): one in base64 inside JSON cost the page and Rust a third more bytes, and
+/// the encoding and parsing of each, for every 16 KiB.
+pub enum Message<T> {
+    Event(T),
+    Binary { id: u64, bytes: Vec<u8> },
+}
+impl<T: Serialize> From<T> for Message<T> {
+    fn from(event: T) -> Self {
+        Message::Event(event)
+    }
+}
+impl<T: Serialize> IpcResponse for Message<T> {
+    fn body(self) -> tauri::Result<InvokeResponseBody> {
+        match self {
+            Message::Event(event) => event.body(),
+            // Android keeps to JSON both ways, as its WebView sends no raw body (`Sent`): there in base64, as before.
+            Message::Binary { id, bytes } if cfg!(mobile) => serde_json::json!({
+                "type": "frame",
+                "id": id,
+                "bytes": base64::engine::general_purpose::STANDARD.encode(bytes),
+            })
+            .body(),
+            Message::Binary { id, bytes } => {
+                let mut body = Vec::with_capacity(8 + bytes.len());
+                body.extend_from_slice(&id.to_be_bytes());
+                body.extend_from_slice(&bytes);
+                Ok(InvokeResponseBody::Raw(body))
+            }
+        }
+    }
+}
+/// A frame the page sends (`paired_native_send`, `paired_hyperdht_send`): `text` in the JSON arguments, or a binary
+/// message as the request's raw body, the same arguments but `text` then as JSON in its `x-frame` header. Android's
+/// WebView cannot send a raw body: there a binary message is `bytes` in the JSON, in base64.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sent {
+    #[serde(default)]
+    pub endpoint_id: u64,
+    pub connection_id: u64,
+    #[serde(default)]
+    pub seq: u64,
+    pub text: Option<String>,
+    #[serde(rename = "bytes")]
+    base64: Option<String>,
+    #[serde(skip)]
+    pub bytes: Option<Vec<u8>>,
+}
+impl Sent {
+    pub fn of(body: &InvokeBody, headers: &tauri::http::HeaderMap) -> Result<Sent, String> {
+        let invalid = |_| "Invalid frame".to_string();
+        let (mut sent, raw): (Sent, _) = match body {
+            InvokeBody::Json(args) => {
+                (serde_json::from_value(args.clone()).map_err(invalid)?, None)
+            }
+            InvokeBody::Raw(bytes) => {
+                let header = headers.get("x-frame").ok_or("Missing x-frame")?;
+                let sent = serde_json::from_slice(header.as_bytes()).map_err(invalid)?;
+                (sent, Some(bytes))
+            }
+        };
+        sent.bytes = match (raw, sent.base64.take()) {
+            (Some(_), _) if sent.text.is_some() => return Err("Invalid frame".into()),
+            (Some(_), Some(_)) => return Err("Invalid frame".into()),
+            (Some(bytes), None) => Some(bytes.clone()),
+            (None, Some(base64)) => Some(
+                base64::engine::general_purpose::STANDARD
+                    .decode(base64)
+                    .map_err(|_| "Invalid binary frame")?,
+            ),
+            (None, None) => None,
+        };
+        Ok(sent)
+    }
 }
 /// A frame for the stream (its bytes, and whether it is a binary message), and who hears once it is written there.
 type Outgoing = (Vec<u8>, bool, oneshot::Sender<()>);
@@ -102,7 +176,7 @@ struct Peer {
     endpoint: Endpoint,
     /// The relays it was started on (none: n0's public ones), the only non-public ones a contact is dialled through.
     relays: Vec<String>,
-    events: Channel<Event>,
+    events: Channel<Message<Event>>,
     listener: tokio::task::JoinHandle<()>,
     watcher: tokio::task::JoinHandle<()>,
 }
@@ -127,7 +201,7 @@ async fn tell_address(
     mut changes: impl Stream + Unpin,
     current: impl Fn() -> wire::Address,
     mut said: wire::Address,
-    events: Channel<Event>,
+    events: Channel<Message<Event>>,
 ) {
     while changes.next().await.is_some() {
         tokio::time::sleep(ADDRESS_SETTLES).await;
@@ -136,7 +210,7 @@ async fn tell_address(
             continue;
         }
         said = descriptor.clone();
-        if events.send(Event::Address { descriptor }).is_err() {
+        if events.send(Event::Address { descriptor }.into()).is_err() {
             break;
         }
     }
@@ -146,14 +220,14 @@ async fn tell_address(
 async fn tell_relay_back(
     mut connected: impl Stream<Item = bool> + Unpin,
     mut up: bool,
-    events: Channel<Event>,
+    events: Channel<Message<Event>>,
 ) {
     // Homing on a relay for the first time is not being back on one.
     let mut ever = up;
     while let Some(now) = connected.next().await {
         if now && !up && ever {
             crate::diagnostics::log("iroh: back on its home relay");
-            if events.send(Event::RelayBack {}).is_err() {
+            if events.send(Event::RelayBack {}.into()).is_err() {
                 break;
             }
         }
@@ -189,7 +263,7 @@ impl TransportState {
         peer: u64,
         endpoint: Endpoint,
         connection: Connection,
-        events: Channel<Event>,
+        events: Channel<Message<Event>>,
         incoming: bool,
     ) -> Result<u64, String> {
         let binding = wire::binding(&endpoint, &connection)?;
@@ -235,11 +309,14 @@ impl TransportState {
             );
         }
         if events
-            .send(Event::Open {
-                id,
-                binding,
-                incoming,
-            })
+            .send(
+                Event::Open {
+                    id,
+                    binding,
+                    incoming,
+                }
+                .into(),
+            )
             .is_err()
         {
             self.close(id);
@@ -251,11 +328,11 @@ impl TransportState {
                 // Its sender dropped with the socket still open (an exit, `shutdown`): the stream ends after what was
                 // queued on it, and the connection stays until the contact, having read it all, closes its end.
                 _ = async { while let Some((frame, binary, written)) = rx.recv().await { wire::write_message(&mut send, &frame, binary).await?; let _ = written.send(()); } send.finish().map_err(|e| e.to_string())?; std::future::pending::<Result<(), String>>().await } => {},
-                _ = async { loop { let (frame, binary) = wire::read_message(&mut recv).await?; credit.hand(frame.len() as u32).await?; let event = if binary { Event::Binary { id, bytes: base64::engine::general_purpose::STANDARD.encode(frame) } } else { Event::Frame { id, text: String::from_utf8(frame).map_err(|_| "Non-text paired frame")? } }; events.send(event).map_err(|_| "Native UI unavailable")?; } #[allow(unreachable_code)] Ok::<(), String>(()) } => {},
+                _ = async { loop { let (frame, binary) = wire::read_message(&mut recv).await?; credit.hand(frame.len() as u32).await?; let message = if binary { Message::Binary { id, bytes: frame } } else { Event::Frame { id, text: String::from_utf8(frame).map_err(|_| "Non-text paired frame")? }.into() }; events.send(message).map_err(|_| "Native UI unavailable")?; } #[allow(unreachable_code)] Ok::<(), String>(()) } => {},
                 _ = connection.closed() => {},
             }
             state.close(id);
-            let _ = events.send(Event::Closed { id });
+            let _ = events.send(Event::Closed { id }.into());
         });
         Ok(id)
     }
@@ -370,7 +447,7 @@ impl TransportState {
     async fn start(
         &self,
         seed: [u8; 32],
-        events: Channel<Event>,
+        events: Channel<Message<Event>>,
         local_only: bool,
         relays: &[String],
     ) -> Result<Started, String> {
@@ -741,7 +818,7 @@ pub async fn paired_iroh_start(
     state: State<'_, TransportState>,
     seed_b64: String,
     relays: Option<Vec<String>>,
-    events: Channel<Event>,
+    events: Channel<Message<Event>>,
 ) -> Result<Started, String> {
     let seed: [u8; 32] = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(seed_b64)
@@ -787,23 +864,25 @@ pub async fn paired_iroh_connect(
 }
 /// One frame, answered once it is written on the stream: on a link slower than the page sends, it waits there for
 /// room. So the page counts it against its send budget until then, and the engine sees the queue that is really
-/// there (files and apps keep to their share of it). Only a closed connection is an error. The frame is `text`, or
-/// `bytes`: a binary message (WISP 102 § Frames) in base64, as HyperDHT's (`paired_hyperdht_send`).
+/// there (files and apps keep to their share of it). Only a closed connection is an error. The frame is `text`, or a
+/// binary message (WISP 102 § Frames) as the request's raw body ([`Sent`]), as HyperDHT's (`paired_hyperdht_send`).
 #[tauri::command]
 pub async fn paired_native_send(
     state: State<'_, TransportState>,
+    request: Request<'_>,
+) -> Result<(), String> {
+    let sent = Sent::of(request.body(), request.headers())?;
+    send(&state, sent.connection_id, sent.text, sent.bytes).await
+}
+async fn send(
+    state: &TransportState,
     connection_id: u64,
     text: Option<String>,
-    bytes: Option<String>,
+    bytes: Option<Vec<u8>>,
 ) -> Result<(), String> {
     let (frame, binary) = match (text, bytes) {
         (Some(text), None) => (text.into_bytes(), false),
-        (None, Some(bytes)) => (
-            base64::engine::general_purpose::STANDARD
-                .decode(bytes)
-                .map_err(|_| "Invalid binary frame")?,
-            true,
-        ),
+        (None, Some(bytes)) => (bytes, true),
         _ => return Err("Invalid frame".into()),
     };
     if frame.is_empty() || frame.len() > wire::MAX_FRAME {
@@ -886,12 +965,11 @@ pub async fn paired_iroh_stop(
 /// Two native peers on this machine's loopback: real QUIC, real handshakes,
 /// the bridge's own bookkeeping.
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // covers: transport.iroh, transport.native-pool
     use super::*;
     use serde_json::Value;
     use std::sync::atomic::AtomicBool;
-    use tauri::ipc::InvokeResponseBody;
     use tauri::test::{mock_builder, MockRuntime};
     use tauri::Manager;
 
@@ -904,16 +982,26 @@ mod tests {
             .expect("app")
     }
 
+    /// What the page reads from a message: a raw one is a binary frame (`Message::Binary`), kept here as a `frame`
+    /// event marked `raw`, its bytes in base64 for the assertions.
+    pub(crate) fn read(body: InvokeResponseBody) -> Value {
+        match body {
+            InvokeResponseBody::Json(json) => serde_json::from_str(&json).unwrap(),
+            InvokeResponseBody::Raw(raw) => serde_json::json!({
+                "type": "frame",
+                "id": u64::from_be_bytes(raw[..8].try_into().unwrap()),
+                "raw": true,
+                "bytes": base64::engine::general_purpose::STANDARD.encode(&raw[8..]),
+            }),
+        }
+    }
+
     /// A channel that keeps what it is sent, as the UI would receive it.
-    fn channel() -> (Channel<Event>, Seen) {
+    fn channel() -> (Channel<Message<Event>>, Seen) {
         let seen: Seen = Arc::default();
         let log = seen.clone();
         let channel = Channel::new(move |body| {
-            if let InvokeResponseBody::Json(json) = body {
-                log.lock()
-                    .unwrap()
-                    .push(serde_json::from_str(&json).unwrap());
-            }
+            log.lock().unwrap().push(read(body));
             Ok(())
         });
         (channel, seen)
@@ -1547,7 +1635,7 @@ mod tests {
         event(&bob_seen, kind("open")).await;
 
         assert_eq!(state.network_changed().await, 2);
-        paired_native_send(one.state(), sent, Some("after the change".into()), None)
+        send(&one.state(), sent, Some("after the change".into()), None)
             .await
             .unwrap();
         let frame = event(&bob_seen, kind("frame")).await;
@@ -1624,7 +1712,7 @@ mod tests {
         paired_native_parting(leaving.state(), to_bob, Some(hang_up.into())).unwrap();
         paired_native_parting(leaving.state(), to_carol, Some(hang_up.into())).unwrap();
         paired_native_parting(leaving.state(), to_carol, None).unwrap();
-        paired_native_send(leaving.state(), to_bob, Some("sent before".into()), None)
+        send(&leaving.state(), to_bob, Some("sent before".into()), None)
             .await
             .unwrap();
 
@@ -1713,7 +1801,7 @@ mod tests {
         );
         let incoming = accepted["id"].as_u64().unwrap();
 
-        paired_native_send(app.state(), outgoing, Some("hello bob".into()), None)
+        send(&app.state(), outgoing, Some("hello bob".into()), None)
             .await
             .unwrap();
         let frame = event(&bob_seen, kind("frame")).await;
@@ -1722,15 +1810,15 @@ mod tests {
             (Some(incoming), Some("hello bob"))
         );
         let largest = "x".repeat(wire::MAX_FRAME);
-        paired_native_send(app.state(), incoming, Some(largest.clone()), None)
+        send(&app.state(), incoming, Some(largest.clone()), None)
             .await
             .unwrap();
         let frame = event(&alice_seen, kind("frame")).await;
         assert_eq!(frame["text"].as_str().map(str::len), Some(wire::MAX_FRAME));
     }
 
-    /// A binary message (WISP 102 § Frames: a file's bytes where the session agreed `files/4`) crosses as bytes, in
-    /// base64 between the page and Rust as HyperDHT's, up to a text frame's budget, and a text after it is still text.
+    /// A binary message (WISP 102 § Frames: a file's bytes where the session agreed `files/4`) crosses as bytes, raw
+    /// between the page and Rust both ways as HyperDHT's, up to a text frame's budget, and a text after it is still text.
     #[tokio::test(flavor = "multi_thread")]
     async fn binary_messages_travel_both_ways_beside_text() {
         let app = app();
@@ -1742,28 +1830,35 @@ mod tests {
 
         // Not UTF-8: as text, this closed the connection ("Non-text paired frame").
         let bytes = [0u8, 0xff, 0xfe, 0x80];
-        paired_native_send(app.state(), outgoing, None, Some(encode(&bytes)))
+        send(&app.state(), outgoing, None, Some(bytes.to_vec()))
             .await
             .unwrap();
-        paired_native_send(app.state(), outgoing, Some("after the bytes".into()), None)
+        send(&app.state(), outgoing, Some("after the bytes".into()), None)
             .await
             .unwrap();
         let frame = event(&bob_seen, kind("frame")).await;
         assert_eq!(
             (
                 frame["id"].as_u64(),
+                &frame["raw"],
                 frame["bytes"].as_str(),
                 frame.get("text")
             ),
-            (Some(incoming), Some(encode(&bytes).as_str()), None)
+            (
+                Some(incoming),
+                &Value::Bool(true),
+                Some(encode(&bytes).as_str()),
+                None
+            )
         );
         event(&bob_seen, |e| e["text"] == "after the bytes").await;
 
         let largest = vec![0xffu8; wire::MAX_FRAME];
-        paired_native_send(app.state(), incoming, None, Some(encode(&largest)))
+        send(&app.state(), incoming, None, Some(largest.clone()))
             .await
             .unwrap();
         let frame = event(&alice_seen, kind("frame")).await;
+        assert_eq!(frame["raw"], true);
         assert_eq!(frame["bytes"].as_str(), Some(encode(&largest).as_str()));
         assert!(!bob_seen
             .lock()
@@ -1775,31 +1870,32 @@ mod tests {
 
     /// A channel whose page takes no frame while `stalled` holds: a contact on a link slower than this side writes. Each
     /// frame it takes it tells `state` of, as the page does.
-    fn slow_channel(stalled: Arc<AtomicBool>, state: TransportState) -> (Channel<Event>, Seen) {
+    fn slow_channel(
+        stalled: Arc<AtomicBool>,
+        state: TransportState,
+    ) -> (Channel<Message<Event>>, Seen) {
         let seen: Seen = Arc::default();
         let log = seen.clone();
         let channel = Channel::new(move |body| {
-            if let InvokeResponseBody::Json(json) = body {
-                let event: Value = serde_json::from_str(&json).unwrap();
-                while event["type"] == "frame" && stalled.load(Ordering::SeqCst) {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                if event["type"] == "frame" {
-                    state.took(event["id"].as_u64().unwrap(), 1);
-                }
-                log.lock().unwrap().push(event);
+            let event = read(body);
+            while event["type"] == "frame" && stalled.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
             }
+            if event["type"] == "frame" {
+                state.took(event["id"].as_u64().unwrap(), 1);
+            }
+            log.lock().unwrap().push(event);
             Ok(())
         });
         (channel, seen)
     }
 
-    async fn send(
+    async fn send_text(
         app: &tauri::AppHandle<MockRuntime>,
         id: u64,
         text: String,
     ) -> Result<(), String> {
-        paired_native_send(app.state(), id, Some(text), None).await
+        send(&app.state(), id, Some(text), None).await
     }
 
     /// An app sending at its full rate over a link slower than that: each frame waits for room on the stream, in
@@ -1827,7 +1923,7 @@ mod tests {
         let sending = tokio::spawn(async move {
             for i in 0..frames {
                 let text = format!("{i:05}{}", "x".repeat(wire::MAX_FRAME - 5));
-                send(&handle, outgoing, text).await?;
+                send_text(&handle, outgoing, text).await?;
             }
             Ok::<(), String>(())
         });
@@ -1892,7 +1988,7 @@ mod tests {
         let sending = tokio::spawn(async move {
             for i in 0..frames {
                 let text = format!("{i:05}{}", "x".repeat(wire::MAX_FRAME - 5));
-                send(&handle, outgoing, text).await?;
+                send_text(&handle, outgoing, text).await?;
             }
             Ok::<(), String>(())
         });
@@ -1967,7 +2063,7 @@ mod tests {
         let handle = app.handle().clone();
         let sending = tokio::spawn(async move {
             for _ in 0..frames {
-                send(&handle, outgoing, "x".into()).await?;
+                send_text(&handle, outgoing, "x".into()).await?;
             }
             Ok::<(), String>(())
         });
@@ -2005,46 +2101,35 @@ mod tests {
     async fn refuses_frames_out_of_budget_and_unknown_connections() {
         let app = app();
         assert_eq!(
-            paired_native_send(app.state(), 1, Some(String::new()), None)
+            send(&app.state(), 1, Some(String::new()), None)
                 .await
                 .unwrap_err(),
             "Frame exceeds transport budget"
         );
         assert_eq!(
-            paired_native_send(app.state(), 1, Some("x".repeat(wire::MAX_FRAME + 1)), None)
+            send(&app.state(), 1, Some("x".repeat(wire::MAX_FRAME + 1)), None)
                 .await
                 .unwrap_err(),
             "Frame exceeds transport budget"
         );
         assert_eq!(
-            paired_native_send(app.state(), 1, Some("x".into()), None)
+            send(&app.state(), 1, Some("x".into()), None)
                 .await
                 .unwrap_err(),
             "Connection closed"
         );
-        let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
         for (text, bytes, error) in [
             (None, None, "Invalid frame"),
-            (Some("x".to_string()), Some(encode(b"x")), "Invalid frame"),
+            (Some("x".to_string()), Some(b"x".to_vec()), "Invalid frame"),
+            (None, Some(Vec::new()), "Frame exceeds transport budget"),
             (
                 None,
-                Some("not base64!".to_string()),
-                "Invalid binary frame",
-            ),
-            (None, Some(String::new()), "Frame exceeds transport budget"),
-            (
-                None,
-                Some(encode(&vec![0; wire::MAX_FRAME + 1])),
+                Some(vec![0; wire::MAX_FRAME + 1]),
                 "Frame exceeds transport budget",
             ),
-            (None, Some(encode(b"x")), "Connection closed"),
+            (None, Some(b"x".to_vec()), "Connection closed"),
         ] {
-            assert_eq!(
-                paired_native_send(app.state(), 1, text, bytes)
-                    .await
-                    .unwrap_err(),
-                error
-            );
+            assert_eq!(send(&app.state(), 1, text, bytes).await.unwrap_err(), error);
         }
         assert_eq!(
             paired_iroh_address(app.state(), 1).await.unwrap_err(),
@@ -2055,6 +2140,65 @@ mod tests {
             connect(&app, 999, &somewhere).await.unwrap_err(),
             "Endpoint closed"
         );
+    }
+
+    #[test]
+    fn a_sent_frame_is_read_from_a_raw_body_and_its_header_or_from_json() {
+        let raw = InvokeBody::Raw(vec![4, 0, 255, 10]);
+        let header = |value: &str| {
+            let mut headers = tauri::http::HeaderMap::new();
+            headers.insert("x-frame", value.parse().unwrap());
+            headers
+        };
+        let json = InvokeBody::Json;
+        let none = tauri::http::HeaderMap::new();
+
+        let sent = Sent::of(
+            &raw,
+            &header(r#"{"endpointId":1,"connectionId":7,"seq":2}"#),
+        )
+        .unwrap();
+        assert_eq!((sent.endpoint_id, sent.connection_id, sent.seq), (1, 7, 2));
+        assert_eq!(sent.bytes, Some(vec![4, 0, 255, 10]));
+        assert_eq!(sent.text, None);
+
+        for (headers, error) in [
+            (none.clone(), "Missing x-frame"),
+            (header("not json"), "Invalid frame"),
+            (header(r#"{"connectionId":7,"text":"x"}"#), "Invalid frame"),
+            (
+                header(r#"{"connectionId":7,"bytes":"eA=="}"#),
+                "Invalid frame",
+            ),
+        ] {
+            assert_eq!(Sent::of(&raw, &headers).err().unwrap(), error);
+        }
+
+        // Android: a binary message in base64 in the JSON arguments.
+        let sent = Sent::of(
+            &json(serde_json::json!({"connectionId": 7, "bytes": "BAD/Cg=="})),
+            &none,
+        )
+        .unwrap();
+        assert_eq!(sent.bytes, Some(vec![4, 0, 255, 10]));
+        assert_eq!(sent.text, None);
+        assert_eq!(
+            Sent::of(
+                &json(serde_json::json!({"connectionId": 7, "bytes": "not base64!"})),
+                &none,
+            )
+            .err()
+            .unwrap(),
+            "Invalid binary frame"
+        );
+
+        let sent = Sent::of(
+            &json(serde_json::json!({"connectionId": 7, "text": "hi"})),
+            &none,
+        )
+        .unwrap();
+        assert_eq!(sent.text.as_deref(), Some("hi"));
+        assert_eq!(sent.bytes, None);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2072,7 +2216,7 @@ mod tests {
         })
         .await;
         assert_eq!(
-            paired_native_send(app.state(), first, Some("late".into()), None)
+            send(&app.state(), first, Some("late".into()), None)
                 .await
                 .unwrap_err(),
             "Connection closed"
@@ -2085,7 +2229,7 @@ mod tests {
         })
         .await;
         assert_ne!(reopened["binding"]["context"], first_binding["context"]);
-        paired_native_send(app.state(), second, Some("again".into()), None)
+        send(&app.state(), second, Some("again".into()), None)
             .await
             .unwrap();
         event(&bob_seen, |e| e["text"] == "again").await;

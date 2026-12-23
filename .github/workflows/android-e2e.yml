@@ -30,6 +30,7 @@ on:
       - "apps/ui/src/main.tsx"
       - "apps/ui/src/desktop/atproto.ts"
       - "apps/ui/src/desktop/host.ts"
+      - "apps/ui/src/desktop/nativeTransports.ts"
       - "apps/ui/src/desktop/updates.ts"
       - "apps/ui/src/lib/apps/flag.ts"
       - "apps/ui/src/lib/callService.ts"
