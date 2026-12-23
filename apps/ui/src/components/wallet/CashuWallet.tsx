@@ -178,8 +178,13 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, onRe
   const testMint = testMints.length > 0;
   const testBalance = testMints.reduce((sum, m) => sum + m.balance, 0);
   const spendableBalance = testnet ? testBalance : Math.max(0, state.balance - testBalance);
-  // A Layer 1 withdrawal is paid from one mint: the most it can spend is what the fullest of them holds.
-  const largestMintBalance = Math.max(0, ...(testnet ? testMints : state.mints.filter((m) => !testMints.includes(m))).map((m) => m.balance));
+  // A Layer 1 withdrawal is paid from one mint that pays out on-chain: the most it can spend is what the fullest of
+  // those holds, within that mint's own bound. A mint that doesn't pay out on-chain (or hasn't answered yet) can't pay it.
+  const onchainMax = Math.max(0, ...(testnet ? testMints : state.mints.filter((m) => !testMints.includes(m))).map((m) => {
+    const bound = m.info?.onchain;
+    if (!bound || (bound.min !== null && m.balance < bound.min)) return 0;
+    return bound.max === null ? m.balance : Math.min(m.balance, bound.max);
+  }));
   const bdkAvailable = rail === "cashu" && !!state.bitcoin && state.bitcoin.status !== "none" && state.bitcoin.status !== "error";
 
   for (const s of [...(state.pendingOnchainSwaps ?? []), ...trackedSwaps]) {
@@ -522,7 +527,7 @@ export function CashuWallet({ wallet, state, rail, sharedWith, onOpenCashu, onRe
                 state={state}
                 target={onchainTarget}
                 spendableBalance={spendableBalance}
-                maxSendSats={largestMintBalance}
+                maxSendSats={onchainMax}
                 onClearTarget={() => {
                   focusPayFieldNext.current = true;
                   setBdkSelected(false);

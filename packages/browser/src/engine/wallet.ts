@@ -17,7 +17,7 @@ import type {
 import { STORES, newestWalletTx, openDb, store, transact, wrap, committed } from "../shared/idb";
 import { openRow, openRows, proofKey, RowSeals, sealRow, sealedStore } from "./sealedRows";
 import { hasDataKey } from "./dataKey";
-import { LIMITS, PaymentPreflightError, decodeBolt11, ecashUnitError, engineError, engineText, stripHidden, type PaymentReview, type WalletNetwork } from "@ghostly/core";
+import { LIMITS, PaymentPreflightError, decodeBolt11, detectMintOnchainMeltSupport, ecashUnitError, engineError, engineText, stripHidden, type PaymentReview, type WalletNetwork } from "@ghostly/core";
 import { CASHU_REQUEST_TIMEOUT_MS, MELT_REQUEST_TIMEOUT_MS, SWAP_SETTLED_MS, keysetRefused, mintFailed, mintRefused, mintRefusedPlainly, outputsRefused } from "./paymentAdapters/cashu";
 // Types only: the swap engine and core's codecs load with the first withdrawal or a stored one (./cashuOnchainLazy).
 import type {
@@ -685,12 +685,16 @@ export class CashuWallet {
       return method ? { min: toNumber(method.min_amount), max: toNumber(method.max_amount) } : null;
     };
     const active = wallet.keyChain.getKeysets().filter((k) => k.isActive);
+    // As a withdrawal reads it (`canUseMintNut05Onchain`): the mint's own `/v1/info`, not cashu-ts's view of it.
+    const rawInfo = (info as unknown as { cache?: unknown }).cache ?? info;
+    const onchain = detectMintOnchainMeltSupport(rawInfo, UNIT);
     this.infos.set(normalized, {
       version: info.version || undefined,
       motd: typeof info.motd === "string" ? stripHidden(info.motd).trim().slice(0, 200) || undefined : undefined,
       inputFeePpk: active.length > 0 ? Math.min(...active.map((k) => k.fee)) : 0,
       receive: bounds(4),
       send: bounds(5),
+      onchain: onchain.supported ? { min: onchain.minAmountSats, max: onchain.maxAmountSats } : null,
     });
     return { url: normalized, name };
   }
