@@ -96,7 +96,7 @@ bytes = "1"
 # Element full screen off and bounded post-message IPC in WebKitGTK (src/fullscreen.rs, src/ipc_limit.rs): the
 # versions Tauri's wry uses.
 webkit2gtk = { version = "2", features = ["v2_22"] }
-javascriptcore-rs = "1.1"
+javascriptcore-rs = "2.1"
 # The WebView's drags (src/dropped_files.rs): the version Tauri's wry and webkit2gtk use.
 gtk = "0.18"
 # One app per profile (src/single_instance.rs): a second launch brings the running window forward.
