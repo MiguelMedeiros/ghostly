@@ -1,4 +1,4 @@
-import { CALL_SIGNAL_MAX_AGE_MS, heardCallSignal, parseCallSignal } from "./callSignal";
+import { CALL_SIGNAL_MAX_AGE_MS, answersOffer, heardCallSignal, parseCallSignal } from "./callSignal";
 
 /**
  * Call signaling on a paired session (`calls/1`, WISP 601): the same compact signals a compatibility chat
@@ -49,7 +49,8 @@ function signalKind(signal: string): unknown {
  * poll; clearing it (after a hang-up, or a call that never started) means there is nothing left to say.
  */
 export class PairedCalls {
-  private latest: { signal: string; at: number } | null = null;
+  /** `answered`: the contact answered this offer, so a new session (another of its devices) is not offered it again. */
+  private latest: { signal: string; at: number; answered?: true } | null = null;
   /** When this side last said anything about a call, a clear included. */
   private saidAt = 0;
   /** Monotonic order of local (`ownOrder`) and remote (`peer.order`) events, independent of wall-clock steps. */
@@ -87,6 +88,11 @@ export class PairedCalls {
     try { ts = Number((JSON.parse(signal) as { ts?: unknown }).ts); } catch { /* not a signal the parser took */ }
     if (!Number.isFinite(ts) || (this.peer && ts <= this.peer.ts)) return false;
     this.peer = { kind: signalKind(signal), at: this.now(), ts, order: ++this.order };
+    const said = this.said();
+    if (this.latest && this.peer.kind === "a" && said.t === "o" && typeof said.ts === "number") {
+      const answer = parseCallSignal(signal, this.now());
+      if (answer && answersOffer(answer, said.ts)) this.latest.answered = true;
+    }
     return true;
   }
 
@@ -147,9 +153,13 @@ export class PairedCalls {
     return {};
   }
 
-  /** On a new session that carries calls: the latest signal again, if it is still fresh enough to act on. */
+  /**
+   * On a new session that carries calls: the latest signal again, if it is still fresh enough to act on. Not an offer
+   * the contact answered: the answer proves it arrived, and the session may be another device of the contact's that
+   * took the profile over, which would ring for a call already on.
+   */
   pending(): PairedCallFrame | null {
-    if (!this.latest) return null;
+    if (!this.latest || this.latest.answered) return null;
     const now = this.now();
     this.clampClock(now);
     if (now - this.latest.at > CALL_SIGNAL_MAX_AGE_MS) return null;
