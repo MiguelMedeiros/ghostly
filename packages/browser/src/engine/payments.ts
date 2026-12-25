@@ -1529,7 +1529,7 @@ export class PaymentDesk {
     const paid=request.state==='settled';
     await this.save({id:payment.id,linkId,kind:'payment',direction:'in',amount:request.amount,unit:request.unit,state:used?'failed':'pending',error:used?USDT_TX_USED:undefined,createdAt:payment.timestamp,target:request.target,requestId:request.id,txid});
     await this.host.storeMessage({linkId,id:`peer_${payment.timestamp}`,text:`${formatPaymentAmount(request.amount,request.target.decimals)} ${request.target.asset} — ${used?USDT_TX_USED.toLowerCase():'checking chain'}`,sender:'peer',timestamp:payment.timestamp,via:'datalink',paymentId:payment.id});
-    if(!used)await this.reconcileUsdtReceipts();
+    if(!used){await this.reconcileUsdtReceipts();this.usdt?.[walletNetworkOf(request.target.network)].hurry();}
     // Paid already (its wallet saw the money before the receipt came): said at once, so the payer stops saying it.
     if(paid)this.host.getLink(linkId)?.sendPaymentResult({id:request.id,ok:true});
   }
@@ -1547,6 +1547,11 @@ export class PaymentDesk {
     const unique=free[randomBytes(4).reduce((n,b)=>n*256+b,0)%free.length];
     assertTokenUnits(unique);
     return unique;
+  }
+  /** A USDT receipt of this network waits for the chain: its wallet reads every 8 s, the receipts after each read. */
+  usdtReceiptWaiting(network:WalletNetwork):boolean {
+    for(const p of this.payments.values())if(p.kind==='payment'&&p.direction==='in'&&p.state==='pending'&&p.txid&&p.target?.method==='usdt'&&walletNetworkOf(p.target.network)===network)return true;
+    return false;
   }
   /**
    * Each pending USDT receipt asked at the chain. `paced` (a wallet refresh that read nothing new): only the receipts

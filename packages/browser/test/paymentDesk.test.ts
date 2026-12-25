@@ -83,7 +83,7 @@ function setup(stored: StoredPayment[] = []) {
   const arkWallet = { target: vi.fn(async () => ark()), adapter: { config: { provider: ARK, network: "mutinynet" }, received: vi.fn(async (): Promise<string | undefined> => undefined), verifyReceipt: vi.fn(async () => false) } };
   const barkReceived = vi.fn((..._: Parameters<BarkReceipts>): string | undefined => undefined);
   const barkWallet = { target: vi.fn(async () => bark()), adapter: { config: { provider: BARK, network: "signet" }, received: barkReceived, receipts: vi.fn(async () => barkReceived), sync: vi.fn(async () => {}) } };
-  const usdtWallet = { target: vi.fn(async () => usdt()), adapter: { receipt: vi.fn(async (): Promise<{ settled?: boolean; failed?: boolean; error?: string }> => ({ settled: false })) } };
+  const usdtWallet = { target: vi.fn(async () => usdt()), hurry: vi.fn(), adapter: { receipt: vi.fn(async (): Promise<{ settled?: boolean; failed?: boolean; error?: string }> => ({ settled: false })) } };
   const bitcoin = { requestTarget: vi.fn(async () => btc()), received: vi.fn<DeskBitcoin["received"]>(async () => undefined) };
   const desk = new PaymentDesk(wallet as unknown as CashuWallet, host, arkWallet as unknown as ArkWallet, usdtWallet as unknown as UsdtWallet, barkWallet as unknown as BarkWallet, lightning as DeskLightning, bitcoin);
   const state = (id: string) => rows<StoredPayment>("payments").find((p) => p.id === id);
@@ -964,10 +964,12 @@ describe("USDT receipts", () => {
     await pay("p-other", JSON.stringify({ txid }));
     expect(["p1", "p2", "p3"].map((id) => state(id))).toEqual([undefined, undefined, undefined]);
     expect(state("p-other")?.linkId, "another chat's record is not taken over").toBe("other");
+    expect(usdtWallet.hurry).not.toHaveBeenCalled();
 
     usdtWallet.adapter.receipt.mockRejectedValueOnce(new Error("rpc down"));
     await pay("p4", JSON.stringify({ txid }));
     expect(state("p4")).toMatchObject({ state: "pending", txid });
+    expect(usdtWallet.hurry, "its wallet reads now and every 8 s while the receipt waits").toHaveBeenCalledOnce();
     usdtWallet.adapter.receipt.mockResolvedValueOnce({ failed: true, error: "reverted" });
     await desk.reconcileUsdtReceipts();
     expect(state("p4")).toMatchObject({ state: "failed", error: "reverted" });

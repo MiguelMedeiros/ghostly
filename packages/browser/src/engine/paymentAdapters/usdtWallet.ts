@@ -45,6 +45,13 @@ const READ_MS=8000,CONNECT_MS=30000;
  * against the public RPC every new profile shares. An answer, and the app coming back (`wake`), go back to the pace.
  */
 export const USDT_SLOW_MS=5*60_000;
+/**
+ * Off the Wallet page, with no USDT receipt of its network waiting, a balance read that answered is asked twice as late
+ * each time, up to this: at 8 s it was about 11,000 reads a day per open app against the public RPC, for a balance
+ * nobody looks at (a payment to this wallet shows in its chat, through its receipt). The page opening, or a receipt
+ * frame coming, reads at once and goes back to 8 s.
+ */
+export const USDT_IDLE_MS=5*60_000;
 /** The defaults a new wallet of this network is made with, in one click. */
 export const usdtDefaults=(network:WalletNetwork)=>network==='testnet'?TESTNET_USDT:DEFAULT_USDT;
 /** The USDT wallet of one network: Mainnet's and Testnet's are both open at once, each under its own key. */
@@ -58,6 +65,7 @@ export class UsdtWallet {
   private retrying?:boolean;
   private readonly reads=new AskBackoff(READ_MS,USDT_SLOW_MS);
   private readonly connects=new AskBackoff(CONNECT_MS,USDT_SLOW_MS);
+  private readonly idle=new AskBackoff(READ_MS,USDT_IDLE_MS);
   private readying?:Promise<void>;
   private stopped = false;
   private queue:Promise<unknown> = Promise.resolve();
@@ -66,7 +74,11 @@ export class UsdtWallet {
   view:UsdtWalletView={configured:false,locked:true,balance:'0',gasBalance:'0'};
   /** `changed(false)`: a balance read that found nothing new; the receipts are checked, the wallet view stays. */
   /** `pace`: when its own timers may ask the RPC (walletPace.ts). */
-  constructor(readonly network:WalletNetwork,private changed:(viewChanged?:boolean)=>void,private pace:WalletPace=ALWAYS_PACE) {this.key=walletKey('usdtWallet',network);}
+  /**
+   * `watched`: the Wallet page is open, or a USDT receipt of this network waits for the chain (read after each balance
+   * read): the wallet keeps its 8 s pace (USDT_IDLE_MS). A wallet made outside an engine (tests, tools) always does.
+   */
+  constructor(readonly network:WalletNetwork,private changed:(viewChanged?:boolean)=>void,private pace:WalletPace=ALWAYS_PACE,private watched:()=>boolean=()=>true) {this.key=walletKey('usdtWallet',network);}
   /** Creating, replacing and restoring never interleave: two of them could each think the profile is empty. */
   private serial<T>(run:()=>Promise<T>):Promise<T> {const next=this.queue.then(run,run);this.queue=next.catch(()=>{});return next;}
   async start() {this.saved=await wrap<SavedWallet|undefined>((await store(STORES.settings,'readonly')).get(this.key));this.view={...this.view,configured:!!this.saved,automatic:opensAlone(this.saved),...this.saved?.config,locked:true};}
@@ -147,16 +159,24 @@ export class UsdtWallet {
       this.view={configured:false,locked:true,balance:'0',gasBalance:'0'};this.changed();
     }).finally(()=>this.gate.resume());
   }
-  async lock() {++this.epoch;this.pace.cancel(this.timer);this.pace.cancel(this.retry);this.retrying=undefined;this.reads.forget('rpc');this.connects.forget('rpc');const adapter=this.adapter;this.adapter=undefined;this.view={...this.view,locked:true};this.changed();await adapter?.dispose();}
+  async lock() {++this.epoch;this.pace.cancel(this.timer);this.pace.cancel(this.retry);this.retrying=undefined;this.reads.forget('rpc');this.connects.forget('rpc');this.idle.forget('rpc');const adapter=this.adapter;this.adapter=undefined;this.view={...this.view,locked:true};this.changed();await adapter?.dispose();}
   /** Stopping ends it where it is: a wallet shutting down needs no balance. */
   async refresh() {
     this.pace.cancel(this.timer);const adapter=this.adapter;if(!adapter)return;
     const before=this.view;let wait=READ_MS;
-    try {const address=await this.gate.within(adapter.address()),balances=await this.gate.within(adapter.balances());if(adapter!==this.adapter)return;this.view={configured:true,locked:false,read:true,automatic:opensAlone(this.saved),...adapter.config,address,...balances};this.reads.forget('rpc');}
+    try {
+      const address=await this.gate.within(adapter.address()),balances=await this.gate.within(adapter.balances());if(adapter!==this.adapter)return;this.view={configured:true,locked:false,read:true,automatic:opensAlone(this.saved),...adapter.config,address,...balances};this.reads.forget('rpc');
+      if(this.watched())this.idle.forget('rpc');else wait=this.idle.missed('rpc',Date.now());
+    }
     catch(error) {if(error instanceof ModeChanged||adapter!==this.adapter)return;this.view={...this.view,error:'RPC unavailable. Balance may be stale.'};wait=this.reads.missed('rpc',Date.now());}
     // Every 8 s: a read that says what the view already did is no news for the wallet view (`changed(false)`).
     this.changed(viewNews(before,this.view));if(this.adapter){this.pace.cancel(this.timer);this.timer=this.pace.after(()=>void this.refresh(),wait);}
   }
+  /**
+   * The Wallet page opened, or a USDT receipt frame came: the balance (and the receipts after it) are read now, not at
+   * the end of an idle wait, then every 8 s while it is `watched`.
+   */
+  hurry() {this.idle.forget('rpc');if(this.adapter&&!this.stopped&&this.pace.allowed())void this.refresh();}
   /**
    * The app is back (in front, online, the computer woke): a wallet whose last read or connect failed tries now, not
    * at the end of its wait. One that reads fine keeps its pace. Nothing while the wallets may not ask (walletPace.ts).
