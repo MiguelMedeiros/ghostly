@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RTC_CONFIG } from "@ghostly/core";
 import { cssColorHex, followAppVisibility, followSystemBars, leaveOutPublicStun, takeIncomingShares, withoutPublicStun } from "../../desktop/android";
-import { carryIncomingShare, incomingShare, resetIncomingShare, sendShareTo, shareFiles, takeShareFor } from "../../lib/incomingShare";
+import { carryIncomingShare, dropIncomingShare, incomingShare, resetIncomingShare, sendShareTo, shareFiles, takeShareFor } from "../../lib/incomingShare";
 import { PLATFORM_PASTE_MAX } from "../../lib/pastedFiles";
 import { androidApp, touchOnly } from "../../lib/touchOnly";
 
@@ -357,6 +357,23 @@ describe("a share from another app", () => {
 
     expect(await read(shareFiles(incomingShare()!))).toEqual(["IMG_1.jpg 3 B"]);
     expect([...host.copies.keys()]).toEqual([]);
+  });
+
+  it("put aside in the picker (Cancel), lets its copies go at once, and the share behind it keeps its own", async () => {
+    const host = androidHost();
+    host.share([{ name: "IMG_1.jpg", size: 3, mime: "image/jpeg" }, { name: "VID_1.mp4", size: 6, mime: "video/mp4" }]);
+    await vi.waitFor(() => expect(incomingShare()?.files.map((file) => file.name)).toEqual(["IMG_1.jpg", "VID_1.mp4"]));
+    expect([...host.copies.keys()]).toEqual(["paste-1", "paste-2"]);
+
+    // Cancel: nothing of it is taken, so nothing of it stays in the app's cache until the next start.
+    dropIncomingShare();
+    expect(incomingShare()).toBeNull();
+    await vi.waitFor(() => expect([...host.copies.keys()]).toEqual([]));
+
+    // A later share is not touched by the one put aside before it, and reads whole.
+    host.share([{ name: "IMG_2.jpg", size: 2, mime: "image/jpeg" }]);
+    await vi.waitFor(() => expect(incomingShare()?.files.map((file) => file.name)).toEqual(["IMG_2.jpg"]));
+    expect(await read(shareFiles(incomingShare()!))).toEqual(["IMG_2.jpg 2 B"]);
   });
 
   it("being read by a chat, is read whole when a later share comes in meanwhile", async () => {

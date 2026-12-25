@@ -1423,7 +1423,8 @@ function splitState(state: string): [string, number] {
 function chatShape(link: LinkView): ChatShape {
   const view = chatJson(link);
   return {
-    // The engine's own stage (`chatJson` drops a `live` one once its session ended): `chat.pairing` says each step once.
+    // The engine's own stage, not the summary's (null once paired): `chat.pairing` says each step once, `live` when the
+    // pairing gets there.
     stage: link.pairingProgress?.stage ?? null, live: view.live, transport: view.transport, name: view.name, typing: !!link.peerTyping,
     typingKind: link.peerTyping ? link.peerTypingKind ?? "typing" : "typing", typingStatus: link.peerTyping ? link.peerTypingStatus ?? null : null, pin: link.pin ?? null,
     peer: view.peer || null,

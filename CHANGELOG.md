@@ -4,6 +4,123 @@
 
 <!-- Notes for the next release. A new entry goes in docs/changelog/unreleased/ (one file per change, see docs/changelog/unreleased/README.md), not here: tools/scripts/bump-version.mjs adds those files below at release and turns this heading into the version. Editing a line already here is fine. -->
 
+## 1.22.0
+
+### Fixed
+
+**CLI**
+
+- A chat's `stage` is given only while its first pairing is under way, and is null once it is over (it got to `live`, the pairing is `ready`, or the contact is kept, as on a chat paired over the DHT). This is every answer that gives a chat: `ghostly chat list`, `chat show`, `chat wait`, `chat connect`, `chat disconnect`, `chat rename`, `chat verify` and `chat transport`, and the socket methods `chat.list`, `chat.get`, `chat.wait`, `chat.connect`, `chat.disconnect`, `chat.rename`, `chat.verify` and `chat.transport`. Before, a chat paired by this daemon said `stage: "live"` while its session was up, and one paired over the DHT kept `"on-dht"` (or `"knocking"`), while the same chat on a daemon restarted since said `stage: null`; `chat wait --until live --json` answered `stage: "live"` on a chat paired by this daemon and now answers `null`, as `--until paired` does once paired. `live` and `pairing` say the connection now; `chat show`'s `progress`, the `chat.pairing` events and the `invite join` answer (`stage: "live"` once paired) are as before.
+- `ghostly group invite` to a contact you blocked, and `ghostly group accept` of a blocked contact's invitation, are now refused with nothing sent: the error is `refused` (exit 1) with `details.reason` `contact_blocked`. Before, `group invite` sent the invitation and `group accept` answered done for an accept that never went. A script that invites or accepts through a blocked contact's chat now gets this error. `group show` marks such an invitation with `"blocked": true`, and `group auto` no longer accepts invitations over a blocked contact's chat.
+
+**Groups**
+
+- Handing a community's admin role on while nobody in the group is connected is refused now, as leaving is: "Nobody is online to take the hand-over. Try again in a moment." Before, the app said the member was the admin and the role went from this device, but it reached nobody until this device was online with a member again, so the group had no admin anyone could act as. In the CLI, `ghostly group admin` then exits 1 with the error code `unavailable` (`{"error": {"code": "unavailable", "message": ...}}` with `--json`), as `ghostly group leave` does in the same case, and says the next step, where it exited 0 and printed the group.
+- A private group's invitation from a contact you blocked now says so in the chat list and on its page, and offers Decline but no Accept: your app sends that contact no answer, so Accept went on to "Joining…" and then waited for nothing. Unblock them to accept it.
+- Blocking a contact now takes back your invitations to them that were still waiting, so they free their place in the group at once instead of a week later, and the contact's app stops waiting on "Joining…". The app uses the message it already sends to take an invitation back.
+
+## 1.21.0
+
+### Security
+
+- Groups: a former admin can no longer change a group's name, picture, hubs or call node after handing the admin role to another member.
+- Group calls: a request counts toward a member key's rate limit only when that key signed it, so requests naming someone else's key can no longer keep that member or the group's admin out of a call.
+- Devices: removing a device, or marking it lost or stolen, now gives this device a new companion sync key and asks you to pair your companions again, so the removed device can no longer sync with them.
+
+### For users
+
+**Chat**
+
+- The Block question now says all a block does: the contact can no longer reach the apps you share either, and a new invite from the same person is a new contact, not blocked.
+
+**Wallets**
+
+- An Ark, Bark or Spark wallet made by the default setup that is still empty and that you never opened stays quiet: Ark
+  reads once at start, Bark and Spark do not even load, and then they read only while the Wallet page is open, when a
+  coin arrives on Ark, or when a payment needs them. Once one has held money or you opened it, it keeps the usual pace.
+
+**Everywhere**
+
+- Adding or removing a Pubky identity asks Pubky Ring for the same grant request Pubky Passport gets (Pubky SDK 0.20), so a Ring approval now works in every browser, Safari and Vanadium included. It needs Pubky Ring 2.0 or later: an older Ring cannot read the QR code, so update it or approve with Pubky Passport.
+- Services no longer counts a contact you blocked among those an app is shared with, and its line under People says it is blocked: a blocked contact reaches none of your apps. Its switch stays as you set it, so an unblock gives the app back.
+- Settings › About shows the start-up time: how long the app took to show your chats as it opened, with each step of the start behind the ⓘ (also `__ghostlyBootMarks()` in the browser console), to tell what a slow start waits for. Only times, nothing of your chats or keys.
+
+### Fixed
+
+**Android**
+
+- In the Android app, a share from another app that sends an empty subject and its name as the title opens the Share to… picker with that title, instead of being dropped without a word.
+- In the Android app, a share from another app put aside with Cancel in the Share to… picker no longer keeps its copied files in the app's storage until the app starts again.
+
+**Everywhere**
+
+- When the app opens, your chat list appears sooner: it no longer waits for payments, public profiles and connections to start before it shows your chats.
+- Screen readers name the Name and Local address fields of Share a local service, and the box of a Nostr note, in the app's language, also once something is typed.
+- Share to…: picking a chat for something shared from another app works again after its short pause even if the device's clock is set back right as the share comes in. Before, Enter and picks did nothing for as long as the clock had been set back, minutes or hours.
+- On an iPhone or iPad, a message's sound (or any other sound of the app) no longer pauses a video or music playing in another app, such as YouTube: it now plays over it. A call (and its ring), a voice message you record and a voice message, audio file or video you play still take the audio as before.
+
+**Wallets**
+
+- A Cashu withdrawal to a Bitcoin address that the mint never received now gives its sats back to the balance a few
+  minutes after it was sent, whatever the device clock reads. On a clock behind the mint's they stayed set aside (and
+  the Cashu wallet could not be removed) until the clock caught up with the mint's quote, a day later on a clock a day
+  behind. After the clock stepped forward they could come back while the mint might still pay the withdrawal.
+- A mediator or seller who joins a private group by its link after a Protected Payment request was sent there now gets that request and can take their place in it. A new member gets none of the group's history, so before, they never saw the request and the payment waited for them for good. While the request is still open, the buyer's app sends it once more to each member let in after it: the same request, never the card again, and once per member. Members who already have it see nothing new.
+- The Testnet Bitcoin wallet (Signet, Mutinynet) prices a send at the fee estimate for about 24 blocks, at most 10 sat/vB, instead of the 3-block estimate. When spam pushed Signet's short-target estimate to thousands of sat/vB, a Send or an escrow deposit from the wallet was refused as over its fee limit or as short of sats.
+
+**Chat**
+
+- The date that stays at the top of a chat while you scroll (such as "Today") no longer covers a message's text: it shows while you scroll and fades a moment after you stop. The date above each day's first message stays where it is.
+- After the device clock is set back (an NTP step, or automatic date and time turned on), a chat's earlier messages no longer slide in as if they had just arrived each time the chat opens or you scroll back to them.
+- While the app opens, the chat list shows the shapes of its rows and says your chats are loading, instead of an empty list that looked like you had no chats until they came.
+- A message that is only a Bitcoin, Monero or Ark address now shows the address as its text, with the address card's Copy address, Open wallet and QR below it. It used to show the card alone. The card no longer writes the address a second time right under it, and an address among other words keeps the text and the card as before.
+- On an iPhone (the installed web app, or Safari with its bar hidden), the message field sits right above the home indicator: the empty band under it was 10 px taller than the space the home indicator needs. Phones without one, and wide screens, look as before.
+- Delete profile now says when a message you deleted for everyone has not reached your contact or the group yet: deleting the profile drops that delete, and they keep the message. Before, the dialog listed the profile's chats and wallets but said nothing of it, as Delete chat and Leave group now do.
+- An edit of a message that your contact has not received yet is no longer given up unsent when the device clock jumps a week or more ahead, which left your contact with the old text. If the clock is set back instead, the edit is given up a week after you made it, not a week plus the time the clock went back.
+- A voice message slid away to cancel on a phone is no longer sent anyway when the finger lets go quickly. While you hold
+  the mic, it now follows your finger, past the line "Slide to cancel" turns into a red "Release to cancel" with the bin,
+  and letting go there throws the recording away (sliding back keeps it). The hint no longer covers the edge of the
+  message field as it slides.
+- A voice message shorter than half a second, or one in which the microphone heard no sound at all, is not sent, and
+  the app says why.
+
+**CLI**
+
+- The `escrow.release`, `escrow.refund`, `escrow.arbitrate` and `escrow.sweep` socket methods refuse a `feeRate` under 1 sat/vB as `refused` with `details.reason: fee_below_relay_floor`, the reason the engine gives, instead of `bad_request`. When the engine itself refuses a rate as under the relay floor, `ghostly escrow release`, `refund`, `arbitrate` and `sweep` now say `refused` too; before, they said `bad_request`.
+- `ghostly escrow fund` no longer offers `--fee-rate`: the connected wallet sets the deposit's fee, and the rate given was never used. The option is now an unknown option (usage error, exit 2), and `feeRate` on the `escrow.fund` socket method is refused as a key it does not take (`bad_request`). Use `--max-fee <sats>` with `--confirm` to cap the deposit's fee.
+- Error codes a bot can act on, in place of codes that read as the engine failing or as worth a retry. `ghostly group send` to a group you are not in yet is `refused` (it said `unavailable`), exit 1 as before. `ghostly group leave` on a private group's invitation or knock is `refused` (it said `engine`), and now before `--yes` is asked, as nothing is deleted: without `--yes` it said `confirm`, exit 5, and is now exit 1; a community you knock at is still left with `group leave --yes`. `ghostly group join` of a link to a group you are out of, or whose invitation was taken back, is `refused` instead of `engine`, exit 1 as before. An admin's `group leave` with nobody else online is `unavailable` (try again once a member is) instead of `engine`, as is a one-shot admin's `group leave` or `group forget` once its 30 s wait for a member ends, exit 1 as before. The `--json` error keeps its shape; only its `code` changes.
+- In a private group, `group send`, `file send`, `group edit`, `group rename` and the other writes that wait until a member took them (`--wait sent`, a one-shot's default) answer `sent: true` only once a member's app has the message. Before, they said so as soon as the connection took it, and a one-shot could exit before it arrived: the member never got it until the profile was online again.
+- A one-shot `ghostly profile picture <jpeg>` with no daemon running now checks the file before any saved chat or
+  group starts, and refuses at once one that is not a JPEG, too large, or whose metadata cannot be removed. Before,
+  it started every chat and group first, only to refuse the file in the same words. A picture that is sent starts the
+  chats as before.
+- `payment list` no longer calls a request that can be paid in ecash or over Lightning `lightning`: its `method` is `cashu`, the way `chat pay-request` pays it (a Fedimint request with an invoice says `lightning`, as its invoice is what it pays, and a Lightning-only request stays `lightning`), and a request's new `methods` lists every way it can be paid.
+
+**Groups**
+
+- In a community, a member who has not written anything now shows with the name they set to every other member, in the members list, the @ list and on their reactions. Before, only the members whose app relays for the others learned that name, so even in a community of three the two members who do not relay saw each other as "Member" and a key, for good. Members on an app from before still see such a member as before, until they update.
+- When a device's clock runs ahead for a moment (a wrong time zone, a time set by hand and then put right), the records a community's members use to find each other no longer stay stuck for as long as the clock was ahead. Before, after a new admin's clock ran an hour ahead for a few seconds, relays refused later updates of those records for that hour, so a member that had read them before (such as the former admin, after a restart) found no one to connect to and kept the old invite link after the new admin reset it. On the default relays, two kept the records dated an hour ahead while the third refused the new admin's updates and kept handing out the old records. Now the new admin's next update also reaches the relays that refused it, dated by its clock, and members end on the latest records whichever relay they read. The ten-minute limit on how far ahead of a reader's clock a record may be dated is unchanged; records dated more than a day ahead are still refused as before.
+- Back in a private group after you were removed and invited again, the messages you kept from before stay as you had them, and the app now says so: a line under "You joined again" explains that the members' edits and deletions of those messages no longer reach you. They no longer offer Pin, and a pin of one of them no longer shows on your side alone (it used to stay pinned there after the others deleted the message for everyone). A community you were let into again says the same of what changed while you were away.
+- In a private group, a text you wrote after the admin had removed you, while your app was closed and did not know yet, is now marked not sent once your app learns it, with why ("Not sent: you had been removed from the group. Nobody got it."). Before, it kept its tick and "Sent" though no member ever got it.
+
+**Calls**
+
+- In a private group past 16 members that runs on hubs, the app's engine now refuses a call with members' devices linked directly, as the call button already did, and a call you are in when the group moves onto hubs ends and says why ("Call ended: this group is past 16 members now"), instead of going on while the members stop hearing each other. Below 17 members again, the call can be joined as before.
+
+**Relays**
+
+- The Pkarr relay pkarr.miguelmedeiros.dev (and any self-hosted Pkarr relay in front of an upstream one) tries a publish once more, about 1.5 s later, when the upstream answered that no DHT node confirmed it, so an occasional publish no longer fails there. Before, that answer always reached the app as `502 Upstream relay unavailable` and the relay kept nothing. The retry only runs while the app's 10 s request time still leaves it a few seconds, and is cut short before that time ends, whatever the upstream timeout (`GHOSTLY_RELAY_UPSTREAM_PUT_RETRY_MS`, `GHOSTLY_RELAY_UPSTREAM_PUT_BUDGET_MS`, `GHOSTLY_RELAY_UPSTREAM_PUT_RETRY_MIN_MS`), and the relay's log now gives the reason an upstream gave for a `5xx` (`upstream put_http_500 <reason>`), with no key or address in it.
+
+**Apps**
+
+- On the web, an app whose module script starts when the page is ready (`DOMContentLoaded`) now starts, as it does in the Desktop app, instead of staying blank.
+
+### For developers
+
+**CLI**
+
+- `chat show` and `chat list` say the status a contact set (`status`: text, emoji, availability, until; null when none or ended) and, when they share it, whether they are active or idle (`presence`); the event stream says `chat.status` when either changes. A bot can now tell that a contact set Do not disturb without `engine getState`.
+
 ## 1.20.0
 
 ### Security

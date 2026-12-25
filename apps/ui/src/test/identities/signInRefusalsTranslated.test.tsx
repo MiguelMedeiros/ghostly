@@ -16,7 +16,7 @@ import { proofView } from "./views";
 
 /*
  * What Add's sign-in and signer steps throw as a plain Error (an AT Protocol or provider pop-up blocked, another account
- * signed in, a mistyped bunker:// link, no NIP-07 signer, a Pubky Ring grant or cookie refused) and what the public DID
+ * signed in, a mistyped bunker:// link, no NIP-07 signer, a Pubky grant refused) and what the public DID
  * refuses when an identity is listed. Add says them with problemText, the DID's card with problemLine, and they read in
  * English in every language. Every fixed text those files throw is read here from its source, so a new one the app does
  * not say in the language fails this test.

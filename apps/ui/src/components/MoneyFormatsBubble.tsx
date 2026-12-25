@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import { MoneyQr } from "./MoneyQr";
 import { formatPaymentAmount, parsePaymentAmount, type Bolt11Invoice, type PaymentReview as Review, type PaymentTarget, type WalletNetwork } from "@ghostly/core";
 import { useWalletPlatform } from "../hooks/useServicesPlatform";
@@ -11,6 +11,7 @@ import type { Bolt12Offer } from "../lib/parse/money-bolt12";
 import type { ArkRequest } from "../lib/parse/money-ark";
 import { USDT_CHAINS, type UsdtRequest } from "../lib/parse/money-usdt";
 import type { MoneroRequest } from "../lib/parse/money-monero";
+import { BLOB_MIN } from "../lib/parse/blob";
 import { InfoButton } from "./layout";
 import { useI18n } from "../contexts/I18nContext";
 import { moneyLabel, satsIn } from "./NetworkTag";
@@ -63,6 +64,9 @@ export function MoneyNetworkTag({ network, chain }: { network?: WalletNetwork; c
   );
 }
 
+/** The message's text shown above the card (`InvoiceBubble`), trimmed: empty when there is none. */
+const TextAbove = createContext("");
+
 function Shell({ label, network, chain, amount, testId, lines, detail, qr, children }: {
   label: string;
   network?: WalletNetwork;
@@ -76,6 +80,10 @@ function Shell({ label, network, chain, amount, testId, lines, detail, qr, child
   children: React.ReactNode;
 }) {
   const { t } = useI18n();
+  // A message that is only the address shows it as its text, right above: the card does not write it a second time.
+  // One long enough to fold to a line there (`BLOB_MIN`: a Monero or Ark address) is still written in full here.
+  const above = useContext(TextAbove);
+  const inText = !!above && detail.length < BLOB_MIN && above.toLowerCase() === detail.toLowerCase();
   const [showQr, setShowQr] = useState(false);
   // More than one QR code holds: no QR button, said in words.
   const fits = useMemo(() => qrFits(qr), [qr]);
@@ -101,7 +109,7 @@ function Shell({ label, network, chain, amount, testId, lines, detail, qr, child
       {lines.filter(Boolean).map((line) => (
         <p key={line} dir="auto" className="chat-text-pay-detail leading-snug m-0 mt-1 wrap-break-word text-text-primary/80">{line}</p>
       ))}
-      <p className="font-mono chat-text-pay-mono leading-snug m-0 mt-1.5 break-all text-text-primary/80" data-testid="money-detail">{detail}</p>
+      {!inText && <p className="font-mono chat-text-pay-mono leading-snug m-0 mt-1.5 break-all text-text-primary/80" data-testid="money-detail">{detail}</p>}
       {!fits && <p className="chat-text-pay-detail leading-snug m-0 mt-1 text-text-primary/65" data-testid="qr-too-long">{t("payments.invoice.qrTooLong")}</p>}
       {fits && showQr && (
         <button onClick={() => setShowQr(false)} className="block mt-2 bg-white p-2.5 rounded-lg cursor-pointer border-none" title={t("payments.invoice.hideQr")}>
@@ -445,8 +453,13 @@ function MoneroCard({ request, mine }: { request: MoneroRequest; mine: boolean }
  * Money beyond invoices and ecash: a Bitcoin address or `bitcoin:` link, a BOLT 12 offer, an Ark address, a USDT
  * address, a Monero address. Each card says its network in words, pays only from a wallet of that network, and through the review.
  * `renderLightning`: the Lightning card of a `bitcoin:` link's `lightning=` fallback.
+ * `textAbove`: the message's text shown above the card.
  */
-export function MoneyFormatsBubble({ money, mine, off, renderLightning }: { money: MoreMoney; mine: boolean; off: boolean; renderLightning: (invoice: Bolt11Invoice) => React.ReactNode }) {
+export function MoneyFormatsBubble({ money, mine, off, renderLightning, textAbove = "" }: { money: MoreMoney; mine: boolean; off: boolean; renderLightning: (invoice: Bolt11Invoice) => React.ReactNode; textAbove?: string }) {
+  return <TextAbove.Provider value={textAbove.trim()}>{moneyCard(money, mine, off, renderLightning)}</TextAbove.Provider>;
+}
+
+function moneyCard(money: MoreMoney, mine: boolean, off: boolean, renderLightning: (invoice: Bolt11Invoice) => React.ReactNode): React.ReactNode {
   switch (money.type) {
     case "onchain": return <OnchainCard request={money.request} mine={mine} off={off} lightning={money.request.lightning ? renderLightning(money.request.lightning) : undefined} />;
     case "bolt12": return <Bolt12Card offer={money.offer} />;

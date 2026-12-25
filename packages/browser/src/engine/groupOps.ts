@@ -129,6 +129,7 @@ export class GroupOps {
       return budget - held;
     },
     contactName: linkId => { const stored = this.node.links.get(linkId)?.stored; return stored?.label || stored?.peerNick || undefined; },
+    chatBlocked: linkId => this.node.deviceOps.blockedChat(this.node.links.get(linkId)?.stored),
     edges: groupId => this.groupEdges(groupId),
     entries: groupId => {
       const entries = new Map<string, string>();
@@ -155,6 +156,10 @@ export class GroupOps {
     },
     edgeNick: linkId => this.node.links.get(linkId)?.presence.nick || undefined,
     storeMessage: (message, live, place) => this.node.storeNewMessage(message, live, place),
+    notSent: async (linkId, ids, error) => {
+      const changed = await this.node.storage.patchMessages(linkId, ids, stored => stored.sender === "me" && !stored.delivery ? { delivery: "failed", deliveryError: error } : null);
+      if (changed.length) await this.node.messagesChanged(linkId, changed.map(m => m.id));
+    },
     isEscrowProtocol: (linkId, id) => this.node.escrowOps.isAcceptedProtocolMessage(linkId, id),
     completeMessage: message => this.node.completeGroupMessage(message),
     // A row of its own, small: written with no disk sync of its own (the frame is a copy others hold too).
@@ -436,6 +441,9 @@ export class GroupOps {
   inviteToGroup({ groupId, linkId }: { groupId: string; linkId: string }): Promise<void> {
     const live = this.node.links.get(linkId);
     if (!live?.stored.profile || live.stored.group) throw new Error("Invite a paired contact");
+    // Its accept never comes in (`BLOCKED_GROUP_FRAMES`): the invitation would hold one of the group's places for nothing,
+    // and tell the contact the group's name and size.
+    if (this.node.deviceOps.blockedChat(live.stored)) throw engineError("groupContactBlocked");
     // A chat stopped on a key change: nothing goes to that contact until the person acts, an invitation neither.
     const stop = this.node.chatOps.chatStopped(live);
     if (stop) throw new Error(stop);
@@ -444,6 +452,10 @@ export class GroupOps {
 
   /** Offline, every chat's link is down: said as this app's state, not as the inviter's (who may well be online). */
   async acceptGroupInvitation({ groupId }: { groupId: string }): Promise<void> {
+    // An invitation kept from before its contact was blocked: my accept is not sent there (`BLOCKED_GROUP_SENDS`), nor
+    // its welcome taken, so it would wait on "Joining…" for nothing. Decline still clears it.
+    const invitation = this.groups.record(groupId)?.invitation;
+    if (invitation && !invitation.entry && !invitation.takenBack && this.node.deviceOps.blockedChat(this.node.links.get(invitation.linkId)?.stored)) throw engineError("groupInviterBlocked");
     if (!this.node.networkOn) throw new Error("Go online to join a group");
     await this.groups.accept(groupId);
     this.node.deviceOps.companion.onScopeAdded(`group:${groupId}`);

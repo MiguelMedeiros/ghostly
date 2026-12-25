@@ -168,6 +168,11 @@ export class LazyEscrowOps {
     return this.ops?.isAcceptedProtocolMessage(linkId, messageId) ?? false;
   }
 
+  /** A group's roster changed: only a loaded engine holds proposals of mine to say again (a stored one loads it at start). */
+  groupMembersChanged(groupId: string): void {
+    void this.ops?.groupMembersChanged(groupId).catch(() => {});
+  }
+
   /** The engine for a message, or none when its code does not load: the message is then owed to the engine's next load. */
   private async engineForMessage(): Promise<EscrowOps | undefined> {
     try {

@@ -1,6 +1,6 @@
 [package]
 name = "ghostly"
-version = "1.20.0"
+version = "1.22.0"
 edition = "2021"
 
 # The app is a library (src/lib.rs) that src/main.rs runs on Desktop; Android and iOS load it as a shared or static
@@ -47,7 +47,7 @@ sha2 = "0.11"
 fs4 = { version = "1.1", features = ["sync"] }
 # Each profile's SQLite + trigram FTS5 message store (src/message_store.rs): bundled SQLite with FTS5, and the
 # crypto/Unicode crates already in the lockfile for row sealing (`ring`) and NFKD search folding (`icu_*`).
-rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"] }
 ring = "0.17"
 icu_normalizer = "2"
 icu_properties = "2"
@@ -57,7 +57,7 @@ tauri = { version = "2", features = ["test"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 # The test TURN server's long-term key (src/native_call/turn_lab.rs): the MD5 the call engine's TURN client already brings.
-md-5 = "0.10"
+md-5 = "0.11"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "net", "test-util"] }
 
 # Desktop only (Android and iOS have neither): the updater plugin, and the system clipboard.

@@ -808,13 +808,16 @@ export class DeviceOps {
       // Blocked: the contact forgets how to wake this app (now, or on its next session); unblocked: it gets a new token.
       await this.node.shareWake(live.stored.id);
     }
+    // A group's invitation over the chat says whether its contact is blocked (`GroupView.invitation.blocked`).
     for (const live of this.node.links.values()) {
       if (!live.stored.group && live.stored.peerPubKeyZ32 === peerPubKeyZ32) {
         // Its files still coming are held (or go on) where they stand, and hold the room again or no more.
         this.node.fileDesk.blockChanged(live.stored.id);
-        this.node.chatChanged(live.stored.id);
+        this.node.stateSnapshot.contactNamed(live.stored.id);
       }
     }
+    // My invitations still unanswered over the chats are taken back: their accept would be dropped, and each held a place.
+    if (blocked) await this.node.groups.takeBackBlocked().catch(() => {});
     // Its shared services: answers still on their way stop, and every link advertises again (none to it while blocked).
     this.node.appOps.servicesChanged();
   }
@@ -1078,6 +1081,8 @@ export class DeviceOps {
   groupMembersChanged(groupId: string): void {
     this.node.groupOps.quietOutsideEdges(groupId);
     this.node.groupEdits.membersChanged(groupId);
+    // An open escrow proposal of mine reaches a member let in after it (WISP 208 § 4.1).
+    this.node.escrowOps.groupMembersChanged(groupId);
     const holders = this.node.settings.wakeHeldBy?.[groupId];
     if (!holders?.length) return;
     const members = this.node.membership(groupId)?.members;
@@ -1688,7 +1693,8 @@ export class DeviceOps {
 
   /**
    * What a removed device leaves behind in the profile: its push subscription, which contacts would go on waking (they
-   * are told to forget it), and the home marks of wallets that stayed on it (WISP 06 § Wallets that stay home). The
+   * are told to forget it), the companion key and shared secret its copy holds, and the home marks of wallets that
+   * stayed on it (WISP 06 § Wallets that stay home). The
    * marks go: that device can no longer take the profile back, and a wallet marked as at home there could never be
    * opened anywhere again. Unmarked, it opens here, from what this copy holds (its phrase, its backup), as the away
    * panel promised.
@@ -1712,6 +1718,9 @@ export class DeviceOps {
       await this.node.walletOps.loadWalletHomes();
       await this.node.refreshWallet().catch(() => {});
     }
+    // Its copy holds this device's companion key and shared secret too: both are made again, the companions re-paired.
+    // One that fails leaves the removal to be finished again at the next start.
+    if (this.node.options.enableAppCompanion !== false) await this.companion.rotateIdentity();
   }
 
 

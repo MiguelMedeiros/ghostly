@@ -1,7 +1,7 @@
 {
   "name": "ghostly",
   "private": true,
-  "version": "1.20.0",
+  "version": "1.22.0",
   "type": "module",
   "scripts": {
     "predev": "npm run sync:apps",
@@ -91,12 +91,12 @@
     "@hyperswarm/dht-relay": "0.4.3",
     "@noble/curves": "^2.5.0",
     "@playwright/test": "^1.65.0",
-    "@synonymdev/pubky": "0.18.0",
+    "@synonymdev/pubky": "0.20.0",
     "@tailwindcss/node": "^4.3.5",
     "@tailwindcss/vite": "^4.3.5",
     "@tauri-apps/cli": "^2.12.4",
     "@testing-library/dom": "^10.4.2",
-    "@testing-library/jest-dom": "^7.0.1",
+    "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",
     "@testing-library/user-event": "^14.6.15",
     "@types/hast": "^3.0.0",

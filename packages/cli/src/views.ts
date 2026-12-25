@@ -35,8 +35,10 @@ export interface ChatJson {
    */
   connectionError: string | null;
   /**
-   * How far the first pairing got (publishing, waiting, resolving, on-dht, live, …), while it is under way. `live` only
-   * while the session it opened is (`live`); null once that session ended, as after a restart.
+   * How far the first pairing got (publishing, waiting, resolving, on-dht, …), while it is under way: null once it
+   * reached `live`, the pairing is `ready` or the contact is pinned (paired over the DHT): `live` and `pairing` say the
+   * connection now. Null on a chat paired before this start too. `chat show`'s `progress` keeps `live` while the
+   * session the pairing opened is up (`pairingNow`).
    */
   stage: string | null;
   verified: boolean;
@@ -115,7 +117,10 @@ export function chatJson(link: LinkView, showSecret?: boolean): ChatJson {
     text: link.textDelivery ?? (link.profile ? "unavailable" : "dht"),
     pairing: link.pairing?.status ?? null,
     connectionError: connectionError(link),
-    stage: pairingNow(link, live)?.stage ?? null,
+    // While the first pairing is under way only: the engine keeps its last stage after it ends (and not past a
+    // restart), so a chat paired here read `live` once down, and `null` on a daemon restarted since. A contact pinned
+    // over the DHT (`peerParticipationKey`) is paired too, though the engine's stage stays `on-dht`.
+    stage: link.peerParticipationKey || link.pairing?.status === "ready" || link.pairingProgress?.stage === "live" ? null : link.pairingProgress?.stage ?? null,
     verified: !!link.peerVerified,
     invite: link.pairing?.status === "ready" || !link.inviteCode ? null : showSecret === true ? link.inviteCode : "<hidden>",
     compatibility: !link.profile,
@@ -425,6 +430,8 @@ export function groupJson(group: GroupView, showSecret = false, now = Date.now()
     invitation: group.invitation ? { chat: group.invitation.viaLink ? null : group.invitation.linkId, accepted: group.invitation.accepted, viaLink: !!group.invitation.viaLink, stage: group.invitation.stage ?? null,
       ...knockNote(group),
       ...(group.invitation.unanswered ? { unanswered: true } : {}), ...(group.invitation.takenBack ? { takenBack: true } : {}),
+      // Its contact blocked here: `group accept` refuses it (`contact_blocked`) until they are unblocked; `group decline` clears it.
+      ...(group.invitation.blocked ? { blocked: true } : {}),
       // Past the app's 2 minutes, the note says what the app does then: maybe a replaced link.
       ...(since !== undefined ? { since } : {}), ...(long ? { note: long } : {}) } : null,
     // Other groups that came under this id (a contact's invitation, with the chat it came over, or a link opened): kept
