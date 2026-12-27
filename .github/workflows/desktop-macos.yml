@@ -138,8 +138,11 @@ jobs:
           path: target/
           key: ${{ steps.target-cache.outputs.cache-primary-key }}
 
+      # CI Success waits for this job: a report that fails to upload or hangs must not fail it when the tests passed.
       - name: Upload report
         if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-report-desktop-macos
