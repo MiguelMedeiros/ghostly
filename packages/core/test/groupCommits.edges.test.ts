@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { toBase64Url } from "../src/bytes";
 import { confirmationTag, epochKeys, newEpochSecret } from "../src/groupCrypto";
 import {
@@ -89,17 +89,17 @@ describe("commit parsing refuses malformed peer input", () => {
     expect((result as { commit: object }).commit).not.toHaveProperty("extra");
   });
 
-  it("never throws on arbitrary JSON, and never accepts it", () => {
-    fc.assert(fc.property(fc.jsonValue(), raw => {
+  it("never throws on arbitrary JSON, and never accepts it", async () => {
+    await fc.assert(fc.property(fc.jsonValue(), raw => {
       expect(verifyCommit(raw, genesis)).toHaveProperty("error");
       expect(verifyCommit(raw, null)).toHaveProperty("error");
       expect(verifyCommitSignature(raw)).toBeNull();
     }), { numRuns: 200 });
   });
 
-  it("never accepts a valid commit with any one field replaced by another value", () => {
+  it("never accepts a valid commit with any one field replaced by another value", async () => {
     const fields = ["v", "g", "e", "p", "k", "m", "by", "s", "ts", "c", "sig"] as const;
-    fc.assert(fc.property(fc.constantFrom(...fields), fc.jsonValue(), (field, value) => {
+    await fc.assert(fc.property(fc.constantFrom(...fields), fc.jsonValue(), (field, value) => {
       const raw = clone(addBob) as unknown as Record<string, unknown>;
       fc.pre(JSON.stringify(raw[field]) !== JSON.stringify(value));
       raw[field] = value;

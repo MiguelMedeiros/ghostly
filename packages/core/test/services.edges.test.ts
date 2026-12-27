@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { MAX_SERVICES, decodeServices, encodeServices, isValidServiceId, isViewerTag, serviceIdFromName, servicesFromWire, servicesToWire, viewerTag, type ServiceAd } from "../src/services";
 
 // covers: services.share
@@ -45,8 +45,8 @@ describe("service advertisements from a peer", () => {
     expect(decoded).toEqual([{ id: "a", type: "http" }, { id: "b", type: "http" }]);
   });
 
-  it("never throws on arbitrary JSON, and everything it returns has a valid id", () => {
-    fc.assert(fc.property(fc.jsonValue(), wire => {
+  it("never throws on arbitrary JSON, and everything it returns has a valid id", async () => {
+    await fc.assert(fc.property(fc.jsonValue(), wire => {
       const out = servicesFromWire({ v: 1, s: Array.isArray(wire) ? wire : [wire] });
       expect(out!.every(s => isValidServiceId(s.id) && isValidServiceId(s.type))).toBe(true);
       expect(new Set(out!.map(s => s.id)).size).toBe(out!.length);
@@ -61,11 +61,11 @@ describe("service advertisement encoding", () => {
     expect(decodeServices(encodeServices(services))).toEqual([services[0], services[1], { id: "http", type: "http" }, services[3]]);
   });
 
-  it("round-trips valid advertisements", () => {
+  it("round-trips valid advertisements", async () => {
     const id = fc.stringMatching(/^[a-z0-9][a-z0-9-]{0,31}$/);
     const text = fc.stringMatching(/^[A-Za-z0-9][A-Za-z0-9 ]{0,30}[A-Za-z0-9]$/);
     const ad = fc.record({ id, type: id, name: fc.option(text, { nil: undefined }), proto: fc.option(text, { nil: undefined }) }, { requiredKeys: ["id", "type"] });
-    fc.assert(fc.property(fc.uniqueArray(ad, { selector: a => a.id, maxLength: MAX_SERVICES }), services => {
+    await fc.assert(fc.property(fc.uniqueArray(ad, { selector: a => a.id, maxLength: MAX_SERVICES }), services => {
       const clean = services.map(s => Object.fromEntries(Object.entries(s).filter(([, v]) => v !== undefined)) as unknown as ServiceAd);
       expect(decodeServices(encodeServices(clean))).toEqual(clean);
     }), { numRuns: 100 });
@@ -88,8 +88,8 @@ describe("service ids from names", () => {
     expect(performance.now() - start).toBeLessThan(100);
   });
 
-  it("always yields a valid id", () => {
-    fc.assert(fc.property(fc.string({ maxLength: 60 }), fc.array(fc.string({ maxLength: 10 }), { maxLength: 5 }), (name, taken) => {
+  it("always yields a valid id", async () => {
+    await fc.assert(fc.property(fc.string({ maxLength: 60 }), fc.array(fc.string({ maxLength: 10 }), { maxLength: 5 }), (name, taken) => {
       const id = serviceIdFromName(name, taken);
       expect(isValidServiceId(id)).toBe(true);
       expect(taken).not.toContain(id);
@@ -99,8 +99,8 @@ describe("service ids from names", () => {
 
 describe("the tag of a chat in a contact's app's origin", () => {
   // covers: services.open
-  it("is one DNS label of z-base-32, the same for one key and another for every other key", () => {
-    fc.assert(fc.property(fc.string({ minLength: 1, maxLength: 64 }), fc.string({ minLength: 1, maxLength: 64 }), (a, b) => {
+  it("is one DNS label of z-base-32, the same for one key and another for every other key", async () => {
+    await fc.assert(fc.property(fc.string({ minLength: 1, maxLength: 64 }), fc.string({ minLength: 1, maxLength: 64 }), (a, b) => {
       expect(isViewerTag(viewerTag(a))).toBe(true);
       expect(viewerTag(a)).toBe(viewerTag(a));
       if (a !== b) expect(viewerTag(a)).not.toBe(viewerTag(b));

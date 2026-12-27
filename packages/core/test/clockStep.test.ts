@@ -1,5 +1,5 @@
 // covers: chat.edit.wire, devices.handoff, devices.turn.read, chat.paired.reconnect
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { sinceRepeat, sinceState, waitLeft } from "../src/clockStep";
 import * as core from "../src/index";
@@ -63,8 +63,8 @@ describe("the moved copies agree with the helpers", () => {
   const stamp = fc.oneof(fc.integer({ min: 0, max: 2 * T0 }), fc.constant(0), fc.constant(T0));
   const span = fc.integer({ min: -4 * DAY, max: 4 * DAY });
 
-  it("sinceRepeat = sinceStamp = sinceRead = sinceLast", () => {
-    fc.assert(fc.property(stamp, span, (at, delta) => {
+  it("sinceRepeat = sinceStamp = sinceRead = sinceLast", async () => {
+    await fc.assert(fc.property(stamp, span, (at, delta) => {
       const now = at + delta;
       const want = sinceRepeat(at, now);
       expect(copies.sinceStamp(at, now)).toBe(want);
@@ -73,8 +73,8 @@ describe("the moved copies agree with the helpers", () => {
     }), { seed: 7, numRuns: 2_000 });
   });
 
-  it("waitLeft reads as before", () => {
-    fc.assert(fc.property(stamp, fc.integer({ min: 0, max: DAY }), span, (at, ms, delta) => {
+  it("waitLeft reads as before", async () => {
+    await fc.assert(fc.property(stamp, fc.integer({ min: 0, max: DAY }), span, (at, ms, delta) => {
       expect(waitLeft(at, ms, at + delta)).toBe(copies.waitLeft(at, ms, at + delta));
     }), { seed: 7, numRuns: 2_000 });
   });

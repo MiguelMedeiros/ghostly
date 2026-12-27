@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   EVM_TEST_CHAINS, ONCHAIN_PROVIDER, SEPOLIA_TEST_USDT, assertTokenUnits, assertWholeSats, formatPaymentAmount, parsePaymentAmount, validatePaymentTarget,
 } from "../src/paymentIntent";
@@ -22,16 +22,16 @@ describe("amounts at the wallet limit", () => {
     expect(() => parsePaymentAmount("1.0000000", 6)).toThrow("Use at most 6 decimal places");
   });
 
-  it("round-trips every amount it accepts, with trailing zeros dropped", () => {
-    fc.assert(fc.property(fc.nat({ max: Number.MAX_SAFE_INTEGER }), fc.integer({ min: 0, max: 18 }), (units, decimals) => {
+  it("round-trips every amount it accepts, with trailing zeros dropped", async () => {
+    await fc.assert(fc.property(fc.nat({ max: Number.MAX_SAFE_INTEGER }), fc.integer({ min: 0, max: 18 }), (units, decimals) => {
       const text = formatPaymentAmount(units, decimals);
       expect(text).not.toMatch(/\.$|\.\d*0$|e/);
       expect(parsePaymentAmount(text, decimals)).toBe(units);
     }), { numRuns: 300 });
   });
 
-  it("never throws anything but its own messages on arbitrary text", () => {
-    fc.assert(fc.property(fc.string({ maxLength: 30 }), fc.integer({ min: -2, max: 20 }), (value, decimals) => {
+  it("never throws anything but its own messages on arbitrary text", async () => {
+    await fc.assert(fc.property(fc.string({ maxLength: 30 }), fc.integer({ min: -2, max: 20 }), (value, decimals) => {
       try { expect(Number.isSafeInteger(parsePaymentAmount(value, decimals))).toBe(true); }
       catch (e) { expect((e as Error).message).toMatch(/^(Enter a valid amount|Use at most \d+ decimal places|Amount exceeds the wallet limit)$/); }
     }), { numRuns: 300 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { MAX_AVATAR_SIDE, jpegSize, sanitizeAvatar } from "../src/avatar";
 import { MAX_NICK_LENGTH, sanitizeDisplayText, sanitizeNick } from "../src/text";
 
@@ -16,10 +16,10 @@ describe("nicknames from a peer", () => {
     expect(nick).toBe("\u{1f47b}".repeat(MAX_NICK_LENGTH));
   });
 
-  it("never returns hidden or direction-changing characters, empty text, or more than the limit", () => {
+  it("never returns hidden or direction-changing characters, empty text, or more than the limit", async () => {
     const special = fc.constantFrom("\u202e", "\u2066", "\u200b", "\u200c", "\u200d", "\ufeff", "\u0000", "\n", "\u2028", "\u2029", " ", "\u{1f47b}", "\u0301", "e");
     const mixed = fc.array(fc.oneof(special, fc.string({ maxLength: 4 })), { maxLength: 30 }).map(parts => parts.join(""));
-    fc.assert(fc.property(mixed, fc.integer({ min: 1, max: 80 }), (text, max) => {
+    await fc.assert(fc.property(mixed, fc.integer({ min: 1, max: 80 }), (text, max) => {
       const out = sanitizeDisplayText(text, max);
       if (out === undefined) return;
       expect(out.length).toBeGreaterThan(0);
@@ -68,8 +68,8 @@ describe("avatar pictures from a peer", () => {
     expect(sanitizeAvatar("data:image/jpeg;base64,")).toBeUndefined();
   });
 
-  it("never throws, and keeps only what starts as a JPEG data URL", () => {
-    fc.assert(fc.property(fc.uint8Array({ maxLength: 64 }), bytes => {
+  it("never throws, and keeps only what starts as a JPEG data URL", async () => {
+    await fc.assert(fc.property(fc.uint8Array({ maxLength: 64 }), bytes => {
       const out = sanitizeAvatar(dataUrl(bytes));
       if (typeof out === "string") expect(out.startsWith("data:image/jpeg;base64,/9j/")).toBe(true);
     }), { numRuns: 300 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { bech32, bech32m } from "@scure/base";
 import { createChatInvite, readInviteCode } from "../src/invite";
 import { checkInvite } from "../../../apps/website/lib/invite";
@@ -66,7 +66,7 @@ describe("the site's invite reader agrees with the app's", () => {
     for (const tail of ["?utm_source=x", "&ref=x", "x"]) same(`${inviteCode}${tail}`);
   });
 
-  it("on arbitrary strings after ghostly1", () => {
-    fc.assert(fc.property(fc.stringMatching(/^[qpzry9x8gf2tvdw0s3jn54khce6mua7l1bio]{0,240}$/), tail => same(`ghostly1${tail}`)), { numRuns: 400 });
+  it("on arbitrary strings after ghostly1", async () => {
+    await fc.assert(fc.property(fc.stringMatching(/^[qpzry9x8gf2tvdw0s3jn54khce6mua7l1bio]{0,240}$/), tail => same(`ghostly1${tail}`)), { numRuns: 400 });
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { paymentUri, qrText, satsToBtc } from "../src/paymentUri";
 
 // covers: payments.uri, payments.external
@@ -9,8 +9,8 @@ const ADDRESS = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
 const query = (uri: string) => Object.fromEntries(uri.slice(uri.indexOf("?") + 1).split("&").map(p => p.split("=").map(decodeURIComponent)));
 
 describe("BIP 21 amounts", () => {
-  it("writes every whole-sat amount exactly, never in exponent form", () => {
-    fc.assert(fc.property(fc.nat({ max: Number.MAX_SAFE_INTEGER }), sats => {
+  it("writes every whole-sat amount exactly, never in exponent form", async () => {
+    await fc.assert(fc.property(fc.nat({ max: Number.MAX_SAFE_INTEGER }), sats => {
       const btc = satsToBtc(sats);
       expect(btc).toMatch(/^\d+(\.\d{1,8})?$/);
       const [whole, fraction = ""] = btc.split(".");
@@ -31,8 +31,8 @@ describe("BIP 21 amounts", () => {
 });
 
 describe("what a label or message can do to the link", () => {
-  it("round-trips any text as one parameter, bounded to 140 characters, spaces as %20", () => {
-    fc.assert(fc.property(fc.string({ maxLength: 200 }), fc.string({ maxLength: 200 }), (label, message) => {
+  it("round-trips any text as one parameter, bounded to 140 characters, spaces as %20", async () => {
+    await fc.assert(fc.property(fc.string({ maxLength: 200 }), fc.string({ maxLength: 200 }), (label, message) => {
       const uri = paymentUri({ kind: "bitcoin", address: ADDRESS, amountSat: 21, label, message });
       expect(uri.startsWith(`bitcoin:${ADDRESS}?amount=0.00000021`)).toBe(true);
       expect(uri).not.toMatch(/[ +#]/);

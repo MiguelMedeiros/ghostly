@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   buildSdpFromSignal,
   CALL_SIGNAL_FUTURE_MS,
@@ -186,7 +186,7 @@ describe("rebuilding an SDP", () => {
     expect(buildSdpFromSignal({ ...signal, c: undefined })).not.toContain("a=candidate:");
   });
 
-  it("only ever emits the lines it builds itself, whatever a peer sent", () => {
+  it("only ever emits the lines it builds itself, whatever a peer sent", async () => {
     const token = fc.string({ maxLength: 40 });
     const candidate = fc.oneof(fc.constant(HOST), fc.string({ maxLength: 80 }),
       fc.array(fc.constantFrom("1", "udp", "tcp", "typ", "host", "srflx", "raddr", "rport", "0.0.0.0", "9", "\r\n", "a=x"), { minLength: 6, maxLength: 12 }).map(p => p.join(" ")));
@@ -198,7 +198,7 @@ describe("rebuilding an SDP", () => {
       c: fc.option(fc.array(candidate, { maxLength: 9 }), { nil: undefined }),
       ss: fc.option(fc.array(fc.oneof(fc.nat(), fc.double()), { maxLength: 3 }), { nil: undefined }),
     }, { requiredKeys: ["t", "ts"] });
-    fc.assert(fc.property(raw, value => {
+    await fc.assert(fc.property(raw, value => {
       const signal = parseCallSignal(JSON.stringify(value), NOW);
       if (!signal || signal.t === "h" || signal.t === "v") return;
       const sdp = buildSdpFromSignal(signal);
@@ -209,9 +209,9 @@ describe("rebuilding an SDP", () => {
     }), { numRuns: 200 });
   });
 
-  it("never throws on arbitrary input", () => {
-    fc.assert(fc.property(fc.string({ maxLength: 300 }), text => { parseCallSignal(text, NOW); }), { numRuns: 200 });
-    fc.assert(fc.property(fc.jsonValue(), value => { parseCallSignal(JSON.stringify(value), NOW); }), { numRuns: 200 });
+  it("never throws on arbitrary input", async () => {
+    await fc.assert(fc.property(fc.string({ maxLength: 300 }), text => { parseCallSignal(text, NOW); }), { numRuns: 200 });
+    await fc.assert(fc.property(fc.jsonValue(), value => { parseCallSignal(JSON.stringify(value), NOW); }), { numRuns: 200 });
   });
 });
 

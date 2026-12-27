@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   bytesEqual, concatBytes, fromBase64, fromBase64Url, fromZ32, isZ32Key, toBase64, toBase64Url, toZ32, utf8Decode, utf8Encode,
 } from "../src/bytes";
@@ -9,8 +9,8 @@ import { createIdentity, identityFromSeed, identityFromSeedB64, publicKeyFromZ32
 // covers: core.crypto, core.peer-keys
 
 describe("bytes codecs", () => {
-  it("round-trips any bytes through base64, base64url and z-base-32", () => {
-    fc.assert(fc.property(fc.uint8Array({ maxLength: 96 }), bytes => {
+  it("round-trips any bytes through base64, base64url and z-base-32", async () => {
+    await fc.assert(fc.property(fc.uint8Array({ maxLength: 96 }), bytes => {
       expect(fromBase64(toBase64(bytes))).toEqual(bytes);
       const url = toBase64Url(bytes);
       expect(url).toMatch(/^[A-Za-z0-9_-]*$/);
@@ -52,8 +52,8 @@ describe("bytes codecs", () => {
 describe("secretbox", () => {
   const key = generateEncryptionKey();
 
-  it("round-trips any text and never reuses a nonce", () => {
-    fc.assert(fc.property(fc.string({ maxLength: 200 }), text => {
+  it("round-trips any text and never reuses a nonce", async () => {
+    await fc.assert(fc.property(fc.string({ maxLength: 200 }), text => {
       const a = encrypt(text, key), b = encrypt(text, key);
       expect(a).not.toBe(b);
       expect(decrypt(a, key)).toBe(text);
@@ -88,8 +88,8 @@ describe("secretbox", () => {
     expect(tryDecrypt(box, key)).toBe("secret");
   });
 
-  it("never throws from tryDecrypt, whatever a peer publishes", () => {
-    fc.assert(fc.property(fc.string({ maxLength: 120 }), garbage => {
+  it("never throws from tryDecrypt, whatever a peer publishes", async () => {
+    await fc.assert(fc.property(fc.string({ maxLength: 120 }), garbage => {
       expect(tryDecrypt(garbage, key)).toBeNull();
     }), { numRuns: 200 });
   });

@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   APP_BUNDLE_MAGIC, buildAppBundle, canonicalJson, canonicalJsonBytes, checkAppManifest, isAppLine, readAppBundle, readAppRevocation, readAppStore,
@@ -37,8 +37,8 @@ describe("canonical JSON (RFC 8785)", () => {
     expect(() => canonicalJson(deep)).toThrow();
   });
 
-  it("is a fixed point: reading canonical bytes gives back a value with the same bytes", () => {
-    fc.assert(fc.property(fc.jsonValue(), (value) => {
+  it("is a fixed point: reading canonical bytes gives back a value with the same bytes", async () => {
+    await fc.assert(fc.property(fc.jsonValue(), (value) => {
       let bytes: Uint8Array;
       try { bytes = canonicalJsonBytes(value); } catch { return; }
       const read = readCanonicalJson(bytes);
@@ -47,8 +47,8 @@ describe("canonical JSON (RFC 8785)", () => {
     }), RUNS);
   });
 
-  it("refuses any other text of the same value", () => {
-    fc.assert(fc.property(fc.jsonValue(), fc.integer({ min: 1, max: 4 }), (value, indent) => {
+  it("refuses any other text of the same value", async () => {
+    await fc.assert(fc.property(fc.jsonValue(), fc.integer({ min: 1, max: 4 }), (value, indent) => {
       let canonical: string;
       try { canonical = canonicalJson(value); } catch { return; }
       const pretty = JSON.stringify(value, null, indent);
@@ -59,25 +59,25 @@ describe("canonical JSON (RFC 8785)", () => {
 });
 
 describe("readers never throw", () => {
-  it("on any bytes", () => {
-    fc.assert(fc.property(fc.uint8Array({ maxLength: 512 }), (bytes) => {
+  it("on any bytes", async () => {
+    await fc.assert(fc.property(fc.uint8Array({ maxLength: 512 }), (bytes) => {
       expect(readAppBundle(bytes).ok).toBe(false);
       expect(readAppStore(bytes, bytes, APPS_NOW).ok).toBe(false);
       readCanonicalJson(bytes);
     }), RUNS);
   });
 
-  it("on any bytes after the magic, with lengths that point anywhere", () => {
+  it("on any bytes after the magic, with lengths that point anywhere", async () => {
     const magic = utf8Encode(APP_BUNDLE_MAGIC);
-    fc.assert(fc.property(fc.uint8Array({ maxLength: 512 }), (rest) => {
+    await fc.assert(fc.property(fc.uint8Array({ maxLength: 512 }), (rest) => {
       const bytes = new Uint8Array(magic.length + rest.length);
       bytes.set(magic); bytes.set(rest, magic.length);
       expect(readAppBundle(bytes).ok).toBe(false);
     }), RUNS);
   });
 
-  it("on any JSON value as a manifest, a revocation or a store index", () => {
-    fc.assert(fc.property(fc.jsonValue(), (value) => {
+  it("on any JSON value as a manifest, a revocation or a store index", async () => {
+    await fc.assert(fc.property(fc.jsonValue(), (value) => {
       checkAppManifest(value);
       readAppRevocation(value);
       try { readAppStore(canonicalJsonBytes(value), utf8Encode("{}"), APPS_NOW); } catch (error) { expect(String(error)).toMatch(/JSON/); }
@@ -87,7 +87,7 @@ describe("readers never throw", () => {
   it("on manifests one field away from a valid one", async () => {
     const built = await buildAppBundle(DRAFT, [ENTRY], publisher);
     const keys = Object.keys(built.manifest);
-    fc.assert(fc.property(fc.constantFrom(...keys), fc.jsonValue(), (key, value) => {
+    await fc.assert(fc.property(fc.constantFrom(...keys), fc.jsonValue(), (key, value) => {
       const changed = { ...built.manifest, [key]: value };
       const result = checkAppManifest(JSON.parse(JSON.stringify(changed)));
       if (result.ok) expect(canonicalJson(result.manifest)).toBe(canonicalJson(JSON.parse(JSON.stringify(changed))));
@@ -99,7 +99,7 @@ describe("a changed byte is never accepted", () => {
   it("anywhere in a signed bundle", async () => {
     const { bytes } = await buildAppBundle({ ...DRAFT, permissions: ["chat", "name"] }, [ENTRY, file("data/a.json", "[1,2,3]")], publisher);
     expect(readAppBundle(bytes).ok).toBe(true);
-    fc.assert(fc.property(fc.integer({ min: 0, max: bytes.length - 1 }), fc.integer({ min: 1, max: 255 }), (at, xor) => {
+    await fc.assert(fc.property(fc.integer({ min: 0, max: bytes.length - 1 }), fc.integer({ min: 1, max: 255 }), (at, xor) => {
       const changed = new Uint8Array(bytes);
       changed[at] = changed[at]! ^ xor;
       expect(readAppBundle(changed).ok).toBe(false);
@@ -108,10 +108,10 @@ describe("a changed byte is never accepted", () => {
 
   it("cut short or grown at any length", async () => {
     const { bytes } = await buildAppBundle(DRAFT, [ENTRY], publisher);
-    fc.assert(fc.property(fc.integer({ min: 0, max: bytes.length - 1 }), (length) => {
+    await fc.assert(fc.property(fc.integer({ min: 0, max: bytes.length - 1 }), (length) => {
       expect(readAppBundle(bytes.subarray(0, length)).ok).toBe(false);
     }), RUNS);
-    fc.assert(fc.property(fc.uint8Array({ minLength: 1, maxLength: 64 }), (tail) => {
+    await fc.assert(fc.property(fc.uint8Array({ minLength: 1, maxLength: 64 }), (tail) => {
       const grown = new Uint8Array(bytes.length + tail.length);
       grown.set(bytes); grown.set(tail, bytes.length);
       const read = readAppBundle(grown);
@@ -122,7 +122,7 @@ describe("a changed byte is never accepted", () => {
   it("anywhere in a signed store index", async () => {
     const index: AppStoreIndex = { ghostlyStore: 1, key: appKey("store"), name: "Fuzz", kind: "curated", sequence: 1, expires: APPS_NOW, apps: [], removed: [], revoked: [] };
     const { indexBytes, sigBytes } = await signAppStore(index, appSigner("store"));
-    fc.assert(fc.property(fc.integer({ min: 0, max: indexBytes.length - 1 }), fc.integer({ min: 1, max: 255 }), (at, xor) => {
+    await fc.assert(fc.property(fc.integer({ min: 0, max: indexBytes.length - 1 }), fc.integer({ min: 1, max: 255 }), (at, xor) => {
       const changed = new Uint8Array(indexBytes);
       changed[at] = changed[at]! ^ xor;
       expect(readAppStore(changed, sigBytes, APPS_NOW).ok).toBe(false);

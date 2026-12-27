@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { bech32, bech32m } from "@scure/base";
 import { toBase64Url, toZ32 } from "../src/bytes";
 import { createIdentity, identityFromSeedB64 } from "../src/identity";
@@ -67,9 +67,9 @@ describe("ghostly1 invite codes (WISP 801)", () => {
     expect(inviteQrSegments("pair1/x")).toEqual(["pair1/x"]);
   });
 
-  it("reads every version-1 code it makes, and never throws on arbitrary input", () => {
+  it("reads every version-1 code it makes, and never throws on arbitrary input", async () => {
     const key = fc.uint8Array({ minLength: 32, maxLength: 32 });
-    fc.assert(fc.property(key, key, key, key, (seed, rendezvous, secret, participation) => {
+    await fc.assert(fc.property(key, key, key, key, (seed, rendezvous, secret, participation) => {
       const params: LinkParams = { profile: "paired-chat/1", seedB64: toBase64Url(seed), peerPubKeyZ32: toZ32(rendezvous),
         encKeyB64: toBase64Url(secret), peerParticipationKeyZ32: toZ32(participation) };
       const code = encodeInviteCode(params);
@@ -77,7 +77,7 @@ describe("ghostly1 invite codes (WISP 801)", () => {
       expect(decodeInviteCode(code)).toEqual(params);
       expect(decodeInviteCode(code.toUpperCase())).toEqual(params);
     }), { numRuns: 100 });
-    fc.assert(fc.property(fc.string({ maxLength: 300 }), input => { readInviteCode(input); readInviteCode(`ghostly1${input}`); }), { numRuns: 300 });
+    await fc.assert(fc.property(fc.string({ maxLength: 300 }), input => { readInviteCode(input); readInviteCode(`ghostly1${input}`); }), { numRuns: 300 });
   });
 });
 

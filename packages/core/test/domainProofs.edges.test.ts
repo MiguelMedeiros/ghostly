@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { createIdentity } from '../src/identity';
 import {
   DOMAIN_FILE_MAX_BYTES, DOMAIN_TXT_MAX_BYTES, decodeDnsResponse, domainTxtRecord, domainWellKnownFile, encodeDnsQuery, isPublicAddress, nip05RootKey,
@@ -88,8 +88,8 @@ describe('DNS answers', () => {
     expect(() => decode(message([rr([3, 0xff, 0xfe, 0xfd, 0], 16, txt('x'))]))).toThrow();
   });
 
-  it('never throws anything but an Error on arbitrary bytes after a valid question', () => {
-    fc.assert(fc.property(fc.uint8Array({ maxLength: 200 }), fc.integer({ min: 0, max: 80 }), (noise, count) => {
+  it('never throws anything but an Error on arbitrary bytes after a valid question', async () => {
+    await fc.assert(fc.property(fc.uint8Array({ maxLength: 200 }), fc.integer({ min: 0, max: 80 }), (noise, count) => {
       const data = Uint8Array.from([...header(0x8180, 1, count), ...question(), ...noise]);
       try {
         const r = decode(data);
@@ -190,8 +190,8 @@ describe('public addresses', () => {
       expect(isPublicAddress(Uint8Array.from(a)), a.join('.')).toBe(true);
   });
 
-  it('decides every IPv4-mapped IPv6 address as its IPv4 address', () => {
-    fc.assert(fc.property(fc.uint8Array({ minLength: 4, maxLength: 4 }), v4 => {
+  it('decides every IPv4-mapped IPv6 address as its IPv4 address', async () => {
+    await fc.assert(fc.property(fc.uint8Array({ minLength: 4, maxLength: 4 }), v4 => {
       const mapped = Uint8Array.from([...new Array(10).fill(0), 0xff, 0xff, ...v4]);
       const nat64 = Uint8Array.from([0, 0x64, 0xff, 0x9b, ...new Array(8).fill(0), ...v4]);
       expect(isPublicAddress(mapped)).toBe(isPublicAddress(v4));
@@ -199,10 +199,10 @@ describe('public addresses', () => {
     }), { numRuns: 300 });
   });
 
-  it('allows only global unicast IPv6 outside the embedded forms', () => {
+  it('allows only global unicast IPv6 outside the embedded forms', async () => {
     const embedded = (a: Uint8Array) => a.subarray(0, 10).every(x => x === 0) && a[10] === 0xff && a[11] === 0xff ||
       a[0] === 0 && a[1] === 0x64 && a[2] === 0xff && a[3] === 0x9b && a.subarray(4, 12).every(x => x === 0);
-    fc.assert(fc.property(fc.uint8Array({ minLength: 16, maxLength: 16 }), a => {
+    await fc.assert(fc.property(fc.uint8Array({ minLength: 16, maxLength: 16 }), a => {
       if (isPublicAddress(a) && !embedded(a)) expect(a[0] & 0xe0).toBe(0x20);
     }), { numRuns: 300 });
     for (const length of [0, 3, 5, 15, 17]) expect(isPublicAddress(new Uint8Array(length))).toBe(false);

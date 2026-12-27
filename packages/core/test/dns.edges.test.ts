@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { concatBytes, utf8Encode } from "../src/bytes";
 import { decodeTxtPacket, encodeTxtPacket, type TxtRecord } from "../src/dns";
 
@@ -44,10 +44,10 @@ describe("DNS TXT encoding", () => {
     expect(decodeTxtPacket(encoded)).toEqual(records);
   });
 
-  it("round-trips arbitrary records", () => {
+  it("round-trips arbitrary records", async () => {
     const label = fc.stringMatching(/^[a-z0-9_-]{1,20}$/);
     const record = fc.record({ name: fc.array(label, { minLength: 1, maxLength: 4 }).map(l => l.join(".")), value: fc.string({ maxLength: 600 }), ttl: fc.nat() });
-    fc.assert(fc.property(fc.array(record, { maxLength: 6 }), records => {
+    await fc.assert(fc.property(fc.array(record, { maxLength: 6 }), records => {
       expect(decodeTxtPacket(encodeTxtPacket(records))).toEqual(records);
     }), { numRuns: 200 });
   });
@@ -102,15 +102,15 @@ describe("DNS decoding of untrusted packets", () => {
     expect(() => decodeTxtPacket(concatBytes(header(0, 1), Uint8Array.of(1, 0xff, 0), rrHeader(16, 1, 0)))).toThrow();
   });
 
-  it("only ever throws an Error on random bytes, and never loops", () => {
-    fc.assert(fc.property(fc.uint8Array({ minLength: 12, maxLength: 300 }), bytes => {
+  it("only ever throws an Error on random bytes, and never loops", async () => {
+    await fc.assert(fc.property(fc.uint8Array({ minLength: 12, maxLength: 300 }), bytes => {
       try { decodeTxtPacket(bytes); } catch (error) { expect(error).toBeInstanceOf(Error); }
     }), { numRuns: 300 });
   });
 
-  it("survives any single corrupted byte of a real packet", () => {
+  it("survives any single corrupted byte of a real packet", async () => {
     const packet = encodeTxtPacket([{ name: "_msgs.origin", value: "hello", ttl: 300 }, { name: "_ts.origin", value: "1", ttl: 300 }]);
-    fc.assert(fc.property(fc.nat({ max: packet.length - 1 }), fc.integer({ min: 0, max: 255 }), (i, v) => {
+    await fc.assert(fc.property(fc.nat({ max: packet.length - 1 }), fc.integer({ min: 0, max: 255 }), (i, v) => {
       const copy = packet.slice();
       copy[i] = v;
       try { decodeTxtPacket(copy); } catch (error) { expect(error).toBeInstanceOf(Error); }

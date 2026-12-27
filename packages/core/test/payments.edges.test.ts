@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { ENDPOINT, cashuRequestPayload, findEndpoint, parseCashuRequestPayload } from "../src/payments";
 
 // covers: payments.cashu.request, payments.targets
@@ -22,8 +22,8 @@ describe("the mints a cashu request names", () => {
     expect(parseCashuRequestPayload(cashuRequestPayload(many))).toEqual(many.slice(0, 8));
   });
 
-  it("never throws and never returns more than eight http(s) strings, whatever a peer sends", () => {
-    fc.assert(fc.property(fc.oneof(fc.string({ maxLength: 60 }), fc.json({ maxDepth: 2 }), fc.array(fc.oneof(fc.constantFrom("https://", "http://", "ftp://").chain(s => fc.string({ maxLength: 20 }).map(r => s + r)), fc.string({ maxLength: 20 }), fc.integer()), { maxLength: 12 }).map(mints => JSON.stringify({ mints }))), payload => {
+  it("never throws and never returns more than eight http(s) strings, whatever a peer sends", async () => {
+    await fc.assert(fc.property(fc.oneof(fc.string({ maxLength: 60 }), fc.json({ maxDepth: 2 }), fc.array(fc.oneof(fc.constantFrom("https://", "http://", "ftp://").chain(s => fc.string({ maxLength: 20 }).map(r => s + r)), fc.string({ maxLength: 20 }), fc.integer()), { maxLength: 12 }).map(mints => JSON.stringify({ mints }))), payload => {
       const mints = parseCashuRequestPayload(payload);
       expect(mints.length).toBeLessThanOrEqual(8);
       for (const m of mints) expect(m).toMatch(/^https?:\/\//);

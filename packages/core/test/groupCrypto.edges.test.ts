@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { fromBase64Url, toBase64Url, utf8Encode } from "../src/bytes";
 import {
   confirmationMatches, confirmationTag, decryptText, edgeParams, encryptText, epochKeys, newEpochSecret, openSecret, sealSecret, sha256Hex,
@@ -81,8 +81,8 @@ describe("sealed epoch secrets", () => {
     expect(openSecret(bob.seed, bob.pubKeyZ32, long, "aad")).toBeNull();
   });
 
-  it("never opens random boxes", () => {
-    fc.assert(fc.property(fc.uint8Array({ minLength: 32, maxLength: 32 }), fc.uint8Array({ minLength: 24, maxLength: 24 }), fc.uint8Array({ maxLength: 80 }),
+  it("never opens random boxes", async () => {
+    await fc.assert(fc.property(fc.uint8Array({ minLength: 32, maxLength: 32 }), fc.uint8Array({ minLength: 24, maxLength: 24 }), fc.uint8Array({ maxLength: 80 }),
       (e, n, c) => { expect(openSecret(bob.seed, bob.pubKeyZ32, { e: toBase64Url(e), n: toBase64Url(n), c: toBase64Url(c) }, "aad")).toBeNull(); }),
     { numRuns: 100 });
   });
@@ -91,8 +91,8 @@ describe("sealed epoch secrets", () => {
 describe("epoch message encryption", () => {
   const key = epochKeys(newEpochSecret(), "g", 1).message;
 
-  it("round-trips any text under its header", () => {
-    fc.assert(fc.property(fc.string({ maxLength: 100 }), fc.string({ maxLength: 20 }), (text, aad) => {
+  it("round-trips any text under its header", async () => {
+    await fc.assert(fc.property(fc.string({ maxLength: 100 }), fc.string({ maxLength: 20 }), (text, aad) => {
       const box = encryptText(key, aad, text);
       expect(fromBase64Url(box.n)).toHaveLength(24);
       expect(decryptText(key, aad, box.n, box.c)).toBe(text);

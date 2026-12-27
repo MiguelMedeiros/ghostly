@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it, vi } from "vitest";
 import {
   CHUNK_FLAG_END,
@@ -313,8 +313,8 @@ describe("control frame properties", () => {
     fc.record({ t: fc.constant("pay-req" as const), id: payId, ts: finite, v: amount, u: unit, memo: fc.string({ maxLength: 140 }), e: fc.array(endpoint, { minLength: 1, maxLength: 8 }), a: payId }),
   );
 
-  it("round-trips every well formed frame unchanged", () => {
-    fc.assert(
+  it("round-trips every well formed frame unchanged", async () => {
+    await fc.assert(
       fc.property(validFrame, (frame) => {
         // -0 is not representable in JSON; compare against what JSON itself preserves.
         expect(decodeControl(encodeControl(frame))).toEqual(JSON.parse(JSON.stringify(frame)));
@@ -323,8 +323,8 @@ describe("control frame properties", () => {
     );
   });
 
-  it("never throws on arbitrary text", () => {
-    fc.assert(
+  it("never throws on arbitrary text", async () => {
+    await fc.assert(
       fc.property(fc.string({ maxLength: 300 }), (text) => {
         const frame = decodeControl(text);
         expect(frame === null || KNOWN_KINDS.has(frame.t)).toBe(true);
@@ -333,12 +333,12 @@ describe("control frame properties", () => {
     );
   });
 
-  it("never throws on arbitrary JSON under a known discriminator, and what it returns is well typed", () => {
+  it("never throws on arbitrary JSON under a known discriminator, and what it returns is well typed", async () => {
     const garbage = fc.record(
       { t: fc.constantFrom(...KNOWN_KINDS), id: fc.jsonValue(), ts: fc.jsonValue(), s: fc.jsonValue(), m: fc.jsonValue(), p: fc.jsonValue(), h: fc.jsonValue(), st: fc.jsonValue(), v: fc.jsonValue(), u: fc.jsonValue(), e: fc.jsonValue(), d: fc.jsonValue(), ok: fc.jsonValue(), f: fc.jsonValue(), n: fc.jsonValue() },
       { requiredKeys: ["t"] },
     );
-    fc.assert(
+    await fc.assert(
       fc.property(garbage, (value) => {
         const frame = decodeControl(JSON.stringify(value));
         if (frame === null) return;
@@ -396,18 +396,18 @@ describe("chunks", () => {
     expect(decodeChunk(view)).toEqual({ kind: CHUNK_KIND.responseBody, id: 77, end: false, payload: Uint8Array.of(1, 2) });
   });
 
-  it("round-trips any chunk within the limits", () => {
+  it("round-trips any chunk within the limits", async () => {
     const chunk = fc.record({
       kind: fc.constantFrom(CHUNK_KIND.requestBody, CHUNK_KIND.responseBody, CHUNK_KIND.fileBody),
       id: fc.integer({ min: 0, max: 0xffffffff }),
       end: fc.boolean(),
       payload: fc.uint8Array({ maxLength: 512 }),
     });
-    fc.assert(fc.property(chunk, (c: ChunkFrame) => void expect(decodeChunk(encodeChunk(c))).toEqual(c)), { numRuns: 200 });
+    await fc.assert(fc.property(chunk, (c: ChunkFrame) => void expect(decodeChunk(encodeChunk(c))).toEqual(c)), { numRuns: 200 });
   });
 
-  it("never throws on arbitrary bytes, and accepts them only with a known kind and a full header", () => {
-    fc.assert(
+  it("never throws on arbitrary bytes, and accepts them only with a known kind and a full header", async () => {
+    await fc.assert(
       fc.property(fc.uint8Array({ maxLength: 64 }), (bytes) => {
         const chunk = decodeChunk(bytes);
         const acceptable = bytes.length >= 6 && [1, 2, 3].includes(bytes[0]);
