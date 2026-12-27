@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { buildDataSdp, extractRtcParams, parseRtcSignal, type RtcSignal } from "../src/signal";
 
 // covers: transport.webrtc
@@ -58,8 +58,8 @@ describe("untrusted RTC signals", () => {
     expect(parseRtcSignal(json({}).replace('"ts":1', '"ts":1e999'))).toBeNull();
   });
 
-  it("never lets a parsed signal add lines to the SDP it builds", () => {
-    fc.assert(fc.property(fc.string({ maxLength: 40 }), fc.string({ maxLength: 40 }), fc.string({ maxLength: 20 }), (u, p, addr) => {
+  it("never lets a parsed signal add lines to the SDP it builds", async () => {
+    await fc.assert(fc.property(fc.string({ maxLength: 40 }), fc.string({ maxLength: 40 }), fc.string({ maxLength: 20 }), (u, p, addr) => {
       const parsed = parseRtcSignal(json({ u, p, c: [`h,${addr},1`] }));
       if (!parsed) return;
       const lines = buildDataSdp(parsed).trimEnd().split("\r\n");
@@ -79,11 +79,11 @@ describe("SDP round trip", () => {
     expect(sdp.endsWith("\r\n")).toBe(true);
   });
 
-  it("round-trips any signal that parses", () => {
+  it("round-trips any signal that parses", async () => {
     const token = fc.stringMatching(/^[A-Za-z0-9+/=_-]{1,32}$/);
     const addr = fc.stringMatching(/^[A-Za-z0-9.:-]{1,20}$/);
     const cand = fc.tuple(fc.constantFrom("h", "s", "r"), addr, fc.integer({ min: 0, max: 65535 })).map(([t, a, p]) => `${t},${a},${p}`);
-    fc.assert(fc.property(token, token, fc.stringMatching(/^[0-9a-f]{64}$/), fc.constantFrom("actpass", "active", "passive"), fc.array(cand, { maxLength: 8 }),
+    await fc.assert(fc.property(token, token, fc.stringMatching(/^[0-9a-f]{64}$/), fc.constantFrom("actpass", "active", "passive"), fc.array(cand, { maxLength: 8 }),
       (u, p, f, s, c) => {
         const signal = parseRtcSignal(JSON.stringify({ t: "o", ts: 1, u, p, f, s, c }));
         expect(signal).not.toBeNull();

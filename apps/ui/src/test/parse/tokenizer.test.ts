@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { DETECTORS, linkEnd, parseMessage, plainText, prettyJson, SPOILER_PLAIN, tokenizeInline, type Detector, type Segment } from "../../lib/parse";
 
@@ -345,9 +345,9 @@ describe("plain text for previews", () => {
     expect(plainText("snake_case 2*3 a ~ b | c")).toBe("snake_case 2*3 a ~ b | c");
   });
 
-  it("is the text itself whenever it has no marker, backtick, long run or line start a list, quote or heading takes", () => {
+  it("is the text itself whenever it has no marker, backtick, long run or line start a list, quote or heading takes", async () => {
     const blockStart = /(^|\n)[ \t]*[-\u2022>#\d]/;
-    fc.assert(fc.property(fc.string({ maxLength: 200 }).filter((s) => !/[*_~|`{[]/.test(s) && !/\S{80}/.test(s) && !blockStart.test(s)), (s) => plainText(s) === s));
+    await fc.assert(fc.property(fc.string({ maxLength: 200 }).filter((s) => !/[*_~|`{[]/.test(s) && !/\S{80}/.test(s) && !blockStart.test(s)), (s) => plainText(s) === s));
   });
 });
 
@@ -375,16 +375,16 @@ describe("registering a detector", () => {
 });
 
 describe("adversarial input", () => {
-  it("never throws, and keeps every character of text with no markers", () => {
-    fc.assert(fc.property(fc.string({ unit: fc.constantFrom("*", "_", "~", "|", "`", "a", " ", "\n", "h", ":", "/", "."), maxLength: 300 }), (s) => {
+  it("never throws, and keeps every character of text with no markers", async () => {
+    await fc.assert(fc.property(fc.string({ unit: fc.constantFrom("*", "_", "~", "|", "`", "a", " ", "\n", "h", ":", "/", "."), maxLength: 300 }), (s) => {
       const blocks = parseMessage(s);
       expect(Array.isArray(blocks)).toBe(true);
     }));
   });
 
-  it("keeps the text between markers intact", () => {
+  it("keeps the text between markers intact", async () => {
     // "* a" at the start is a list item, which previews with a "•" (markdown.test.ts).
-    fc.assert(fc.property(fc.string({ unit: fc.constantFrom("*", "_", "a", "b", " ", "."), maxLength: 200 }).filter((s) => !/^ *\* +\S/.test(s)), (s) => {
+    await fc.assert(fc.property(fc.string({ unit: fc.constantFrom("*", "_", "a", "b", " ", "."), maxLength: 200 }).filter((s) => !/^ *\* +\S/.test(s)), (s) => {
       // Stripping the markers from the input and from the preview gives the same letters.
       const letters = (x: string) => x.replace(/[*_]/g, "");
       expect(letters(plainText(s))).toBe(letters(s));

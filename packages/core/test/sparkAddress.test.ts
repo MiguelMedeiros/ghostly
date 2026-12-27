@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { bech32m } from "@scure/base";
 import { SPARK_PROVIDER, isSparkAddress, sparkAddressKind, sparkInvoiceDetails } from "../src/sparkAddress";
 import { validatePaymentTarget } from "../src/paymentIntent";
@@ -44,8 +44,8 @@ describe("Spark addresses", () => {
     expect(isSparkAddress(42, "regtest")).toBe(false);
   });
 
-  it("never throws on arbitrary text", () => {
-    fc.assert(fc.property(fc.string({ maxLength: 200 }), (text) => {
+  it("never throws on arbitrary text", async () => {
+    await fc.assert(fc.property(fc.string({ maxLength: 200 }), (text) => {
       expect(typeof isSparkAddress(text, "regtest")).toBe("boolean");
       expect(typeof isSparkAddress(`sparkrt1${text}`, "bitcoin")).toBe("boolean");
     }), { numRuns: 300 });
@@ -96,9 +96,9 @@ describe("what a Spark invoice asks for", () => {
     // A tokens invoice is told apart.
     expect(sparkInvoiceDetails(encode("sparkrt", Uint8Array.from([...key, 0x12, 0x04, 0x1a, 0x02, 0x08, 0x05])), "regtest")).toEqual({ token: true });
   });
-  it("never throws on arbitrary bytes after the key", () => {
+  it("never throws on arbitrary bytes after the key", async () => {
     const key = payload(ADDRESS);
-    fc.assert(fc.property(fc.uint8Array({ maxLength: 120 }), (tail) => {
+    await fc.assert(fc.property(fc.uint8Array({ maxLength: 120 }), (tail) => {
       const text = encode("sparkrt", Uint8Array.from([...key, 0x12, tail.length & 0x7f, ...tail]));
       const details = sparkInvoiceDetails(text, "regtest");
       expect(details === undefined || typeof details.token === "boolean").toBe(true);

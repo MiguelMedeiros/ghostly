@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   GROUP_CALL_SDP_MAX_BYTES,
   SCREEN_SHARE_MAX_BITRATE_BPS,
@@ -356,9 +356,9 @@ describe("sanitizeGroupCallSdp", () => {
     expect(sanitizeGroupCallSdp(out!.sdp)).toEqual(out);
   });
 
-  it("never throws, and what it takes has no line it would refuse", () => {
+  it("never throws, and what it takes has no line it would refuse", async () => {
     const lines = chromeOffer().split("\r\n");
-    fc.assert(fc.property(fc.array(fc.nat(lines.length - 1), { maxLength: 8 }), fc.string({ maxLength: 40 }), (drops, junk) => {
+    await fc.assert(fc.property(fc.array(fc.nat(lines.length - 1), { maxLength: 8 }), fc.string({ maxLength: 40 }), (drops, junk) => {
       const mutated = lines.filter((_, i) => !drops.includes(i));
       mutated.splice(drops[0] ?? 0, 0, junk);
       const out = sanitizeGroupCallSdp(mutated.join("\r\n"), { relayOnly: drops.length % 2 === 0 });

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bech32 } from "@scure/base";
 import {
@@ -63,7 +63,7 @@ describe("what is pasted", () => {
     expect(findLightningDestination("nothing to see")).toBeNull();
   });
 
-  it("never yields a plain-HTTP URL except for a hidden service or this machine, nor credentials", () => {
+  it("never yields a plain-HTTP URL except for a hidden service or this machine, nor credentials", async () => {
     const hosts = fc.constantFrom("ln.example.com", "127.0.0.1:8080", "localhost", "abc.onion", "evil.com", "u:p@ln.example.com", "onion", "localhost.evil.com");
     const path = fc.oneof(fc.constantFrom("", "/", "/p?x=1", "#frag", "@evil.com/", ":80/p", "/%2F.."), fc.string({ maxLength: 12 }));
     const text = fc.oneof(
@@ -72,7 +72,7 @@ describe("what is pasted", () => {
       fc.tuple(fc.stringMatching(/^[a-z0-9._+-]{1,70}$/), hosts).map(([n, h]) => `${n}@${h}`),
       fc.string({ maxLength: 80 }),
     );
-    fc.assert(fc.property(text, t => {
+    await fc.assert(fc.property(text, t => {
       let d: LightningDestination | null;
       try { d = parseLightningDestination(t); } catch (e) { expect(e).toBeInstanceOf(Error); return; }
       if (!d) return;

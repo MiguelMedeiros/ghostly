@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { ed25519, x25519 } from "@noble/curves/ed25519.js";
 import { xsalsa20poly1305 } from "@noble/ciphers/salsa.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
@@ -215,16 +215,16 @@ describe("held bundles: who, what and when", () => {
     expect(reason(() => h.bob.open(h.bundle(empty, h.fields(empty, { 9: "manifest", 10: { entries: [] } })), { now: NOW }))).toBeUndefined();
   });
 
-  it("never throws anything but a refusal, whatever bytes arrive or however a good bundle is damaged", () => {
+  it("never throws anything but a refusal, whatever bytes arrive or however a good bundle is damaged", async () => {
     const h = setup(), good = h.bundle(utf8Encode("hello"));
-    fc.assert(fc.property(fc.uint8Array({ maxLength: 200 }), bytes => {
+    await fc.assert(fc.property(fc.uint8Array({ maxLength: 200 }), bytes => {
       expect(reason(() => h.bob.open(bytes, { now: NOW }))).toBeDefined();
     }), { numRuns: 200 });
-    fc.assert(fc.property(fc.nat(good.length - 1), fc.integer({ min: 1, max: 255 }), (at, flip) => {
+    await fc.assert(fc.property(fc.nat(good.length - 1), fc.integer({ min: 1, max: 255 }), (at, flip) => {
       const bad = good.slice(); bad[at] ^= flip;
       expect(reason(() => h.bob.open(bad, { now: NOW }))).toBeDefined();
     }), { numRuns: 200 });
-    fc.assert(fc.property(fc.nat(good.length - 1), cut => {
+    await fc.assert(fc.property(fc.nat(good.length - 1), cut => {
       expect(reason(() => h.bob.open(good.subarray(0, cut), { now: NOW }))).toBeDefined();
     }), { numRuns: 100 });
   });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { fromBase64Url, toBase64Url } from "../src/bytes";
 import { createLink, decodeInviteCode, encodeInviteCode, type LinkParams } from "../src/invite";
 import { createIdentity } from "../src/identity";
@@ -56,13 +56,13 @@ describe("invite codes", () => {
     expect(mine.peerPubKeyZ32).not.toBe(invite.peerPubKeyZ32);
   });
 
-  it("round-trips any well-formed invite, and never throws on arbitrary input", () => {
+  it("round-trips any well-formed invite, and never throws on arbitrary input", async () => {
     const b43 = fc.uint8Array({ minLength: 32, maxLength: 32 }).map(toBase64Url);
-    fc.assert(fc.property(b43, b43, fc.constantFrom<Partial<LinkParams>>({}, { profile: "paired-chat/1" }, { profile: "paired-chat/1", deliveryMode: "dht" }),
+    await fc.assert(fc.property(b43, b43, fc.constantFrom<Partial<LinkParams>>({}, { profile: "paired-chat/1" }, { profile: "paired-chat/1", deliveryMode: "dht" }),
       (seed, key, extra) => {
         const params = { seedB64: seed, peerPubKeyZ32, encKeyB64: key, ...extra };
         expect(decodeInviteCode(encodeInviteCode(params))).toEqual(params);
       }), { numRuns: 100 });
-    fc.assert(fc.property(fc.string({ maxLength: 200 }), input => { decodeInviteCode(input); }), { numRuns: 200 });
+    await fc.assert(fc.property(fc.string({ maxLength: 200 }), input => { decodeInviteCode(input); }), { numRuns: 200 });
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bech32, bech32m, createBase58check } from "@scure/base";
 import {
@@ -73,8 +73,8 @@ describe("addresses a proof may name", () => {
     expect(() => decodeAnyBitcoinAddress("not an address at all")).toThrow(/^Not a Bitcoin address/);
   });
 
-  it("never throws anything but a BitcoinAddressError, and agrees with the payment-side check", () => {
-    fc.assert(fc.property(fc.oneof(fc.string({ maxLength: 100 }), fc.stringMatching(/^(bc|tb|bcrt)1[02-9ac-hj-np-z]{8,80}$/)), text => {
+  it("never throws anything but a BitcoinAddressError, and agrees with the payment-side check", async () => {
+    await fc.assert(fc.property(fc.oneof(fc.string({ maxLength: 100 }), fc.stringMatching(/^(bc|tb|bcrt)1[02-9ac-hj-np-z]{8,80}$/)), text => {
       let decoded: ReturnType<typeof decodeBitcoinAddress> | undefined;
       try { decoded = decodeBitcoinAddress(text, "mainnet"); } catch (e) { expect(e).toBeInstanceOf(BitcoinAddressError); }
       if (decoded && decoded.type !== "p2pkh" && decoded.type !== "p2sh") expect(isBitcoinAddress(text, "bitcoin")).toBe(true);
@@ -104,8 +104,8 @@ describe("compact sizes", () => {
 });
 
 describe("witness stacks", () => {
-  it("round-trip, and anything else is refused with a reader error", () => {
-    fc.assert(fc.property(fc.array(fc.uint8Array({ maxLength: 300 }), { maxLength: 8 }), stack => {
+  it("round-trip, and anything else is refused with a reader error", async () => {
+    await fc.assert(fc.property(fc.array(fc.uint8Array({ maxLength: 300 }), { maxLength: 8 }), stack => {
       const encoded = encodeWitness(stack);
       expect(decodeWitness(encoded)).toEqual(stack);
       expect(() => decodeWitness(Uint8Array.of(...encoded, 0))).toThrow("Unexpected trailing data");
@@ -139,21 +139,21 @@ describe("transactions", () => {
     expect(decodeTx(encodeTx(empty, false)).inputs[0].witness).toEqual([]);
   });
 
-  it("round-trips arbitrary transactions in both serialisations", () => {
+  it("round-trips arbitrary transactions in both serialisations", async () => {
     const input = fc.record({
       txid: fc.uint8Array({ minLength: 32, maxLength: 32 }), vout: fc.nat({ max: 0xffffffff }), scriptSig: fc.uint8Array({ maxLength: 80 }),
       sequence: fc.nat({ max: 0xffffffff }), witness: fc.array(fc.uint8Array({ maxLength: 80 }), { maxLength: 3 }),
     });
     const output = fc.record({ value: fc.bigInt({ min: 0n, max: 2n ** 64n - 1n }), script: fc.uint8Array({ maxLength: 80 }) });
-    fc.assert(fc.property(fc.record({ version: fc.integer({ min: -(2 ** 31), max: 2 ** 31 - 1 }), inputs: fc.array(input, { minLength: 1, maxLength: 3 }), outputs: fc.array(output, { maxLength: 3 }), lockTime: fc.nat({ max: 0xffffffff }) }), tx => {
+    await fc.assert(fc.property(fc.record({ version: fc.integer({ min: -(2 ** 31), max: 2 ** 31 - 1 }), inputs: fc.array(input, { minLength: 1, maxLength: 3 }), outputs: fc.array(output, { maxLength: 3 }), lockTime: fc.nat({ max: 0xffffffff }) }), tx => {
       const decoded = decodeTx(encodeTx(tx));
       expect(decoded).toEqual(tx.inputs.some(i => i.witness.length) ? tx : { ...tx, inputs: tx.inputs.map(i => ({ ...i, witness: [] })) });
     }), { numRuns: 200 });
   });
 
-  it("never throws anything but a reader error on arbitrary bytes", () => {
+  it("never throws anything but a reader error on arbitrary bytes", async () => {
     const known = /^(Truncated data|Non-canonical size|Unexpected trailing data|Unknown transaction flag|Superfluous witness flag)$/;
-    fc.assert(fc.property(fc.uint8Array({ maxLength: 200 }), bytes => {
+    await fc.assert(fc.property(fc.uint8Array({ maxLength: 200 }), bytes => {
       try { decodeTx(bytes); } catch (e) { expect((e as Error).message).toMatch(known); }
       try { decodeWitness(bytes); } catch (e) { expect((e as Error).message).toMatch(known); }
     }), { numRuns: 300 });

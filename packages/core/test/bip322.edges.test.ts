@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
 import { bytesToNumberBE, numberToBytesBE } from "@noble/curves/utils.js";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -364,14 +364,14 @@ describe("legacy signmessage and input limits", () => {
     expect(verifyBitcoinMessage({ address: legacyAddress, message: "m", signature: legacySig, network: "regtest" as BitcoinProofNetwork })).toEqual(invalid("The signature could not be read"));
   });
 
-  it("never throws and never calls garbage valid", () => {
+  it("never throws and never calls garbage valid", async () => {
     const addresses = [HELLO.address, P2PKH.address, legacyAddress, taprootKey().address, generated.full.find(x => x.type === "p2sh-p2wpkh")!.address];
     const signature = fc.oneof(
       fc.string({ maxLength: 300 }),
       fc.uint8Array({ maxLength: 250 }).map(b => toBase64(b)),
       fc.tuple(fc.constantFrom("smp", "ful", "pof", ""), fc.uint8Array({ maxLength: 250 })).map(([p, b]) => p + toBase64(b)),
     );
-    fc.assert(fc.property(fc.constantFrom(...addresses), fc.string({ maxLength: 40 }), signature, (address, message, sig) => {
+    await fc.assert(fc.property(fc.constantFrom(...addresses), fc.string({ maxLength: 40 }), signature, (address, message, sig) => {
       const verdict = verify(address, message, sig);
       expect(verdict.state).not.toBe("valid");
       expect(typeof (verdict as { reason: string }).reason).toBe("string");

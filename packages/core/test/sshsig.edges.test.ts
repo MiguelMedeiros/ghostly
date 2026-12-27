@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { p256 } from '@noble/curves/nist.js';
 import { toBase64, utf8Encode } from '../src/bytes';
 import { SSH_PUBLIC_KEY_MAX, SSHSIG_MAX_ARMOR, SshSigError, parseSshPublicKey, parseSshSignature, verifySshSignature } from '../src/sshsig';
@@ -82,8 +82,8 @@ describe('public key blobs', () => {
     expect(() => parseSshPublicKey(`ssh-ed25519 ${b64.replace(/A==$/, 'B==')}`)).toThrow('Non-canonical base64');
   });
 
-  it('never throws anything but an SshSigError on arbitrary lines', () => {
-    fc.assert(fc.property(fc.oneof(fc.string({ maxLength: 200 }), fc.uint8Array({ maxLength: 200 }).map(b => `ssh-ed25519 ${toBase64(b)}`)), line => {
+  it('never throws anything but an SshSigError on arbitrary lines', async () => {
+    await fc.assert(fc.property(fc.oneof(fc.string({ maxLength: 200 }), fc.uint8Array({ maxLength: 200 }).map(b => `ssh-ed25519 ${toBase64(b)}`)), line => {
       try { parseSshPublicKey(line); } catch (e) { expect(e).toBeInstanceOf(SshSigError); }
     }), { numRuns: 300 });
   });

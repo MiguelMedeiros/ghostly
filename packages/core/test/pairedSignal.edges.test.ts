@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { createIdentity } from "../src/identity";
 import { fitSignedPairedSignal, signPairedSignal, verifyPairedSignal } from "../src/pairedSignal";
 
@@ -52,10 +52,10 @@ describe("signed discovery signals: refusals", () => {
     expect(verifyPairedSignal(JSON.stringify({ ...one, auth: two.auth }), from, to, owner.pubKeyZ32, true)).toBeNull();
   });
 
-  it("refuses a signature whose single character changed, wherever it changed", () => {
+  it("refuses a signature whose single character changed, wherever it changed", async () => {
     const signed = JSON.parse(signPairedSignal(signal(), owner.seedB64, from, to));
     const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    fc.assert(fc.property(fc.nat(85), fc.nat(63), (at, pick) => {
+    await fc.assert(fc.property(fc.nat(85), fc.nat(63), (at, pick) => {
       const sig: string = signed.auth.sig;
       const replacement = alphabet[pick] === sig[at] ? alphabet[(pick + 1) % 64] : alphabet[pick];
       const tampered = sig.slice(0, at) + replacement + sig.slice(at + 1);
@@ -65,11 +65,11 @@ describe("signed discovery signals: refusals", () => {
     }), { numRuns: 100 });
   });
 
-  it("never throws and never accepts arbitrary text as a signed signal", () => {
-    fc.assert(fc.property(fc.string({ maxLength: 600 }), text => {
+  it("never throws and never accepts arbitrary text as a signed signal", async () => {
+    await fc.assert(fc.property(fc.string({ maxLength: 600 }), text => {
       expect(verifyPairedSignal(text, from, to, owner.pubKeyZ32, true)).toBeNull();
     }), { numRuns: 200 });
-    fc.assert(fc.property(fc.jsonValue(), value => {
+    await fc.assert(fc.property(fc.jsonValue(), value => {
       expect(verifyPairedSignal(JSON.stringify(value), from, to, owner.pubKeyZ32, true)).toBeNull();
     }), { numRuns: 200 });
   });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { bech32 } from "@scure/base";
 import { decodeBolt11, findBolt11 } from "../src";
 import { testInvoice } from "./invoice";
@@ -43,8 +43,8 @@ describe("amounts", () => {
     expect(decodeBolt11(rawInvoice("lnbcm"))).toBeNull();
   });
 
-  it("round-trips amounts and descriptions of signed invoices", () => {
-    fc.assert(fc.property(fc.bigInt({ min: 1n, max: 10n ** 15n }), fc.string({ minLength: 1, maxLength: 60 }).filter(s => s.trim() === s && s.length > 0), (msat, description) => {
+  it("round-trips amounts and descriptions of signed invoices", async () => {
+    await fc.assert(fc.property(fc.bigInt({ min: 1n, max: 10n ** 15n }), fc.string({ minLength: 1, maxLength: 60 }).filter(s => s.trim() === s && s.length > 0), (msat, description) => {
       const invoice = decodeBolt11(testInvoice({ msat, description }))!;
       expect(invoice.amountMsat).toBe(msat);
       expect(invoice.amountSat).toBe(Number((msat + 999n) / 1000n));
@@ -152,8 +152,8 @@ describe("finding an invoice in a message", () => {
     expect(findBolt11(`pay lightning:${SPEC_INVOICE}.`)).toMatchObject({ invoice: { amountSat: 250_000 }, rest: "pay ." });
   });
 
-  it("never throws on arbitrary text, and what it finds decodes on its own", () => {
-    fc.assert(fc.property(fc.string({ maxLength: 400 }), fc.string({ maxLength: 20 }), (noise, before) => {
+  it("never throws on arbitrary text, and what it finds decodes on its own", async () => {
+    await fc.assert(fc.property(fc.string({ maxLength: 400 }), fc.string({ maxLength: 20 }), (noise, before) => {
       for (const text of [noise, `${before}${SPEC_INVOICE.slice(0, noise.length % SPEC_INVOICE.length)}${noise}`]) {
         expect(() => decodeBolt11(text)).not.toThrow();
         const found = findBolt11(text);

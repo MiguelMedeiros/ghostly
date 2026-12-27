@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { xchacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -21,8 +21,8 @@ function sealedKnocks(body: string): { label: string; value: string }[] {
 }
 
 describe("entry link parsing", () => {
-  it("round-trips any group id and entry key, through the code and the app URL", () => {
-    fc.assert(fc.property(fc.uint8Array({ minLength: 16, maxLength: 16 }), bytes => {
+  it("round-trips any group id and entry key, through the code and the app URL", async () => {
+    await fc.assert(fc.property(fc.uint8Array({ minLength: 16, maxLength: 16 }), bytes => {
       const l = { g: toBase64Url(bytes), host: createIdentity().pubKeyZ32 };
       expect(decodeGroupEntryLink(encodeGroupEntryLink(l))).toEqual(l);
       expect(decodeGroupEntryLink(groupEntryUrl("https://x.test///", l))).toEqual(l);
@@ -42,8 +42,8 @@ describe("entry link parsing", () => {
     expect(decodeGroupEntryLink(`group1/${g}/${host.pubKeyZ32}y`)).toBeNull();
   });
 
-  it("never throws on arbitrary input", () => {
-    fc.assert(fc.property(fc.string({ maxLength: 200 }), input => {
+  it("never throws on arbitrary input", async () => {
+    await fc.assert(fc.property(fc.string({ maxLength: 200 }), input => {
       const decoded = decodeGroupEntryLink(input);
       if (decoded) expect(decodeGroupEntryLink(encodeGroupEntryLink(decoded))).toEqual(decoded);
     }), { numRuns: 200 });
@@ -93,8 +93,8 @@ describe("knock records from strangers", () => {
     expect(readKnocks(link, [{ label: "_knock", value: "" }])).toEqual([]);
   });
 
-  it("never throws, and never reads knocks from random records", () => {
-    fc.assert(fc.property(fc.string({ maxLength: 300 }), value => {
+  it("never throws, and never reads knocks from random records", async () => {
+    await fc.assert(fc.property(fc.string({ maxLength: 300 }), value => {
       expect(readKnocks(link, [{ label: "_knock", value }])).toEqual([]);
     }), { numRuns: 200 });
   });

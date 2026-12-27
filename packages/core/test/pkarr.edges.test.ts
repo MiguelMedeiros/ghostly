@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { concatBytes, utf8Encode } from "../src/bytes";
 import { encodeTxtPacket } from "../src/dns";
 import { createIdentity, sign } from "../src/identity";
@@ -25,9 +25,9 @@ describe("relay payloads", () => {
     });
   });
 
-  it("round-trips arbitrary records and timestamps", () => {
+  it("round-trips arbitrary records and timestamps", async () => {
     const record = fc.record({ label: fc.stringMatching(/^_[a-z]{1,8}$/), value: fc.string({ maxLength: 60 }), ttl: fc.nat() });
-    fc.assert(fc.property(fc.array(record, { maxLength: 5 }), fc.bigInt({ min: 0n, max: 2n ** 64n - 1n }), (records, ts) => {
+    await fc.assert(fc.property(fc.array(record, { maxLength: 5 }), fc.bigInt({ min: 0n, max: 2n ** 64n - 1n }), (records, ts) => {
       const parsed = parseRelayPayload(id.pubKeyZ32, createRelayPayload(id, records, ts));
       expect(parsed.timestampMicros).toBe(ts);
       expect(parsed.records).toEqual(records);
@@ -92,8 +92,8 @@ describe("relay payloads", () => {
     }
   });
 
-  it("only ever throws an Error on random payloads", () => {
-    fc.assert(fc.property(fc.uint8Array({ maxLength: 1200 }), bytes => {
+  it("only ever throws an Error on random payloads", async () => {
+    await fc.assert(fc.property(fc.uint8Array({ maxLength: 1200 }), bytes => {
       try { parseRelayPayload(id.pubKeyZ32, bytes); } catch (error) { expect(error).toBeInstanceOf(Error); }
     }), { numRuns: 200 });
   });
