@@ -352,8 +352,12 @@ jobs:
         run: node tools/scripts/test-shards.mjs --app ${{ matrix.shard }} 3 --report-dir "$RUNNER_TEMP/test-reports"
 
       # Each file's time, for `node tools/scripts/test-shards.mjs --record` after a test file gets slower.
+      # The times only feed `test-shards.mjs --record`: an upload that fails or hangs must not fail a green test job.
+      # The same on the packages' and the integration tests' uploads below.
       - name: Keep the test times
         if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 2
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app-test-reports-${{ matrix.shard }}
@@ -392,6 +396,8 @@ jobs:
       # Each file's time, for `node tools/scripts/test-shards.mjs --record` after a test file gets slower.
       - name: Keep the test times
         if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 2
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: packages-test-reports-${{ matrix.shard }}
@@ -433,6 +439,8 @@ jobs:
       # Each file's time, for `node tools/scripts/test-shards.mjs --record` after a test file gets slower.
       - name: Keep the test times
         if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 2
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: integration-test-reports-${{ matrix.shard }}
