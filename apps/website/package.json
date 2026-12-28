@@ -23,7 +23,7 @@
     "brand:kit": "node scripts/brand-kit.mjs"
   },
   "dependencies": {
-    "@noble/curves": "^2.5.1",
+    "@noble/curves": "^2.5.2",
     "@noble/hashes": "2.5.1",
     "github-slugger": "^2.0.0",
     "motion": "^15.0.3",
