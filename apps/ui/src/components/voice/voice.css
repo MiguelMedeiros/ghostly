@@ -75,6 +75,14 @@
   .voice-bar-dot { background: CanvasText; }
 }
 
+/*
+ * The preview of a paused recording: its bars keep the closeness of a message's, however wide the chat is. Stretched
+ * over a wide window's field they stood far apart, a row of dots. It ends beside the clock and the resume button, near
+ * where the live waveform was; in a narrow chat it takes the room there is.
+ */
+.voice-preview-play { margin-inline-start: auto; }
+.voice-preview-wave { flex: 1 1 0; min-width: 0; max-width: 240px; }
+
 /* The live waveform while recording: newest on the right, bars that grow in. */
 .voice-live {
   display: flex;
