@@ -4,6 +4,14 @@
 
 <!-- Notes for the next release. A new entry goes in docs/changelog/unreleased/ (one file per change, see docs/changelog/unreleased/README.md), not here: tools/scripts/bump-version.mjs adds those files below at release and turns this heading into the version. Editing a line already here is fine. -->
 
+## 1.22.1
+
+### Fixed
+
+**Chat**
+
+- A voice recording you pause in a wide window shows its waveform as a compact strip beside the time, no longer as a few bars spread over the whole field.
+
 ## 1.22.0
 
 ### Fixed
