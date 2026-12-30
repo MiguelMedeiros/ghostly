@@ -1888,7 +1888,7 @@ impl Call {
         }
         let offer = RTCSessionDescription::offer(offer.to_owned()).map_err(|e| e.to_string())?;
         let pictures = takes_pictures(&offer.sdp);
-        // webrtc-rs answers `active` whatever the offer said; its DTLS is the server all the same.
+        // webrtc-rs before 0.21.5 answered `active` whatever the offer said; its DTLS was the server all the same.
         let active = offer.sdp.lines().any(|l| l.trim_end() == "a=setup:active");
         self.pc
             .set_remote_description(offer)
@@ -3470,11 +3470,12 @@ mod tests {
             assert_eq!(setup(&offer), ["active", "active"], "{offer}");
             let b = call().await.unwrap();
             let answer = if released {
-                // As a Desktop before this answers: webrtc-rs's own answer, active whatever the offer said.
+                // As a Desktop before this answers: active whatever the offer said. webrtc-rs did that by itself
+                // before 0.21.5, so its answer is made to say it here.
                 let offer = RTCSessionDescription::offer(offer.clone()).unwrap();
                 b.pc.set_remote_description(offer).await.unwrap();
                 let answer = b.pc.create_answer(None).await.unwrap();
-                b.local(answer, false).await.unwrap()
+                with_setup(&b.local(answer, false).await.unwrap(), "active")
             } else {
                 b.answer(&offer, false).await.unwrap()
             };
