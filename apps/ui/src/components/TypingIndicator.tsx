@@ -3,7 +3,7 @@ import { useI18n } from "../contexts/I18nContext";
 import { usePeerTypingActivity } from "../hooks/useTyping";
 import { useMemberText } from "../contexts/MemberColorsContext";
 
-/** Three dots in a soft wave; still, and all shown, when motion is reduced (index.css `.typing-dots`). */
+/** Three dots in a soft wave for half a minute, then at rest; still, and all shown, when motion is reduced (index.css `.typing-dots`). */
 export function TypingDots() {
   return <span className="typing-dots" aria-hidden="true"><span /><span /><span /></span>;
 }

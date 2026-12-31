@@ -1762,9 +1762,11 @@ html .toast-place.toast-place-page[data-at="top"] {
 }
 .animate-pop { animation: pop 0.35s cubic-bezier(0.3, 1.5, 0.5, 1) both; }
 
-/* The typing indicator's dots (components/TypingIndicator.tsx): a soft wave, still and fully shown when motion is reduced. */
+/* The typing indicator's dots (components/TypingIndicator.tsx): a soft wave, still and fully shown when motion is reduced.
+   It rests after half a minute, as the pulse does: a bot can say it is thinking for minutes on end, and a wave for all
+   of them kept the window drawing every frame. The words beside it say it goes on; a new spell waves again. */
 .typing-dots { display: inline-flex; align-items: center; gap: 2px; }
-.typing-dots > span { width: 4px; height: 4px; border-radius: 999px; background: currentColor; animation: typing-dot 1.2s ease-in-out infinite; }
+.typing-dots > span { width: 4px; height: 4px; border-radius: 999px; background: currentColor; animation: typing-dot 1.2s ease-in-out 25; }
 .typing-dots > span:nth-child(2) { animation-delay: 0.15s; }
 .typing-dots > span:nth-child(3) { animation-delay: 0.3s; }
 @keyframes typing-dot { 0%, 60%, 100% { opacity: 1; transform: none; } 30% { opacity: 0.35; transform: translateY(-2px); } }
