@@ -4,6 +4,15 @@
 
 <!-- Notes for the next release. A new entry goes in docs/changelog/unreleased/ (one file per change, see docs/changelog/unreleased/README.md), not here: tools/scripts/bump-version.mjs adds those files below at release and turns this heading into the version. Editing a line already here is fine. -->
 
+## 1.22.2
+
+### Security
+
+- In `ghostly` (the command line) and its daemon, an Iroh relay that a contact uses can no longer freeze it by sending a
+  message in a flood of tiny pieces (`ws` 8.23.4).
+- On the Linux desktop app, a bad D-Bus message can no longer cut the app off from the system's messages or use up its
+  memory (`zbus` 5.19.2 and `zvariant` 5.15.2).
+
 ## 1.22.1
 
 ### Fixed

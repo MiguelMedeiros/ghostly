@@ -1,7 +1,7 @@
 {
   "name": "ghostly",
   "private": true,
-  "version": "1.22.1",
+  "version": "1.22.2",
   "type": "module",
   "scripts": {
     "predev": "npm run sync:apps",
@@ -124,7 +124,7 @@
     "typescript-eslint": "^8.72.1",
     "vite": "^8.3.7",
     "vitest": "^5.1.2",
-    "ws": "8.23.2"
+    "ws": "8.23.4"
   },
   "workspaces": [
     "packages/*",
@@ -134,12 +134,12 @@
   ],
   "overrides": {
     "ethers": {
-      "ws": "8.23.2"
+      "ws": "8.23.4"
     },
     "solc": {
       "tmp": "0.2.7"
     },
-    "minimatch": "11.0.10",
+    "minimatch": "11.0.25",
     "zod": "4.6.7"
   }
 }
