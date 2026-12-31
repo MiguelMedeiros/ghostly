@@ -1,6 +1,8 @@
 import type { BrowserContext, Page } from "@playwright/test";
 import { chat, expect, test } from "../support/fixtures";
 import { seed } from "../support/chatPerf";
+import { pasteInvite } from "../support/clipboard";
+import { HeadlessBot } from "../support/headless";
 import { installIdleProbe, runningAnimations, watchIdle, type IdleReport } from "../support/idle";
 
 /**
@@ -96,4 +98,31 @@ test("a pairing nobody answers moves for a minute, rests, and holds still while 
   expect(report.endless, "loops running in a chat whose invite nobody opened").toEqual([]);
   expect(report.framesPerSecond).toBeLessThan(1);
   expect(report.fastIntervals).toEqual([]);
+});
+
+test("a contact that goes on thinking moves its dots for half a minute, then the chat list draws nothing", { tag: ["@feature:app.idle", "@feature:chat.typing"] }, async ({ peer, relay }) => {
+  const bot = new HeadlessBot();
+  try {
+    await bot.start(await relay.listen(), "Bot");
+    const page = (await peer("idle-alice", { mobile: true, beforeOpen: probed })).page;
+    const invite = await bot.run("invite", "create", "--label", "person");
+    await page.getByRole("button", { name: "Join chat", exact: true }).first().click();
+    await pasteInvite(page, invite.invite as string);
+    await bot.run("chat", "wait", invite.chat as string, "--until", "live", "--timeout", "120");
+    await page.goto("/#/");
+
+    // It says so again every few seconds, for longer than this test looks.
+    await bot.run("typing", invite.chat as string, "--kind", "thinking", "--for", "180");
+    const thinking = page.getByTestId("chat-row-typing");
+    await expect(thinking).toBeVisible();
+    const waving = () => runningAnimations(page).then((all) => all.filter((name) => name.startsWith("typing-dot")));
+    await expect.poll(waving).not.toEqual([]);
+
+    await expect.poll(waving, { timeout: 45_000 }).toEqual([]);
+    await settled(page);
+    expectQuiet(await watchIdle(page, WATCH_SECONDS), "chat list, a contact thinking");
+    await expect(thinking).toBeVisible();
+  } finally {
+    await bot.stop();
+  }
 });

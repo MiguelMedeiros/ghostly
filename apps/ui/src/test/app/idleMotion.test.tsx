@@ -48,9 +48,18 @@ describe("the stylesheets", () => {
     expect(index).toMatch(/--animate-pulse: pulse 2s cubic-bezier\(0\.4, 0, 0\.6, 1\) 15;/);
   });
 
+  // A bot says it is thinking for minutes on end, in each of its chats: the dots kept a phone drawing all that time.
+  it("the typing dots move for half a minute, then rest fully shown", () => {
+    const dots = rules(index).find(rule => rule.selector === ".typing-dots > span")!;
+    expect(dots.body).toMatch(/animation: typing-dot 1\.2s ease-in-out 25;/);
+    // They rest where the wave starts and ends: nothing jumps when it stops.
+    expect(index).toMatch(/@keyframes typing-dot \{ 0%, 60%, 100% \{ opacity: 1; transform: none; \}/);
+  });
+
   it("every loop holds still while the window is away", () => {
     expect(away).toMatch(/animate-spin/);
     expect(away).toMatch(/animate-pulse[,)]/);
+    expect(away).toMatch(/\.typing-dots > span/);
     const loops = stylesheets().flatMap(file => rules(readFileSync(file, "utf8")).filter(rule => /\binfinite\b/.test(rule.body)).map(rule => ({ file, ...rule })));
     expect(loops.length).toBeGreaterThan(10);
     const missing = loops.filter(({ selector }) => {
