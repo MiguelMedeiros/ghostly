@@ -65,7 +65,7 @@
     "nostr-tools": "2.26.1",
     "opus-decoder": "0.7.12",
     "opusscript": "0.1.1",
-    "ws": "8.23.2"
+    "ws": "8.23.4"
   },
   "devDependencies": {
     "@ghostly/browser": "*",
