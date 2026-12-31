@@ -59,6 +59,7 @@ describe("the stylesheets", () => {
   it("every loop holds still while the window is away", () => {
     expect(away).toMatch(/animate-spin/);
     expect(away).toMatch(/animate-pulse[,)]/);
+    expect(away).toMatch(/\.typing-dots > span/);
     const loops = stylesheets().flatMap(file => rules(readFileSync(file, "utf8")).filter(rule => /\binfinite\b/.test(rule.body)).map(rule => ({ file, ...rule })));
     expect(loops.length).toBeGreaterThan(10);
     const missing = loops.filter(({ selector }) => {
