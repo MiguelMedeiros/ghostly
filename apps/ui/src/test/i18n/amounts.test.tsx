@@ -91,7 +91,8 @@ describe("in Portuguese", () => {
   });
 
   it("the Cashu history dates a movement in Portuguese, and says what the test coins were in it", async () => {
-    const at = Date.UTC(2026, 8, 30, 15, 15);
+    // A movement of this year: the app adds the year to an older one's date (formatAtWithYear, lib/time.ts).
+    const at = Date.UTC(new Date().getFullYear(), 8, 30, 15, 15);
     const { engine, user } = renderApp(<Wallet />, { language: "pt" });
     engine.update({ wallet: walletView({ mints: [mint(TEST_MINT, 10_000)], balance: 10_000, history: [
       { id: "coins", timestamp: at, mint: TEST_MINT, kind: "lightning-in", amount: 10_000, fee: 0, note: "Test coins from the test mint" },
