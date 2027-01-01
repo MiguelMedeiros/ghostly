@@ -50,11 +50,12 @@ test("each day has its date, and the date of the day being read stays at the top
   await bob.page.getByTestId("chat-row-name").filter({ hasText: "Three days" }).click();
   await expect(chat(bob).getByText("Day 2 row 13", { exact: false })).toBeInViewport();
 
-  // One date a day, in order: the oldest by its weekday and date, in this browser's language and zone.
+  // One date a day, in order: the oldest by its weekday and date, with its year on January 1 and 2, when that is last year's.
   const oldest = await bob.page.evaluate(() => {
-    const day = new Date();
+    const day = new Date(), thisYear = day.getFullYear();
     day.setDate(day.getDate() - 2);
-    return new Intl.DateTimeFormat("en", { weekday: "long", day: "numeric", month: "long" }).format(day);
+    const year = day.getFullYear() !== thisYear;
+    return new Intl.DateTimeFormat("en", { weekday: "long", day: "numeric", month: "long", ...(year && { year: "numeric" }) }).format(day);
   });
   await expect(chat(bob).getByTestId("chat-day")).toHaveText([oldest, "Yesterday", "Today"]);
 
