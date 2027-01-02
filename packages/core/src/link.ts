@@ -865,6 +865,11 @@ export class LinkSession {
     this.transportsAbsentSince = back(this.transportsAbsentSince);
   }
 
+  /** On screen and not live: the other chats leave it room on the relays (`PkarrRequestOptions.front`). */
+  private inFront(): boolean {
+    return this.active && !this.connected;
+  }
+
   /** How urgently this link looks right now. */
   private pace(): keyof PollIntervals {
     this.windowClock();
@@ -956,7 +961,7 @@ export class LinkSession {
       // held back every read of the chats still waiting for an answer until the minute freed.
       const awaited = this.connected || this.presence.online || this.sentBuffer.length > 0 || this.callSignal !== null || this.awaitingPeer();
       const takesBack = !rtcSignal && this.rtcSignalOut !== null;
-      const options = (rtcSignal && rtcSignal !== this.rtcSignalOut) || (advertise && this.presenceDueOut) ? { signal: true } : this.watching() ? { watch: true }
+      const options = (rtcSignal && rtcSignal !== this.rtcSignalOut) || (advertise && this.presenceDueOut) ? { signal: true, ...(this.inFront() && { front: true }) } : this.watching() ? { watch: true }
         : (upkeep && (this.connected || takesBack)) || (!rtcSignal && !awaited) ? { background: true } : undefined;
       this.wroteInBackground = options?.background === true;
       // No relay takes it now: refused before it is built, as before it is signed (`RelayTransport.publishDated`). With
@@ -1068,7 +1073,7 @@ export class LinkSession {
       // the answer, the link never said it could not read its contact, and the engine let a gone contact's HyperDHT
       // listener go for the whole outage (`contactUnread`), where only that listener could bring the contact back.
       let unread: RelaysFailedError | undefined;
-      const packet = await this.transport.resolve(this.peerPubKeyZ32, { background, urgent: pace === "fast", ...(signal && { signal }), ...(watch && { watch }), ...(departed && { departed }), ...(awaited && { awaited }), ...(resume && { resume }) }, false)
+      const packet = await this.transport.resolve(this.peerPubKeyZ32, { background, urgent: pace === "fast", ...(signal && { signal }), ...(watch && { watch }), ...(departed && { departed }), ...(awaited && { awaited }), ...(this.inFront() && { front: true }), ...(resume && { resume }) }, false)
         .catch((error: unknown) => { if (!(error instanceof RelaysFailedError)) throw error; unread = error; return error.kept; });
       if (!this.running) return;
       // A clock set back during the read: the stamps set from what it found are on the clock as it is now.

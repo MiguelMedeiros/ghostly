@@ -67,6 +67,11 @@ export interface PkarrRequestOptions {
    */
   awaited?: boolean;
   /**
+   * A 1:1 chat on screen that is not live: its reads, and the write of its offer or answer. The other chats' signaling
+   * leaves it part of what may go over the relay's minute (`FRONT_ALLOWANCE_SHARE` in relay.ts).
+   */
+  front?: boolean;
+  /**
    * A read of a contact that was live when this app last ran, made before any read of it this run was answered
    * (`LinkSessionOptions.resumed`): the link's offer waits on it. A group edge's goes on the edges' floor
    * (`GROUP_SIGNALING_ALLOWANCE_SHARE` in relay.ts).

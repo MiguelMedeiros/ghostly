@@ -859,6 +859,23 @@ describe("LinkSession poll pacing", () => {
     await ahead.a.s.stop(false);
   });
 
+  it("says the chat is on screen while it is not live, in its reads and its offer", async () => {
+    const { a } = pair();
+    a.s.start();
+    await settle();
+    const options = (fn: { mock: { calls: unknown[][] } }, at: number) => fn.mock.calls.at(-1)?.[at] as { front?: boolean } | undefined;
+    expect(options(a.transport.resolve, 1)?.front).toBeUndefined();
+    a.s.setActive(true);
+    await settle();
+    expect(options(a.transport.resolve, 1)?.front).toBe(true);
+    await a.s.setRtcSignal("offer");
+    expect(options(a.transport.publish, 2)).toMatchObject({ signal: true, front: true });
+    a.s.setDataLinkOpen(true);
+    await vi.advanceTimersByTimeAsync(I.connected + 1_000);
+    expect(options(a.transport.resolve, 1)?.front).toBeUndefined();
+    await a.s.stop(false);
+  });
+
   it("50 saved chats started together leave the relays' minute room for what the app writes", async () => {
     const requests: { at: number; method: string; host: string }[] = [];
     const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
