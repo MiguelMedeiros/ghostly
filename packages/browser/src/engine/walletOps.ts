@@ -142,7 +142,7 @@ export class WalletOps {
   // only about the requests and receipts whose turn came (`reconcileArkReceipts(paced)`); a read that found news asks
   // every one.
   // Each kind's class loads with its first saved wallet, or when one is made (lazyWallet.ts): until then it answers empty.
-  readonly usdtWallets = perNetwork((network) => lazyUsdtWallet(network, (viewChanged = true) => { if (viewChanged) this.walletChanged(); void this.desk.reconcileUsdtReceipts(!viewChanged).catch(()=>{}); }, this.walletPace));
+  readonly usdtWallets = perNetwork((network) => lazyUsdtWallet(network, (viewChanged = true) => { if (viewChanged) this.walletChanged(); void this.desk.reconcileUsdtReceipts(!viewChanged).catch(()=>{}); }, this.walletPace, () => this.walletPageOpen || this.desk.usdtReceiptWaiting(network)));
 
   readonly arkWallets = perNetwork((network) => lazyArkWallet(network, (viewChanged = true) => { if (viewChanged) this.walletChanged(); void this.desk.reconcileArkReceipts(!viewChanged).catch(()=>{}); }, this.walletPace));
 
@@ -796,10 +796,13 @@ export class WalletOps {
 
   /**
    * The Wallet page opened, showing the card `wallet` (a wallet's id, `bark:mainnet`), or closed (`open` false). A
-   * quiet wallet is read while it is open, and the one whose card it shows is quiet no more.
+   * quiet wallet is read while it is open, and the one whose card it shows is quiet no more. A USDT wallet is read at
+   * once as it opens, and every 8 s while it is open.
    */
   walletPage({ open, wallet }: { open: boolean; wallet?: string }): void {
+    const opened = open && !this.walletPageOpen;
     this.walletPageOpen = open;
+    if (opened) for (const network of WALLET_NETWORKS) this.usdtWallets[network].hurry();
     this.walletPageCard = open ? wallet : undefined;
     for (const network of WALLET_NETWORKS) for (const type of ["arkade", "bark", "spark"] as const) this.quietWallet(type, network)!.shown(open, open && wallet === `${type}:${network}`);
   }

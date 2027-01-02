@@ -54,7 +54,7 @@ function alice() {
   const config: UsdtConfig = { network: "evm-local", provider: RPC, chainId: 31337, token: TOKEN, decimals: 6, codeHash: keccak256(CODE) };
   const adapter = new (UsdtAdapter as unknown as new (c: UsdtConfig) => UsdtAdapter)(config);
   const now = Date.now();
-  const usdtWallet = { configured: true, adapter, target: async () => ({ method: "usdt" as const, network: "evm-local" as const, provider: RPC, asset: "TEST-USDT" as const, unit: "token-base" as const, address: ALICE, chainId: 31337, token: TOKEN, decimals: 6, issuedAt: now, expiresAt: now + 15 * 60_000 }) };
+  const usdtWallet = { configured: true, adapter, hurry: () => {}, target: async () => ({ method: "usdt" as const, network: "evm-local" as const, provider: RPC, asset: "TEST-USDT" as const, unit: "token-base" as const, address: ALICE, chainId: 31337, token: TOKEN, decimals: 6, issuedAt: now, expiresAt: now + 15 * 60_000 }) };
   const links: Record<string, ReturnType<typeof link>> = { bob: link(), carol: link(), dave: link() };
   const host = { getLink: (id: string) => links[id] as unknown as GhostLink, storeMessage: vi.fn(async (_m: { linkId: string; text: string }) => {}), onChange: vi.fn() };
   const desk = new PaymentDesk({ view: vi.fn(async () => ({ mints: [] })) } as unknown as CashuWallet, host, undefined, usdtWallet as never);
