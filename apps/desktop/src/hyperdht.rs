@@ -5,6 +5,8 @@
 //! the number this bridge gave it. It starts with the first endpoint, starts
 //! again only if it died, and ends with the last endpoint or with the app (the
 //! runtime leaves as soon as the pipe to the app closes).
+use crate::paired_transport::{Message, Sent};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
@@ -37,7 +39,7 @@ type Slot = Arc<tokio::sync::Mutex<Option<Runtime>>>;
 
 /// What the runtime says about one endpoint goes to that endpoint's page.
 struct Route {
-    events: Channel<Value>,
+    events: Channel<Message<Value>>,
     ready: Option<Reply>,
     pending: Option<Reply>,
     sockets: Vec<u64>,
@@ -52,11 +54,13 @@ impl Route {
             let _ = reply.send(Err(format!("{error} during connection")));
         }
         for socket in self.sockets {
-            let _ = self.events.send(json!({"type":"closed", "id":socket}));
+            let _ = self
+                .events
+                .send(json!({"type":"closed", "id":socket}).into());
         }
         // The page does not ask whether its endpoint is still there: it is told, here, whether the runtime died,
         // dropped the endpoint, or the page itself stopped it (which it then ignores).
-        let _ = self.events.send(json!({"type":"stopped"}));
+        let _ = self.events.send(json!({"type":"stopped"}).into());
     }
 }
 
@@ -252,12 +256,12 @@ async fn read(output: ChildStdout, routes: Routes, peers: Peers) {
                 // The connection's socket is full, or has room again: the page holds a file back meanwhile.
                 Some(word @ ("full" | "room")) => {
                     let held = json!({"type":word, "id":value["id"]});
-                    gone = route.events.send(held).is_err();
+                    gone = route.events.send(held.into()).is_err();
                 }
                 // A frame that could not go is never lost unseen: the page closes its channel.
                 Some("error") if value["command"] == "send" => {
                     let unsent = json!({"type":"unsent", "id":value["id"], "seq":value["seq"]});
-                    gone = route.events.send(unsent).is_err();
+                    gone = route.events.send(unsent.into()).is_err();
                 }
                 Some("error") => {
                     let error = value["message"]
@@ -277,15 +281,27 @@ async fn read(output: ChildStdout, routes: Routes, peers: Peers) {
                     if let Some(socket) = value["id"].as_u64() {
                         route.sockets.push(socket);
                     }
-                    gone = route.events.send(value).is_err();
+                    gone = route.events.send(value.into()).is_err();
                 }
                 Some("closed") => {
                     route
                         .sockets
                         .retain(|socket| Some(*socket) != value["id"].as_u64());
-                    gone = route.events.send(value).is_err();
+                    gone = route.events.send(value.into()).is_err();
                 }
-                Some("frame") => gone = route.events.send(value).is_err(),
+                // A binary message goes to the page as its bytes (`Message`), not as the line's base64.
+                Some("frame") => {
+                    let message = match (value["id"].as_u64(), value["bytes"].as_str()) {
+                        (Some(id), Some(bytes)) => {
+                            let Ok(bytes) = STANDARD.decode(bytes) else {
+                                break;
+                            };
+                            Message::Binary { id, bytes }
+                        }
+                        _ => value.into(),
+                    };
+                    gone = route.events.send(message).is_err();
+                }
                 Some("stopped") => gone = true,
                 _ => break,
             }
@@ -351,9 +367,8 @@ pub async fn paired_hyperdht_start<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, HyperState>,
     seed_b64: String,
-    events: Channel<Value>,
+    events: Channel<Message<Value>>,
 ) -> Result<Started, String> {
-    use base64::Engine;
     if base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(&seed_b64)
         .map_err(|_| "Invalid transport seed")?
@@ -486,31 +501,38 @@ pub async fn paired_hyperdht_connect(
         .as_u64()
         .ok_or("Invalid native connection ID".into())
 }
-/// One frame: `text`, or `bytes` (a binary message, WISP 103 § Frames, in base64), as the runtime takes it. Answered
-/// once queued for the runtime, in the order the page sends (the page counts the frame against its send budget until
-/// then). The runtime's word comes on the page's channel: `full` once the connection's socket holds more than it
-/// should and `room` once it drained (nothing for a frame that found room), `unsent` under `seq` when it could not
-/// send one.
+/// One frame: `text`, or a binary message (WISP 103 § Frames) as the request's raw body ([`Sent`]), which goes to the
+/// runtime as `bytes`, in base64. Answered once queued for the runtime, in the order the page sends (the page counts
+/// the frame against its send budget until then). The runtime's word comes on the page's channel: `full` once the
+/// connection's socket holds more than it should and `room` once it drained (nothing for a frame that found room),
+/// `unsent` under `seq` when it could not send one.
 #[tauri::command]
 pub async fn paired_hyperdht_send(
     state: State<'_, HyperState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+    let sent = Sent::of(request.body(), request.headers())?;
+    send(
+        &state,
+        sent.endpoint_id,
+        sent.connection_id,
+        sent.seq,
+        sent.text,
+        sent.bytes,
+    )
+    .await
+}
+async fn send(
+    state: &HyperState,
     endpoint_id: u64,
     connection_id: u64,
     seq: u64,
     text: Option<String>,
-    bytes: Option<String>,
+    bytes: Option<Vec<u8>>,
 ) -> Result<(), String> {
-    use base64::Engine;
     let (field, size, frame) = match (text, bytes) {
         (Some(text), None) => ("text", text.len(), text),
-        (None, Some(bytes)) => (
-            "bytes",
-            base64::engine::general_purpose::STANDARD
-                .decode(&bytes)
-                .map_err(|_| "Invalid binary frame")?
-                .len(),
-            bytes,
-        ),
+        (None, Some(bytes)) => ("bytes", bytes.len(), STANDARD.encode(bytes)),
         _ => return Err("Invalid frame".into()),
     };
     if size == 0 || size > 60 * 1024 {
@@ -519,7 +541,7 @@ pub async fn paired_hyperdht_send(
     let mut value = json!({"type":"send", "id":connection_id, "seq":seq});
     value[field] = json!(frame);
     // A runtime slower than the page fills the queue: the page's next send waits here, behind this one.
-    sender(&state, endpoint_id)?
+    sender(state, endpoint_id)?
         .send(Request { value, reply: None })
         .await
         .map_err(|_| "HyperDHT endpoint closed".into())
@@ -750,12 +772,12 @@ mod tests {
         id: u64,
         seq: u64,
         text: Option<String>,
-        bytes: Option<String>,
+        bytes: Option<Vec<u8>>,
     ) -> tokio::task::JoinHandle<Result<(), String>> {
         let handle = app.handle().clone();
-        tokio::spawn(async move {
-            paired_hyperdht_send(handle.state::<HyperState>(), id, 3, seq, text, bytes).await
-        })
+        tokio::spawn(
+            async move { send(&handle.state::<HyperState>(), id, 3, seq, text, bytes).await },
+        )
     }
 
     #[tokio::test]
@@ -764,7 +786,7 @@ mod tests {
         let (id, mut rx) = runtime(&app, 1);
         for text in [String::new(), "x".repeat(60 * 1024 + 1)] {
             assert_eq!(
-                paired_hyperdht_send(app.state(), id, 3, 1, Some(text), None)
+                send(&app.state(), id, 3, 1, Some(text), None)
                     .await
                     .unwrap_err(),
                 "Frame exceeds transport budget"
@@ -827,37 +849,33 @@ mod tests {
         );
     }
 
-    /// A binary message comes as base64, within the same budget as text, and goes to the runtime as it came.
+    /// A binary message comes as its bytes, within the same budget as text, and goes to the runtime in base64, as
+    /// its line carries one.
     #[tokio::test]
-    async fn a_binary_frame_is_base64_within_the_budget_and_forwarded_as_it_is() {
-        use base64::Engine;
-        let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    async fn a_binary_frame_is_bytes_within_the_budget_and_forwarded_in_base64() {
         let app = app();
         let (id, mut rx) = runtime(&app, 1);
         for (text, bytes, error) in [
             (None, None, "Invalid frame"),
-            (Some("x".into()), Some(encode(b"x")), "Invalid frame"),
-            (None, Some("not base64!".into()), "Invalid binary frame"),
-            (None, Some(String::new()), "Frame exceeds transport budget"),
+            (Some("x".into()), Some(b"x".to_vec()), "Invalid frame"),
+            (None, Some(Vec::new()), "Frame exceeds transport budget"),
             (
                 None,
-                Some(encode(&vec![4u8; 60 * 1024 + 1])),
+                Some(vec![4u8; 60 * 1024 + 1]),
                 "Frame exceeds transport budget",
             ),
         ] {
             assert_eq!(
-                paired_hyperdht_send(app.state(), id, 3, 1, text, bytes)
-                    .await
-                    .unwrap_err(),
+                send(&app.state(), id, 3, 1, text, bytes).await.unwrap_err(),
                 error
             );
         }
-        let largest = encode(&vec![4u8; 60 * 1024]);
+        let largest = vec![4u8; 60 * 1024];
         let sent = sending(&app, id, 1, None, Some(largest.clone()));
         let request = rx.recv().await.unwrap();
         assert_eq!(
             request.value,
-            json!({"type": "send", "id": 3, "seq": 1, "bytes": largest})
+            json!({"type": "send", "id": 3, "seq": 1, "bytes": STANDARD.encode(&largest)})
         );
         assert_eq!(sent.await.unwrap(), Ok(()));
     }
@@ -878,7 +896,7 @@ mod tests {
             closed
         );
         assert_eq!(
-            paired_hyperdht_send(app.state(), id, 1, 1, Some("x".into()), None)
+            send(&app.state(), id, 1, 1, Some("x".into()), None)
                 .await
                 .unwrap_err(),
             closed
@@ -903,7 +921,6 @@ mod tests {
 mod runtime_tests {
     // covers: transport.native-pool
     use super::*;
-    use tauri::ipc::InvokeResponseBody;
     use tauri::test::{mock_builder, MockRuntime};
 
     /// A folder holding the sidecar with the fake endpoint in place of the real
@@ -948,12 +965,10 @@ mod runtime_tests {
     }
 
     /// A page's channel, and what reaches it.
-    fn page() -> (Channel<Value>, mpsc::UnboundedReceiver<Value>) {
+    fn page() -> (Channel<Message<Value>>, mpsc::UnboundedReceiver<Value>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let channel = Channel::new(move |body| {
-            if let InvokeResponseBody::Json(json) = body {
-                let _ = tx.send(serde_json::from_str(&json).unwrap());
-            }
+            let _ = tx.send(crate::paired_transport::tests::read(body));
             Ok(())
         });
         (channel, rx)
@@ -1029,34 +1044,46 @@ mod runtime_tests {
         );
         let incoming = next(&mut page_b).await;
         assert_eq!(incoming["incoming"], true);
-        paired_hyperdht_send(app.state(), a.id, connection, 1, Some("hello".into()), None)
-            .await
-            .unwrap();
+        send(
+            &app.state(),
+            a.id,
+            connection,
+            1,
+            Some("hello".into()),
+            None,
+        )
+        .await
+        .unwrap();
         let frame = next(&mut page_b).await;
         assert_eq!(
             (&frame["type"], &frame["text"]),
             (&json!("frame"), &json!("hello"))
         );
         assert_eq!(frame["id"], incoming["id"]);
-        // A binary message, in base64 through the runtime and back.
-        paired_hyperdht_send(
-            app.state(),
+        // A binary message, raw from and to the page, in base64 through the runtime and back.
+        send(
+            &app.state(),
             a.id,
             connection,
             2,
             None,
-            Some("BAD/Cg==".into()),
+            Some(vec![4, 0, 255, 10]),
         )
         .await
         .unwrap();
         let frame = next(&mut page_b).await;
         assert_eq!(
-            (&frame["type"], &frame["bytes"], &frame["id"]),
-            (&json!("frame"), &json!("BAD/Cg=="), &incoming["id"])
+            (&frame["type"], &frame["raw"], &frame["bytes"], &frame["id"]),
+            (
+                &json!("frame"),
+                &json!(true),
+                &json!("BAD/Cg=="),
+                &incoming["id"]
+            )
         );
         // A frame the runtime cannot send is told to the page, not lost unseen; one that found room is answered by
         // nothing (a word back for each cost a file a fifth of its speed).
-        paired_hyperdht_send(app.state(), a.id, 999, 3, Some("nowhere".into()), None)
+        send(&app.state(), a.id, 999, 3, Some("nowhere".into()), None)
             .await
             .unwrap();
         assert_eq!(
@@ -1168,7 +1195,7 @@ mod runtime_tests {
 
         let text = "\u{1}".repeat(60 * 1024);
         assert!(json!({ "text": text }).to_string().len() > 6 * 60 * 1024);
-        paired_hyperdht_send(app.state(), a.id, connection, 1, Some(text.clone()), None)
+        send(&app.state(), a.id, connection, 1, Some(text.clone()), None)
             .await
             .unwrap();
         let frame = next(&mut page_b).await;

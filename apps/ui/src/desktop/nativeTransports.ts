@@ -1,7 +1,11 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { fromBase64, irohDescriptor, irohRelayUrl, toBase64, type BoundChannel, type FrameChannel, type NativeBinding, type NativeEndpoint } from "@ghostly/core";
+import { androidApp } from "../lib/touchOnly";
 
-/** A frame Rust hands the page: text, or a binary message in base64. */
+/**
+ * What Rust tells the page. A binary message comes raw (`Message::Binary`), not as one of these: an ArrayBuffer, the
+ * connection's id in 8 bytes big-endian, then the message. On Android, as its WebView sends no raw body, in base64 here.
+ */
 type Event = { type: "open"; id: number; binding: NativeBinding; incoming: boolean }
   | { type: "frame"; id: number; text: string } | { type: "frame"; id: number; bytes: string } | { type: "closed"; id: number }
   /**
@@ -65,18 +69,25 @@ class NativeChannel implements FrameChannel {
     if (this.closed || this.bufferedAmount + data.length > this.sendBudget)
       throw new Error("Native channel is closed or its send budget is full");
     this.bufferedAmount += data.length;
-    const frame = typeof data === "string" ? { text: data } : { bytes: toBase64(data) };
+    // A binary message goes as the request's raw body, not as base64 in JSON (a file's every 16 KiB), copied now as
+    // the caller may use its buffer again.
+    const frame = typeof data === "string" ? { text: data } : androidApp() ? { bytes: toBase64(data) } : data.slice();
     if (this.kind === "iroh") {
       this.queue = this.queue.then(async () => {
-        if (!this.closed) await invoke("paired_native_send", { endpointId: this.endpointId(), connectionId: this.id, ...frame });
+        if (!this.closed) await this.invoke("paired_native_send", { endpointId: this.endpointId(), connectionId: this.id }, frame);
       }).catch(() => this.close()).finally(() => { this.bufferedAmount -= data.length; });
       return;
     }
     const seq = ++this.seq;
     // Rust answers once it queued the frame for the runtime: the chain keeps them in order, not waiting on the network.
     this.queue = this.queue.then(async () => {
-      if (!this.closed) await invoke("paired_hyperdht_send", { endpointId: this.endpointId(), connectionId: this.id, seq, ...frame });
+      if (!this.closed) await this.invoke("paired_hyperdht_send", { endpointId: this.endpointId(), connectionId: this.id, seq }, frame);
     }).catch(() => this.close()).finally(() => { this.bufferedAmount -= data.length; this.wake(); });
+  }
+  /** A frame to Rust: JSON arguments with it, or its bytes as the raw body with the arguments in `x-frame`. */
+  private invoke(command: string, args: Record<string, number>, frame: Uint8Array | { text: string } | { bytes: string }) {
+    if (frame instanceof Uint8Array) return invoke(command, frame, { headers: { "x-frame": JSON.stringify(args) } });
+    return invoke(command, { ...args, ...frame });
   }
   /**
    * Rust holds `frame` for this connection and sends it as the app exits, after whatever the page sent: the page may be
@@ -141,7 +152,7 @@ class NativeChannel implements FrameChannel {
 export async function createNativeEndpoint(seedB64: string, kind: "iroh" | "hyperdht", options: { relays?: string[] } = {}): Promise<NativeEndpoint> {
   let endpointId = 0;
   const connections = new Map<number, BoundChannel>();
-  const events = new Channel<Event>();
+  const events = new Channel<Event | ArrayBuffer>();
   let stopped = false;
   const lifecycle: { endpoint?: NativeEndpoint } = {};
   const early: BoundChannel[] = [];
@@ -157,7 +168,10 @@ export async function createNativeEndpoint(seedB64: string, kind: "iroh" | "hype
     void endpoint.close().catch(() => {});
   };
   events.onmessage = event => {
-    if (event.type === "open") {
+    if (event instanceof ArrayBuffer) {
+      const id = Number(new DataView(event).getBigUint64(0));
+      (connections.get(id)?.channel as NativeChannel | undefined)?.receive(new Uint8Array(event.slice(8)));
+    } else if (event.type === "open") {
       const bound = { channel: new NativeChannel(event.id, () => endpointId, kind), binding: event.binding };
       if (stopped) { bound.channel.close(); return; }
       connections.set(event.id, bound);
