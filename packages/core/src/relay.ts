@@ -282,7 +282,7 @@ export const SIGNALING_ALLOWANCE_SHARE = 1 / 5;
  * on a relay of 30, 6 of the 12 on one of 60, the only one on a relay of 5. Enough for its offer or answer and the reads
  * for what comes back. It adds nothing to what a relay may see in a minute. A phone back after 2 min with 21 chats and
  * 3 groups had every chat signal at once: the others took the whole allowance on every relay in the first 2 s, and the
- * offer of the chat on screen, ready at 4 s, waited for the minute to free, live 61 and 67 s after the return.
+ * offer of the chat on screen, ready at 4 s, waited for the minute to free, live 61 s after the return.
  */
 export const FRONT_ALLOWANCE_SHARE = 1 / 2;
 /** How long after the last request of the chat on screen the others still leave it that part: its slowest reads are 10 s apart. */

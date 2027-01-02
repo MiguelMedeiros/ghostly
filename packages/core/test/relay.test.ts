@@ -1084,7 +1084,7 @@ describe("relay transport: a chat's offer or answer goes over a spent minute", (
 
   it("leaves half of it to the chat on screen while that one is not live, within the same total", async () => {
     // A phone back after 2 min with 21 chats: the others' offers took all of it on every relay, and the offer of the
-    // chat on screen, ready 4 s in, went only once the minute freed: live after 61 and 67 s (phone lab, 2027-01-02).
+    // chat on screen, ready 4 s in, went only once the minute freed: live after 61 s (phone lab, 2027-01-02).
     const { relay, log, went } = counting();
     const front = { front: true } as const;
     await spendTheMinute(relay);
