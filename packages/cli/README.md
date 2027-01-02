@@ -514,6 +514,9 @@ keys their command sends: any other is refused before anything moves (`bad_reque
 and `details.takes`), so a misspelt `maxFee` never pays without a fee cap. So do the methods that ask for money, split
 a disputed escrow, price a listing, or say where money is received or kept (`chat.request`, `escrow.dispute`,
 `escrow.market.post`, `wallet.mint.add`, `lightning.default`): a misspelt `network` never asks a contact for test coins.
+The served-app methods refuse one the same way: `app.open` takes `chat`, `ref`, `noCard`; `app.close` `chat`, `ref`;
+`app.send` `chat`, `ref`, `data`; `app.serve` `bundle`, `grant`, `url`; `app.served` none; `app.unserve` `ref`. So
+`app.open` with the command line's `"no-card"` is refused, never a card sent.
 
 The daemon's first line on every connection is `{"greeting":{"pid":…,"at":…,"proof":"<hex>"}}`, which a program
 that does not check it can skip. Before it writes anything, a program can check that the socket is the profile's
