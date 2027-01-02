@@ -201,6 +201,8 @@ interface World {
   takes: { release: TurnRelease; turn: number }[];
   takeOutcome: () => TurnOutcome | null;
   giverSelf: Partial<HandoffSelf>; takerSelf: Partial<HandoffSelf>;
+  /** How far the giver's clock runs ahead of the taker's (ms). */
+  giverAhead: number;
   makeGiver(phase: "active" | "gated"): HandoffGiver;
   makeTaker(): HandoffTaker;
 }
@@ -211,13 +213,13 @@ function world(options: { verifier?: boolean } = {}): World {
   const w = {
     link: new Link(), profile: new Profile(), storage: new Storage(),
     giverRecords: new Records(recordFor("ghostly_a", 0, "active")), takerRecords: new Records(recordFor("ghostly", 1, "standby")),
-    busy: { why: null }, setChanging: false, asked: [], quiescedFor: [], quiesceExtra: {}, quiesceRefusal: null, stays: [], droppedDatabases: [], quiesced: [], reloads: 0, activeAgain: 0, gateReloads: [], takes: [], giverSelf: {}, takerSelf: {},
+    busy: { why: null }, setChanging: false, asked: [], quiescedFor: [], quiesceExtra: {}, quiesceRefusal: null, stays: [], droppedDatabases: [], quiesced: [], reloads: 0, activeAgain: 0, gateReloads: [], takes: [], giverSelf: {}, takerSelf: {}, giverAhead: 0,
     takeOutcome: () => ({ kind: "start", read: { result: "mine", good: true, seen: 0n, invalid: [], unsigned: [], conditions: {}, record: { sequence: (N + 1) * 2 ** 20 + 1 } } }) as unknown as TurnOutcome,
   } as unknown as World;
   w.makeGiver = (phase) => {
     const ports: GiverPorts = {
       ownKey: giverKey.publicKey, sign: async (bytes) => giverKey.sign(bytes), turnAddress, links: w.link.end(A, B), records: w.giverRecords,
-      self: async () => self(w.giverSelf), source: w.profile,
+      self: async () => self(w.giverSelf), source: w.profile, now: () => Date.now() + w.giverAhead,
       verifier: async () => (options.verifier === false || phase === "gated" ? null : verifier()),
       busy: async (taker) => { w.asked.push(taker); return w.busy.why; },
       setChanging: () => w.setChanging,
@@ -407,6 +409,31 @@ describe("a pull with the right password", () => {
     expect(w.takerRecords.record.handoffAttempts?.[C]?.total).toBe(9);
     // The giver keeps no stream key once it released.
     expect(w.giverRecords.record.handoff?.secret).toBeUndefined();
+  });
+
+  it("the giver's clock goes with the release: the taker keeps how far it ran ahead, for the deadlines it stamped", async () => {
+    // The taker's clock runs 8 days ahead: the giver's is 8 days behind it.
+    const w = world();
+    w.giverAhead = -8 * 24 * HANDOFF_ATTEMPTS.hourMs;
+    w.profile.add("f1", bytesOf(100));
+    await fullPull(w);
+    const [release] = w.link.sent.filter((s) => s.frame.t === "handoff-release").map((s) => s.frame);
+    expect(release.c).toBeTypeOf("number");
+    const ahead = w.takerRecords.record.releaseClockAhead!;
+    // Less the time the frame took on the way.
+    expect(ahead).toBeLessThanOrEqual(w.giverAhead);
+    expect(ahead).toBeGreaterThan(w.giverAhead - 5_000);
+  });
+
+  it("a release with no clock (an older giver) leaves none kept from an earlier move", async () => {
+    const w = world();
+    await w.takerRecords.amend({ releaseClockAhead: 60_000 });
+    w.profile.add("f1", bytesOf(100));
+    // The giver's release with no `c`, as an older app sends it.
+    w.link.meddle = (_from, frame) => { if (frame.t === "handoff-release") delete frame.c; return frame; };
+    await fullPull(w);
+    expect(w.takes).toHaveLength(1);
+    expect(w.takerRecords.record.releaseClockAhead).toBeUndefined();
   });
 
   it("the earlier device sets move as the part `devices`, so the new active device puts their tombstones and delivers their frames", async () => {
@@ -1925,7 +1952,8 @@ describe("pass 2 and the release", () => {
     expect(w.takerRecords.record.state).toBe("standby");
     await vi.advanceTimersByTimeAsync(HANDOFF_TIMINGS.releaseMs + 10);
     await until(() => w.reloads === 1);
-    const releases = w.link.sent.filter((s) => s.frame.t === "handoff-release").map((s) => JSON.stringify(s.frame));
+    // The same release, with the giver's clock at each send (`c`): one sent again is not stale.
+    const releases = w.link.sent.filter((s) => s.frame.t === "handoff-release").map((s) => { const { c, ...release } = s.frame; expect(c).toBeTypeOf("number"); return JSON.stringify(release); });
     expect(releases).toHaveLength(2);
     expect(releases[0]).toBe(releases[1]);
   });
@@ -2215,7 +2243,7 @@ describe("crash recovery (WISP 06 § Installing the staged state)", () => {
     await w.giver.resume();
     await w.giver.receive(B, { t: "handoff-request", turn: N, id: "y".repeat(22) });
     await settle();
-    expect(w.link.sent.filter((s) => s.frame.t === "handoff-release").map((s) => s.frame)).toEqual([{ t: "handoff-release", ...release }]);
+    expect(w.link.sent.filter((s) => s.frame.t === "handoff-release").map((s) => s.frame)).toEqual([{ t: "handoff-release", ...release, c: expect.any(Number) }]);
     await w.giver.receive(B, { t: "handoff-request", turn: N, id: "z".repeat(22) });
     await settle();
     expect(w.link.count("handoff-release")).toBe(1);

@@ -531,6 +531,10 @@ export class ChatOps {
   readonly chatRestores = new Map<string, Promise<void> | null>();
 
 
+  /** This run is the first after a move: how far the old device's clock ran ahead of this one's (`DeviceOps.takeReleaseClock`). */
+  releaseClockAhead: number | undefined;
+
+
   /** A deferred chat's restore (`restoreChat`), read once, before it starts or a command reads it. */
   restoreDeferred(linkId: string): Promise<void> {
     const restore = this.chatRestores.get(linkId);
@@ -1801,7 +1805,7 @@ export class ChatOps {
       }, message => message.via === "pkarr" ? DHT_MESSAGE_TTL : 20_000, message => {
         const pending = this.node.links.get(linkId)?.stored.dhtDeliveryState?.pending;
         return message.via === "pkarr" && pending && pending.message[0] === message.wireId ? pending.expires : undefined;
-      }, { resender: {
+      }, { clockAhead: this.releaseClockAhead, resender: {
         // Only while the chat can carry it: a live link, or the DHT path with nothing else awaiting a receipt.
         // In a live chat, what already went through the DHT fallback waits for the live link. A chat on the DHT by
         // choice, either side's, has no live link to wait for: there it goes on the DHT again.

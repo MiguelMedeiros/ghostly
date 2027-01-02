@@ -309,6 +309,13 @@ export interface DeviceRecord {
   /** Wrong passwords of a pull, per taking device's signing key (WISP 06 § Authorizing a handoff). They do not move. */
   handoffAttempts?: Record<string, DeviceAttempts>;
   /**
+   * Written with the release a taker holds: how far the giver's clock ran ahead of this device's when the release came
+   * (ms; negative: behind). The engine's first start here takes it off (`DeviceOps.takeReleaseClock`) and reads the
+   * deadlines the giver's clock stamped by it (`Outbox.recover`): a move to a device whose clock ran 8 days ahead failed
+   * every text still waiting to go, as not confirmed within 7 days. A take that lost drops it.
+   */
+  releaseClockAhead?: number;
+  /**
    * Written at quiesce: the Breez databases of the Spark wallets and Breez Lightning cards that move, deleted once this
    * device released the turn (WISP 06 § Wallets): named from the phrase, a device that took the profile back would
    * otherwise reopen a stale one. Cleared once they are gone, and when the handoff fails (`releasing` back to `active`):
@@ -457,6 +464,7 @@ export function transition(from: DeviceRecord | null, profile: string, to: Store
   if (to === "active" && !("heldFiles" in patch)) delete next.heldFiles;
   // A take that lost: the files to fetch were for the profile it would have run.
   if (from.state === "taking" && to !== "active" && !("fetchFiles" in patch)) delete next.fetchFiles;
+  if (from.state === "taking" && to !== "active" && !("releaseClockAhead" in patch)) delete next.releaseClockAhead;
   return checked(rising(from, next));
 }
 
@@ -593,6 +601,7 @@ export function parseDeviceRecord(value: unknown): DeviceRecord {
   if (!optional(r.breezDatabases, (v): v is string[] => Array.isArray(v) && v.length <= 8 && v.every((name) => text(name) && /^ghostly-breez-/.test(name)))) return bad("breezDatabases");
   if (!optional(r.releasedTurn, (v): v is number => count(v, 2 ** 32 - 1))) return bad("releasedTurn");
   if (!optional(r.seenSequence, (v): v is number => count(v, Number.MAX_SAFE_INTEGER))) return bad("seenSequence");
+  if (!optional(r.releaseClockAhead, (v): v is number => Number.isSafeInteger(v))) return bad("releaseClockAhead");
   if (r.settle !== undefined) {
     const settle = r.settle as { at?: unknown; sources?: unknown } | null;
     if (!settle || typeof settle !== "object" || !(settle.at === null || count(settle.at, Number.MAX_SAFE_INTEGER)) || !Array.isArray(settle.sources) || settle.sources.length > 16 || !settle.sources.every(text)) return bad("settle");

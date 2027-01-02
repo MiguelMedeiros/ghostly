@@ -708,6 +708,25 @@ export class DeviceOps {
   }
 
 
+  /**
+   * How far the clock of the device the profile moved from ran ahead of this one's (`DeviceRecord.releaseClockAhead`),
+   * read at the first start after the move and taken off the record: the outboxes of this run read the deadlines that
+   * clock stamped by it, and store them as this clock reads them. Undefined: no move, or one from an older giver.
+   */
+  async takeReleaseClock(): Promise<number | undefined> {
+    if (this.node.options.singleDevice) return undefined;
+    try {
+      const database = databaseName();
+      const ahead = (await readDeviceRecord(database))?.releaseClockAhead;
+      if (ahead === undefined) return undefined;
+      await amendDevice(database, (current) => (current.releaseClockAhead === undefined ? null : { releaseClockAhead: undefined }));
+      return ahead;
+    } catch {
+      return undefined;
+    }
+  }
+
+
   // ---------- wake-up push (WISP 401 § Wake-up push) ----------
 
   async setWakeSubscription({ subscription }: { subscription: WakeSubscription | null }): Promise<void> {
