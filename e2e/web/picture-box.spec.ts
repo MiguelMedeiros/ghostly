@@ -124,9 +124,18 @@ test("a tap on a picture in a chat on a phone opens it large, in its own shape, 
   // Around a point that is not its middle, what was between the fingers is still there when they stop.
   const x = large.x + large.width * 0.3;
   await pinchAt(x, large.y + large.height / 2);
-  await expect.poll(() => image.getAttribute("data-zoom").then(Number)).toBeGreaterThan(1.5);
+  // Both fingers count (40px to 280px apart is past the largest): the message under it took one of them for its swipe.
+  await expect(image).toHaveAttribute("data-zoom", "5.00");
   const drawn = (await image.boundingBox())!;
   expect((x - drawn.x) / drawn.width).toBeCloseTo(0.3, 2);
+
+  // One finger moves it as far as it goes, and answers nothing.
+  const drag = (type: "touchStart" | "touchMove" | "touchEnd", dx: number) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: 150 + dx, y: 420 }] });
+  await drag("touchStart", 0);
+  for (let dx = 10; dx <= 100; dx += 10) { await drag("touchMove", dx); await bob.page.waitForTimeout(16); }
+  await drag("touchEnd", 0);
+  await expect.poll(async () => Math.round((await image.boundingBox())!.x - drawn.x)).toBe(100);
+  await expect(bob.page.getByTestId("composer-reply")).toHaveCount(0);
 
   await viewer.getByTestId("avatar-viewer-close").click();
   await expect(viewer).toHaveCount(0);
