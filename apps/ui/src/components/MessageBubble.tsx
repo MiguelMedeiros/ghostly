@@ -234,13 +234,20 @@ function useSwipeReply(fire?: () => void) {
   };
 }
 
-/** Both gestures on one row: each handler of each, in turn. */
+/**
+ * What happens in the row itself. A window opened from a message (its picture, large) is drawn elsewhere, on the body,
+ * but React passes its events up to the message it was opened from: a pinch there was a swipe of the message, which
+ * took one of the fingers away from the picture, and a drag of the zoomed picture answered the message.
+ */
+const inRow = (e: React.SyntheticEvent<HTMLElement>) => e.currentTarget.contains(e.target as Node);
+
+/** Both gestures on one row: each handler of each, in turn, for what happens in the row itself (`inRow`). */
 function mergeHandlers<T extends Record<string, ((e: never) => void) | undefined>>(...all: Partial<T>[]): Partial<T> {
   const merged: Record<string, (e: never) => void> = {};
   for (const handlers of all) for (const [name, handler] of Object.entries(handlers)) {
     if (!handler) continue;
     const before = merged[name];
-    merged[name] = before ? (e: never) => { before(e); (handler as (e: never) => void)(e); } : handler as (e: never) => void;
+    merged[name] = (e: never) => { if (!inRow(e)) return; before?.(e); (handler as (e: never) => void)(e); };
   }
   return merged as Partial<T>;
 }
@@ -1028,7 +1035,7 @@ function MessageBubbleView({ message, peerAck = 0, peerPubKey = "", peerNick = "
   // Play, a link) it is that control's: two quick clicks on a button do not open the details too.
   const detailsKey = (e: React.MouseEvent) => e.ctrlKey || e.metaKey;
   const detailsOnDoubleClick = (e: React.MouseEvent) => {
-    if (!detailsKey(e)) return;
+    if (!detailsKey(e) || !inRow(e as React.MouseEvent<HTMLElement>)) return;
     const control = (e.target as Element).closest("button, a, input, [role=button]");
     if (!control || !e.currentTarget.contains(control)) openDetails();
   };

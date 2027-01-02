@@ -1,5 +1,6 @@
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LONG_PRESS_MS } from "../../components/MessageBubble";
 import { Chat } from "../../pages/Chat";
 import { loadSession, saveSession } from "../../lib/storage";
 import { servicesPlatform } from "../../lib/platform";
@@ -71,6 +72,39 @@ beforeEach(() => {
   vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:beach");
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+describe("a picture open large from a message", () => {
+  it("keeps its gestures to itself: a pinch takes no finger for the message's swipe, a drag answers nothing, a held finger opens no reactions", async () => {
+    openChat(3);
+    await openPicture(3);
+    const row = pictureRow(3)!, area = screen.getByTestId("avatar-viewer-backdrop"), image = screen.getByTestId("avatar-viewer-image");
+    const captured = vi.spyOn(HTMLElement.prototype, "setPointerCapture").mockImplementation(() => {});
+    const at = (id: number, x: number) => ({ pointerId: id, pointerType: "touch", button: 0, isPrimary: id === 1, clientX: x, clientY: 300 });
+    fireEvent.pointerDown(image, at(1, 100));
+    fireEvent.pointerDown(image, at(2, 140));
+    for (let x = 150; x <= 240; x += 10) fireEvent.pointerMove(image, at(2, x));
+    expect(captured).not.toHaveBeenCalled();
+    expect(Number(image.dataset.zoom)).toBeCloseTo(3.5);
+    fireEvent.pointerUp(image, at(2, 240));
+    fireEvent.pointerUp(image, at(1, 100));
+
+    fireEvent.pointerDown(area, at(1, 100));
+    fireEvent.pointerMove(area, at(1, 130));
+    fireEvent.pointerMove(area, at(1, 220));
+    expect(within(row).queryByTestId("swipe-reply-hint")).not.toBeInTheDocument();
+    fireEvent.pointerUp(area, at(1, 220));
+    expect(screen.queryByTestId("composer-reply")).not.toBeInTheDocument();
+
+    vi.useFakeTimers();
+    try {
+      fireEvent.pointerDown(image, at(1, 100));
+      act(() => { vi.advanceTimersByTime(LONG_PRESS_MS + 50); });
+      expect(screen.queryByTestId("reaction-bar")).not.toBeInTheDocument();
+      fireEvent.pointerUp(image, at(1, 100));
+    } finally { vi.useRealTimers(); }
+    expect(screen.getByTestId("avatar-viewer")).toBeInTheDocument();
+  });
+});
 
 describe("something open from a message while messages come", () => {
   it.each([

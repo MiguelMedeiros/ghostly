@@ -35,7 +35,8 @@ export function AvatarViewer({ src, name, onClose, returnFocus, picture = false 
   const area = useRef<HTMLDivElement>(null), image = useRef<HTMLImageElement>(null);
   const { zoom, gestured, handlers, onKey } = usePictureZoom(image, area);
   const zoomed = zoom.scale > 1.001;
-  const zoomStyle = { transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})`, transformOrigin: "center", willChange: "transform" } as const;
+  // No `transform` here: the zoom draws its own (usePictureZoom), ahead of this render.
+  const zoomStyle = { transformOrigin: "center", willChange: "transform" } as const;
   useEffect(() => {
     const element = dialog.current!, opener = returnFocus?.current, before = document.activeElement as HTMLElement | null;
     element.showModal();
