@@ -436,7 +436,8 @@ describe("a group call in the Android app", () => {
   it("tells the call service again once the microphone is on, when its start was refused before it was allowed", async () => {
     (window as unknown as { __TAURI_INTERNALS__?: object }).__TAURI_INTERNALS__ = {};
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue(ANDROID);
-    // Android 14 and up: no microphone service before RECORD_AUDIO is granted (CallTypes.kt), the start says false.
+    // Android 14 and up: no microphone service before RECORD_AUDIO is granted (CallTypes.kt): the start holds only the
+    // call's sound, and says false.
     let allowed = false;
     tauri.invoke.mockImplementation(async (command: string) => (command === "call_service" ? allowed : tauri.answer(command)));
     FakeRoom.others = Array.from({ length: 8 }, (_, i) => remote(`p${i}`.padEnd(52, "x"), `P${i}`));

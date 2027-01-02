@@ -17,7 +17,8 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 
 /**
- * "Call with …": a foreground service of type microphone (camera too, while the call sends the camera's picture), with
+ * "Call with …": a foreground service of type microphone (camera too, while the call sends the camera's picture;
+ * media playback while no microphone is allowed, CallTypes.kt), with
  * an ongoing notification and a partial wake lock, while a call is on (the page's `call_service`, GhostlyHostPlugin.kt).
  * Out of sight (Home, another app, the screen off) Android silences the microphone of an app that runs no such service,
  * 6-10 s after it leaves, and the backgrounded WebView let the call's connection go: the contact stopped hearing the
@@ -43,17 +44,18 @@ class CallService : Service() {
     var hangUp: (() -> Unit)? = null
 
     /**
-     * Starts it, or tells the running one who the call is with and whether it sends the camera's picture. False when
-     * there is nothing to keep (no microphone allowed) or Android refuses (an app already in the background may not
-     * start one, Android 12 and up): a call already held stays as it was.
+     * Starts it, or tells the running one who the call is with and whether it sends the camera's picture. False when it
+     * holds the call without the microphone (none allowed yet: the page tells it again once the microphone has been on)
+     * or Android refuses (an app already in the background may not start one, Android 12 and up): a call already held
+     * stays as it was.
      */
     fun start(context: Context, name: String, video: Boolean): Boolean = synchronized(hold) {
-      if (types(context, video) == null) return false
+      val talks = CallTypes.talks(types(context, video))
       hold.starting()
       try {
         val intent = Intent(context, CallService::class.java).putExtra(EXTRA_NAME, name).putExtra(EXTRA_VIDEO, video)
         ContextCompat.startForegroundService(context, intent)
-        true
+        talks
       } catch (e: Exception) {
         hold.refused()
         false
@@ -67,7 +69,7 @@ class CallService : Service() {
       }
     }
 
-    private fun types(context: Context, video: Boolean): Int? {
+    private fun types(context: Context, video: Boolean): Int {
       val granted = { permission: String -> ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED }
       return CallTypes.of(Build.VERSION.SDK_INT, granted(Manifest.permission.RECORD_AUDIO), granted(Manifest.permission.CAMERA), video)
     }
@@ -89,8 +91,8 @@ class CallService : Service() {
     val name = intent?.getStringExtra(EXTRA_NAME) ?: ""
     val video = intent?.getBooleanExtra(EXTRA_VIDEO, false) ?: false
     try {
-      val types = types(this, video) ?: throw SecurityException("The microphone is not allowed")
-      ServiceCompat.startForeground(this, NOTIFICATION, notification(name), types)
+      val types = types(this, video)
+      ServiceCompat.startForeground(this, NOTIFICATION, notification(name, CallTypes.talks(types)), types)
       foreground = true
     } catch (e: Exception) {
       // Refused (the app went to the background before the service came up, a permission taken back): nothing held,
@@ -131,8 +133,10 @@ class CallService : Service() {
   /**
    * Ongoing and quiet (the call window rings and sounds, not this), on its own channel. A tap brings the app forward,
    * where the call window shows over any screen; Hang up ends the call. The lock screen shows it without the name.
+   * `talks`: whether the service keeps the microphone. One that only listens says to open Ghostly to talk: turned on
+   * out of sight, the microphone stays silent until the app is in front.
    */
-  private fun notification(name: String): Notification {
+  private fun notification(name: String, talks: Boolean): Notification {
     val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     if (Build.VERSION.SDK_INT >= 26 && manager.getNotificationChannel(CHANNEL) == null) {
       manager.createNotificationChannel(NotificationChannel(CHANNEL, getString(R.string.channel_calls), NotificationManager.IMPORTANCE_LOW))
@@ -150,7 +154,7 @@ class CallService : Service() {
       NotificationCompat.Builder(this, CHANNEL)
         .setSmallIcon(R.drawable.ic_notification)
         .setContentTitle(text)
-        .setContentText(getString(R.string.call_text))
+        .setContentText(getString(if (talks) R.string.call_text else R.string.call_listen_text))
         .setCategory(NotificationCompat.CATEGORY_CALL)
         .setPriority(NotificationCompat.PRIORITY_LOW)
         .setOngoing(true)

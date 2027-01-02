@@ -721,7 +721,7 @@ class GhostlyHostPlugin(private val activity: Activity) : Plugin(activity) {
   /**
    * While a call is on (`on`, Rust's `call_service`), the call service (CallService.kt) keeps its microphone, and its
    * camera while it sends the camera's picture, with the app out of sight; it stops with the call. Told again when
-   * the name or the camera changes. `held`: whether this start went through.
+   * the name or the camera changes. `held`: whether this start went through with the microphone kept.
    */
   @Command
   fun callService(invoke: Invoke) {

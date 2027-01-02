@@ -2,9 +2,11 @@ package tools.ghostly.app
 
 import android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
 import android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST
+import android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
 import android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CallTypesTest {
@@ -26,9 +28,18 @@ class CallTypesTest {
   }
 
   @Test
-  fun noMicrophoneAllowedStartsNothing() {
-    assertNull(CallTypes.of(35, microphone = false, camera = true, video = true))
-    assertNull(CallTypes.of(30, microphone = false, camera = false, video = false))
+  fun aCallListenedToWithNoMicrophoneAllowedKeepsItsSound() {
+    // A group call joined muted on a phone that never allowed the microphone: nothing held it, and it stopped out of sight.
+    assertEquals(FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK, CallTypes.of(35, microphone = false, camera = false, video = false))
+    assertEquals(FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK, CallTypes.of(30, microphone = false, camera = true, video = false))
+    assertEquals(FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or FOREGROUND_SERVICE_TYPE_CAMERA, CallTypes.of(35, microphone = false, camera = true, video = true))
+  }
+
+  @Test
+  fun onlyAServiceWithTheMicrophoneKeepsIt() {
+    assertTrue(CallTypes.talks(FOREGROUND_SERVICE_TYPE_MICROPHONE or FOREGROUND_SERVICE_TYPE_CAMERA))
+    assertTrue(CallTypes.talks(FOREGROUND_SERVICE_TYPE_MANIFEST))
+    assertFalse(CallTypes.talks(FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or FOREGROUND_SERVICE_TYPE_CAMERA))
   }
 
   @Test

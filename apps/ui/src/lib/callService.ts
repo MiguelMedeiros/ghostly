@@ -18,9 +18,9 @@ export interface CallNotice {
   name: string;
   video: boolean;
   /**
-   * Whether the microphone has been on in this call. A start before that may be refused (Android 14 and up start a
-   * microphone service only with its permission granted, asked as the call first opens the microphone): it is told
-   * again once it has been on.
+   * Whether the microphone has been on in this call. A start before that may hold the call without the microphone
+   * (Android 14 and up start a microphone service only with its permission granted, asked as the call first opens the
+   * microphone: until then it only keeps the call's sound) or be refused: it is told again once it has been on.
    */
   heard?: boolean;
   /**
@@ -56,7 +56,10 @@ export function useCallService(call: CallNotice | null, hangUp: () => void, lock
   const asking = call?.asking ?? false;
   const hangUpRef = useRef(hangUp);
   hangUpRef.current = hangUp;
-  /** Whether the last start went through: one refused is tried again once the microphone has been on. */
+  /**
+   * Whether the last start holds the microphone: one refused, or holding only the call's sound, is told again once the
+   * microphone has been on.
+   */
   const held = useRef(false);
   const tell = useRef<() => void>(() => {});
   tell.current = () => {

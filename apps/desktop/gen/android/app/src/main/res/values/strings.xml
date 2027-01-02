@@ -17,6 +17,8 @@
     <string name="call_title">Call with %1$s</string>
     <string name="call_public">Call in progress</string>
     <string name="call_text">Tap to go back to the call.</string>
+    <!-- A call only listened to (the microphone never allowed): turned on out of sight, the microphone stays silent. -->
+    <string name="call_listen_text">Open Ghostly to talk.</string>
     <string name="call_hang_up">Hang up</string>
     <!-- The screen shown instead of the app when the phone's WebView is too old for it (MainActivity). -->
     <string name="webview_title">Update Android System WebView</string>
