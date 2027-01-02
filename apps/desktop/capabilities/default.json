@@ -132,8 +132,6 @@
     "allow-paired-native-took",
     "allow-pkarr-network-changed",
     "allow-pkarr-status",
-    "allow-pubky-session-close",
-    "allow-pubky-session-fetch",
     "allow-publish-messages",
     "allow-publish-records",
     "allow-publish-signed-packet",

@@ -1616,7 +1616,6 @@
   "packages/browser/test/proofStorage.test.ts": 0,
   "packages/browser/test/providerContract.test.ts": 0,
   "packages/browser/test/pubkyApproval.test.ts": 4.5,
-  "packages/browser/test/pubkyCookieSession.test.ts": 3.1,
   "packages/browser/test/pubkyIdentity.test.ts": 0.8,
   "packages/browser/test/pubkyRingLinks.test.ts": 0.1,
   "packages/browser/test/pubkyWasmFile.test.ts": 0.3,

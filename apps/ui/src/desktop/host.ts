@@ -28,7 +28,7 @@ import type { EngineServer } from "@ghostly/browser/engine/server";
 import { createInPageHost } from "@ghostly/browser/inPageHost";
 import { defaultWalletsAllowed } from "@ghostly/browser/platform/walletSetupSwitch";
 import { getIdentifier } from "@tauri-apps/api/app";
-import type { ClipboardFile, ClipboardFiles, PubkyCookieSession } from "@ghostly/browser/host";
+import type { ClipboardFile, ClipboardFiles } from "@ghostly/browser/host";
 import { followPlatformDrags, type ChosenDrop } from "../lib/pastedFiles";
 import type { NodeOptions } from "@ghostly/browser/engine/node";
 import { createIrohEndpoint, createHyperEndpoint } from "./nativeTransports";
@@ -197,28 +197,6 @@ const tauriLocalFetch: LocalFetch = async (request) => {
     status: response.status,
     headers: response.headers,
     body: body.length > 0 ? [body] : null,
-  };
-};
-
-/**
- * A Pubky cookie session (Pubky Ring's approval) through Rust: WKWebView drops the homeserver's session cookie, a
- * third-party one in the page, so the homeserver refused every write. Rust keeps this approval's cookies in a jar of
- * its own (`pubky_session`), which `close` drops; the page never sees them.
- */
-const pubkyCookieSession = (): PubkyCookieSession => {
-  const session = toBase64Url(crypto.getRandomValues(new Uint8Array(18)));
-  return {
-    async fetch(request) {
-      const answer = await invoke<{ status: number; headers: [string, string][]; body_b64: string }>("pubky_session_fetch", {
-        session,
-        url: request.url,
-        method: request.method,
-        headers: request.headers,
-        bodyB64: request.body ? toBase64(request.body) : null,
-      });
-      return { status: answer.status, headers: answer.headers, body: fromBase64(answer.body_b64) };
-    },
-    close: () => void invoke("pubky_session_close", { session }).catch(() => {}),
   };
 };
 
@@ -522,8 +500,6 @@ export function createDesktopHost(version: string, calls: NativeCallSupport | nu
     fullscreenWindow: (on) => invoke("plugin:window|set_fullscreen", { label: "main", value: on }),
     // Passport in the system browser: the SDK's relay brings the approval back either way.
     openPubkyPassport: (url) => invoke("open_pubky_passport", { url }),
-    // Ring's cookie session: its homeserver requests through Rust, which keeps the cookie WKWebView drops.
-    pubkyCookieSession,
     // "Keep this computer awake" (WISP 06): Rust holds the system's own sleep assertion, and it ends with the app. On
     // Android a foreground service while files move (`files`).
     keepAwake: (on, files) => invoke<boolean>("keep_awake", { on, files }),
