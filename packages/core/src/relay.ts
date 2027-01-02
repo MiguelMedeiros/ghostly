@@ -9,9 +9,9 @@ import { linkTraceOn, traceLink } from "./linkTrace";
 import type { TurnConditions, TurnSourceAnswer, TurnSourcePut } from "./turnRead";
 
 /** Who asks, for the budget: a 1:1 chat's link comes before a group's, and both before background looks. */
-interface Asker { background: boolean; group: boolean; urgent: boolean; door: boolean; write: boolean; signal: boolean; watch: boolean; watchWrite: boolean; departed: boolean; awaited: boolean; resume: boolean; back: boolean; catchUp?: boolean; bell?: boolean }
+interface Asker { background: boolean; group: boolean; urgent: boolean; door: boolean; write: boolean; signal: boolean; watch: boolean; watchWrite: boolean; departed: boolean; awaited: boolean; front?: boolean; resume: boolean; back: boolean; catchUp?: boolean; bell?: boolean }
 const asker = (options: PkarrRequestOptions, write: boolean): Asker =>
-  ({ background: !!options.background, group: !!options.group, urgent: !!options.urgent, door: !!options.door, write, signal: !!options.signal, watch: !!options.watch && !write, watchWrite: !!options.watch && write, departed: !!options.departed && !write, awaited: !!options.awaited && !write, resume: !!options.resume && !write, back: !!options.back, bell: !!options.bell && !write });
+  ({ background: !!options.background, group: !!options.group, urgent: !!options.urgent, door: !!options.door, write, signal: !!options.signal, watch: !!options.watch && !write, watchWrite: !!options.watch && write, departed: !!options.departed && !write, awaited: !!options.awaited && !write, front: !!options.front, resume: !!options.resume && !write, back: !!options.back, bell: !!options.bell && !write });
 /** A 1:1 chat's request: neither a group's nor a background one. */
 const isChat = (who: Asker): boolean => !who.background && !who.group;
 /** A 1:1 chat's offer or answer, or its read for the answer to its offer: it may use the allowance (`SIGNALING_ALLOWANCE_SHARE`). */
@@ -20,6 +20,8 @@ const isChatSignal = (who: Asker): boolean => who.signal && isChat(who);
 const isDepartedRead = (who: Asker): boolean => who.departed && isChat(who);
 /** A 1:1 chat's read of an invite this side made, its joiner due: a few may use the chat's allowance (`AWAITED_READS`). */
 const isAwaitedRead = (who: Asker): boolean => who.awaited && isChat(who);
+/** A request of the 1:1 chat on screen while it is not live: the other chats leave it part of the allowance (`FRONT_ALLOWANCE_SHARE`). */
+const isFront = (who: Asker): boolean => !!who.front && isChat(who);
 /** A group's edge looking fast for a signal (`GROUP_BURST_MS`). */
 const isGroupUrgentRead = (who: Asker): boolean => who.group && who.urgent && !who.write && !who.background;
 /**
@@ -71,7 +73,7 @@ const HELD_TRACE_MS = 60_000;
  */
 const HELD_TRACE_LINES = 20;
 /** Who asked, in words, for the link trace's tally of a relay's minute (`read.held`). */
-const ASKER_FLAGS = ["door", "bell", "urgent", "signal", "watch", "watchWrite", "departed", "awaited", "resume", "back", "catchUp"] as const;
+const ASKER_FLAGS = ["door", "bell", "urgent", "signal", "watch", "watchWrite", "departed", "awaited", "front", "resume", "back", "catchUp"] as const;
 const askerLabel = (who: Asker): string =>
   [who.write ? "write" : "read", who.background ? "background" : isChat(who) ? "chat" : "group", ...ASKER_FLAGS.filter((flag) => who[flag])].join(" ");
 /** A key's turn neither asked nor read in the last minute: it is dropped, and asking again starts a new one (`TURNS_PRUNE_MS`). */
@@ -275,6 +277,16 @@ export const CHAT_RESERVE_MOST_SHARE = 5 / 6;
  * contact's attempt gave up: the matrix's extension chat stayed "On DHT · retrying live" 46 times in 120 (2026-09-30).
  */
 export const SIGNALING_ALLOWANCE_SHARE = 1 / 5;
+/**
+ * The part of that allowance the other chats leave to the 1:1 chat on screen while it is not live (`front`): 3 of the 6
+ * on a relay of 30, 6 of the 12 on one of 60, the only one on a relay of 5. Enough for its offer or answer and the reads
+ * for what comes back. It adds nothing to what a relay may see in a minute. A phone back after 2 min with 21 chats and
+ * 3 groups had every chat signal at once: the others took the whole allowance on every relay in the first 2 s, and the
+ * offer of the chat on screen, ready at 4 s, waited for the minute to free, live 61 s after the return.
+ */
+export const FRONT_ALLOWANCE_SHARE = 1 / 2;
+/** How long after the last request of the chat on screen the others still leave it that part: its slowest reads are 10 s apart. */
+export const FRONT_KEEP_MS = 15_000;
 /**
  * A 1:1 chat's reads of a contact that went away from a live session, in their first seconds (`departed`,
  * `DEPARTED_READ_MS` in link.ts), may go over a relay's minute within the chat's allowance (`SIGNALING_ALLOWANCE_SHARE`):
@@ -772,6 +784,8 @@ export class RelayTransport implements PkarrTransport {
   private awaitedOver: number[] = [];
   /** When an awaited invite's read last asked: the departed reads leave it room for a minute (`AWAITED_READS`). */
   private awaitedAt = -Infinity;
+  /** When the chat on screen, not live, last asked: the other chats leave it part of the allowance (`FRONT_ALLOWANCE_SHARE`). */
+  private frontAt = -Infinity;
   /**
    * Per key a group reads (not in the background), when a read of it last went out and when it last asked: whose turn
    * it is under the watch share (`WATCH_SHARE`) and while the groups' reads are rationed (`GROUP_RATION_WINDOW_MS`). And
@@ -2086,6 +2100,7 @@ export class RelayTransport implements PkarrTransport {
       if (isChat(who)) this.chatNeed(key, now);
     }
     if (isAwaitedRead(who)) this.awaitedAt = now;
+    if (isFront(who)) this.frontAt = now;
     if (isDoorRead(who)) this.doorWaiting.delete(relay);
     if (isGroupAnswerRead(who)) this.answerReadWaiting.get(relay)?.delete(key);
   }
@@ -2627,6 +2642,7 @@ export class RelayTransport implements PkarrTransport {
     if (isGroupRead(who) || isChatWatch(who)) this.readAsked(key, who, now);
     if (isTurnRead(who)) this.turnAsked(key, who, now);
     if (isAwaitedRead(who)) this.awaitedAt = now;
+    if (isFront(who)) this.frontAt = now;
     if (this.heldFor(relay, who, now, key) > 0) {
       // The minute is full: the groups' reads are rationed from now on.
       if (isGroupRead(who) && (this.spent.get(relay)?.length ?? 0) >= this.limitOf(relay)) this.groupsFullAt.set(relay, now);
@@ -2724,6 +2740,8 @@ export class RelayTransport implements PkarrTransport {
     let allowance = share ? Math.max(0, Math.floor(limit * share) - (who.write ? 0 : 1)) : 0;
     // The departed reads leave the last of it to an awaited invite's, while one is (`AWAITED_READS`).
     if (departed && now - this.awaitedAt < 60_000) allowance = Math.max(0, allowance - AWAITED_READS / 2);
+    // The other chats leave part of it to the chat on screen while that one is not live.
+    if (share && isChat(who) && !isFront(who) && now - this.frontAt < FRONT_KEEP_MS) allowance = Math.max(0, allowance - Math.ceil(Math.floor(limit * share) * FRONT_ALLOWANCE_SHARE));
     // The edges' signaling has its allowance whatever the chats spend: the limit and the chats' reserve wait for it.
     const groupSignaled = within(this.spentGroupSignal.get(relay) ?? [], now, 60_000);
     this.spentGroupSignal.set(relay, groupSignaled);

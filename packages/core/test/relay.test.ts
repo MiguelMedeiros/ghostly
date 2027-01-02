@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ANSWER_READ_ALLOWANCE, ANSWER_READ_SPACING_MS, AWAITED_READS,BACKGROUND_REQUESTS_PER_MINUTE, DEFAULT_RELAYS, BACKGROUND_WHILE_SIGNALING, CHAT_RESERVE, CHAT_RESERVE_MOST_SHARE, CHAT_RESERVE_PER_CHAT, CHAT_WATCH_SHARE, DEPARTED_READS, SIGNALING_ALLOWANCE_SHARE, DiscoveryBudgetError, GROUP_BURST_MS, GROUP_BURST_ONE_LINK, FRESH_READ_MS, REQUESTS_PER_MINUTE, PKARR_FUTURE_SKEW_MS, RELAY_REQUESTS_PER_MINUTE, RelayTransport, newerPacket, parseRelayPayload, readOwnRelayPayload, SIGNALING_WINDOW_MS, SLOW_MS, GROUP_RATION_WINDOW_MS, GROUP_OVER_PACE_MS, GROUP_SIGNALING_ALLOWANCE_SHARE, WATCH_SHARE, WAY_BACK_SHARE, WRITE_FIRST_MS, CarriedTransport, createIdentity, createRelayPayload, isDiscoveryBudgetError, withRequestOptions } from "../src";
+import { FRONT_KEEP_MS, ANSWER_READ_ALLOWANCE, ANSWER_READ_SPACING_MS, AWAITED_READS,BACKGROUND_REQUESTS_PER_MINUTE, DEFAULT_RELAYS, BACKGROUND_WHILE_SIGNALING, CHAT_RESERVE, CHAT_RESERVE_MOST_SHARE, CHAT_RESERVE_PER_CHAT, CHAT_WATCH_SHARE, DEPARTED_READS, SIGNALING_ALLOWANCE_SHARE, DiscoveryBudgetError, GROUP_BURST_MS, GROUP_BURST_ONE_LINK, FRESH_READ_MS, REQUESTS_PER_MINUTE, PKARR_FUTURE_SKEW_MS, RELAY_REQUESTS_PER_MINUTE, RelayTransport, newerPacket, parseRelayPayload, readOwnRelayPayload, SIGNALING_WINDOW_MS, SLOW_MS, GROUP_RATION_WINDOW_MS, GROUP_OVER_PACE_MS, GROUP_SIGNALING_ALLOWANCE_SHARE, WATCH_SHARE, WAY_BACK_SHARE, WRITE_FIRST_MS, CarriedTransport, createIdentity, createRelayPayload, isDiscoveryBudgetError, withRequestOptions } from "../src";
 import type { PkarrRequestOptions, PkarrTransport } from "../src/transport";
 // covers: core.relay-client
 
@@ -1080,6 +1080,38 @@ describe("relay transport: a chat's offer or answer goes over a spent minute", (
     for (let i = 0; i < allowance; i++) expect(await went(write(relay))).toBe(true);
     expect(await went(write(relay))).toBe(false);
     expect(log).toHaveLength(REQUESTS_PER_MINUTE + allowance);
+  });
+
+  it("leaves half of it to the chat on screen while that one is not live, within the same total", async () => {
+    // A phone back after 2 min with 21 chats: the others' offers took all of it on every relay, and the offer of the
+    // chat on screen, ready 4 s in, went only once the minute freed: live after 61 s (phone lab, 2027-01-02).
+    const { relay, log, went } = counting();
+    const front = { front: true } as const;
+    await spendTheMinute(relay);
+    // Its first read is refused like any other, and says it is there.
+    expect(await went(read(relay, { urgent: true, ...front }))).toBe(false);
+    for (let i = 0; i < 3; i++) expect(await went(write(relay))).toBe(true);
+    expect(await went(write(relay))).toBe(false);
+    expect(await went(read(relay))).toBe(false);
+    // Its offer, a read for the answer, and the last for a write.
+    const offer = () => relay.publish(createIdentity(), [{ label: "_ts", value: "1" }], { signal: true, ...front });
+    expect(await went(offer)).toBe(true);
+    expect(await went(read(relay, { urgent: true, signal: true, ...front }))).toBe(true);
+    expect(await went(offer)).toBe(true);
+    expect(await went(offer)).toBe(false);
+    expect(log).toHaveLength(REQUESTS_PER_MINUTE + allowance);
+  });
+
+  it("gives the others all of it again once the chat on screen stops asking", async () => {
+    const { relay, went } = counting();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await spendTheMinute(relay);
+      await read(relay, { urgent: true, front: true })();
+      vi.setSystemTime(Date.now() + FRONT_KEEP_MS);
+      for (let i = 0; i < allowance; i++) expect(await went(write(relay))).toBe(true);
+      expect(await went(write(relay))).toBe(false);
+    } finally { vi.useRealTimers(); }
   });
 
   it("gives the reads for an answer all but the last of it, which a write still takes", async () => {
