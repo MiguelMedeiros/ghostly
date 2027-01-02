@@ -181,7 +181,8 @@ export interface GroupWelcomeFrame { t: "group-welcome"; g: string; name: string
 export interface GroupRemovedFrame { t: "group-removed"; g: string }
 /**
  * A member's leave, signed by its member key (WISP 902 · Group Mesh § Hubs): unlike `group-leave`, which the admin
- * believes from the edge it comes on, hubs can carry it to an admin the member has no edge with. Apps from before drop it.
+ * believes from the edge it comes on, hubs can carry it to an admin the member has no edge with, and any member online
+ * when it was said can hand it to an admin that was away. Apps from before drop it.
  */
 export interface GroupByeFrame { t: "group-bye"; g: string; k: string; e: number; ts: number; sig: string }
 export type GroupEdgeFrame = GroupMessageFrame | GroupEditFrame | GroupCommitFrame | GroupSyncFrame | GroupSecretsFrame | GroupLeaveFrame | GroupMetaFrame | GroupByeFrame | GroupNameFrame;
@@ -642,6 +643,8 @@ export class GroupSession {
   private asked = new Map<string, number>();
   /** The signed leave of each member I last passed on, kept for an admin that was away (`byesHeld`). In memory only. */
   private byesPassed = new Map<string, GroupByeFrame>();
+  /** The members `commitByesHeld` took out, with the epoch of each commit, for the engine (`takeByesCommitted`). */
+  private byesCommitted: { k: string; e: number }[] = [];
   /**
    * Member → when the name I hold for it was said: its message's time, its name record's version, or the moment an edge
    * said it (`heardName`). In memory only; the records held start it.
@@ -2004,7 +2007,7 @@ export class GroupSession {
   }
 
   /**
-   * My leave, signed, for hubs to carry to the admin (see `GroupByeFrame`). Made while I am still a member: `leave`
+   * My leave, signed, for the members to carry to the admin (see `GroupByeFrame`). Made while I am still a member: `leave`
    * forgets everything but my key.
    */
   byeFrame(now = Date.now()): GroupByeFrame {
@@ -2074,6 +2077,30 @@ export class GroupSession {
       else this.byesPassed.delete(key);
     }
     return held;
+  }
+
+  /**
+   * As the admin, a `remove` marked `left` for each signed leave I kept (`byesHeld`) as a member: a member passed it to
+   * me while the admin before me was away, or had left. Stops at the first not made (no fresh turn read, or a refusal):
+   * those stay held, as a member's.
+   */
+  private async commitByesHeld(): Promise<void> {
+    if (!this.isAdmin || this.hooks.adminWork?.() === false) return;
+    for (const bye of this.byesHeld()) {
+      try { if (!(await this.commitUnlessTurnUnconfirmed("remove", bye.k, true))) return; } catch { return; }
+      this.byesPassed.delete(bye.k);
+      this.byesCommitted.push({ k: bye.k, e: this.epoch });
+    }
+  }
+
+  /**
+   * The members I took out on the signed leaves I kept when the role came to me (`commitByesHeld`), since last asked:
+   * their leave may still be following the role to me, and their tombstone goes only on a commit of mine.
+   */
+  takeByesCommitted(): { k: string; e: number }[] {
+    const taken = this.byesCommitted;
+    this.byesCommitted = [];
+    return taken;
   }
 
   /** The epoch of the commit that last admitted `key` (0 for the creator, whom no commit admits). */
@@ -2501,6 +2528,9 @@ export class GroupSession {
     const mark = this.takeLeftMark(result.commit, frame.left) ? frame.left : undefined;
     await this.apply(result.commit, frame.secret);
     this.took({ t: "group-commit", g: this.id, commit: result.commit, ...(mark ? { left: mark } : {}) });
+    // The role came to me: the signed leaves I kept for the admin before me are mine to commit (it may have been away,
+    // or have left, when a member passed one to me).
+    if (result.commit.k === "role" && result.commit.s === this.myKey) await this.commitByesHeld();
     // Handed on by a hub that did not hold the secret, the commit carries none sealed for me: ask it, as it asks in turn,
     // and take it from the next copy that has it, or ask whoever hands on the next (above). In its answer to my sync,
     // below the epoch its own sync said, it sealed every one it holds already.
