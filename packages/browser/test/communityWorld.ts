@@ -1,4 +1,4 @@
-import { DiscoveryBudgetError, identityFromSeedB64, type GhostRecord } from "@ghostly/core";
+import { DiscoveryBudgetError, identityFromSeedB64, type GhostRecord, type GroupMessageFrame } from "@ghostly/core";
 import { Groups, meshEdgeScale, type GroupStore, type GroupsHost } from "../src/engine/groups";
 import { communityEdgeScale } from "../src/engine/communityEdgePace";
 import { COMMUNITY_TIMINGS, type CommunityTimings } from "../src/engine/community";
@@ -153,26 +153,34 @@ export function sameRun(world: CommunityWorld, seed: number, start = Date.UTC(20
 }
 
 /**
- * With the private groups' small rows (`GroupLive`) and pin and deletion rows (`GroupLight`), the communities' counter
- * rows (`CommunitySeq`) and the communities left that are followed (`StoredLeftCommunity`), as the engine's database
- * keeps them.
+ * With the private groups' small rows (`GroupLive`), pin and deletion rows (`GroupLight`) and rows of my frames
+ * (`GroupLive.frames`), the communities' counter rows (`CommunitySeq`) and the communities left that are followed
+ * (`StoredLeftCommunity`), as the engine's database keeps them.
  */
 function memoryStore(messages: StoredMessage[]): GroupStore {
   const groups = new Map<string, StoredGroup>(), live = new Map<string, GroupLive>(), light = new Map<string, GroupLight>(), seqs = new Map<string, CommunitySeq>(), left = new Map<string, StoredLeftCommunity>();
+  const frames = new Map<string, Map<string, GroupMessageFrame>>();
   return {
     getGroups: async () => [...groups.values()].map(g => structuredClone(g)),
     putGroup: async (g, row) => {
       groups.set(g.id, structuredClone(g));
       if (row !== undefined) light.delete(g.id);
-      if (row) live.set(g.id, structuredClone(row)); else if (row === null) live.delete(g.id);
+      if (row) live.set(g.id, structuredClone(row)); else if (row === null) { live.delete(g.id); frames.delete(g.id); }
     },
-    deleteGroup: async id => { groups.delete(id); live.delete(id); light.delete(id); seqs.delete(id); for (let i = messages.length - 1; i >= 0; i--) if (messages[i].linkId === `group:${id}`) messages.splice(i, 1); },
+    deleteGroup: async id => { groups.delete(id); live.delete(id); light.delete(id); seqs.delete(id); frames.delete(id); for (let i = messages.length - 1; i >= 0; i--) if (messages[i].linkId === `group:${id}`) messages.splice(i, 1); },
     getMessages: async linkId => messages.filter(m => m.linkId === linkId).sort((a, b) => a.timestamp - b.timestamp),
     getMessage: async (linkId, id) => messages.find(m => m.linkId === linkId && m.id === id),
     getGroupLive: async () => structuredClone(live),
     putGroupLive: async (id, row) => { live.set(id, structuredClone(row)); },
     getGroupLight: async () => structuredClone(light),
     putGroupLight: async (id, row) => { light.set(id, structuredClone(row)); },
+    getGroupFrames: async () => new Map([...frames].map(([id, rows]) => [id, [...rows.values()].map(f => structuredClone(f))])),
+    putGroupFrames: async (id, put, drop) => {
+      const rows = frames.get(id) ?? new Map<string, GroupMessageFrame>();
+      for (const key of drop) rows.delete(key);
+      for (const f of put) rows.set(`${f.e}:${f.n}`, structuredClone(f));
+      frames.set(id, rows);
+    },
     getCommunitySeqs: async () => structuredClone(seqs),
     putCommunitySeq: async (id, row) => { seqs.set(id, structuredClone(row)); },
     getGroupsLeft: async () => [...left.values()].map(row => structuredClone(row)),

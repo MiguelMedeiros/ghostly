@@ -1,5 +1,5 @@
-import { emptyIdentityLedger, emptyProofLedger, type IdentityLedger, type ProofLedger } from "@ghostly/core";
-import { APP_STORAGE_CHAT_INDEX, CARD_INDEX, COMMUNITY_SEQ_RANGE, ESCROW_BLOCK_STAMP, FILE_INDEX, FRAME_INDEX, GROUP_LEFT_RANGE, GROUP_LIGHT_RANGE, GROUP_LIVE_RANGE, PAYMENT_INDEX, REPLY_INDEX, STORES, WIRE_INDEX, communitySeqKey, fileStore, groupLeftKey, groupLightKey, groupLiveKey, store, wrap, committed, openDb } from "../shared/idb";
+import { emptyIdentityLedger, emptyProofLedger, type GroupMessageFrame, type IdentityLedger, type ProofLedger } from "@ghostly/core";
+import { APP_STORAGE_CHAT_INDEX, CARD_INDEX, COMMUNITY_SEQ_RANGE, ESCROW_BLOCK_STAMP, FILE_INDEX, FRAME_INDEX, GROUP_FRAME_RANGE, GROUP_LEFT_RANGE, GROUP_LIGHT_RANGE, GROUP_LIVE_RANGE, PAYMENT_INDEX, REPLY_INDEX, STORES, WIRE_INDEX, communitySeqKey, fileStore, groupFrameKey, groupLeftKey, groupLightKey, groupLiveKey, store, wrap, committed, openDb } from "../shared/idb";
 import { removeFileBytes } from "../shared/fileBytes";
 import { withoutFrame } from "../shared/messageChanges";
 import { carriesEscrowBlock, ESCROW_BLOCK_INDEX_VERSION, isHiddenPlsEscrowProtocolMessage } from "../shared/plsEscrowFilter";
@@ -778,7 +778,7 @@ export const db: StoragePort = {
     const settings = tx.objectStore(STORES.settings);
     settings.delete(groupLightKey(group.id));
     if (live) await committed(settings.put(live, groupLiveKey(group.id)));
-    else await committed(settings.delete(groupLiveKey(group.id)));
+    else { settings.delete(GROUP_FRAME_RANGE(group.id)); await committed(settings.delete(groupLiveKey(group.id))); }
   },
   /** Every group's small row, by group id. */
   async getGroupLive(): Promise<Map<string, GroupLive>> {
@@ -797,6 +797,26 @@ export const db: StoragePort = {
   },
   async putGroupLight(groupId: string, light: GroupLight): Promise<void> {
     await committed((await store(STORES.settings, "readwrite")).put(light, groupLightKey(groupId)));
+  },
+  /** Every private group's frames of my log in rows of their own (`GroupLive.frames`), by group id. */
+  async getGroupFrames(): Promise<Map<string, GroupMessageFrame[]>> {
+    const settings = await store(STORES.settings, "readonly");
+    const [keys, rows] = await Promise.all([wrap(settings.getAllKeys(GROUP_FRAME_RANGE())), wrap(settings.getAll(GROUP_FRAME_RANGE()))]);
+    const out = new Map<string, GroupMessageFrame[]>();
+    keys.forEach((key, i) => {
+      // `groupFrame:<group>:<e>:<n>`
+      const text = String(key), groupId = text.slice(groupFrameKey("", "").length - 1, text.lastIndexOf(":", text.lastIndexOf(":") - 1));
+      out.set(groupId, [...out.get(groupId) ?? [], rows[i] as GroupMessageFrame]);
+    });
+    return out;
+  },
+  async putGroupFrames(groupId: string, put: readonly GroupMessageFrame[], drop: readonly string[]): Promise<void> {
+    if (!put.length && !drop.length) return;
+    const settings = await store(STORES.settings, "readwrite");
+    let last: IDBRequest | undefined;
+    for (const id of drop) last = settings.delete(groupFrameKey(groupId, id));
+    for (const f of put) last = settings.put(f, groupFrameKey(groupId, `${f.e}:${f.n}`));
+    await committed(last!);
   },
   /** Every community's counter row (`CommunitySeq`), by group id. */
   async getCommunitySeqs(): Promise<Map<string, CommunitySeq>> {
@@ -825,6 +845,7 @@ export const db: StoragePort = {
     tx.objectStore(STORES.groups).delete(groupId);
     tx.objectStore(STORES.settings).delete(groupLightKey(groupId));
     tx.objectStore(STORES.settings).delete(communitySeqKey(groupId));
+    tx.objectStore(STORES.settings).delete(GROUP_FRAME_RANGE(groupId));
     await committed(tx.objectStore(STORES.settings).delete(groupLiveKey(groupId)));
     // By key range, as a chat's (`deleteLink`): one request, not one per message of a long group.
     await deleteHistory(`group:${groupId}`);

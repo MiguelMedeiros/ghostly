@@ -380,9 +380,10 @@ describe("my message in a private group deleted for everyone", () => {
     await admit();
     await node.sendGroupMessage({ groupId, text: "the next one" });
     const row = (await node.getMessage(chat, messageId))!;
-    // Each row that holds my last frames (the record, and the small row): which keep a text, by number.
+    // Each row that holds my last frames (the record, the small row and the frames' own rows): which keep a text, by number.
     const texts = async () => {
-      const record = (await db.getGroups()).find(g => g.id === groupId)!.state!.sent, live = (await db.getGroupLive()).get(groupId)!.state.sent!;
+      const record = (await db.getGroups()).find(g => g.id === groupId)!.state!.sent;
+      const live = [...(await db.getGroupLive()).get(groupId)!.state.sent!, ...(await db.getGroupFrames()).get(groupId) ?? []];
       const ids = (sent: typeof live) => sent.filter(f => f.c).map(f => `${f.s}:${f.e}:${f.n}`);
       return { record: ids(record).includes(messageId), live: ids(live).includes(messageId), next: ids(live).length };
     };

@@ -409,12 +409,16 @@ export type { CommunitySeq } from "@ghostly/core";
  * written alone at each message, while the group's record (its chain, its secrets) is written only when they change
  * (`engine/groupRows.ts`). `top`: the signature of the last commit of the chain it goes with. A community's holds the
  * frames its messages' rows do not (`CommunityState.store`) too.
+ * `frames`: a private group's, the `e:n` of my frames in `GroupState.sent` and `owed`, in their order; the ones its
+ * `state` does not hold are each in a row of their own (`groupFrameKey`). Absent in rows from before, whose `state` holds
+ * them all.
  */
 export interface GroupLive {
   top: string;
   state: Pick<GroupState, "seq" | "seqEpoch" | "seen" | "sent" | "owed" | "alone" | "provisional" | "nicks" | "unsaid">
     | Pick<CommunityState, "seq" | "seqH" | "seen" | "nicks" | "store" | "lasting" | "unheard" | "alone" | "unsaid">;
   came?: StoredGroup["came"];
+  frames?: { sent: string[]; owed?: string[] };
 }
 
 /**

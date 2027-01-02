@@ -878,6 +878,8 @@ export function createDesktopSqliteStoragePort(
     putGroupLive: (groupId, live) => delegate.putGroupLive(groupId, live),
     getGroupLight: () => delegate.getGroupLight(),
     putGroupLight: (groupId, light) => delegate.putGroupLight(groupId, light),
+    getGroupFrames: () => delegate.getGroupFrames(),
+    putGroupFrames: (groupId, put, drop) => delegate.putGroupFrames(groupId, put, drop),
     getCommunitySeqs: () => delegate.getCommunitySeqs(),
     putCommunitySeq: (groupId, seq) => delegate.putCommunitySeq(groupId, seq),
     getGroupsLeft: () => delegate.getGroupsLeft(),

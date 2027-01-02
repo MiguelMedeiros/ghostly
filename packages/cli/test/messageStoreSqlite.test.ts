@@ -282,6 +282,8 @@ describe("SqliteStoragePort contract, cursor pagination, secondary indexes, and 
       putGroupLive: async () => {},
       getGroupLight: async () => new Map(),
       putGroupLight: async () => {},
+      getGroupFrames: async () => new Map(),
+      putGroupFrames: async () => {},
       getCommunitySeqs: async () => new Map(),
       putCommunitySeq: async () => {},
       getGroupsLeft: async () => [],

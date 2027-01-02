@@ -329,6 +329,12 @@ export interface GroupStore {
   getGroupLight?(): Promise<Map<string, GroupLight>>;
   putGroupLight?(groupId: string, light: GroupLight): Promise<void>;
   /**
+   * A private group's frames of my log, each in a row of its own (`GroupLive.frames`): `put` written, the rows of
+   * `drop` (`e:n`) deleted. A store without them keeps the whole log in the small row, as before.
+   */
+  getGroupFrames?(): Promise<Map<string, GroupMessageFrame[]>>;
+  putGroupFrames?(groupId: string, put: readonly GroupMessageFrame[], drop: readonly string[]): Promise<void>;
+  /**
    * A community's counter (`CommunitySeq`), written alone for each fleeting frame it sends (a call's presence and
    * signals): its number is spent, and nothing else of the state that is kept changed. A store without them writes the
    * whole record for each, as before.

@@ -1,6 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
-import { groupMessageId, type CommunityState, type GroupState } from "@ghostly/core";
+import { groupMessageId, type CommunityState, type GroupMessageFrame, type GroupState } from "@ghostly/core";
 import type { CommunitySeq, GroupLight, GroupLive, StoredGroup } from "../shared/types";
 import type { GroupStore } from "./groups";
 
@@ -178,6 +178,29 @@ function communityLiveOf(group: StoredGroup): GroupLive {
  */
 interface WrittenCommunity { key: string; state: CommunityState; of: string; large: string[]; light: string; group?: StoredGroup }
 
+/**
+ * My frames (`GroupState.sent`, up to 32 and 128 KB, and `owed`, up to 224 and 512 KB) are each in a row of their own,
+ * written once (`GroupStore.putGroupFrames`): the small row held all of them, and each message I sent wrote them all
+ * again, 22 KB for a text of 100 B once the log was full and up to 640 KB in a burst of long ones. The small row holds
+ * their order (`GroupLive.frames`) and, in its `sent`, my newest frame and the ones whose text may not be stored or said
+ * yet (`unsaid`), which go in the same write as their counter. An app from before reads that `sent` alone: it hands on
+ * none of my older frames, but has a log to add to.
+ */
+type PrivateLive = Pick<GroupState, "seq" | "seqEpoch" | "seen" | "sent" | "owed" | "alone" | "provisional" | "nicks" | "unsaid">;
+
+const frameId = (f: GroupMessageFrame): string => `${f.e}:${f.n}`;
+
+/** What a frame's row holds of it, in one string: a frame of a message deleted for everyone is emptied, or sealed and signed again (`GroupSession.forget`). */
+const frameMark = (f: GroupMessageFrame): string => `${f.sig} ${f.xs ?? ""}`;
+
+/** The small row's state with my frames in their order (`GroupLive.frames`), from it or from their rows. One whose row is gone is left out. */
+function withFrames(live: GroupLive, rows: readonly GroupMessageFrame[] = []): PrivateLive {
+  const { owed: held, ...state } = live.state as PrivateLive, order = live.frames!;
+  const by = new Map([...rows, ...state.sent, ...held ?? []].map(f => [frameId(f), f]));
+  const sent = order.sent.flatMap(id => by.get(id) ?? []), owed = order.owed?.flatMap(id => by.get(id) ?? []) ?? [];
+  return { ...state, sent, ...(owed.length ? { owed } : {}) };
+}
+
 function liveOf(group: StoredGroup): GroupLive {
   const s = group.state!;
   return { top: topOf(s), state: { seq: s.seq, seqEpoch: s.seqEpoch, seen: s.seen, sent: s.sent, nicks: namesOf(s, true), ...(s.owed?.length ? { owed: s.owed } : {}), ...(s.alone && { alone: s.alone }), ...(s.provisional && { provisional: s.provisional }),
@@ -225,6 +248,8 @@ interface Written { key: string; state: GroupState; rest: string; of: string; la
 export class GroupRows {
   private readonly written = new Map<string, Written>();
   private readonly communities = new Map<string, WrittenCommunity>();
+  /** A private group's frames' rows, by group id: what each holds (`frameMark`) by its frame's `e:n`; `""` for unknown. */
+  private readonly frames = new Map<string, Map<string, string>>();
   /** What the engine writes a group through, private or community: its record holds the state as it was last written whole. */
   readonly store: GroupStore;
 
@@ -232,7 +257,7 @@ export class GroupRows {
     this.store = {
       getGroups: () => raw.getGroups(),
       putGroup: group => this.put(group),
-      deleteGroup: async groupId => { this.written.delete(groupId); this.communities.delete(groupId); await raw.deleteGroup(groupId); },
+      deleteGroup: async groupId => { this.written.delete(groupId); this.communities.delete(groupId); this.frames.delete(groupId); await raw.deleteGroup(groupId); },
       getMessages: linkId => raw.getMessages(linkId),
       ...(raw.getMessage && { getMessage: (linkId, id) => raw.getMessage!(linkId, id) }),
       ...(raw.getMessagePage && { getMessagePage: (linkId, page) => raw.getMessagePage!(linkId, page) }),
@@ -255,6 +280,10 @@ export class GroupRows {
     if (!this.raw.getGroupLive) return;
     const rows = await this.raw.getGroupLive().catch(() => new Map<string, GroupLive>());
     const lights = await this.raw.getGroupLight?.().catch(() => undefined) ?? new Map<string, GroupLight>();
+    const frames = await this.raw.getGroupFrames?.().catch(() => undefined) ?? new Map<string, GroupMessageFrame[]>();
+    // The rows a group's next save deletes when its state no longer holds their frames: a record that counts over its
+    // small row, or a small row of an app from before, holds its own log.
+    for (const [id, rows] of frames) this.frames.set(id, new Map(rows.map(f => [frameId(f), frameMark(f)])));
     for (const group of groups) {
       const live = rows.get(group.id), state = group.state, held = group.seqReserved;
       if (live && group.community) { this.loadCommunity(group, live, lights.get(group.id)); continue; }
@@ -282,7 +311,8 @@ export class GroupRows {
       // The names of the keys out of the roster from the record, the row's over them: a row of a build from before holds
       // every name, a newer one than the record's included.
       const nicks = { ...namesOf(state, false), ...live.state.nicks };
-      group.state = Object.assign(merged, live.state, { nicks }, fresh?.relayEdits && { relayEdits: fresh.relayEdits });
+      const said = live.frames ? withFrames(live, frames.get(group.id)) : live.state;
+      group.state = Object.assign(merged, said, { nicks }, fresh?.relayEdits && { relayEdits: fresh.relayEdits });
       this.written.set(group.id, { key: recordKey(state), state: structuredClone(state), rest: restKey(group), of, large: recorded, edits: editsOf(group.state), came: cameOf(group) });
     }
   }
@@ -362,7 +392,7 @@ export class GroupRows {
     if (group.community) return this.put(group);
     const written = this.written.get(group.id), state = group.state!, edits = editsOf(state);
     if (this.raw.putGroupLive && written && holds(written.state, written.key, state, group.removedIds) && (edits === written.edits || this.raw.putGroupLight)) {
-      await this.raw.putGroupLive(group.id, liveOf(group));
+      await this.raw.putGroupLive(group.id, await this.liveRow(group));
       written.came = cameOf(group);
       if (edits === written.edits) return;
       const light = lightOf(group, written.large), held = JSON.stringify(light);
@@ -380,7 +410,7 @@ export class GroupRows {
     if (!this.raw.putGroupLive) return this.raw.putGroup(group);
     if (group.community) return this.putCommunity(group);
     // Out of the group, or not in it yet: no small row.
-    if (!state) { this.written.delete(group.id); this.communities.delete(group.id); return this.raw.putGroup(group, null); }
+    if (!state) { this.written.delete(group.id); this.communities.delete(group.id); this.frames.delete(group.id); return this.raw.putGroup(group, null); }
     const was = this.written.get(group.id);
     if (was && holds(was.state, was.key, state, group.removedIds)) {
       const rest = restKey(group);
@@ -397,7 +427,7 @@ export class GroupRows {
         was.edits = editsOf(state);
         // A mark taken back with them (`unmark`): the small row says so.
         const came = cameOf(group);
-        if (came !== was.came) { await this.raw.putGroupLive(group.id, liveOf(group)); was.came = came; }
+        if (came !== was.came) { await this.raw.putGroupLive(group.id, await this.liveRow(group)); was.came = came; }
         return;
       }
       // The record holds the edits as they are now, with the rest of the state as it holds it.
@@ -420,6 +450,37 @@ export class GroupRows {
   }
 
   /**
+   * A private group's small row, its frames' rows written first: those of the frames it does not hold that have none
+   * yet, or one holding them as they were before a deletion for everyone (`frameMark`), and the rows of the frames its
+   * state no longer has deleted. A store without them: the small row holds the whole log, as before.
+   */
+  private async liveRow(group: StoredGroup): Promise<GroupLive> {
+    const live = liveOf(group), s = group.state!;
+    if (!this.raw.putGroupFrames) return live;
+    const newest = s.sent[s.sent.length - 1], unsaid = new Set(s.unsaid);
+    const inline = (f: GroupMessageFrame) => f === newest || unsaid.has(frameId(f));
+    const rows = this.frames.get(group.id) ?? new Map<string, string>(), apart = [...s.sent, ...s.owed ?? []].filter(f => !inline(f));
+    const put = apart.filter(f => rows.get(frameId(f)) !== frameMark(f)), wanted = new Set(apart.map(frameId));
+    const drop = [...rows.keys()].filter(id => !wanted.has(id));
+    if (put.length || drop.length) {
+      // Taken before the write: a save while it is on its way writes the small row with the frames it writes.
+      for (const f of put) rows.set(frameId(f), frameMark(f));
+      for (const id of drop) rows.delete(id);
+      this.frames.set(group.id, rows);
+      try {
+        await this.raw.putGroupFrames(group.id, put, drop);
+      } catch (error) {
+        // Not kept: the next save writes them again, or deletes them.
+        for (const id of [...put.map(frameId), ...drop]) rows.set(id, "");
+        throw error;
+      }
+    }
+    const { owed: _all, ...state } = live.state as PrivateLive, owed = s.owed?.filter(inline) ?? [];
+    return { ...live, state: { ...state, sent: s.sent.filter(inline), ...(owed.length ? { owed } : {}) },
+      frames: { sent: s.sent.map(frameId), ...(s.owed?.length ? { owed: s.owed.map(frameId) } : {}) } };
+  }
+
+  /**
    * The record written whole as `record`, with the small row, and its `GroupLight` row deleted: the record holds the pin,
    * the deletions, the hubs, the members' apps and the members' edits again (`written.of`). One that changed while it was
    * being written goes to its row again after it.
@@ -428,7 +489,7 @@ export class GroupRows {
     const kept = record.large ?? [], light = JSON.stringify(lightOf(record, kept)), of = markOf(light);
     written.of = of;
     delete written.light;
-    await this.raw.putGroup(record, liveOf(group));
+    await this.raw.putGroup(record, await this.liveRow(group));
     // My rows with an edit to say are believed from the row alone (`load`).
     const now = lightOf(group, kept), held = JSON.stringify(now);
     if (this.raw.putGroupLight && (held !== light || group.pendingEdits)) await this.raw.putGroupLight(group.id, { ...now, of });
