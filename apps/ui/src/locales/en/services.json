@@ -41,6 +41,7 @@
     "stopped": "Stopped"
   },
   "targetLabel": "Local address",
+  "webCookies": "On the web, apps that need to read their own cookies (some sign-ins and forms) may not work. Open those in the Ghostly desktop app.",
   "window": {
     "blocked": "This browser blocks what {{app}} needs to open here: storage for a site inside another. Allow it for this site, or open {{app}} in the Ghostly desktop app or extension.",
     "busy": "{{app}} has too many pages loading at once on your contact's machine. Try again in a moment.",

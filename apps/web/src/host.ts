@@ -166,7 +166,8 @@ setServiceViewCloser(closeServiceView);
  */
 export const webHost = createInPageHost({
   version: __APP_VERSION__,
-  features: { shareLocalServices: false, openServices, profiles: true },
+  // The bridge's page keeps an opened app's cookies (svc/opener.ts CookieJar): the Services page says what that breaks.
+  features: { shareLocalServices: false, openServices, appCookiesInPage: openServices, profiles: true },
   onServer: (server) => { peer = server; },
   // Mini-apps run in this server's runner page (apps/web/public/app-frame.html, its header in nginx.conf; WISP 1200).
   appRunner: "/app-frame.html",

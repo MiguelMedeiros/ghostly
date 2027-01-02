@@ -202,6 +202,10 @@ export function Services() {
           ))}
         {openError && fromContacts.some((c) => c.key === openError.contact && c.apps.some((a) => a.id === openError.id))
           && <Block><Notice problem={openError.problem} /></Block>}
+        {/* On the web the tab keeps an opened app's cookies (WISP 701): an app that reads one in its script, or sets
+            one there for its server, fails there and works on Desktop. Said before the person finds out at a sign-in. */}
+        {fromContacts.length > 0 && platform.features.appCookiesInPage
+          && <Block><Notice testId="contact-services-cookies">{t("services.webCookies")}</Notice></Block>}
       </Section>
     </Page>
   );

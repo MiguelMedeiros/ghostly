@@ -600,6 +600,11 @@ export interface ServicesPlatform {
     shareLocalServices: boolean;
     /** Whether this client can display a contact's web app. */
     openServices: boolean;
+    /**
+     * Whether a contact's app opened here has its cookies kept by this client's page (the web, WISP 701): its script
+     * reads none of them, and cookies its script sets never reach the app.
+     */
+    appCookiesInPage?: boolean;
     /** Whether this client can switch between local profiles (WISP 04). */
     profiles?: boolean;
   };

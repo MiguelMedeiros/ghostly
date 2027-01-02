@@ -65,6 +65,12 @@ export interface BrowserHost {
     shareLocalServices: boolean;
     /** Can this host show a contact's web app on an origin of its own? */
     openServices: boolean;
+    /**
+     * Does this host keep a contact's app's cookies in its own page (the web, WISP 701), where the app's script can
+     * read none of them and the cookies its script sets never reach the app? Left out where the app's origin keeps
+     * them as a browser does.
+     */
+    appCookiesInPage?: boolean;
     /** Can this host restart as another local profile (WISP 04)? The page's own peer, or the extension's offscreen one. */
     profiles?: boolean;
   };

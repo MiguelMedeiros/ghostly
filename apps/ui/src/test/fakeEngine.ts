@@ -151,7 +151,7 @@ export function groupView(patch: Partial<GroupView> = {}): GroupView {
  */
 export class FakeEngine implements BrowserHost {
   version = "0.0.0-test";
-  features = { shareLocalServices: false, openServices: false, profiles: false };
+  features: BrowserHost["features"] = { shareLocalServices: false, openServices: false, profiles: false };
   state: EngineState = engineState();
   /** Every request, in order. */
   readonly calls: { method: EngineMethod; params: unknown }[] = [];
