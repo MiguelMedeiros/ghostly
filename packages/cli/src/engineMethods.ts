@@ -261,7 +261,7 @@ export const ENGINE_PARAMS: Readonly<Record<string, string>> = {
   companionMarkRead: "{ scope, upToTimestamp, messageId? }",
   appList: "",
   appBuiltIns: "",
-  appStoreList: "",
+  appStoreList: "{ held? }?",
   appStorePreview: "{ url }",
   appStoreAdd: "{ url, key? }",
   appStoreRemove: "{ key }",
