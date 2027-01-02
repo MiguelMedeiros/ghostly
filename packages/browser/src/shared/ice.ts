@@ -1,3 +1,4 @@
+import { RELAY_LOGIN_REFUSED } from "./relayLogin";
 import { shownAddress } from "./shownAddress";
 import type { IceServerSetting } from "./types";
 
@@ -18,9 +19,34 @@ export function iceServerProblem(server: IceServerSetting): string | null {
       const split = urls.slice(i + 1).some((next) => next.includes("@"));
       return `“${shownAddress(split ? `${url}#@` : url)}” is not a TURN or STUN address (turn:host:port)`;
     }
+    // A user or password in it (`turn:alice:pw@host`, which RFC 7064/7065 has no place for): Chromium refuses the whole
+    // list on every connection ("long deprecated user@host syntax"). They go in Username and Credential.
+    if (url.includes("@")) return RELAY_LOGIN_REFUSED;
     if (/^turns?:/i.test(url) && (!server.username?.trim() || !server.credential?.trim())) return "A TURN server needs its username and credential";
   }
   return null;
+}
+
+/**
+ * The saved servers a connection may be made with: one `iceServerProblem` refuses (taken before it was refused, or
+ * from outside the form) would make the browser refuse every connection, so it is left out and the rest still serve.
+ */
+export function usableIceServers<T extends IceServerSetting>(servers: readonly T[] | undefined): T[] {
+  return (servers ?? []).filter((server) => !iceServerProblem(server));
+}
+
+/**
+ * A server's addresses as the CLI prints them: one with a user or password in it (saved before they were refused) is
+ * said without them (`shownAddress`), the rest as given. A piece before one with an `@` may be part of its password
+ * (split at a space or comma), so only its scheme is said.
+ */
+export function shownIceUrls(urls: string): string {
+  if (!urls.includes("@")) return urls;
+  const pieces = urls.split(/[\s,]+/).filter(Boolean);
+  return pieces.map((url, i) => {
+    const split = pieces.slice(i + 1).some((next) => next.includes("@"));
+    return url.includes("@") || split ? shownAddress(split ? `${url}#@` : url) : url;
+  }).join(", ");
 }
 
 /**

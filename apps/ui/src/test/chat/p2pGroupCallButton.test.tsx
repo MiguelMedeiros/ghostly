@@ -258,6 +258,8 @@ describe("Hide my IP from contacts", () => {
     ["no ICE server", []],
     ["only a STUN server", [{ urls: "stun:stun.ghostly.test:3478" }]],
     ["a TURN server without its credential", [{ urls: "turn:turn.ghostly.test:3478", username: "ghost" }]],
+    // Saved before an @ was refused: a browser refuses every connection with it ("long deprecated user@host syntax").
+    ["only a TURN server with a user and password in its address", [{ urls: "turn:ghost:secret@turn.ghostly.test:3478", username: "ghost", credential: "secret" }]],
   ] as const)("with %s set, Join call is off and says how to add one, or to turn it off", async (_, iceServers) => {
     settings({ relayOnly: true, iceServers: [...iceServers] });
     const { user } = button({ occupants: people(2) });
@@ -277,7 +279,7 @@ describe("Hide my IP from contacts", () => {
   });
 
   it("with a TURN server set, joins through the profile's TURN servers alone", async () => {
-    settings({ relayOnly: true, iceServers: [{ urls: "stun:stun.ghostly.test:3478" }, TURN] });
+    settings({ relayOnly: true, iceServers: [{ urls: "stun:stun.ghostly.test:3478" }, { urls: "turn:ghost:secret@turn.ghostly.test:3478", username: "ghost", credential: "secret" }, TURN] });
     const { user } = button({ occupants: people(1) });
     expect(join()).not.toHaveAttribute("aria-disabled");
     expect(screen.queryByTestId("p2p-group-call-info")).toBeNull();

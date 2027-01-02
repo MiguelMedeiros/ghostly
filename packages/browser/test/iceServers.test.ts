@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { iceServerProblem, iceServerSetting } from "../src/shared/ice";
+import { iceServerProblem, iceServerSetting, shownIceUrls, usableIceServers } from "../src/shared/ice";
 import type { IceServerSetting } from "../src/shared/types";
 // covers: settings.network.turn
 
@@ -50,6 +50,30 @@ it("says only the scheme of a refused piece when a space or comma in a user or p
   }
 });
 
+
+it("refuses a user or password in a TURN or STUN address, which a browser refuses on every connection, and names neither", () => {
+  // Chromium: "ICE server parsing failed: Invalid url with long deprecated user@host syntax".
+  for (const urls of ["turn:alice:s3cr3t@198.51.100.7:3478", "turn:alice@198.51.100.7:3478", "turns:alice:s3cr3t@turn.example.test:5349?transport=tcp", "stun:alice:s3cr3t@198.51.100.7", "stun:a.example.org, turn:alice:s3cr3t@b.example.org"]) {
+    const problem = iceServerProblem({ urls, username: "u", credential: "c" });
+    expect(problem, urls).toBe("Leave the user and password out of the address");
+  }
+  const kept = { urls: "stun:a.example.org", username: undefined };
+  expect(usableIceServers([{ urls: "turn:alice:s3cr3t@b.example.org", username: "u", credential: "c" }, kept])).toEqual([kept]);
+});
+
+it("says each address of a saved server without a user or password in it", () => {
+  for (const [urls, shown] of [
+    ["turn:b.example.org:3478?transport=tcp, stun:c.example.org", "turn:b.example.org:3478?transport=tcp, stun:c.example.org"],
+    ["turn:alice:s3cr3t@b.example.org:3478", "turn:b.example.org:3478"],
+    ["turns:alice:s3cr3t@b.example.org:5349?transport=tcp, stun:a.example.org", "turns:b.example.org:5349, stun:a.example.org"],
+    // A space in the password split it before its @: a piece before one with an @ says its scheme alone.
+    ["turn:alice:hunter2 s3cr3t@b.example.org", "turn:…, b.example.org"],
+    ["stun:a.example.org, turns:alice:s3cr3t@b.example.org:5349", "stun:…, turns:b.example.org:5349"],
+  ]) {
+    expect(shownIceUrls(urls), urls).toBe(shown);
+    expect(shownIceUrls(urls), urls).not.toMatch(/alice|hunter|s3cr3t/);
+  }
+});
 
 it("takes a server in WebRTC's form (urls a list) as the addresses comma-separated, and says a server without urls needs them", () => {
   const listed = iceServerSetting({ urls: ["stun:a.example.org", "turn:b.example.org:3478"], username: "u", credential: "c" } as unknown as IceServerSetting);

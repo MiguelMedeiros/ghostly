@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom";
 import { callRtcConfig } from "@ghostly/core";
 import { endOtherCalls, otherCallOn, setCallOn } from "@ghostly/react";
+import { usableIceServers } from "@ghostly/browser/shared/ice";
 import type { GroupMemberView, GroupView } from "@ghostly/browser/shared/types";
 import { useI18n } from "../contexts/I18nContext";
 import { useSettings } from "../contexts/SettingsContext";
@@ -133,7 +134,7 @@ export function P2PGroupCallButton({ group, occupants, full, elsewhere = false, 
   // Why the engine took this side out (`P2PGroupCallOut`), until the call is left for it (below).
   const [out, setOut] = useState<P2PGroupCallOut | null>(null);
   const options = useMemo<P2PGroupCallOptions>(
-    () => ({ relayOnly, iceServers: callRtcConfig(profileServers ?? [], { relayOnly }).iceServers ?? [], takenOut: setOut }),
+    () => ({ relayOnly, iceServers: callRtcConfig(usableIceServers(profileServers), { relayOnly }).iceServers ?? [], takenOut: setOut }),
     [relayOnly, profileServers],
   );
   const noTurn = relayOnly && options.iceServers.length === 0;
