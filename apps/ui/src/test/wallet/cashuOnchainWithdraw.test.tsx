@@ -17,6 +17,7 @@ import {
   type WalletPlatform,
   type WalletState,
 } from "../../lib/platform";
+import type { MintView } from "@ghostly/browser/shared/types";
 import { walletView } from "../fakeEngine";
 import { REAL_MINT, mint } from "../payments/fixtures";
 import { renderApp } from "../render";
@@ -106,6 +107,11 @@ function makeNut05Quote(
   };
 }
 
+/** A mint whose info says it pays out on-chain (NUT-05 `onchain`), within `bound`. */
+function paysOut(m: MintView, bound: { min: number | null; max: number | null } = { min: null, max: null }): MintView {
+  return { ...m, info: { inputFeePpk: 0, receive: null, send: null, onchain: bound } };
+}
+
 function renderCashuCard(
   network: WalletNetwork,
   methods: Partial<WalletPlatform> = {},
@@ -115,7 +121,7 @@ function renderCashuCard(
   const mintUrl = network === "testnet" ? TEST_MINTS[0]! : REAL_MINT;
   const raw = walletView({
     mode: network,
-    mints: [mint(mintUrl, balance)],
+    mints: [paysOut(mint(mintUrl, balance))],
     balance,
     ...statePatch,
   }) as WalletState;
@@ -616,9 +622,9 @@ describe("CashuWallet Layer 1 withdrawal UI, BDK 1-tap target, fee breakdown, an
   });
 
   it.each([
-    ["testnet", [mint(TEST_MINTS[0]!, 30_000), mint("http://127.0.0.1:3338", 40_000)], TESTNET_BECH32],
+    ["testnet", [paysOut(mint(TEST_MINTS[0]!, 30_000)), paysOut(mint("http://127.0.0.1:3338", 40_000))], TESTNET_BECH32],
     // A Mainnet card leaves the test mint's sats out, however many it holds.
-    ["mainnet", [mint(REAL_MINT, 30_000), mint("https://mint.second.example", 40_000), mint(TEST_MINTS[0]!, 90_000)], MAINNET_BECH32],
+    ["mainnet", [paysOut(mint(REAL_MINT, 30_000)), paysOut(mint("https://mint.second.example", 40_000)), paysOut(mint(TEST_MINTS[0]!, 90_000))], MAINNET_BECH32],
   ] as const)("on %s, Max asks for what one mint holds: a withdrawal is paid from a single mint", async (network, mints, address) => {
     const quoteSpy = vi.fn(async () => makeNut05Quote(network, address, 39_000));
     const balance = mints.reduce((sum, m) => sum + m.balance, 0);
@@ -632,6 +638,38 @@ describe("CashuWallet Layer 1 withdrawal UI, BDK 1-tap target, fee breakdown, an
     await user.click(screen.getByTestId("cashu-onchain-quote-btn"));
     await waitFor(() => expect(quoteSpy).toHaveBeenCalledTimes(1));
     expect(quoteSpy).toHaveBeenCalledWith(expect.objectContaining({ amountSats: 40_000, amountMode: "send" }));
+  });
+
+  it("Max asks only for what a mint that pays out on-chain can spend, not a fuller mint that can't", async () => {
+    const quoteSpy = vi.fn(async () => makeNut05Quote("mainnet", MAINNET_BECH32, 39_000));
+    const mints = [
+      paysOut(mint(REAL_MINT, 40_000)),
+      // Holds more, but doesn't pay out on-chain: a quote for its 90,000 could only fail.
+      mint("https://mint.second.example", 90_000),
+      // Pays out on-chain, but holds less than its own minimum.
+      paysOut(mint("https://mint.third.example", 60_000), { min: 75_000, max: null }),
+    ];
+    const { user } = renderCashuCard("mainnet", { quoteCashuToOnchain: quoteSpy }, { mints, balance: 190_000 });
+    await user.click(screen.getByRole("tab", { name: "Send" }));
+    fireEvent.change(screen.getByTestId("wallet-pay-input"), { target: { value: MAINNET_BECH32 } });
+
+    await user.click(screen.getByTestId("cashu-onchain-max"));
+    expect(screen.getByTestId("cashu-onchain-amount")).toHaveValue("40000");
+  });
+
+  it("Max stays within the on-chain bound of the mint it reads, and is not offered when no mint pays out on-chain", async () => {
+    const { user, unmount } = renderCashuCard("mainnet", {}, { mints: [paysOut(mint(REAL_MINT, 90_000), { min: null, max: 50_000 })], balance: 90_000 });
+    await user.click(screen.getByRole("tab", { name: "Send" }));
+    fireEvent.change(screen.getByTestId("wallet-pay-input"), { target: { value: MAINNET_BECH32 } });
+    await user.click(screen.getByTestId("cashu-onchain-max"));
+    expect(screen.getByTestId("cashu-onchain-amount")).toHaveValue("50000");
+    unmount();
+
+    const again = renderCashuCard("mainnet", {}, { mints: [mint(REAL_MINT, 90_000)], balance: 90_000 });
+    await again.user.click(screen.getByRole("tab", { name: "Send" }));
+    fireEvent.change(screen.getByTestId("wallet-pay-input"), { target: { value: MAINNET_BECH32 } });
+    expect(screen.getByTestId("cashu-onchain-balance")).toHaveTextContent("90,000");
+    expect(screen.queryByTestId("cashu-onchain-max")).toBeNull();
   });
 
   it.each([

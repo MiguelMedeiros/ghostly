@@ -26,7 +26,7 @@ describe("a mint's fee per proof is written in the app's language", () => {
     ja: [[100, "0.1"]],
     zh: [[100, "0.1"]],
   };
-  const info = (inputFeePpk: number): MintInfo => ({ inputFeePpk, receive: null, send: null });
+  const info = (inputFeePpk: number): MintInfo => ({ inputFeePpk, receive: null, send: null, onchain: null });
 
   for (const [language, cases] of Object.entries(FEES) as [Language, (typeof FEES)[Language]][]) {
     for (const [ppk, line] of cases) {

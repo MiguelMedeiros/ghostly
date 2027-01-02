@@ -113,7 +113,19 @@ describe("checking a mint before it is added", () => {
     wallet.start();
     await vi.waitFor(() => expect(events.onChange).toHaveBeenCalled());
     const [shown] = (await wallet.view()).mints;
-    expect(shown).toEqual({ url: MINT, name: "Friendly Mint", balance: 0, info: { version: undefined, motd: "hello", inputFeePpk: 1, receive: { min: 1, max: null }, send: null } });
+    expect(shown).toEqual({ url: MINT, name: "Friendly Mint", balance: 0, info: { version: undefined, motd: "hello", inputFeePpk: 1, receive: { min: 1, max: null }, send: null, onchain: null } });
+  });
+
+  // Max on a Layer 1 withdrawal reads it: a mint that doesn't pay out on-chain can't pay one, however much it holds.
+  it("says whether the mint pays out on-chain (NUT-05 onchain), and within what bounds", async () => {
+    extra.info.mockReturnValue(Object.assign({
+      name: "", version: "", motd: undefined,
+      isSupported: (_nut: number) => ({ params: [] as unknown[] }),
+    }, { cache: { nuts: { 5: { methods: [{ method: "bolt11", unit: "sat" }, { method: "onchain", unit: "sat", min_amount: 1_000, max_amount: null }] } } } }));
+    const { wallet, events } = setup();
+    wallet.start();
+    await vi.waitFor(() => expect(events.onChange).toHaveBeenCalled());
+    expect((await wallet.view()).mints[0]!.info?.onchain).toEqual({ min: 1_000, max: null });
   });
 
   it("a mint that is down at start stays nameless, and nothing breaks", async () => {
