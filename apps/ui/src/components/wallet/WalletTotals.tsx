@@ -9,6 +9,9 @@ import { Row } from "../layout/Section";
 import { NetworkTag, satsIn } from "../NetworkTag";
 import type { InstanceCard } from "../walletCardData";
 import { walletTotals, type BitcoinTotal, type TotalRow, type UsdtTotal } from "../walletTotals";
+import type { HandedSend } from "./handedSend";
+import { TotalSend } from "./TotalSend";
+import { Button } from "./ui";
 
 type Currency = "bitcoin" | "usdt";
 const NAME: Record<Currency, string> = { bitcoin: "Bitcoin", usdt: "USDT" };
@@ -21,10 +24,11 @@ const totalRowTestId = (id: string) => `wallet-total-row-${id.replace(/:/g, "-")
  * USDT. Pressing one opens where it comes from (`TotalBreakdown`). Only the tab's network is summed; a card whose
  * balance is not known now stays out of the total, and the line under it says how many.
  */
-export function WalletTotals({ state, network, cards }: { state: WalletState; network: WalletNetwork; cards: InstanceCard[] }) {
+export function WalletTotals({ state, network, cards, onSend }: { state: WalletState; network: WalletNetwork; cards: InstanceCard[]; onSend?: (card: string, send: Omit<HandedSend, "at">) => void }) {
   const { t } = useI18n();
   const totals = walletTotals(state, network, cards);
   const [open, setOpen] = useState<Currency | null>(null);
+  const [sending, setSending] = useState(false);
   const panel = useId();
   if (!totals.bitcoin && !totals.usdt) return null;
   const shown = open && totals[open] ? open : null;
@@ -33,7 +37,10 @@ export function WalletTotals({ state, network, cards }: { state: WalletState; ne
       {totals.bitcoin && <TotalButton currency="bitcoin" amount={sats(totals.bitcoin.total, network, t)} uncounted={totals.bitcoin.uncounted} large expanded={shown === "bitcoin"} controls={panel} onOpen={() => setOpen("bitcoin")} />}
       {totals.usdt && <TotalButton currency="usdt" amount={usdtAmount(totals.usdt.total, totals.usdt, t)} uncounted={totals.usdt.uncounted} expanded={shown === "usdt"} controls={panel} onOpen={() => setOpen("usdt")} />}
     </div>
+    {/* Send from the Bitcoin total: the app picks the card that pays (TotalSend). */}
+    {totals.bitcoin && onSend && <Button className="w-full" data-testid="wallet-total-send-open" aria-haspopup="dialog" aria-expanded={sending} onClick={() => setSending(true)}>{t("wallet.totalSend.open")}</Button>}
     {shown && <TotalBreakdown id={panel} currency={shown} total={totals[shown]!} onClose={() => setOpen(null)} />}
+    {sending && onSend && <TotalSend state={state} network={network} cards={cards} onClose={() => setSending(false)} onSend={(card, send) => { setSending(false); onSend(card, send); }} />}
   </>;
 }
 

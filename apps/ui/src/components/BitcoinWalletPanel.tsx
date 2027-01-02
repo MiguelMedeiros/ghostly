@@ -6,6 +6,7 @@ import { paymentStateLabel } from "./paymentWords";
 import { Actions, Address, Amount, Button, Notice, Row, Section, Signed, input, type Action } from "./wallet/ui";
 import { useRun } from "./wallet/run";
 import { SendScan } from "./wallet/SendScan";
+import { useHandedSend, type HandedSend } from "./wallet/handedSend";
 import { typedByKey } from "../lib/typedByKey";
 import { routeBitcoinSend } from "../lib/sendRoute";
 import { SourcePicker } from "./wallet/providers/SourcePicker";
@@ -27,7 +28,7 @@ const DEFAULT_FEE_CAP = 2_000;
  * On-chain Bitcoin, through the mode's Bitcoin source (a node, a wallet library). There is none until
  * one is set up; the card then says so and offers the providers that run here.
  */
-export function BitcoinWalletPanel({ wallet, state }: { wallet: WalletPlatform; state: WalletState }) {
+export function BitcoinWalletPanel({ wallet, state, send }: { wallet: WalletPlatform; state: WalletState; send?: HandedSend }) {
   const bt = state.bitcoin;
   const { t } = useI18n();
   // Its source's name in the app's language ("Carteira BDK"); a plugin's stays its own.
@@ -49,6 +50,7 @@ export function BitcoinWalletPanel({ wallet, state }: { wallet: WalletPlatform; 
     if (route.kind !== "address") { setNotUsable(route.kind); if (!kept) { setAddress(""); setAmount(""); } return; }
     setNotUsable(null); setAddress(route.address); setAmount(route.amountSat === undefined ? "" : String(route.amountSat));
   };
+  const handed = useHandedSend(send, action, (s) => { setAction("send"); given(s.text); if (s.amount) setAmount(String(s.amount)); });
   const ready = bt?.status === "ready";
   // On-chain Bitcoin goes through its network's source: a Testnet wallet's coins are test sats.
   const unit = satsIn(t, state.mode === "testnet" ? "testnet" : "mainnet");
@@ -104,7 +106,7 @@ export function BitcoinWalletPanel({ wallet, state }: { wallet: WalletPlatform; 
           )}
           {action === "send" && (
             <div className="bg-surface rounded-xl p-4 space-y-3 animate-fade-in">
-              <SendScan onText={given} disabled={busy} scanOnOpen>
+              <SendScan onText={given} disabled={busy} scanOnOpen={!handed}>
               <input aria-label={t("wallet.panel.recipient", { wallet: "Bitcoin" })} placeholder={t("wallet.panel.recipientPlaceholder", { wallet: "Bitcoin" })} {...exactText} className={`${input} font-mono text-xs`} value={address} onChange={(e) => { const text = e.target.value.trim(); if (/^bitcoin:/i.test(text) && !typedByKey(e)) given(text); else { setNotUsable(null); setAddress(text); } }}
                 onBlur={() => { if (/^bitcoin:/i.test(address)) given(address, true); }} />
               {notUsable === "refused" && <Notice tone="error" testId="bitcoin-send-refused">{t("payments.formats.unsupported")}</Notice>}
