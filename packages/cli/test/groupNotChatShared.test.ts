@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import type { EngineState, GroupView, LinkView } from "@ghostly/browser/shared/types";
 import { callApi, type ApiContext } from "../src/api";
+import { GroupCallManager, type GroupCallEngine } from "../src/calls/groupManager";
 import { CallManager, type CallEngine } from "../src/calls/manager";
 import { GroupAutoJoin, type GroupAutoEngine } from "../src/groupAuto";
 import { allowlist } from "../src/listen";
@@ -29,8 +30,9 @@ function fake(): ApiContext {
   dirs.push(dir);
   const calls = new CallManager({ engine: { chatView: chatViewOf, groupView: groupViewOf, getState: state, setCallSignal: async () => {} } as unknown as CallEngine, emit: () => {}, profileDir: dir });
   const groupAuto = new GroupAutoJoin({ engine: { getState: state } as unknown as GroupAutoEngine, profileDir: dir, joins: false });
+  const groupCalls = new GroupCallManager({ engine: { getState: state } as unknown as GroupCallEngine, emit: () => {}, profileDir: dir });
   const store = { compact: async () => {} };
-  return { runtime: { server: { node }, store, paths: { name: "default", dir }, callsUnavailable: null }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, calls, groupAuto, mode: "daemon", version: "test" } as unknown as ApiContext;
+  return { runtime: { server: { node }, store, paths: { name: "default", dir }, callsUnavailable: null }, hub: { onEvent: () => () => {}, onState: () => () => {}, lastSeq: 0, replay: () => [] }, calls, groupCalls, groupAuto, mode: "daemon", version: "test" } as unknown as ApiContext;
 }
 
 const refusal = (run: Promise<unknown>) => run.then(() => { throw new Error("not refused"); }, (error: { code: string; message: string; details?: unknown }) => error);

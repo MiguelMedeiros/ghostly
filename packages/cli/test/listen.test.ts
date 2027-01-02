@@ -95,7 +95,7 @@ describe("--type", () => {
     check("message.recieved", "group.typing");
     expect(warned).toEqual([
       "ghostly: no event is of type message.recieved; the message family has message.deleted, message.delivery, message.edited, message.reaction, message.received, message.sent",
-      expect.stringMatching(/^ghostly: no event is of type group\.typing; the group family has group\.created, .*group\.typing\.stopped$/),
+      expect.stringMatching(/^ghostly: no event is of type group\.typing; the group family has group\.call\.connected, .*group\.created, .*group\.typing\.stopped$/),
     ]);
   });
 

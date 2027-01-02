@@ -126,6 +126,7 @@ The rows are in alphabetical order of their first command, and every command of 
 | `button update <chat\|group> <message> [--chosen <button>] [--close] [--text <text>] [--force] [--wait none\|confirmed\|sent] [--timeout s]` | Answer a question you sent with `send --button` (WISP 406 · Message Buttons): `--chosen` shows which button won, `--close` takes presses no more, `--text` changes the text (shown as edited; refused if blank, or if it looks like a secret, unless `--force`); the buttons and, unless given, the text stay. `<message>` is the `messageId` send gave. Answers `{chat \| group, buttons, messageId, card, edits}`, a group's with `edges` and, in a private group with nobody else in it, a `note` saying nobody gets it, as for `group send` |
 | `call auto [on\|off] [--from <chat>]… [--rate n]` | Answer calls by themselves, from anyone or the chats named (kept in the profile). `--from` takes up to 256 distinct refs (the same ref again counts once): more is refused (`bad_request`) before any is looked up, and the setting stays as it was |
 | `call hangup [<chat\|call>]`, `call list`, `call flush [<chat\|call>]` | Hang up (or decline); calls on now; drop the audio queued and not played yet |
+| `call join <group> [--rate 48000]` | Come into a private group's call (daemon): the result names the call's audio socket ([Group calls](#group-calls)) |
 | `call pipe [<chat\|call>]` | A call's audio on stdin and stdout, for shell pipelines (sox, ffmpeg). Ctrl-C stops the pipe and the call goes on (exit 130; stderr says how to end it) |
 | `call start <chat> [--rate 48000]`, `call answer [<chat\|call>] [--rate n]` | Voice calls (daemon): the result names the call's audio socket ([Calls](#calls)) |
 | `chat accept <chat> [<method> [--off] [--networks mainnet,testnet]]` | Which ways of paying the chat takes (no method: the ones it takes now, per network) |
@@ -503,7 +504,7 @@ receive|address|redeem|withdrawOnchain`, `wallet.mint.add`, `lightning.default|r
 `saved.add|list|remove`, `button.press|update`, `task.send|update`, `routine.send|update`, `usage.send`,
 `identity.providers|list|add|complete|cancel|remove|share|withdraw|contact|recheck`, `x401.key.new`,
 `x401.credential.add|list|remove`, `service.list|add|remove|enable|share|peer|open|close`,
-`app.open|close|send|serve|served|unserve`, `call.start|answer|hangup|list|get|flush|auto`, `companion.status|on|off|sync`,
+`app.open|close|send|serve|served|unserve`, `call.start|answer|join|hangup|list|get|flush|auto`, `companion.status|on|off|sync`,
 `escrow.propose|join|status|list|fund|release|refund|dispute|arbitrate|cancel|sweep`, `escrow.market.post|list|close`,
 `events.replay`, `events.subscribe`, `daemon.stop`, `daemon.hello`, and `engine.call` with
 `{"method":"<engine call>","params":{…},"confirmReal":false,"yes":false}` for anything else the app does. Parameters are the
@@ -604,6 +605,31 @@ WebAssembly (`opusscript`); `status` says `calls: false` and `call list` says wh
 `GHOSTLY_CALL_BIND=127.0.0.1` binds the call's media to one address (the tests use loopback); a name such as
 `localhost` is no address, and turns calls off with that reason. An address this machine does not have (now) refuses
 each call (`unavailable`), and the daemon goes on.
+
+### Group calls
+
+A private group's call has no call node (WISP 603): every two members in it hold their own connection. Nothing rings:
+a member comes into the call and the others see it. A daemon says so as `group.call.joined` `{group, member, name?,
+session, members}` (and `group.call.left` when a member goes), and comes in itself with `ghostly call join <group>`:
+
+```sh
+ghostly listen --type group.call.          # group.call.joined {"group":…,"member":…}
+ghostly call join team                     # {"call":"g…","audio":{"socket":…}}
+ghostly call hangup g3f9c01ab77d2          # leaves the call; the others go on
+```
+
+The call's audio is one socket, as a 1:1 call's: what the program reads is every member's audio mixed (20 ms frames,
+s16le mono), what it writes goes to every member (what it writes before any member is connected, up to 10 s, goes to the first one
+that connects). `call hangup`, `call flush`, `call pipe` and `call.get` take the
+call's id or its group; with no name they take the group's call when it is the only call on. `call list` has it under
+`groupCalls`, with each member's connection (`members[].state`, `members[].ice`). Audio only: a member's camera and
+screen are not received. Up to 8 members are in such a call; a group whose calls go through a call node (`group call
+--sfu`, a community) is not joined (`bad_request`).
+
+**Events.** `group.call.joined` and `group.call.left` (any group this profile is in, whether or not this daemon is in
+its call), `group.call.connected` `{call, group, audio}` and `group.call.ended` `{call, group, reason, duration}` (this
+daemon's own; `reason` is `hangup`, or `stopped` when the daemon stops or the profile is out of the group), and
+`group.call.member.connected` `{call, group, member}` once a member's connection is up.
 
 **When a call does not connect** (it stays `connecting`, then ends `failed`): the daemon's log has a line per call for
 the candidates each side offered, every ICE state, and the pair it connected over; `call list` shows the ICE state

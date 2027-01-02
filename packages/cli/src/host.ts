@@ -9,6 +9,7 @@ import { reportAppFrames } from "./appEvents";
 import { callApi, type ApiContext } from "./api";
 import { sinceSeq, type Params } from "./apiKit";
 import { callSocketDir } from "./calls/audioSocket";
+import { GroupCallManager } from "./calls/groupManager";
 import { CallManager } from "./calls/manager";
 import { CompanionManager } from "./companion";
 import { MAX_LINE } from "./client";
@@ -82,6 +83,7 @@ export async function openHost(paths: ProfilePaths, mode: ApiContext["mode"], ve
   }
   const hub = new EventHub(paths.events, undefined, undefined, runtime.eventsKey);
   let calls!: CallManager;
+  let groupCalls!: GroupCallManager;
   let companion!: CompanionManager;
   try {
     const { server, store } = runtime, node = server.node;
@@ -135,6 +137,11 @@ export async function openHost(paths: ProfilePaths, mode: ApiContext["mode"], ve
     calls = new CallManager({ engine: node, emit: (type, id, fields) => hub.emit(type, id, fields), profileDir: paths.dir, socketDir, answers: mode === "daemon" });
     const manager = calls;
     hub.onCallSignal((chat, signal) => manager.onSignal(chat, signal));
+    // A group's call without a call node (WISP 603): a daemon joins one when told to (`call join`), and says who comes into one.
+    groupCalls = new GroupCallManager({ engine: node, emit: (type, id, fields) => hub.emit(type, id, fields), profileDir: paths.dir, socketDir, answers: mode === "daemon" });
+    const groupManager = groupCalls;
+    hub.onGroupCallSignal((group, signal) => groupManager.onSignal(group, signal));
+    hub.onState((s) => groupManager.onState(s));
     reportAppFrames(hub, node, paths.dir);
     // Group invitations over the chats `group auto on --from` names: only a daemon accepts them, those that came while it was down too.
     const joiner = new GroupAutoJoin({ engine: node, profileDir: paths.dir, joins: mode === "daemon" });
@@ -157,14 +164,14 @@ export async function openHost(paths: ProfilePaths, mode: ApiContext["mode"], ve
     release();
     throw error;
   }
-  const ctx: ApiContext = { runtime, hub, mode, version, calls, groupAuto, companion };
+  const ctx: ApiContext = { runtime, hub, mode, version, calls, groupCalls, groupAuto, companion };
   resumeHolds(ctx);
   let closing: Promise<void> | null = null;
   return {
     ctx,
     close: () => (closing ??= (async () => {
       // Every call is hung up, and every card update still waiting for its time sent, while the engine can still tell the contact.
-      await Promise.all([calls.stopAll(), flushCardUpdates(ctx)]).catch(() => {});
+      await Promise.all([calls.stopAll(), groupCalls.stopAll(), flushCardUpdates(ctx)]).catch(() => {});
       // The engine hands its state over 50 ms after a change: a one-shot's `chat rename` or `chat remove` returned
       // before that, and its event was never said (nor by the next start, which takes the chats as they are).
       // Before presence stops: it reads every state, and one after its stop said `active` again with a new timer.
