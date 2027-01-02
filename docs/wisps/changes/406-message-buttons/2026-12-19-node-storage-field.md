@@ -1,0 +1,1 @@
+Another WISP may give a card of an id it names a field of its own, read only where that WISP says; the first is `objects` on the list card of [10xx · My Ghostly OS](../../10xx-node-storage.md). Other readers leave it out and show the buttons. No change for an app that does not use that WISP.

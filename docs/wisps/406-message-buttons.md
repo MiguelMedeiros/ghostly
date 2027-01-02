@@ -47,6 +47,8 @@ The buttons are a status card of kind **`buttons`** in `sc`, beside the message'
 | `chosen` | Optional: the id of the answer the bot took, marked for everyone. |
 | `closed` | Optional, `true`: no button takes a press any more. |
 
+Another WISP may give a card of an id it names a field of its own, read only where that WISP says: the list card of [10xx · My Ghostly OS](10xx-node-storage.md#the-list-card) (`objects`). Any other reader leaves such a field out, as a field it does not know, and shows the buttons.
+
 Unlike a task or a routine, **the message's text shows with the buttons**: it is the question. It is also what an app without buttons shows, the DHT floor carries and the chat list previews, so a bot SHOULD say in it how to answer in words ("Want the $30 one? Reply yes or no"). The sender's engine writes "Reply: Yes / No" when the bot gives no text. Buttons take no `links`.
 
 ### A question asked while the contact's app was closed

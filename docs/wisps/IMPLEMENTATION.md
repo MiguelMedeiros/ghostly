@@ -106,6 +106,7 @@ Implementation evidence below is what is merged on `dev` on 2026-09-28. Pull req
 | [1000](1000-storage.md) | Storage Contract | Draft | Experimental: object contract, naming and adapter rules |
 | [1001](1001-local-storage.md) | Local File Storage | Draft | Experimental adapter |
 | [1002](1002-s3-storage.md) | S3-Compatible Storage | Draft | Experimental adapter; local S3 server end-to-end |
+| [My Ghostly OS · 10xx planned](10xx-node-storage.md) | My Ghostly OS Storage | Draft | Not built in Ghostly's clients; the node side runs in Ghostly OS |
 | [Headless · 1100](1100-headless.md) | Headless Runtime and Local Control API | Draft | Experimental: the app's engine on Node for bots: a per-profile daemon, the `ghostly` CLI and its event stream; chats, groups, wallets, files, proofs and shared services (#323 to #327); voice calls with the audio on a Unix socket (#350, #362); typing, replies, edits, reactions and forwards (#344, #347, #351, #354, #404); Pkarr over the Mainline DHT beside the relays (#392); agent turns and an allowlist on `listen` (#431); npm package not published |
 | [1200](1200-marketplace.md) | Apps and Plugins: Packages, Stores and Apps Sent in a Chat | Draft | Phase 1, from release 1.2: free mini-apps installed from the official store, another store, a link or a chat card, checked against their publisher's signature and run in a sandbox; `apps/1` in 1:1 chats, live only. Web app and Desktop on macOS and Linux; not on Desktop on Windows or the extension. The CLI has the publisher tools and runs no app |
 

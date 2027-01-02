@@ -54,6 +54,7 @@ Two folders share a space. `<space>/backups/` holds bundles ([05](05-backups.md)
 |---|---|---|
 | [1001](1001-local-storage.md) | Local file | Experimental |
 | [1002](1002-s3-storage.md) | S3-compatible object storage | Experimental |
+| [10xx](10xx-node-storage.md) | My Ghostly OS (the person's own node, through the chat with it) | Planned; number to be defined |
 | 10xx | WebDAV | Planned; number to be defined |
 | 10xx | Nostr relays / Blossom | Planned; number to be defined |
 | 10xx | Peer-held backup (a trusted contact keeps your bundle) | Planned; number to be defined |
