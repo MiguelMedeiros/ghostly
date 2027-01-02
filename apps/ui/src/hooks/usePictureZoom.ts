@@ -23,6 +23,8 @@ function measureOf(picture: HTMLElement | null, view: HTMLElement | null, zoom: 
   return { base: laidOut(box(picture), zoom), area: box(view) };
 }
 
+const draw = (picture: HTMLElement | null, zoom: Zoom) => { if (picture) picture.style.transform = transformOf(zoom); };
+
 /** What the fingers down now started from. The picture's place is measured once: the page does not move it meanwhile. */
 type Gesture = { start: Zoom } & Measure & (
   | { kind: "pan"; from: Point }
@@ -47,7 +49,7 @@ export function usePictureZoom(picture: RefObject<HTMLElement | null>, view: Ref
    */
   const setZoom = useCallback((next: Zoom) => {
     current.current = next;
-    if (picture.current) picture.current.style.transform = transformOf(next);
+    draw(picture.current, next);
     setZoomState(next);
   }, [picture]);
   const pointers = useRef(new Map<number, Point>());
@@ -61,13 +63,13 @@ export function usePictureZoom(picture: RefObject<HTMLElement | null>, view: Ref
 
   const measure = () => measureOf(picture.current, view.current, current.current);
 
-  const begin = useCallback(() => {
+  const begin = () => {
     const points = [...pointers.current.values()], start = current.current;
     const m = points.length ? measureOf(picture.current, view.current, start) : null;
     if (!m) gesture.current = null;
     else if (points.length >= 2) gesture.current = { kind: "pinch", start, ...m, mid: midpoint(points[0], points[1]), spread: distance(points[0], points[1]) };
     else gesture.current = { kind: "pan", start, ...m, from: points[0] };
-  }, [picture, view]);
+  };
 
   useEffect(() => {
     const element = view.current;
@@ -88,8 +90,9 @@ export function usePictureZoom(picture: RefObject<HTMLElement | null>, view: Ref
       if (window.innerWidth === width && window.innerHeight === height) return;
       width = window.innerWidth;
       height = window.innerHeight;
+      // Measured against the layout that is gone: the fingers still down start again when they next touch.
+      gesture.current = null;
       setZoom(FIT);
-      begin();
     };
     element.addEventListener("wheel", wheel, { passive: false });
     element.addEventListener("gesturestart", gestureEvent);
@@ -101,7 +104,7 @@ export function usePictureZoom(picture: RefObject<HTMLElement | null>, view: Ref
       element.removeEventListener("gesturechange", gestureEvent);
       window.removeEventListener("resize", resized);
     };
-  }, [picture, view, setZoom, begin]);
+  }, [picture, view, setZoom]);
 
   const onPointerDown = (e: ReactPointerEvent<HTMLElement>) => {
     lastType.current = e.pointerType;
