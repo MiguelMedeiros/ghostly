@@ -44,7 +44,7 @@ describe("settings set", () => {
     expect(error(await usage(["nothing", "false"]), "usage", 2).message).toBe(`nothing is not a setting the CLI changes: ghostly settings set takes ${keys} (ghostly help settings set)`);
     // Before stdin is read: the key alone is wrong.
     expect(error(await ghostly(["--home", dir, "settings", "set", "sendtyping", "-"], { input: "false\n" }), "usage", 2).message).toContain("did you mean sendTyping?");
-    const settings = "ghostly settings set <key> <json-value> [--force]";
+    const settings = "ghostly settings set <key> <json-value> [--force] [--confirm] [--confirm-real]";
     expect(error(await usage(["online", "maybe"]), "usage", 2).message).toBe(`online takes true or false, not "maybe": ${settings}`);
     expect(error(await usage(["online", "1"]), "usage", 2).message).toBe(`online takes true or false, not "1": ${settings}`);
     expect(error(await usage(["relays", "wss://relay.example"]), "usage", 2).message).toBe(`relays takes a JSON list of strings, like '["https://relay.example.org"]': ${settings}`);
@@ -62,7 +62,7 @@ describe("settings set", () => {
     // 9007199254740991 passed the CLI's "from 0 up" and the engine refused it as `engine` (exit 1): "is a non-negative
     // integer number of test sats", which it is, without naming the cap of 2,100,000,000,000,000 (21M BTC in sats).
     const dir = home("settings-escrow-cap");
-    const settings = "ghostly settings set <key> <json-value> [--force]";
+    const settings = "ghostly settings set <key> <json-value> [--force] [--confirm] [--confirm-real]";
     for (const value of ["9007199254740991", "2100000000000001"]) {
       expect(error(await ghostly(["--home", dir, "settings", "set", "escrowAutoApproveSats", value]), "usage", 2).message).toBe(`escrowAutoApproveSats takes a whole number from 0 to 2100000000000000, not "${value}": ${settings}`);
     }
@@ -70,8 +70,8 @@ describe("settings set", () => {
     const api = callApi({} as ApiContext, "settings.set", { escrowAutoApproveSats: 9_007_199_254_740_991 });
     await expect(api).rejects.toBeInstanceOf(CliError);
     await expect(api).rejects.toMatchObject({ code: "bad_request", message: "escrowAutoApproveSats must be a whole number from 0 to 2100000000000000" });
-    // The cap itself is taken.
-    expect(ok(await ghostly(["--home", dir, "settings", "set", "escrowAutoApproveSats", "2100000000000000"])).escrowAutoApproveSats).toBe(2_100_000_000_000_000);
+    // The cap itself is taken (a raise from 0: the owner's --confirm).
+    expect(ok(await ghostly(["--home", dir, "settings", "set", "escrowAutoApproveSats", "2100000000000000", "--confirm"])).escrowAutoApproveSats).toBe(2_100_000_000_000_000);
   });
 
   it("refuses an escrowOwnerChat that names no 1:1 contact here, and keeps the one set before", { timeout: 60_000 }, async () => {
@@ -93,10 +93,11 @@ describe("settings set", () => {
       expect(message).toBe(`escrowOwnerChat "${bad}" names no 1:1 contact here: ownerChat must resolve to an existing non-group 1:1 contact. Give the chat's id, the contact's key or the name you gave the contact (ghostly chat list)`);
     }
     expect(ok(await ghostly(["--home", dir, "settings", "get"])).escrowOwnerChat).toBe("Owner");
-    // The chat's id and the contact's key are taken too, and "" still clears it.
-    expect(ok(await set("chat-owner")).escrowOwnerChat).toBe("chat-owner");
-    expect(ok(await set(owner)).escrowOwnerChat).toBe(owner);
-    expect(ok(await set('""')).escrowOwnerChat).toBe("");
+    // The chat's id and the contact's key are taken too, and "" still clears it (changing or clearing it: --confirm).
+    const change = (value: string) => ghostly(["--home", dir, "settings", "set", "escrowOwnerChat", value, "--confirm"]);
+    expect(ok(await change("chat-owner")).escrowOwnerChat).toBe("chat-owner");
+    expect(ok(await change(owner)).escrowOwnerChat).toBe(owner);
+    expect(ok(await change('""')).escrowOwnerChat).toBe("");
   });
 
   it("says a TURN server the CLI does not use on stderr: stdout holds the settings alone", { timeout: 60_000 }, async () => {

@@ -197,6 +197,7 @@ describe("a one-shot about one chat", { timeout: 180_000 }, () => {
     // 30,000 messages 0.54 s and 193 MB instead of 0.35 s and 145 MB. The name and the relays are the contacts' to hear.
     for (const key of ["sendTyping", "autoDownloads", "serveFiles", "daemonPresence", "escrowAutoApproveSats", "escrowOwnerChat", "escrowMainnetBeta"]) {
       expect(readsNoHistory("settings.set", { [key]: false, force: true }), key).toBe(true);
+      expect(readsNoHistory("settings.set", { [key]: false, confirm: true, confirmReal: true }), key).toBe(true);
     }
     for (const key of ["nick", "relays"]) expect(readsNoHistory("settings.set", { [key]: "x" }), key).toBe(false);
     // A change about a message reads the chat it names (`startNamedChats`).

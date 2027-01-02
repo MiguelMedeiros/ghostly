@@ -25,6 +25,7 @@ import { GROUP_ADMIN_METHODS, GROUP_LOOKUPS, moreThanOneMember, noMember, pictur
 import { withStoredIds } from "./turnRefs";
 import { IDENTITY_LOOKUPS, IDENTITY_METHODS } from "./identities";
 import { X401_METHODS } from "./x401";
+import { checkEscrowGateChange } from "./escrowGate";
 import { closeServicesOf, SERVICE_LOOKUPS, SERVICE_METHODS, serviceShape } from "./services";
 import { BACKUP_METHODS } from "./backup";
 import { CALL_LOOKUPS, CALL_METHODS } from "./calls/api";
@@ -607,7 +608,7 @@ const METHODS: Record<string, Method> = {
     const patch: Record<string, unknown> = {};
     let warning: string | undefined;
     for (const [key, value] of Object.entries(params)) {
-      if (key === "force") continue;
+      if (key === "force" || key === "confirm" || key === "confirmReal") continue;
       // The table's own keys only: every object has `constructor` and `toString`, which are no settings.
       const kind = Object.hasOwn(SETTABLE, key) ? SETTABLE[key] : undefined;
       // The app's "Also use Pkarr relays": the CLI reads the relays first whatever it says (README § Network), and a
@@ -679,6 +680,7 @@ const METHODS: Record<string, Method> = {
       // An Iroh relay given twice is one relay, not two of the five the engine keeps.
       patch[key] = key === "irohRelays" ? [...new Set(value as string[])] : value;
     }
+    checkEscrowGateChange(settingsOf(ctx), patch, bool(params, "confirm"), bool(params, "confirmReal"));
     await node(ctx).updateSettings({ settings: patch }).catch((error: unknown) => { throw relayRefused(error, patch); });
     return { ...redactSettings(settingsInEffect(settingsOf(ctx))), ...(warning ? { warning } : {}) };
   },
@@ -1516,6 +1518,10 @@ const METHODS: Record<string, Method> = {
     // the relay; turning it off stays possible, for a profile an older CLI (whose engine took any key) turned it on in.
     if (method === "updateSettings" && args?.settings && typeof args.settings === "object" && "relayOnly" in args.settings && (args.settings as Params).relayOnly !== false) {
       throw new CliError("bad_request", "relayOnly is not a setting yet: Hide my IP from contacts comes in a later release");
+    }
+    // Loosening the escrow owner gate asks what `settings set` asks (escrowGate.ts).
+    if (method === "updateSettings" && args?.settings && typeof args.settings === "object" && !Array.isArray(args.settings)) {
+      checkEscrowGateChange(settingsOf(ctx), args.settings as Params, bool(params, "confirm"), bool(params, "confirmReal"));
     }
     // Real money moves only on an explicit confirmation of this call (WISP 1100 § Mainnet).
     if (args && "confirmedReal" in args && !bool(params, "confirmReal")) {

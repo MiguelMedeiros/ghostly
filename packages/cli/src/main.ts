@@ -349,7 +349,7 @@ export function readsNoHistory(method: string, params: Record<string, unknown> =
   if (method === "escrow.status") return params.refresh !== true;
   // A setting of this device only (`LOCAL_SETTINGS`): no chat hears of it. Each read every 1:1 chat whole first: with
   // 30,000 messages in the profile, 0.54 s and 193 MB instead of 0.35 s and 145 MB.
-  if (method === "settings.set") return Object.keys(params).every((key) => key === "force" || LOCAL_SETTINGS.has(key));
+  if (method === "settings.set") return Object.keys(params).every((key) => key === "force" || key === "confirm" || key === "confirmReal" || LOCAL_SETTINGS.has(key));
   return NO_HISTORY_READS.has(method) || NO_HISTORY_WRITES.has(method);
 }
 
@@ -750,8 +750,8 @@ export const SPECIAL: [usage: string, summary: string, options?: Record<string, 
     translate,
   }],
   ["settings get [--show-secret]", "The profile's settings: each key settings set takes with its value in effect (unset: the default)", { "show-secret": o("boolean", "Show credentials too") }],
-  ["settings set <key> <json-value> [--force]", "Change one: relays, irohRelays, hyperdhtRelay, iceServers, publicProfiles, online, shareProfile, sendTyping, autoDownloads, serveFiles, daemonPresence, nick, escrowAutoApproveSats, escrowOwnerChat, escrowMainnetBeta. daemonPresence true: contacts see this profile online while a daemon runs it (off by default). hyperdhtRelay is kept for the apps: this CLI's own HyperDHT does not dial through it. <json-value> - (or none, piped) reads it from stdin: a TURN password stays out of ps; pipe it, a terminal is refused", { force: o("boolean", "Set a nick even if it looks like a seed, a key or ecash") }],
-  ["engine <method> [json-params | -] [--confirm-real] [--show-secret] [--yes] [--force]", "Any call of the app's engine, with its own parameters (engine --list --verbose names them)", { "confirm-real": o("boolean", "Confirm a Mainnet (real money) spend"), "show-secret": o("boolean", "Print a call's secrets"), yes: o("boolean", "Confirm a call that deletes chats or groups"), force: o("boolean", "Send a text that looks like a secret, or remove a chat (or clear the profile) while a delete for everyone has not reached the contact, or leave or forget a group while one has not reached the members") }],
+  ["settings set <key> <json-value> [--force] [--confirm] [--confirm-real]", "Change one: relays, irohRelays, hyperdhtRelay, iceServers, publicProfiles, online, shareProfile, sendTyping, autoDownloads, serveFiles, daemonPresence, nick, escrowAutoApproveSats, escrowOwnerChat, escrowMainnetBeta. daemonPresence true: contacts see this profile online while a daemon runs it (off by default). hyperdhtRelay is kept for the apps: this CLI's own HyperDHT does not dial through it. <json-value> - (or none, piped) reads it from stdin: a TURN password stays out of ps; pipe it, a terminal is refused", { force: o("boolean", "Set a nick even if it looks like a seed, a key or ecash"), confirm: o("boolean", "Raise escrowAutoApproveSats, or clear or change escrowOwnerChat: the owner loosens the escrow approval gate"), "confirm-real": o("boolean", "With --confirm, while Mainnet (Beta) escrow is on: real bitcoin is at stake") }],
+  ["engine <method> [json-params | -] [--confirm] [--confirm-real] [--show-secret] [--yes] [--force]", "Any call of the app's engine, with its own parameters (engine --list --verbose names them)", { confirm: o("boolean", "updateSettings: loosen the escrow approval gate, as settings set --confirm"), "confirm-real": o("boolean", "Confirm a Mainnet (real money) spend, or loosen the escrow approval gate while Mainnet (Beta) escrow is on"), "show-secret": o("boolean", "Print a call's secrets"), yes: o("boolean", "Confirm a call that deletes chats or groups"), force: o("boolean", "Send a text that looks like a secret, or remove a chat (or clear the profile) while a delete for everyone has not reached the contact, or leave or forget a group while one has not reached the members") }],
   // --list names the row, in its usage: no text, so it is no line of the Options.
   ["engine --list [--verbose]", "The engine's calls", { list: o("boolean", ""), verbose: o("boolean", "With what each call takes: { linkId, label }, ? for an optional one") }],
   ["call pipe [<chat|call>]", "A call's audio on stdin/stdout: raw s16le mono PCM at the call's rate (e.g. with sox or ffmpeg)"],
@@ -1805,7 +1805,7 @@ async function listenCommand(argv: string[]): Promise<void> {
 
 async function engineCommand(argv: string[]): Promise<void> {
   const flag: OptionSpec = { type: "boolean", description: "" };
-  const call = { "confirm-real": flag, "show-secret": flag, yes: flag, force: flag, list: flag };
+  const call = { "confirm-real": flag, confirm: flag, "show-secret": flag, yes: flag, force: flag, list: flag };
   // Read again with the flags of the form `--list` picks: `engine getState --verbose` and `engine --list --yes` took a
   // flag of the other form and did nothing with it.
   // A flag neither form reads is refused here, by its own name: read as the other form, a valid one was named instead.
@@ -1821,8 +1821,8 @@ async function engineCommand(argv: string[]): Promise<void> {
     return;
   }
   const [method, raw] = parsed.positionals;
-  if (!method) throw new CliError("usage", "Missing <method>: ghostly engine <method> [json-params | -] [--confirm-real] [--show-secret] [--yes] [--force]");
-  noMoreThan(2, parsed.positionals, "engine <method> [json-params | -] [--confirm-real] [--show-secret] [--yes] [--force]");
+  if (!method) throw new CliError("usage", "Missing <method>: ghostly engine <method> [json-params | -] [--confirm] [--confirm-real] [--show-secret] [--yes] [--force]");
+  noMoreThan(2, parsed.positionals, "engine <method> [json-params | -] [--confirm] [--confirm-real] [--show-secret] [--yes] [--force]");
   if (!ENGINE_METHODS.includes(method) && !ENGINE_READS.includes(method)) throw new CliError("not_found", `The engine has no call ${method} (ghostly engine --list)`);
   const showSecret = parsed.options["show-secret"] === true;
   if (SECRET_RESULTS.has(method) && !showSecret) throw new CliError("confirm", `${method} answers with secrets: add --show-secret to print them`);
@@ -1844,7 +1844,7 @@ async function engineCommand(argv: string[]): Promise<void> {
   const confirmReal = parsed.options["confirm-real"] === true;
   if (confirmReal && params && typeof params === "object") (params as Record<string, unknown>).confirmedReal = true;
   const yes = parsed.options.yes === true;
-  let result = await withSession(g, (s) => s.call("engine.call", { method, params, confirmReal, yes, showSecret, force: parsed.options.force === true }), { offline: ENGINE_READS.includes(method) });
+  let result = await withSession(g, (s) => s.call("engine.call", { method, params, confirmReal, yes, showSecret, force: parsed.options.force === true, ...(parsed.options.confirm === true && { confirm: true }) }), { offline: ENGINE_READS.includes(method) });
   if (method === "getState" && !showSecret && result && typeof result === "object") {
     const { hideStateSecrets } = await engineApi();
     result = hideStateSecrets(result as Parameters<typeof hideStateSecrets>[0]);
@@ -1856,15 +1856,15 @@ async function settingsCommand(sub: string | undefined, argv: string[]): Promise
   // A JSON value may start with a dash (`settings set k -- -1`).
   // Each its own flag: `settings get --force` and `settings set ... --show-secret` took the other's and did nothing.
   const showSecret: OptionSpec = { type: "boolean", description: "" }, force: OptionSpec = { type: "boolean", description: "" };
-  const specs: Record<string, Record<string, OptionSpec>> = { get: { "show-secret": showSecret }, set: { force } };
+  const specs: Record<string, Record<string, OptionSpec>> = { get: { "show-secret": showSecret }, set: { force, confirm: force, "confirm-real": force } };
   const parsed = parseArgs(argv, Object.hasOwn(specs, sub ?? "") ? specs[sub!] : { "show-secret": showSecret, force }, undefined, { command: commandOf("settings", sub), text: sub === "set" });
   const g = globals(parsed);
   pretty = g.pretty;
   if (sub === "get") { noMoreThan(0, parsed.positionals, "settings get [--show-secret]"); print(await withSession(g, (s) => s.call("settings.get", { showSecret: parsed.options["show-secret"] === true }), { offline: true, deferChats: readsNoHistory("settings.get") })); return; }
   if (sub === "set") {
     const [key, given] = parsed.positionals;
-    if (!key) throw new CliError("usage", "Missing <key>: ghostly settings set <key> <json-value> [--force]");
-    noMoreThan(2, parsed.positionals, "settings set <key> <json-value> [--force]");
+    if (!key) throw new CliError("usage", "Missing <key>: ghostly settings set <key> <json-value> [--force] [--confirm] [--confirm-real]");
+    noMoreThan(2, parsed.positionals, "settings set <key> <json-value> [--force] [--confirm] [--confirm-real]");
     // readRelays stays the API's to refuse: it says why the CLI does not follow it.
     const api = key === "readRelays" ? undefined : await engineApi();
     const kind = api && checkSettingKey(key, api.SETTABLE);
@@ -1877,7 +1877,9 @@ async function settingsCommand(sub: string | undefined, argv: string[]): Promise
     if (kind === "string" && typeof parsedValue !== "string") parsedValue = value;
     if (kind) checkSettingValue(key, kind, parsedValue, value, api && Object.hasOwn(api.SETTING_MAX, key) ? api.SETTING_MAX[key] : undefined);
     const force = parsed.options.force === true ? { force: true } : {};
-    const params = { [key]: parsedValue, ...force };
+    // Loosening the escrow owner gate (escrowGate.ts): --confirm, and --confirm-real while Mainnet (Beta) escrow is on.
+    const confirm = { ...(parsed.options.confirm === true && { confirm: true }), ...(parsed.options["confirm-real"] === true && { confirmReal: true }) };
+    const params = { [key]: parsedValue, ...force, ...confirm };
     printAnswer(await withSession(g, (s) => s.call("settings.set", params), { offline: LOCAL_SETTINGS.has(key), deferChats: readsNoHistory("settings.set", params) }) as Record<string, unknown>);
     return;
   }
