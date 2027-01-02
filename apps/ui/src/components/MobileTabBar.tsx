@@ -74,7 +74,8 @@ const APPS_TAB = { path: "/apps", label: "apps.title", icon: <AppGlyph size={24}
  * gives each 64px). Identities is one: it is where a proof about to expire is noticed, and its dot must be
  * seen. Profile is left out, set up once and rarely visited; it is reached from Settings, which carries the
  * active profile's picture on its icon, and holding Settings opens the account switcher. Below 360px the names are
- * 10px, as in iOS's own tab bars, and fill the tab: "Identidades", "Discussions" and "Portefeuilles" fit whole.
+ * 10px, as in iOS's own tab bars, and fill the tab: "Identidades", "Discussions" and "Portefeuilles" fit whole. At a
+ * larger browser text size a name grows only until it fills its tab.
  */
 export function MobileTabBar() {
   const nav = useAppNavigation();
@@ -119,7 +120,7 @@ export function MobileTabBar() {
               aria-current={active ? "page" : undefined}
               aria-label={label}
               data-testid={`mobile-tab-${tab.path.slice(1) || "chats"}`}
-              className={`current-mark current-mark-under relative flex-1 min-w-0 min-h-14 px-0.5 max-[359px]:px-0 flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors select-none [-webkit-touch-callout:none] ${
+              className={`@container current-mark current-mark-under relative flex-1 min-w-0 min-h-14 px-0.5 max-[359px]:px-0 flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors select-none [-webkit-touch-callout:none] ${
                 active ? "text-accent" : "text-text-muted"
               }`}
             >
@@ -138,9 +139,11 @@ export function MobileTabBar() {
                   </span>
                 )}
               </span>
-              {/* The ellipsis hides overflow, and a one-font-size line is shorter than Japanese, Chinese and Arabic ink:
-                  room above and below it inside that clip, given back by the margin, so nothing moves. */}
-              <span className="max-w-full truncate text-[0.6875rem] max-[359px]:text-[0.625rem] font-medium leading-none py-1 -my-1">{t(tab.label)}</span>
+              {/* The name grows with the browser's text size until it fills the tab (17 % of its width: "Portefeuilles"
+                  is 5.5 em) and stops there: one word does not wrap, and at 150 % a rem size alone cut it to "Portef…".
+                  The ellipsis stays for what still overflows, and a one-font-size line is shorter than Japanese, Chinese
+                  and Arabic ink: room above and below it inside that clip, given back by the margin, so nothing moves. */}
+              <span className="max-w-full truncate text-[length:min(0.6875rem,17cqi)] max-[359px]:text-[length:min(0.625rem,17cqi)] font-medium leading-none py-1 -my-1">{t(tab.label)}</span>
             </button>
           );
         })}
