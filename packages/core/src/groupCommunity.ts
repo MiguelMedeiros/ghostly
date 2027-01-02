@@ -11,6 +11,7 @@ import {
 import { engineError } from "./engineErrors";
 import { GROUP_ADMIN_OFF_ERROR, GROUP_ID, OWN_FRAME_LIMIT, MEMBER_KEY, SAID_AGAIN, rememberAlone, rosterAdmin, rosterHas, sortRoster, type GroupRole, type Roster } from "./groupCommits";
 import { mentionsBytes, validMentions, wireMentions, type GroupMention } from "./groupMentions";
+import { PIN_CLOCK_SKEW_MS } from "./pins";
 import { groupReplyAuthor, readReply, wireReply, type WireReply } from "./replies";
 import { readForwarded } from "./forwards";
 import { cardEditNumber, readStatusCard, statusCardBytes, type StatusCard } from "./statusCards";
@@ -4403,6 +4404,33 @@ export class CommunitySession {
     if (moved !== undefined) return s.ts > this.state.chain[moved].ts ? s.by : undefined;
     if (cpMovedTs !== undefined) return s.ts > cpMovedTs ? s.by : undefined;
     return s.by;
+  }
+
+  /**
+   * Whether `member` said a frame sealed under the commit of my main branch at epoch `e` as the community's admin, its
+   * author dating it `at` (a pin's number): they are the admin now, or they were the admin under that commit and `at` is
+   * at most `PIN_CLOCK_SKEW_MS` past the time of the commit that moved the role away from them (WISP 903 § Pinned
+   * message). The admin's pin said while a member was away counts the same for that member once the role moved; the
+   * former admin, who still holds the secrets of the epochs before, cannot have a pin it says later taken as the admin's.
+   * That commit's time is the former admin's own word: it counts up to the time of the first commit after it signed by
+   * the member the role went to, and, with none yet, not at all while it is dated more than the skew past my clock. Any
+   * other member's commit would not do: a second member key of the former admin's can admit someone, dated as it likes.
+   * The role leaves that member only by a `role` commit it signs, so a hand-over onward bounds the one before.
+   */
+  saidAsAdmin(member: string, e: number, at: number): boolean {
+    if (member === this.admin) return true;
+    const chain = this.state.chain, cp = this.state.checkpoint, i = chain.length - 1 - (this.epoch - e);
+    if (!Number.isSafeInteger(e) || e < 0 || i >= chain.length) return false;
+    const roster = i >= 0 ? this.rosterAt(this.hashOf(chain[i])) : undefined;
+    const then = roster ? rosterAdmin(roster) : cp && i < 0 ? checkpointAdminAt(cp, e) : undefined;
+    if (then !== member) return false;
+    // The first role commit after `e` signed by them: the hand-over (older ones only in the checkpoint's list).
+    const commits = [...(cp?.handovers ?? []), ...chain];
+    const k = commits.findIndex(c => c.k === "role" && c.e > e && c.by === member);
+    if (k < 0) return false;
+    const moved = commits[k], next = commits.slice(k + 1).find(c => c.e > moved.e && c.by === moved.s);
+    if (!next && moved.ts > (this.hooks.clock?.() ?? Date.now()) + PIN_CLOCK_SKEW_MS) return false;
+    return at <= Math.min(moved.ts, next?.ts ?? moved.ts) + PIN_CLOCK_SKEW_MS;
   }
 
   /** The roster after the last commit of my main branch under which `admin` was the admin. */

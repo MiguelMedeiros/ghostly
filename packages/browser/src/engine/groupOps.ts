@@ -172,9 +172,9 @@ export class GroupOps {
     emit: (delayMs, groupId) => groupId === undefined ? this.node.stateSnapshot.allGroupsChanged(delayMs) : this.node.groupChanged(groupId, delayMs),
     // A group file's progress is no chat's nor group's, as a 1:1 file's (`fileProgress`): every view stays as it was.
     transfersChanged: (delayMs = 50) => this.node.scheduleState(delayMs),
-    communityApp: (groupId, sender, frame) => frame.t === COMMUNITY_REACTION_FRAME ? this.receiveGroupReaction(groupId, sender, frame).then(() => {})
+    communityApp: (groupId, sender, frame, admin) => frame.t === COMMUNITY_REACTION_FRAME ? this.receiveGroupReaction(groupId, sender, frame).then(() => {})
       : frame.t === COMMUNITY_EDIT_FRAME ? this.receiveCommunityEdit(groupId, sender, frame)
-      : frame.t === COMMUNITY_PIN_FRAME ? this.receiveGroupPin(groupId, sender, readPin(frame))
+      : frame.t === COMMUNITY_PIN_FRAME ? this.receiveGroupPin(groupId, sender, readPin(frame), undefined, admin)
       : this.communityPay.receiveApp(groupId, sender, frame),
     groupEdit: async (groupId, { sender, ...edit }) => { await this.groupEdits.receive(groupId, sender, edit); },
     groupReaction: (groupId, member, reaction) => this.receiveGroupReaction(groupId, member, reaction),
@@ -631,12 +631,14 @@ export class GroupOps {
   /**
    * A pin in a group: signed by `member` and passed on over the edge to `via.from` (private), or sealed by them to the
    * group (community). Kept when the rule allows that member and it is newer; a private group's goes on to the
-   * other edges, so members with no edge to the pinner get it.
+   * other edges, so members with no edge to the pinner get it. `admin`: in a community, whether the member said it as
+   * the admin as of the frame's epoch (`CommunitySession.saidAsAdmin`), in place of the admin now: the role may have
+   * moved since, and a member away then keeps what the others keep (WISP 903 § Pinned message).
    */
-  async receiveGroupPin(groupId: string, member: string, pin: WirePin | null, via?: { from: string; frame: GroupPinFrame }): Promise<void> {
+  async receiveGroupPin(groupId: string, member: string, pin: WirePin | null, via?: { from: string; frame: GroupPinFrame }, admin?: boolean): Promise<void> {
     const view = this.groups.view(groupId);
     if (!pin || !view?.myKey || view.status !== "active" || !view.members.some(m => m.key === member)) return;
-    if (!mayPin(view.profile, member, view.members.find(m => m.role === "admin")?.key)) return;
+    if (!(admin !== undefined && view.profile === "community" ? admin : mayPin(view.profile, member, view.members.find(m => m.role === "admin")?.key))) return;
     // One that would not be kept (`setPin`'s rule) reads no row.
     const held = this.groups.pinOf(groupId);
     if (!pinIsNewer(held, pin) && !(via && held?.id === pin.id && held.n === pin.n && !held.sig)) return;
