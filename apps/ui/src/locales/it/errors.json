@@ -6,6 +6,8 @@
     "localAddressNext": "Riprova e scegli Consenti quando ti viene chiesto.",
     "lostPeer": "Questa scheda ha perso Ghostly prima di finire",
     "lostPeerNext": "Potrebbe essere già fatto. Controlla quando Ghostly torna, poi riprova.",
+    "maybeSent": "Questa scheda ha perso Ghostly prima della conferma",
+    "maybeSentNext": "Potrebbe essere già stato inviato. Controlla la chat quando Ghostly torna prima di riprovare.",
     "noRoom": "Spazio insufficiente su questo dispositivo",
     "noRoomNext": "Libera spazio, poi riprova.",
     "noRoomToSave": "Spazio esaurito su questo dispositivo",

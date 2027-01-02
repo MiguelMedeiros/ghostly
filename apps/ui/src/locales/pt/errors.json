@@ -6,6 +6,8 @@
     "localAddressNext": "Tente de novo e escolha Permitir quando for perguntado.",
     "lostPeer": "Esta aba perdeu o Ghostly antes de terminar",
     "lostPeerNext": "Talvez já tenha sido feito. Confira quando o Ghostly voltar e tente de novo.",
+    "maybeSent": "Esta aba perdeu o Ghostly antes da confirmação",
+    "maybeSentNext": "Talvez já tenha sido enviado. Confira a conversa quando o Ghostly voltar antes de tentar de novo.",
     "noRoom": "Não há espaço suficiente neste dispositivo",
     "noRoomNext": "Libere espaço e tente de novo.",
     "noRoomToSave": "Não há mais espaço neste dispositivo",

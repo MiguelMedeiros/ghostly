@@ -6,6 +6,8 @@
     "localAddressNext": "Inténtalo de nuevo y elige Permitir cuando se te pregunte.",
     "lostPeer": "Esta pestaña perdió Ghostly antes de terminar",
     "lostPeerNext": "Puede que ya esté hecho. Compruébalo cuando Ghostly vuelva y vuelve a intentarlo.",
+    "maybeSent": "Esta pestaña perdió Ghostly antes de confirmarlo",
+    "maybeSentNext": "Puede que ya se haya enviado. Revisa el chat cuando Ghostly vuelva antes de intentarlo de nuevo.",
     "noRoom": "No hay espacio suficiente en este dispositivo",
     "noRoomNext": "Libera espacio y vuelve a intentarlo.",
     "noRoomToSave": "No queda espacio en este dispositivo",

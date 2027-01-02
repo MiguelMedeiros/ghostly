@@ -201,3 +201,97 @@ describe("a group text being sent when the peer's document goes away", () => {
     await expect(sending).resolves.toEqual({ error: null, messageId: "g_0" });
   }, 15_000);
 });
+
+/**
+ * A file's row is stored before its send answers too, a chat's (`FileOps.sendFile`) and a group's (`sendGroupFile`), and
+ * the next peer sends it. Taken as failed, the page deletes the file's copy (services.ts) while the next peer offers it,
+ * and a second pick sends it twice. Its row is found by the file's id, which only this send uses.
+ */
+interface FileRow extends Row { file: { id: string } }
+const file = (id: string) => ({ id, name: "a.pdf", size: 3, mime: "application/pdf" });
+
+/** `stores`: whether the send gets as far as its row; it then waits on the network for good. */
+function filePeer(stores: boolean): void {
+  engineControl().answer = (method, params) => {
+    if (method === "sendFile" || method === "sendGroupFile") {
+      const p = params as { linkId?: string; groupId?: string; file: { id: string }; timestamp?: number };
+      const linkId = p.linkId ?? `group:${p.groupId}`;
+      const timestamp = p.timestamp ?? Date.now();
+      if (stores) rows.push({ id: p.timestamp ? `me_${timestamp}` : `g_${rows.length}`, linkId, text: "a.pdf", sender: "me", timestamp, file: { id: p.file.id } } as FileRow);
+      return new Promise(() => {});
+    }
+    if (method === "messagePage") {
+      const { linkId, after, before } = params as { linkId: string; after: number; before: number };
+      return Promise.resolve({ messages: rows.filter((r) => r.linkId === linkId && r.timestamp > after && r.timestamp < before), more: false });
+    }
+    return undefined;
+  };
+}
+
+const reached = (method: string) => () => expect(engineControl().servers[0].handled.some(({ request }) => request.method === method)).toBe(true);
+
+describe("a file being sent when the peer's document goes away", () => {
+  it("a chat's, kept by the peer: answered as sent, so its copy stays and it is not picked again", async () => {
+    filePeer(true);
+    const engine = await page();
+    const sending = engine.call("sendFile", { linkId: "a", file: file("a-out-x1"), timestamp: 1700 });
+    await vi.waitFor(() => expect(rows).toHaveLength(1));
+
+    world.endOffscreen();
+    await expect(sending).resolves.toBeUndefined();
+  }, 15_000);
+
+  it("a chat's, not kept: still the peer lost, and its copy goes", async () => {
+    filePeer(false);
+    const engine = await page();
+    const sending = engine.call("sendFile", { linkId: "a", file: file("a-out-x1"), timestamp: 1700 });
+    await vi.waitFor(reached("sendFile"));
+
+    world.endOffscreen();
+    // Another file of the same name at the same time: not this send's.
+    rows.push({ id: "me_1700", linkId: "a", text: "a.pdf", sender: "me", timestamp: 1700, file: { id: "a-out-other" } } as FileRow);
+    await expect(sending).rejects.toThrow("Lost the Ghostly peer");
+  }, 15_000);
+
+  it("a group's, kept by the peer: answered with its row, so it is not sent to the group twice", async () => {
+    filePeer(true);
+    const engine = await page();
+    const sending = engine.call("sendGroupFile", { groupId: "g1", file: file("group-g1-out-x1") });
+    await vi.waitFor(() => expect(rows).toHaveLength(1));
+
+    world.endOffscreen();
+    await expect(sending).resolves.toEqual({ error: null, messageId: "g_0" });
+  }, 15_000);
+
+  it("a group's, not kept, with the same caption stored a moment before: still the peer lost", async () => {
+    rows = [{ id: "g_old", linkId: "group:g1", text: "a.pdf", sender: "me", timestamp: Date.now() - 500, file: { id: "group-g1-out-old" } } as FileRow];
+    filePeer(false);
+    const engine = await page();
+    const sending = engine.call("sendGroupFile", { groupId: "g1", file: file("group-g1-out-x1") });
+    await vi.waitFor(reached("sendGroupFile"));
+
+    world.endOffscreen();
+    await expect(sending).rejects.toThrow("Lost the Ghostly peer");
+  }, 15_000);
+});
+
+/**
+ * A forward, a button's press, an edit and a reaction are kept before they answer too, and the next peer may send them:
+ * the page cannot tell from the next peer whether they went, so it says they may have, never that they were lost.
+ */
+describe("a call that keeps something, cut off by the peer's document going away", () => {
+  it.each([
+    ["forwardMessages", { linkId: "a", messageIds: ["m1"], to: ["b"] }],
+    ["pressButton", { linkId: "a", messageId: "m1", buttonId: "yes" }],
+    ["editMessage", { linkId: "a", messageId: "m1", text: "fixed" }],
+    ["react", { linkId: "a", messageId: "m1", emoji: "👍" }],
+  ] as const)("%s: said as maybe gone, not lost", async (method, params) => {
+    engineControl().answer = (m) => (m === method ? new Promise(() => {}) : undefined);
+    const engine = await page();
+    const calling = (engine.call as (m: string, p: unknown) => Promise<unknown>)(method, params);
+    await vi.waitFor(reached(method));
+
+    world.endOffscreen();
+    await expect(calling).rejects.toThrow("Ghostly went away before this was confirmed");
+  }, 15_000);
+});

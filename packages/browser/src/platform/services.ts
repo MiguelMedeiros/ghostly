@@ -31,7 +31,7 @@ import { getPrefix } from "../../../../apps/ui/src/lib/storage";
 import { DEFAULT_HYPERDHT_RELAY } from "../shared/hyperdhtRelay";
 import { TEST_MINT, TEST_MINTS } from "../shared/mints";
 import { getBrowserHost, localAccessPattern } from "../host";
-import { engine } from "./engine";
+import { engine, MAYBE_SENT } from "./engine";
 import { engineApps } from "./apps";
 
 /**
@@ -569,9 +569,12 @@ export const servicesPlatform: ServicesPlatform | null = {
         await engine.call("sendFile", { linkId: link.id, file, timestamp, ...(replyTo && { replyTo }) });
       } catch (error) {
         // Refused before it started (the contact's app takes no files, a stopped chat, offline): nothing is in the chat,
-        // so the copy goes too, and the composer says why.
-        justSent.delete(file.id);
-        await fileStore.delete(file.id).catch(() => {});
+        // so the copy goes too, and the composer says why. Not one that may have gone (the peer went away before it
+        // answered): its row may be in the chat, and the next peer sends this copy.
+        if ((error as Error)?.message !== MAYBE_SENT) {
+          justSent.delete(file.id);
+          await fileStore.delete(file.id).catch(() => {});
+        }
         throw error;
       }
       return { timestamp, file };
@@ -648,9 +651,12 @@ export const servicesPlatform: ServicesPlatform | null = {
     const result = await engine.call("sendGroupFile", { groupId, file, ...(options?.replyTo && { replyTo: options.replyTo }) })
       .catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error), messageId: undefined }));
     if (result.error) {
-      // Not announced: nothing is in the group, so the copy goes too, and the composer says why.
-      justSent.delete(file.id);
-      await removeStored(file.id).catch(() => {});
+      // Not announced: nothing is in the group, so the copy goes too, and the composer says why. Not one that may have
+      // been (the peer went away before it answered): members may fetch this copy.
+      if (result.error !== MAYBE_SENT) {
+        justSent.delete(file.id);
+        await removeStored(file.id).catch(() => {});
+      }
       throw new Error(result.error);
     }
     return { file, ...(result.messageId && { messageId: result.messageId }) };
