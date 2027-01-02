@@ -235,6 +235,7 @@
     "fileCancelled": "未送信：ファイルはキャンセルされました",
     "fileDeclined": "未送信：連絡先がファイルを断りました",
     "fileFailed": "未送信：ファイルが送られませんでした",
+    "groupNotConfirmed": "未確認：メンバーにはまだ以前のテキストが表示されている可能性があります",
     "groupNotSent": "まだ送信されていません：グループが受け取れるようになり次第送られます",
     "heldItem": "メールボックスの #{{seq}}",
     "heldItemSealed": "メールボックスの #{{seq}}、封印済み {{size}}",

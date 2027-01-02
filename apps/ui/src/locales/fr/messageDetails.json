@@ -235,6 +235,7 @@
     "fileCancelled": "Non envoyé : le fichier a été annulé",
     "fileDeclined": "Non envoyé : le contact a refusé le fichier",
     "fileFailed": "Non envoyé : le fichier n'est pas parti",
+    "groupNotConfirmed": "Non confirmée : les membres voient peut-être encore le texte précédent",
     "groupNotSent": "Pas encore envoyée : part dès que le groupe peut la prendre",
     "heldItem": "n° {{seq}} dans la boîte",
     "heldItemSealed": "n° {{seq}} dans la boîte, scellé ({{size}})",

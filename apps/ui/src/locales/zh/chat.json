@@ -321,6 +321,7 @@
     "edit": "编辑",
     "editPending": "对方还看不到",
     "editPendingGroup": "尚未发送到群组",
+    "editUnconfirmedGroup": "群组尚未确认",
     "edited": "已编辑",
     "editedAt": "编辑于 {{time}}",
     "keysHint": "此处绝不显示密钥。",

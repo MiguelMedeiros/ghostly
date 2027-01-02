@@ -267,7 +267,8 @@ function build(message: ChatMessage, view: MessageDetailsView | null | undefined
   const edit = message.edit;
   if (edit) add("edits", [
     { label: L("edits"), value: V("edits", { count: edit.seq, time: time(edit.at) }) },
-    edit.pending ? group ? { label: L("group"), value: V("groupNotSent") } : { label: L("contact"), value: V("contactNotShown") } : undefined,
+    edit.pending ? group ? { label: L("group"), value: V("groupNotSent") } : { label: L("contact"), value: V("contactNotShown") }
+      : edit.unconfirmed ? { label: L("group"), value: V("groupNotConfirmed") } : undefined,
     ...edit.history.map((version, i): DetailRow => ({ label: t(i === 0 && version.at === shownTime(message) ? "messageDetails.label.original" : "messageDetails.label.before", { time: time(version.at) }), value: version.text, copy: version.text, raw: true })),
   ]);
 

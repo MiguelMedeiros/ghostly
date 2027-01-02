@@ -321,6 +321,7 @@
     "edit": "編集",
     "editPending": "まだ相手に表示されていません",
     "editPendingGroup": "まだグループに送信されていません",
+    "editUnconfirmedGroup": "グループでは未確認",
     "edited": "編集済み",
     "editedAt": "{{time}}に編集",
     "keysHint": "鍵はここには表示されません。",

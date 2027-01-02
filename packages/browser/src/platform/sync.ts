@@ -317,7 +317,7 @@ function mirrorMessages(linkId: string, messages: StoredMessage[], changes?: Lis
         change().deliveryError = message.deliveryError;
       }
       // An edit (WISP 400 § Edits): the new text in place, never a new message, so nothing counts as unread.
-      if (message.edit && (previous.edit?.seq !== message.edit.seq || !!previous.edit?.pending !== !!message.edit.pending)) {
+      if (message.edit && (previous.edit?.seq !== message.edit.seq || !!previous.edit?.pending !== !!message.edit.pending || !!previous.edit?.unconfirmed !== !!message.edit.unconfirmed)) {
         const row = change();
         row.text = message.text;
         row.edit = message.edit;

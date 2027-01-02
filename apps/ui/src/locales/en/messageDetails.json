@@ -235,6 +235,7 @@
     "fileCancelled": "Not sent: the file was cancelled",
     "fileDeclined": "Not sent: the contact declined the file",
     "fileFailed": "Not sent: the file did not go",
+    "groupNotConfirmed": "Not confirmed: members may still see the earlier text",
     "groupNotSent": "Not sent yet: it goes as soon as the group can take it",
     "heldItem": "#{{seq}} in the mailbox",
     "heldItemSealed": "#{{seq}} in the mailbox, {{size}} sealed",
