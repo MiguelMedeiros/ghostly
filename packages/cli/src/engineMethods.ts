@@ -8,6 +8,8 @@ import { isZ32Key } from "@ghostly/core";
  * (`SINGLE_DEVICE_REFUSED`, `SINGLE_DEVICE_ANSWERS`).
  */
 export const ENGINE_PARAMS: Readonly<Record<string, string>> = {
+  // A CLI engine never waits for it: the CLI opens an encrypted profile before the engine starts (profileKey.ts).
+  unlockProfile: "{ passphrase }",
   usdtCreate: "UsdtCreate",
   usdtUnlock: "{ password, network? }",
   usdtReveal: "{ password?, network? }",

@@ -25,6 +25,7 @@ import { pairedWireReply } from "../shared/replies";
 import { isJoinNotice } from "../shared/edits";
 import type { WalletRemoval } from "../shared/walletRemoval";
 import { type StoragePort } from "./db";
+import type { ProfileKeyHome } from "./profileEncryption";
 import { TransportLog } from "./transportLog";
 
 
@@ -703,6 +704,12 @@ export interface NodeOptions {
    * are always `single`. No device state database is made or read for them. Default: off.
    */
   singleDevice?: boolean;
+  /**
+   * Where this profile's wrapped key record is kept, and its id (WISP 04, Encrypted profile, Unlock and lock). With a
+   * record there, `start()` waits for `unlockProfile`: until the passphrase opens it, the engine reads no store, makes
+   * no connection, no poll and no DHT read, and opens no wallet. No record: it starts at once, as before.
+   */
+  profileKey?: { home: ProfileKeyHome; profile: string };
   /**
    * Start in limited mode (WISP 06 § When a device checks): the device could not read which device is active, and the
    * person chose "Start anyway". It is the profile offline: history can be read and messages written, which wait.

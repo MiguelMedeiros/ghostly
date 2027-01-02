@@ -83,6 +83,11 @@ import type {
 import { LazyEscrowOps } from "./escrowLazy";
 import type { PlsMarketListingFrame, PlsMarketListingType } from "@ghostly/core";
 import { bootMark } from "../shared/bootMarks";
+import { dropDataKey, hasDataKey } from "./dataKey";
+import { unlockProfile } from "./profileEncryption";
+
+/** A start or an unlock the engine's stop overtook. */
+const STOPPED = "The engine stopped";
 
 /** The same items, each as many times, in any order: a list sent again reordered is not a new one. */
 function sameItems(a: readonly unknown[], b: readonly unknown[]): boolean {
@@ -345,9 +350,50 @@ export class GhostlyNode implements EngineImplementation {
   /** The start in progress or done, and whether it succeeded: `leaveLimited` waits for it. */
   starting: Promise<boolean> | null = null;
 
+  /** Whether the start waits for the profile's passphrase (`profileKey`): known once `start()` read for its record. */
+  private passphraseNeeded: Promise<boolean> | null = null;
+  private waiting = false;
+  private opened: () => void = () => {};
+  private readonly passphraseGiven = new Promise<void>((resolve) => { this.opened = resolve; });
+
+  /** Whether the start waits for the profile's passphrase. */
+  get waitsForPassphrase(): boolean {
+    return this.waiting;
+  }
+
+  /**
+   * The start gate of an encrypted profile: nothing below `start()` runs before the passphrase opened it. A stop ends
+   * it: the start fails ("The engine stopped"), so what waits for it (`ready`, `starting`, the queued calls) settles.
+   */
+  private async startGate(): Promise<void> {
+    const key = this.options.profileKey;
+    this.passphraseNeeded = (async () => {
+      this.waiting = !!key && !hasDataKey() && !!(await key.home.read());
+      return this.waiting;
+    })();
+    if (await this.passphraseNeeded) await this.passphraseGiven;
+    if (this.shuttingDown) throw new Error(STOPPED);
+  }
+
+  /**
+   * The passphrase of an encrypted profile, while the start waits for it: "Wrong passphrase" reads nothing else and the
+   * start keeps waiting; the right one puts the data key in the engine's slot, finishes a migration cut short, and the
+   * start goes on. Answered before the start has ended, unlike every other call.
+   */
+  async unlockProfile(params: { passphrase: string }): Promise<void> {
+    const key = this.options.profileKey;
+    if (this.shuttingDown) throw new Error(STOPPED);
+    if (!key || !this.passphraseNeeded || !(await this.passphraseNeeded) || !this.waiting) throw new Error("This profile is not waiting for its passphrase");
+    await unlockProfile(key.home, params.passphrase, key.profile);
+    // Stopped while the passphrase was checked: the key would outlive the stop's own drop, and the next engine in the
+    // page would take it as its own unlock.
+    if (this.shuttingDown) { dropDataKey(); throw new Error(STOPPED); }
+    this.waiting = false;
+    this.opened();
+  }
 
   start(): Promise<void> {
-    const run = this.startNow();
+    const run = this.startGate().then(() => this.startNow());
     this.starting = run.then(() => true, () => false);
     this.restored = Promise.race([this.restored, run]);
     this.restored.catch(() => {});
@@ -449,6 +495,9 @@ export class GhostlyNode implements EngineImplementation {
     // Awaited only then: the goodbyes below go out at once otherwise, as the stop's first step.
     if (!quiet && this.groups.linksUntaken().length) await this.linksOut(LINK_OUT_MS);
     this.shuttingDown = true;
+    // A start still waiting for the passphrase ends (`startGate`).
+    this.waiting = false;
+    this.opened();
     this.stopBegan();
     const deviceLinks = this.deviceOps.stopTimers();
     this.appOps.stop();
@@ -483,6 +532,9 @@ export class GhostlyNode implements EngineImplementation {
     await this.chatOps.waitDeletions();
     // A state asked for while it stopped would reach the pages after the engine stopped.
     this.stateSnapshot.stop();
+    // Stopped, as "Lock and stop" or a profile switch stops it: the data key goes, with every secret opened with it and
+    // kept in memory (WISP 04, Unlock and lock). Written last: what was still being written above was sealed with it.
+    if (hasDataKey()) dropDataKey();
   }
 
   /** Waits up to `ms` until an edge took every community link change made here (`Groups.linksUntaken`). */
