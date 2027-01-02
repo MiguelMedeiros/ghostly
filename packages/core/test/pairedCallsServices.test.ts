@@ -102,7 +102,9 @@ function pair(options: {
   };
   const a = make("a", invitation.mine, ia, ib, options.a);
   const b = make("b", invitation.invite, ib, ia, options.b);
-  return { a, b };
+  // Another device of B's that takes the profile over: a fresh engine on the same key, which has heard nothing yet.
+  const takeOver = () => make("b", invitation.invite, ib, ia, options.b);
+  return { a, b, takeOver };
 }
 
 async function live(a: Side, b: Side): Promise<void> {
@@ -203,6 +205,31 @@ describe("calls on a paired session (calls/1)", () => {
     const real = JSON.stringify({ ...JSON.parse(answer()), ts: Date.now() + 20 });
     await b.link.setCallSignal(real);
     await vi.waitFor(() => expect(a.calls).toEqual([nameless, real]));
+  });
+
+  it("an offer the contact answered is not sent again to the device that takes its profile over", async () => {
+    // The device that answered stops quietly (taken over by force), and the caller's latest signal is still its offer:
+    // sent again on the new device's first session, it rang there for a call already on, then wrote "Missed call".
+    const { a, b, takeOver } = pair();
+    await live(a, b);
+    await vi.waitFor(() => expect(a.link.supportsCalls && b.link.supportsCalls).toBe(true));
+    const o = offer();
+    await a.link.setCallSignal(o);
+    await vi.waitFor(() => expect(b.calls).toEqual([o]));
+    const r = JSON.stringify({ ...JSON.parse(answer()), ts: Date.now() + 1, o: JSON.parse(o).ts });
+    await b.link.setCallSignal(r);
+    await vi.waitFor(() => expect(a.calls).toEqual([r]));
+    await b.link.stop(false);
+    await vi.waitFor(() => expect(a.link.isDataLinkOpen).toBe(false));
+    const fresh = takeOver();
+    await live(a, fresh);
+    await vi.waitFor(() => expect(a.link.supportsCalls && fresh.link.supportsCalls).toBe(true));
+    await new Promise(resolve => setTimeout(resolve, 200));
+    expect(fresh.calls).toEqual([]);
+    // A call placed since still goes.
+    const next = JSON.stringify({ ...JSON.parse(offer()), ts: Date.now() + 10 });
+    await a.link.setCallSignal(next);
+    await vi.waitFor(() => expect(fresh.calls).toEqual([next]));
   });
 
   it("drops a malformed signal before it reaches the call", async () => {
@@ -514,6 +541,34 @@ describe("a live session giving its native listener to a chat in use", () => {
     now += 1;
     calls.set(null);
     expect(calls.on).toBe(false);
+  });
+
+  it("a new session gets the latest offer again until the contact answers that offer", () => {
+    let now = 1_000_000;
+    const calls = new PairedCalls(() => now);
+    const heard = (signal: Record<string, unknown>) => calls.heard(heardCallSignal(JSON.stringify(signal), now));
+    const o = { ...JSON.parse(offer()), ts: now };
+    calls.set(JSON.stringify(o));
+    expect(calls.pending()?.s).toBe(JSON.stringify(o));
+    // An answer to another offer is not this one's.
+    now += 1;
+    heard({ ...JSON.parse(answer()), ts: now, o: o.ts - 5 });
+    expect(calls.pending()?.s).toBe(JSON.stringify(o));
+    now += 1;
+    heard({ ...JSON.parse(answer()), ts: now, o: o.ts });
+    expect(calls.pending()).toBeNull();
+    expect(calls.on).toBe(true);
+    // A new offer goes again; an answer that names none (an app up to 1.0.2), heard after it, answers it.
+    now += 1;
+    calls.set(JSON.stringify({ ...o, ts: now }));
+    expect(calls.pending()).not.toBeNull();
+    now += 1;
+    heard({ ...JSON.parse(answer()), ts: now });
+    expect(calls.pending()).toBeNull();
+    // A hang-up still goes on the next session.
+    now += 1;
+    const h = calls.hangUp();
+    expect(calls.pending()?.s).toBe(h?.s);
   });
 });
 
