@@ -121,6 +121,13 @@ test("a tap on a picture in a chat on a phone opens it large, in its own shape, 
   await tapAt(large.x + large.width / 2, large.y + large.height / 2);
   await expect(image).toHaveAttribute("data-zoom", "1.00");
 
+  // Around a point that is not its middle, what was between the fingers is still there when they stop.
+  const x = large.x + large.width * 0.3;
+  await pinchAt(x, large.y + large.height / 2);
+  await expect.poll(() => image.getAttribute("data-zoom").then(Number)).toBeGreaterThan(1.5);
+  const drawn = (await image.boundingBox())!;
+  expect((x - drawn.x) / drawn.width).toBeCloseTo(0.3, 2);
+
   await viewer.getByTestId("avatar-viewer-close").click();
   await expect(viewer).toHaveCount(0);
   await expect(open).toBeFocused();

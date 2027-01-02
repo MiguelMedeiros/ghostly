@@ -1,4 +1,4 @@
-import { fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { AvatarOpener, AvatarViewer } from "../../components/AvatarViewer";
 import { FIT, MAX_SCALE, clamp, laidOut, pinch, toggleAt, zoomAt, type Box } from "../../lib/pictureZoom";
@@ -40,6 +40,15 @@ describe("the picture's zoom, as numbers", () => {
     // 2×: 600 wide on a 400 wide screen moves at most 100 either way; 400 high on 800 stays centered.
     expect(clamp({ scale: 2, x: 500, y: 90 }, BASE, VIEW)).toEqual({ scale: 2, x: 100, y: 0 });
     expect(clamp({ scale: 2, x: -500, y: 0 }, BASE, VIEW)).toEqual({ scale: 2, x: -100, y: 0 });
+  });
+
+  it("does not jump as it grows past the view: laid out 18px above its middle, it goes there on the way", () => {
+    const high: Box = { ...BASE, top: BASE.top - 18 };
+    const y = (scale: number) => clamp({ scale, x: 0, y: 0 }, high, VIEW).y;
+    expect(y(1.01)).toBeLessThan(1);
+    // 200 high on 800: it fills the view at 4×.
+    expect(y(4)).toBeCloseTo(18);
+    expect(Math.abs(y(4.02) - y(3.98))).toBeLessThan(3);
   });
 
   it("a double tap goes in at the tap, and the next one back to whole", () => {
@@ -102,6 +111,63 @@ describe("the picture viewer on a touch screen", () => {
     fireEvent.pointerUp(area, touch(3, 260, 400));
     expect(screen.getByTestId("avatar-viewer-image").style.transform).not.toBe(before);
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("keeps the point between the fingers under them when both move before the page renders", () => {
+    renderApp(<AvatarViewer picture src={PHOTO} name="ghost.png" onClose={() => {}} />);
+    const { image, area } = layOut();
+    // Around (260, 430), 80px apart to 320px: 1× to 4×. What was under 260 is 60px right of the picture's middle.
+    fireEvent.pointerDown(area, touch(1, 220, 430));
+    fireEvent.pointerDown(area, touch(2, 300, 430));
+    for (let step = 1; step <= 12; step++) {
+      // A frame: a move from each finger, and one render after the two.
+      act(() => {
+        fireEvent.pointerMove(area, touch(1, 220 - step * 10, 430));
+        fireEvent.pointerMove(area, touch(2, 300 + step * 10, 430));
+      });
+      const s = (80 + step * 20) / 80, drawn = image.getBoundingClientRect();
+      expect(scale()).toBeCloseTo(s, 1);
+      // From 2× its edges are past the screen's, and nothing holds it back.
+      if (s >= 2) expect(drawn.left + drawn.width / 2 + 60 * s).toBeCloseTo(260, 3);
+    }
+  });
+
+  it("turns back at once from past the largest and from past an edge", () => {
+    renderApp(<AvatarViewer picture src={PHOTO} name="ghost.png" onClose={() => {}} />);
+    const { image, area } = layOut();
+    fireEvent.pointerDown(area, touch(1, 190, 400));
+    fireEvent.pointerDown(area, touch(2, 210, 400));
+    // 20px apart to 200px would be 10×: it stops at 5×, and the fingers closing by a tenth close it by a tenth.
+    fireEvent.pointerMove(area, touch(2, 390, 400));
+    expect(scale()).toBe(MAX_SCALE);
+    fireEvent.pointerMove(area, touch(2, 370, 400));
+    expect(scale()).toBeCloseTo(4.5);
+    fireEvent.pointerUp(area, touch(2, 370, 400));
+    fireEvent.pointerUp(area, touch(1, 190, 400));
+
+    // A finger that goes on past where the picture's edge stopped it, and then 20px back.
+    fireEvent.pointerDown(area, touch(1, 20, 400));
+    fireEvent.pointerMove(area, touch(1, 2000, 400));
+    expect(image.getBoundingClientRect().left).toBeCloseTo(0);
+    fireEvent.pointerMove(area, touch(1, 1980, 400));
+    expect(image.getBoundingClientRect().left).toBeCloseTo(-20);
+  });
+
+  it("stays zoomed through a resize that changed nothing, and goes back to whole when the window did change", () => {
+    renderApp(<AvatarViewer picture src={PHOTO} name="ghost.png" onClose={() => {}} />);
+    const { area } = layOut();
+    fireEvent.pointerDown(area, touch(1, 150, 400));
+    fireEvent.pointerDown(area, touch(2, 250, 400));
+    fireEvent.pointerMove(area, touch(2, 350, 400));
+    expect(scale()).toBe(2);
+    fireEvent(window, new Event("resize"));
+    expect(scale()).toBe(2);
+    const width = window.innerWidth;
+    try {
+      window.innerWidth = width + 100;
+      fireEvent(window, new Event("resize"));
+      expect(scale()).toBe(1);
+    } finally { window.innerWidth = width; }
   });
 
   it("a double tap zooms in at the tap and the next one back to whole; a single tap outside still closes", () => {

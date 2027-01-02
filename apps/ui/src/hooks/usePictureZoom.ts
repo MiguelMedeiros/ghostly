@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
-import { FIT, MAX_SCALE, clamp, distance, isZoomed, laidOut, midpoint, pinch, toggleAt, zoomAt, type Box, type Point, type Zoom } from "../lib/pictureZoom";
+import { FIT, MAX_SCALE, clamp, distance, isZoomed, laidOut, midpoint, pinch, toggleAt, transformOf, zoomAt, type Box, type Point, type Zoom } from "../lib/pictureZoom";
 
 /** Two taps closer than this, in time and on the screen, are a double tap. */
 const DOUBLE_TAP_MS = 300;
@@ -14,15 +14,19 @@ const KEY_PAN_PX = 48;
 const box = (el: Element): Box => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width, height: r.height }; };
 const point = (e: { clientX: number; clientY: number }): Point => ({ x: e.clientX, y: e.clientY });
 
-/** Where the page laid the picture out (from where it is drawn with `zoom`), and the area it may be moved in. */
-function measureOf(picture: HTMLElement | null, view: HTMLElement | null, zoom: Zoom): { base: Box; area: Box } | null {
+/** Where the page laid the picture out, and the area it may be moved in. */
+interface Measure { base: Box; area: Box }
+
+/** Measured from where the picture is drawn, which must be with `zoom` (see `setZoom`). */
+function measureOf(picture: HTMLElement | null, view: HTMLElement | null, zoom: Zoom): Measure | null {
   if (!picture || !view) return null;
   return { base: laidOut(box(picture), zoom), area: box(view) };
 }
 
-type Gesture =
-  | { kind: "pan"; start: Zoom; from: Point }
-  | { kind: "pinch"; start: Zoom; mid: Point; spread: number };
+/** What the fingers down now started from. The picture's place is measured once: the page does not move it meanwhile. */
+type Gesture = { start: Zoom } & Measure & (
+  | { kind: "pan"; from: Point }
+  | { kind: "pinch"; mid: Point; spread: number });
 
 /**
  * Zoom and pan for the picture viewer (components/AvatarViewer.tsx), so a phone's pinch scales the picture and not
@@ -30,14 +34,22 @@ type Gesture =
  * in at the tap and back to whole. With a mouse: the wheel (a trackpad's pinch) zooms at the pointer, a double click
  * toggles, a drag moves. From the keyboard: `+` / `-` / `0`, arrows move a zoomed picture.
  *
- * `picture` is the element drawn with the zoom's transform; `view` the area that takes the gestures (the whole viewer,
+ * `picture` is the element the zoom is drawn on: the hook writes its `transform`, and nothing else may. `view` the area that takes the gestures (the whole viewer,
  * so a pinch that starts beside a small picture still zooms it). The zoom starts whole each time the viewer opens,
  * and goes back to whole when the window changes size (the layout it was measured against is gone).
  */
 export function usePictureZoom(picture: RefObject<HTMLElement | null>, view: RefObject<HTMLElement | null>) {
   const [zoom, setZoomState] = useState<Zoom>(FIT);
   const current = useRef<Zoom>(FIT);
-  const setZoom = useCallback((next: Zoom) => { current.current = next; setZoomState(next); }, []);
+  /**
+   * Drawn at once, not on React's next render: that one comes after several moves (each finger of a pinch sends its
+   * own, in the same frame), and a move measured against a picture still drawn with an older zoom threw it about.
+   */
+  const setZoom = useCallback((next: Zoom) => {
+    current.current = next;
+    if (picture.current) picture.current.style.transform = transformOf(next);
+    setZoomState(next);
+  }, [picture]);
   const pointers = useRef(new Map<number, Point>());
   const gesture = useRef<Gesture | null>(null);
   /** The pointers down now did more than tap: a pinch, a drag, a double tap. The viewer does not close for them. */
@@ -50,11 +62,12 @@ export function usePictureZoom(picture: RefObject<HTMLElement | null>, view: Ref
   const measure = () => measureOf(picture.current, view.current, current.current);
 
   const begin = useCallback(() => {
-    const points = [...pointers.current.values()];
-    if (points.length >= 2) gesture.current = { kind: "pinch", start: current.current, mid: midpoint(points[0], points[1]), spread: distance(points[0], points[1]) };
-    else if (points.length === 1) gesture.current = { kind: "pan", start: current.current, from: points[0] };
-    else gesture.current = null;
-  }, []);
+    const points = [...pointers.current.values()], start = current.current;
+    const m = points.length ? measureOf(picture.current, view.current, start) : null;
+    if (!m) gesture.current = null;
+    else if (points.length >= 2) gesture.current = { kind: "pinch", start, ...m, mid: midpoint(points[0], points[1]), spread: distance(points[0], points[1]) };
+    else gesture.current = { kind: "pan", start, ...m, from: points[0] };
+  }, [picture, view]);
 
   useEffect(() => {
     const element = view.current;
@@ -69,7 +82,15 @@ export function usePictureZoom(picture: RefObject<HTMLElement | null>, view: Ref
     };
     // Safari's own pinch events (iOS, a Mac's trackpad): the page must not zoom under the viewer.
     const gestureEvent = (e: Event) => e.preventDefault();
-    const resized = () => setZoom(FIT);
+    // Only a window that did change: a phone also sends `resize` for one that did not, and the zoom was lost to it.
+    let width = window.innerWidth, height = window.innerHeight;
+    const resized = () => {
+      if (window.innerWidth === width && window.innerHeight === height) return;
+      width = window.innerWidth;
+      height = window.innerHeight;
+      setZoom(FIT);
+      begin();
+    };
     element.addEventListener("wheel", wheel, { passive: false });
     element.addEventListener("gesturestart", gestureEvent);
     element.addEventListener("gesturechange", gestureEvent);
@@ -80,7 +101,7 @@ export function usePictureZoom(picture: RefObject<HTMLElement | null>, view: Ref
       element.removeEventListener("gesturechange", gestureEvent);
       window.removeEventListener("resize", resized);
     };
-  }, [picture, view, setZoom]);
+  }, [picture, view, setZoom, begin]);
 
   const onPointerDown = (e: ReactPointerEvent<HTMLElement>) => {
     lastType.current = e.pointerType;
@@ -96,16 +117,23 @@ export function usePictureZoom(picture: RefObject<HTMLElement | null>, view: Ref
   const onPointerMove = (e: ReactPointerEvent<HTMLElement>) => {
     if (!pointers.current.has(e.pointerId)) return;
     pointers.current.set(e.pointerId, point(e));
-    const g = gesture.current, m = measure();
-    if (!g || !m) return;
+    const g = gesture.current;
+    if (!g) return;
     const points = [...pointers.current.values()];
     if (g.kind === "pinch" && points.length >= 2) {
       gestured.current = true;
-      setZoom(clamp(pinch(g.start, g.mid, g.spread, midpoint(points[0], points[1]), distance(points[0], points[1]), m.base), m.base, m.area));
+      const spread = distance(points[0], points[1]), wanted = g.spread > 0 ? g.start.scale * (spread / g.spread) : g.start.scale;
+      setZoom(clamp(pinch(g.start, g.mid, g.spread, midpoint(points[0], points[1]), spread, g.base), g.base, g.area));
+      // Past whole or past the largest: the fingers turning back must move it at once, not first undo what it ignored.
+      if (wanted < 1 || wanted > MAX_SCALE) begin();
     } else if (g.kind === "pan") {
       const at = points[0];
       if (downAt.current && distance(at, downAt.current) > TAP_SLOP_PX) gestured.current = true;
-      if (isZoomed(g.start)) setZoom(clamp({ ...g.start, x: g.start.x + at.x - g.from.x, y: g.start.y + at.y - g.from.y }, m.base, m.area));
+      if (!isZoomed(g.start)) return;
+      const wanted = { ...g.start, x: g.start.x + at.x - g.from.x, y: g.start.y + at.y - g.from.y }, next = clamp(wanted, g.base, g.area);
+      setZoom(next);
+      // Stopped at an edge: the same, for a finger that went on past it.
+      if (next.x !== wanted.x || next.y !== wanted.y) begin();
     }
   };
 

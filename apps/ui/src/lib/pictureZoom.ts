@@ -56,10 +56,14 @@ export function pinch(start: Zoom, startMid: Point, startSpread: number, mid: Po
   return { scale, x: mid.x - cx - px * scale, y: mid.y - cy - py * scale };
 }
 
-/** One axis of `clamp`: the picture centered when it fits, and its edges never inside the view when it does not. */
+/**
+ * One axis of `clamp`: the picture centered when it fits, and its edges never inside the view when it does not. The
+ * page lays it out a little off the view's own center (its name is under it), so it goes from the one to the other as
+ * it grows: at the size that fills the view there is one place left, and it must not jump there.
+ */
 function clampAxis(offset: number, start: number, size: number, scale: number, viewStart: number, viewSize: number): number {
   const drawn = size * scale, mid = start + size / 2;
-  if (drawn <= viewSize) return 0;
+  if (drawn <= viewSize) return viewSize > size ? (viewStart + viewSize / 2 - mid) * ((drawn - size) / (viewSize - size)) : 0;
   // Its near edge no further in than the view's, nor its far edge.
   const most = viewStart - (mid - drawn / 2), least = viewStart + viewSize - (mid + drawn / 2);
   return Math.min(most, Math.max(least, offset));
@@ -78,6 +82,9 @@ export function clamp(zoom: Zoom, base: Box, view: Box): Zoom {
     y: clampAxis(zoom.y, base.top, base.height, scale, view.top, view.height),
   };
 }
+
+/** The zoom as the picture's CSS `transform`, around its center. */
+export const transformOf = (zoom: Zoom) => `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})`;
 
 /** A double tap: back to whole when zoomed, else in to TAP_SCALE around the tap. */
 export const toggleAt = (zoom: Zoom, at: Point, base: Box, view: Box): Zoom =>
