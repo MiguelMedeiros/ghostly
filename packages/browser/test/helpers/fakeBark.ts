@@ -59,7 +59,7 @@ export class FakeBarkWallet implements BarkWalletHandle {
   /** Like the real SDK, a wallet opened again has not reached its server yet: empty until asked to refresh. */
   connected = false;
   async arkInfo() { return this.connected ? { network: NETWORK[this.server.network], serverPubkey: this.server.key, vtxoLifetime: this.server.lifetime } : undefined; }
-  async refreshServer() { this.connected = !this.server.down; }
+  async reconnectServer() { this.connected = !this.server.down; }
   async balance() { return { spendableSats: this.spendable, pendingInRoundSats: 0, pendingExitSats: 0, pendingLightningSendSats: 0, claimableLightningReceiveSats: 0, pendingBoardSats: 0 }; }
   async peekAddress(index: number) { if (index >= this.addresses.length) throw new Error(`VTXO key ${index} does not exist, please derive it first`); return this.addresses[index]; }
   async newAddressWithIndex() { const index = this.addresses.length; return { address: this.address(index), index }; }

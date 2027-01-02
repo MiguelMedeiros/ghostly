@@ -1,6 +1,7 @@
 import { beforeEach, expect, it } from "vitest";
 import type { PaymentReview, PaymentTarget } from "@ghostly/core";
-import { BarkAdapter, barkTiming, type BarkConfig } from "../src/engine/paymentAdapters/bark";
+import { BarkAdapter, barkTiming, serverInfo, type BarkConfig } from "../src/engine/paymentAdapters/bark";
+import type { BarkWalletHandle } from "../src/engine/paymentAdapters/barkSdk";
 import { FakeBarkServer } from "./helpers/fakeBark";
 // covers: payments.bark.send, wallet.bark.send
 
@@ -63,4 +64,15 @@ it("a wallet whose explorer or server is out of reach says which host, not the S
     .rejects.toThrow(/^Could not reach esplora\.signet\.2nd\.dev$/);
   // Anything else keeps its own words.
   await expect(BarkAdapter.connect(config(), MNEMONIC, { sdk: refused(new Error("Invalid mnemonic")) })).rejects.toThrow(/^Invalid mnemonic$/);
+});
+
+it("a wallet just opened is asked to reconnect to its server, the way SDK 0.29 calls it, until the server answers", async () => {
+  // SDK 0.29 (bark 0.9.1) renamed refreshServer to reconnectServer: the wallet has no refreshServer any more.
+  let reached = false, asked = 0;
+  const wallet = {
+    arkInfo: async () => reached ? { network: "signet", serverPubkey: "02ab", vtxoLifetime: 4320 } : undefined,
+    reconnectServer: async () => { asked++; reached = asked >= 2; },
+  } as unknown as BarkWalletHandle;
+  expect(await serverInfo(wallet)).toEqual({ network: "signet", serverPubkey: "02ab", vtxoLifetime: 4320 });
+  expect(asked).toBe(2);
 });

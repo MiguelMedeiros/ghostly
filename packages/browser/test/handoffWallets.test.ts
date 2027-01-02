@@ -163,6 +163,7 @@ describe("wallets that stay home", () => {
   it("coins that expire in under 3 days refuse the handoff, with no override, and say when", () => {
     const soon = NOW + EXPIRY_REFUSE_MS - 60_000;
     expect(plan(view({}, { ark: ark({ balance: 10, expiresAt: soon }) })).refusal).toMatchObject({ why: "expiry", wallet: "arkade", expiresAt: soon });
+    // A fresh board on Bitcoin (432 blocks, Bark SDK 0.29) until Ghostly renews it at 264 left: the handoff waits.
     expect(plan(view({ bark: bark({ balance: 10, expiry: { blocksLeft: 400 } }) })).refusal).toMatchObject({ why: "expiry", wallet: "bark", network: "mainnet", expiresAt: NOW + 400 * BLOCK_MS });
     expect(why(view({ bark: bark({ pending: 3, expiry: { blocksLeft: 433 } }) }))).toBeNull();
     // No coins, nothing to expire.

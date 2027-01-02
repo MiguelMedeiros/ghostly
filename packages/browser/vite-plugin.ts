@@ -54,11 +54,12 @@ const PINNED_CRYPTO = /^@(noble\/(ciphers|curves|hashes)|scure\/(base|bip32|bip3
 const NOSTR_TOOLS = "/node_modules/nostr-tools/";
 
 /**
- * The Ark SDK pins exact versions of the same libraries, of `@scure/btc-signer` and of `micro-packed`, and the root
- * btc-signer the descriptor libraries get is the one it pins: once the browser package moved past them, the Ark
- * wallet's chunk carried a second secp256k1, SHA-2, base encoders and btc-signer. Both get the browser package's.
+ * The Ark SDK pins exact versions of the same libraries (`@noble/ciphers` too, from 0.5.22), of `@scure/btc-signer`
+ * and of `micro-packed`, and the root btc-signer the descriptor libraries get is the one it pins: once the browser
+ * package moved past them, the Ark wallet's chunk carried a second secp256k1, SHA-2, base encoders and btc-signer.
+ * Both get the browser package's.
  */
-const ARK_PINNED = /^(@noble\/(curves|hashes)|@scure\/(base|bip39|btc-signer)|micro-packed)(\/|$)/;
+const ARK_PINNED = /^(@noble\/(ciphers|curves|hashes)|@scure\/(base|bip39|btc-signer)|micro-packed)(\/|$)/;
 const ARK_SDK = /\/node_modules\/(@arkade-os\/sdk|@bitcoinerlab\/[^/]+)\//;
 const FROM_BROWSER = viteId(resolve(repositoryRoot, "packages/browser/package.json"));
 

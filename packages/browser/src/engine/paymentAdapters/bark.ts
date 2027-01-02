@@ -25,7 +25,7 @@ export async function serverInfo(wallet: BarkWalletHandle, attempts = 10): Promi
   for (let attempt = 0; attempt < attempts; attempt++) {
     const info = await wallet.arkInfo();
     if (info) return info;
-    await wallet.refreshServer().catch(() => {});
+    await wallet.reconnectServer().catch(() => {});
     if (attempt) await new Promise((resolve) => setTimeout(resolve, barkTiming.serverWaitMs));
   }
   throw new Error("The Bark server is not answering");

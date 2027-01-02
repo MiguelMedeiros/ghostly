@@ -1,3 +1,5 @@
+import { MAINNET_REFRESH_THRESHOLD } from "./barkRenewal";
+
 /**
  * The part of Second's Bark SDK (`@secondts/bark`, WebAssembly) Ghostly uses, behind an interface small
  * enough to fake in tests. The SDK keeps its wallet in IndexedDB and reaches the Ark server over gRPC-web,
@@ -29,7 +31,7 @@ export interface BarkMovement {
 export interface BarkWalletHandle {
   /** Empty until the wallet has reached its server (right after an open, for a few seconds). */
   arkInfo(): Promise<{ network: string; serverPubkey: string; vtxoLifetime?: number } | undefined>;
-  refreshServer(): Promise<void>;
+  reconnectServer(): Promise<void>;
   balance(): Promise<BarkBalance>;
   peekAddress(index: number): Promise<string>;
   newAddressWithIndex(): Promise<{ address: string; index: number }>;
@@ -70,12 +72,7 @@ export interface BarkSdk {
 }
 
 const NETWORK = { bitcoin: "Bitcoin", signet: "Signet", regtest: "Regtest" } as const;
-/**
- * On Bitcoin, coins are renewed from 264 blocks (about 44 hours) before they expire, not Bark's default 144: Second
- * charges nothing for a refresh under 288 blocks (https://second.tech/pricing), and the renewal only happens while
- * Ghostly is open, so a wider free window gives the person twice the chance to be there. Test networks keep Bark's.
- */
-export const MAINNET_REFRESH_THRESHOLD = 264;
+export { MAINNET_REFRESH_THRESHOLD };
 let loading: Promise<BarkSdk> | undefined;
 
 /**
