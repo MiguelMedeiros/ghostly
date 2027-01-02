@@ -21,6 +21,11 @@ async function group(mode: "mesh" | "community"): Promise<{ world: CommunityWorl
     await world.until(() => peers.every(p => world.member(p, id)), 20 * 60_000);
   }
   await world.run(20_000);
+  // The lines say names, and a name record missed while members join comes with a later sync, which can take longer.
+  const nameOf = new Map(peers.map(p => [world.view(p, id)!.myKey!, p.name]));
+  const unnamed = (p: Peer) => world.view(p, id)!.members.filter(m => !m.me && m.nick !== nameOf.get(m.key));
+  await world.until(() => peers.every(p => world.view(p, id)!.members.length === peers.length && unnamed(p).length === 0), 5 * 60_000, 1000,
+    () => peers.map(p => `${p.name}: ${unnamed(p).map(m => m.nick ?? m.key.slice(0, 8)).join(" ")}`).join(", "));
   return { world, id, alice, bob, carol, dave };
 }
 
